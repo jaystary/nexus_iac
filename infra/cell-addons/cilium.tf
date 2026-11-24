@@ -81,6 +81,12 @@ resource "helm_release" "cilium" {
   namespace = "kube-system"
   chart     = local.cilium_chart
   values    = local.cilium_values
+  # A failed install is uninstalled and leaves no state, so the next apply installs again; without it the failed release
+  # stays tainted and prevent_destroy refuses its replacement. A failed upgrade is rolled back.
+  atomic = true
+  wait   = true
+  # (proposal) the first pull of three images onto every node; the provider's default is 300 seconds.
+  timeout = 600
 
   lifecycle {
     # Without the enforcer every policy of the host is void. A teardown excludes the release (terragrunt.hcl): it stays
