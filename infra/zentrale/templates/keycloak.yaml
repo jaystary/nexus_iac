@@ -79,6 +79,15 @@ spec:
     spec:
       serviceAccountName: keycloak
       automountServiceAccountToken: false
+      # One pod per zone where the pods may run (SPEC 6.1); zones with only tainted nodes do not count, so a single
+      # schedulable zone still takes both pods.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels: {app.kubernetes.io/name: keycloak}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -144,4 +153,16 @@ spec:
           secret: {secretName: keycloak-tls}
         - name: postgres-ca
           configMap: {name: rds-ca}
+---
+# A drain or a node replacement evicts one pod at a time, so one keeps answering logins (SPEC 6.1).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: keycloak
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: keycloak}
 {{- end }}
