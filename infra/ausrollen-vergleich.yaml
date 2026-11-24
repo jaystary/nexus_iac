@@ -76,7 +76,7 @@ pruefungen:
         wert: werkstatt-runner
         muster: '^aws_(iam_policy|iam_role|iam_role_policy_attachment)\.leser\["werkstatt-runner"\]$|^aws_secretsmanager_secret\.container\["werkstatt-runner/[a-z0-9-]+"\]$'
         grund: "Reader role and secret containers of werkstatt-runner, which only the input of infra/external-secrets of the account's own Cell names."
-  # The three runs of the Zentrale share one root: the whole state, then the parts of run 2 (realm) and run 3 (Temporal).
+  # The Zentrale has two roots: the release, then the realm.
   - id: zustand-zentrale
     schritt: zentrale
     befehl: [tofu, -chdir=infra/zentrale/wurzel, state, list]
@@ -84,7 +84,7 @@ pruefungen:
     weglassen: []
   - id: zustand-zentrale-realm
     schritt: zentrale-realm
-    befehl: [tofu, -chdir=infra/zentrale/wurzel, state, list, module.keycloak]
+    befehl: [tofu, -chdir=infra/zentrale/keycloak, state, list]
     beziehung: gleich-nach-namen
     weglassen: []
   - id: bootstrap-quelle
@@ -251,11 +251,6 @@ pruefungen:
   - id: kontingente
     schritt: factory-ready
     befehl: [kubectl, --context, <installation>, get, 'resourcequotas,limitranges', -A, -o, 'jsonpath={range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name} {.spec.hard} {.spec.limits}{"\n"}{end}']
-    beziehung: gleich-nach-namen
-    weglassen: []
-  - id: zustand-zentrale-laufzeit
-    schritt: zentrale-laufzeit
-    befehl: [tofu, -chdir=infra/zentrale/wurzel, state, list, helm_release.temporal]
     beziehung: gleich-nach-namen
     weglassen: []
   - id: charter-unternehmen
