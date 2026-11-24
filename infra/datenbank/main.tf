@@ -75,13 +75,8 @@ data "aws_subnets" "private" {
   tags = { "fabrik.example.org/installation" = var.installation, Name = "${var.installation}-private-*" }
 }
 
-# EKS tags its own cluster security group; every node pool of the installation carries it.
-data "aws_security_group" "cluster" {
-  vpc_id = data.aws_vpc.cell.id
-  tags   = { "aws:eks:cluster-name" = var.installation }
-}
-
-# The installation's key (output ebs_key_arn of infra/cell). The teardown keeps KMS keys, so a kept snapshot stays readable.
+# The installation's key (output ebs_key_arn of infra/cell; the teardown keeps KMS keys, so a kept snapshot stays readable)
+# and the cluster security group EKS made (output cluster.security_group_id), which every node of the installation carries.
 data "terraform_remote_state" "cell" {
   backend   = "s3"
   workspace = var.installation
@@ -107,23 +102,29 @@ resource "aws_security_group" "rds" {
     from_port       = 5432
     to_port         = 5432
     protocol        = "tcp"
-    security_groups = [data.aws_security_group.cluster.id]
+    security_groups = [data.terraform_remote_state.cell.outputs.cluster.security_group_id]
   }
 }
 
-# Every connection is TLS; the clients verify the server with rds-ca/<region>-bundle.pem.
+# Every connection is TLS; the clients verify the server with rds-ca/<region>-bundle.pem. rds.force_ssl is static: RDS takes
+# it only with pending-reboot, and a new instance starts with it.
 resource "aws_db_parameter_group" "zentrale" {
   name   = "${var.installation}-zentrale-pg${local.major}"
   family = "postgres${local.major}"
   parameter {
-    name  = "rds.force_ssl"
-    value = "1"
+    name         = "rds.force_ssl"
+    value        = "1"
+    apply_method = "pending-reboot"
+  }
+  lifecycle {
+    # A new major's group exists before the instance moves to it.
+    create_before_destroy = true
   }
 }
 
 # Fixed at creation, so a rebuilt installation gets a new final snapshot name instead of colliding with the kept one.
 resource "terraform_data" "created" {
-  input = formatdate("YYYYMMDDhhmm", plantimestamp())
+  input = formatdate("YYYYMMDDHHmm", plantimestamp())
   lifecycle {
     ignore_changes = [input]
   }
@@ -150,10 +151,20 @@ resource "aws_db_instance" "zentrale" {
   copy_tags_to_snapshot       = true
   deletion_protection         = !var.endet
   skip_final_snapshot         = var.endet
-  final_snapshot_identifier   = "${var.installation}-zentrale-final-${terraform_data.created.input}"
+  final_snapshot_identifier   = var.endet ? null : "${var.installation}-zentrale-final-${terraform_data.created.input}"
+  # A durable installation keeps its automated backups beside the final snapshot.
+  delete_automated_backups = var.endet
   lifecycle {
     # The input names the version at creation. RDS upgrades minors in its window; a major upgrade is its own change (SPEC 6.7).
     ignore_changes = [engine_version]
+    # Lifted only by the generated abbau_override.tf of a throw-away installation's teardown (terragrunt.hcl).
+    prevent_destroy = true
+    # The parameter group follows spec.datenbank.version, which only names the version at creation (ignore_changes above):
+    # a new major there would move the running instance to a group of the other family. The plan stops instead.
+    postcondition {
+      condition     = split(".", self.engine_version)[0] == local.major
+      error_message = "spec.datenbank.version names another major than the instance runs; a major upgrade is its own change (SPEC 6.7)."
+    }
   }
 }
 

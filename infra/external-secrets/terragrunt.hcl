@@ -3,9 +3,9 @@ include "root" {
   expose = true
 }
 
-# With rdsMaster the root reads the instance of infra/datenbank.
+# Before infra/cell-addons; the grant of rdsMaster names the database's secret by its tag, so no later root is read here.
 dependencies {
-  paths = ["../cell", "../datenbank"]
+  paths = ["../cell"]
 }
 
 inputs = {

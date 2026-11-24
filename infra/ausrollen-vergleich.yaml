@@ -77,6 +77,11 @@ pruefungen:
         muster: '^aws_(iam_policy|iam_role|iam_role_policy_attachment)\.leser\["werkstatt-runner"\]$|^aws_secretsmanager_secret\.container\["werkstatt-runner/[a-z0-9-]+"\]$'
         grund: "Reader role and secret containers of werkstatt-runner, which only the input of infra/external-secrets of the account's own Cell names."
   # The Zentrale has two roots: the release, then the realm.
+  - id: zustand-datenbank
+    schritt: datenbank
+    befehl: [tofu, -chdir=infra/datenbank, state, list]
+    beziehung: gleich-nach-namen
+    weglassen: []
   - id: zustand-zentrale
     schritt: zentrale
     befehl: [tofu, -chdir=infra/zentrale/wurzel, state, list]
@@ -324,8 +329,6 @@ ausnahmen:
     grund: "Reads a file of the repository, nothing in the Cell."
   - schritt: grundlage
     grund: "Reads one CRD of the Cell, which the row crds compares."
-  - schritt: postgres-ca
-    grund: "Reads a file of the repository, nothing in the Cell; the ConfigMap postgres-public-ca it leads to lies in the Factory's namespace kontext-<factory>, which no row reads."
   - schritt: cell-verzeichnis-2
     grund: "Writes files in git only (Invariant 9), nothing in the Cell; what Argo CD syncs from them is compared by the rows of bootstrap-sync and of factory-ready (factory, kontingente)."
   - schritt: cell-verzeichnis-2-da
