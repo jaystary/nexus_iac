@@ -13,29 +13,41 @@ The workspace is the installation's name; every value comes from its manifest
   with `AmazonEKSClusterAdminPolicy` for each `spec.zugang.admins` (the deploy identity) and for
   `spec.zugang.breakGlassRole`; the add-ons `vpc-cni`, `kube-proxy`, `coredns`, `eks-pod-identity-agent`,
   `aws-ebs-csi-driver` with its snapshotter, `snapshot-controller` and `cert-manager`, each at
-  `spec.kubernetes.addons.<key>`. The network policy agent of `vpc-cni` is off, because Cilium, chained to it by
-  `infra/cell-addons`, enforces policy; with `spec.netz.cni: eni` the add-on `vpc-cni` is not created.
+  `spec.kubernetes.addons.<key>`. The network policy agent of `vpc-cni` is off from birth on purpose: Cilium, chained
+  to it by `infra/cell-addons`, is the one enforcer, and a fresh installation holds no network policy before Cilium
+  comes. `spec.netz.cni: eni` is refused by a precondition: ENI mode is not built, and without it the nodes would join
+  without a CNI.
 - **Nodes** (`eks.tf`, `steuerung.tf`): the managed node groups `system-ondemand` (`spec.systemKnoten` nodes of the size
   class, untainted) and `steuerung-ondemand` (`spec.knoten.steuerung`, label and `NoSchedule` taint
   `<spec.workspaces.labelPrefix>/pool=steuerung`). Both launch templates carry IMDSv2 with hop limit 1, a root volume
   under the installation's key, and the kubelet `podPidsLimit` of `spec.knoten.podPidsLimit` in an AL2023 `NodeConfig`.
+  Both groups follow `spec.kubernetes.minor` and `nodeRelease`. Limit: a change of `spec.knoten.steuerung.typ` (or of the
+  system size class) replaces its node group, and the fixed group names let the provider only delete the old group
+  before it creates the new one: the Stream control planes are down until the new node is ready. Other tools read
+  the names `system-ondemand` and `steuerung-ondemand` (`infra/tunnel.sh`, `infra/installationen/schlaf.py`), so a name
+  prefix with `create_before_destroy` is a change of its own.
 - **Karpenter's AWS side** (`karpenter.tf`): the cluster's OIDC provider, the controller role for the service account
-  `karpenter/karpenter`, the node instance profile, the grant for Spot root volumes. The controller, the NodePools and
+  `karpenter/karpenter` under a permissions boundary (its own statements, nothing outside the region but IAM reads and
+  the price list), launching only into the installation's private subnets and cluster security group with its own
+  instance profile, the node instance profile, the grant for Spot root volumes. The controller, the NodePools and
   the `EC2NodeClass` objects come from the host chart.
 - **Storage** (`speicher.tf`): the installation's KMS key and the EBS CSI role with its boundary, limited to volumes
   and snapshots that carry the installation tag.
 - **Registry** (`spiegel.tf`): with `spec.registry.art: eigen`, one repository `<pfad>spiegel/<image>` per line of
   [`infra/spiegel/images.txt`](../spiegel/images.txt) and `<pfad>paket/host-chart`, tags immutable. The output
-  `registry` is the ECR host with `spec.registry.pfad`. A throw-away installation deletes its repositories with their
-  images at its teardown; a permanent one never deletes a repository that still holds images.
+  `registry` is the ECR host with `spec.registry.pfad` (a throw-away rebuild takes its owner's path). Every repository
+  carries `prevent_destroy`; the unit lifts it only while a throw-away installation is torn down, which then deletes
+  the repositories with their images.
 - **Cost export** (`kosten.tf`): a CUR 2.0 export of this installation's lines into its own bucket; none in an account
   whose file says `kontoObjekte: vorhanden`, where the cost report belongs to another repository.
 
 ## Start
 
-`INSTALLATION=<installation> terragrunt plan|apply` in this directory, or the make targets of the repository for every
-unit. The unit [`terragrunt.hcl`](terragrunt.hcl) sets backend, workspace and data directory. A destroy excludes the KMS
-keys (`aws_kms_key.ebs`, `aws_kms_key.ebs_disposable`); `prevent_destroy` holds the permanent key in every other plan.
+This unit alone, from the repository root: `TG_FILTER=./infra/cell make ausrollen-plan|ausrollen|abbauen-plan|abbauen
+INSTALLATION=<installation>`; without `TG_FILTER` the make targets run every unit of the installation. The unit
+[`terragrunt.hcl`](terragrunt.hcl) sets backend, workspace and data directory. A destroy, `plan -destroy` and
+`apply -destroy` exclude the KMS keys (`aws_kms_key.ebs`, `aws_kms_key.ebs_disposable`); `prevent_destroy` holds the
+permanent key in every other plan.
 
 ## Outputs
 
@@ -46,8 +58,8 @@ them today.
 
 ## Versions
 
-`spec.kubernetes.minor` is the cluster's minor. Each add-on version and the node image release are keys of the manifest,
-read from AWS when they are pinned:
+`spec.kubernetes.minor` is the cluster's minor. Each add-on version and the node image release are required keys of the
+manifest, read from AWS when they are pinned:
 
 ```sh
 aws eks describe-addon-versions --kubernetes-version <minor> --addon-name <add-on> \
@@ -56,7 +68,9 @@ aws ssm get-parameter --query Parameter.Value --output text \
   --name /aws/service/eks/optimized-ami/<minor>/amazon-linux-2023/arm64/standard/recommended/release_version
 ```
 
-The first command prints every version for the minor; the line ending in `True` is AWS's default. A key that is absent leaves the choice to EKS: its default version for the minor at creation, which later plans keep.
+The first command prints every version for the minor; the line ending in `True` is AWS's default. A version is taken
+when its upstream release is at least 7 days old; the node release when its release notes in `awslabs/amazon-eks-ami`
+are. A missing key stops the plan: EKS never picks a version nobody pinned.
 
 ## Without a model
 
