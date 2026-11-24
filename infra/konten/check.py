@@ -20,9 +20,20 @@ installationen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(installationen)
 
 
+# What infra/konto and ledger/aws write from; an account whose objects another repository owns (kontoObjekte: vorhanden)
+# names none of them, so nothing here can plan a change to them.
+EIGEN = ("kontoweiteInstallation", "quote", "scad", "budgetDeckel", "costAllocationTags")
+FREMD = ("kontoweiteInstallation", "scad", "budgetDeckel", "costAllocationTags", "loeschschutzAufgehoben")
+
+
 def validate(doc, schema):
     """Account-only date and notification-count checks supplement the shared schema subset."""
     findings = installationen.validate(doc, schema)
+    spec = doc.get("spec") if isinstance(doc.get("spec"), dict) else {}
+    if spec.get("kontoObjekte", "eigen") == "vorhanden":
+        findings += [f"$.spec: {k} is not named with kontoObjekte vorhanden" for k in FREMD if k in spec]
+    else:
+        findings += [f"$.spec: {k} missing" for k in EIGEN if k not in spec]
     for key in ("kursdatum", "periodeAb"):
         value = installationen.dig(doc, "spec", "budgetDeckel", key)
         if isinstance(value, str):
@@ -78,7 +89,8 @@ def main(argv):
     for path in paths:
         found, doc = file_findings(path, schema)
         # The owner is a Cell beside infra/konten; a fixture elsewhere (infra/konto/tests) has no infra/installationen beside it.
-        owned = doc is not None and not found and path.resolve().parent.name == "konten"
+        owned = (doc is not None and not found and path.resolve().parent.name == "konten"
+                 and installationen.dig(doc, "spec", "kontoObjekte") != "vorhanden")
         findings += found + (owner_findings(path, doc) if owned else [])
     for line in findings:
         print(line, file=sys.stderr)

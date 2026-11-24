@@ -5,8 +5,9 @@ include "root" {
   expose = true
 }
 
+# Never in an account whose account-wide objects another repository owns (kontoObjekte: vorhanden).
 exclude {
-  if      = include.root.locals.zerstoeren
+  if      = include.root.locals.zerstoeren || !include.root.locals.konto_eigen
   actions = ["all"]
   no_run  = true
 }

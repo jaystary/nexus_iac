@@ -10,8 +10,11 @@ locals {
 
   # The installation's input of a root by the rule of infra/installationen/check.py (eingabe), relative to the root.
   eingabe = "eingabe/${local.installation}.json"
+  # Who owns the account-wide objects (konto.schema.json kontoObjekte): with vorhanden another repository does, and the units
+  # konto and ledger/aws run for no installation of the account.
+  konto_eigen = try(local.konto.spec.kontoObjekte, "eigen") == "eigen"
   # Owner of the account-wide objects (konto.schema.json kontoweiteInstallation): only it runs the roots once per account.
-  kontoweit = local.konto.spec.kontoweiteInstallation == local.installation
+  kontoweit = local.konto_eigen && try(local.konto.spec.kontoweiteInstallation, "") == local.installation
   # A throw-away installation, the decision of infra/installationen/check.py (ende_grund): an end date, no wiederaufbauVon,
   # not the account's kontoweiteInstallation. Roots whose own protection would stop the teardown read it as variable endet.
   endet = (can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", local.manifest.spec.lebensdauer)) && !can(local.manifest.spec.wiederaufbauVon)

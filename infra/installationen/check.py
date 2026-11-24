@@ -216,7 +216,8 @@ def ende_grund(doc, konto):
     name, spec = dig(doc, "metadata", "name"), doc.get("spec", {})
     if "wiederaufbauVon" in spec:
         return f"{name} is a disposable Cell (wiederaufbauVon); infra/cell.sh destroys it by its own rebuild path"
-    if not dig(konto, "spec", "kontoweiteInstallation"):
+    # In an account whose account-wide objects another repository owns (kontoObjekte: vorhanden) no installation here owns them.
+    if not dig(konto, "spec", "kontoweiteInstallation") and dig(konto, "spec", "kontoObjekte") != "vorhanden":
         return f"the account file of {name} names no kontoweiteInstallation"
     if dig(konto, "spec", "kontoweiteInstallation") == name:
         return f"{name} is the kontoweiteInstallation of account {dig(konto, 'metadata', 'name')}; it is never torn down"

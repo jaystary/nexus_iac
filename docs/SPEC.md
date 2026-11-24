@@ -231,6 +231,7 @@ New or changed keys of the installation manifest (today `infra/zellen/<cell>.yam
 |---|---|---|
 | `spec.kubernetes.minor` | enum `1.34`, `1.35`, `1.36` | `infra/cell` |
 | `spec.kubernetes.addons.<add-on>`, `spec.kubernetes.nodeRelease` | optional; `v<x.y.z>-eksbuild.<n>` for `vpcCni`, `kubeProxy`, `coredns`, `podIdentity`, `ebsCsi`, `snapshotController`, `certManager`; `<Kubernetes version>-<date>` of the minor | `infra/cell` |
+| `spec.kontoObjekte` (account file) | enum `eigen`, `vorhanden` *(proposal)*; default `eigen`. With `vorhanden` the account-wide objects belong to another repository: the units `infra/konto` and `ledger/aws` are excluded from every run, and the file carries the state bucket, the region and `kapazitaet` but no `kontoweiteInstallation`, `scad`, `budgetDeckel`, `costAllocationTags` or `loeschschutzAufgehoben` | `infra/root.hcl`, `infra/konto`, `infra/konten/check.py` |
 | `spec.zugang.breakGlassRole` | IAM role ARN, optional | `infra/cell` |
 | `spec.knoten.steuerung`, `.shared`, `.podPidsLimit` | `{typ, min, max}`; `{limits: {cpu, memory}}`; integer 1 to 4096 | `infra/cell`, host chart |
 | `spec.host.chart` | `{version, digest}` | `infra/cell-addons` |
