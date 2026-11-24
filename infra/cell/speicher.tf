@@ -215,6 +215,22 @@ resource "aws_iam_role_policy" "ebs_kms" {
   })
 }
 
+# AWS's driver policy lets a volume come only from a snapshot tagged ebs.csi.aws.com/cluster, which DLM's snapshots do
+# not carry; this grants the restore from the installation's own snapshots, which the boundary already allows.
+resource "aws_iam_role_policy" "ebs_restore" {
+  name = "cell-storage-restore"
+  role = aws_iam_role.ebs.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "ec2:CreateVolume"
+      Resource  = local.ec2_snapshots
+      Condition = { StringEquals = { "ec2:ResourceTag/fabrik.example.org/installation" = local.name } }
+    }]
+  })
+}
+
 resource "aws_eks_addon" "pod_identity" {
   cluster_name                = aws_eks_cluster.cell.name
   addon_name                  = "eks-pod-identity-agent"
