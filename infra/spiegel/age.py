@@ -40,6 +40,11 @@ CHART_REPOSITORIES = ("ghcr.io/argoproj/argo-helm/", "go.temporal.io/helm-charts
 CHART_REPOSITORIES += ("spiffe.github.io/helm-charts-hardened/",)
 CHART_RELEASES["spiffe.github.io/helm-charts-hardened/spire:0.31.0@sha256:a3e4ac4762c53200e4aa24d94bf5caf6a6c64aff930578147e3be3b5af3d11e9"] = \
     datetime.datetime(2026, 11, 16, 13, 59, 49, tzinfo=datetime.timezone.utc)
+# The entry controller's two charts, both of the release agentgateway v1.7.0.
+CHART_REPOSITORIES += ("cr.agentgateway.dev/charts/",)
+for _pin in ("agentgateway-crds:v1.7.0@sha256:946b739c0fcda4d47a72d1589d184b6fd507772e733cbedf02789bafd0468064",
+             "agentgateway:v1.7.0@sha256:40340d639e35206317c934e9af3e29575cf7c5377b2940679732baac6e108c15"):
+    CHART_RELEASES["cr.agentgateway.dev/charts/" + _pin] = datetime.datetime(2026, 10, 27, 17, 18, 28, tzinfo=datetime.timezone.utc)
 
 # The images the host's own releases and the host chart start: each exact pin with the creation instant of its arm64 image
 # (crane config --platform linux/arm64, read 2026-11-24), held to the chart rule. A line of these repositories without its

@@ -23,3 +23,14 @@ metadata:
     pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}
     pod-security.kubernetes.io/warn: restricted
     pod-security.kubernetes.io/warn-version: v{{ .Values.spec.kubernetes.minor }}
+---
+# The entry controller and the proxies it starts for the Gateway entry.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentgateway-system
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    # baseline (proposal): the proxy listens on port 443; restricted once a run shows its pod passes.
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}

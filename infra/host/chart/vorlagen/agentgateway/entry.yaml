@@ -1,0 +1,70 @@
+{{- /* Without spec.eintritt.domain the installation has no entry. */}}
+{{- if (.Values.spec.eintritt | default dict).domain }}
+# The entry: one Gateway that passes TLS through by server name to each Stream's API server. No load balancer: the
+# parameters make its Service a ClusterIP (the controller's default is LoadBalancer), reached through kubectl port-forward.
+# Both objects wait for a CRD another Application brings, so the sync does not dry-run them before it exists.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: entry
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  image:
+    registry: {{ .Values.installation.registry }}/spiegel/cr.agentgateway.dev
+    repository: agentgateway
+    digest: sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+  service:
+    spec:
+      type: ClusterIP
+  deployment:
+    spec:
+      replicas: 2
+      template:
+        spec:
+          # shortcut: ScheduleAnyway (proposal), so that a node group in one zone still runs both; DoNotSchedule once the
+          # node group spans zones.
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: topology.kubernetes.io/zone
+              whenUnsatisfiable: ScheduleAnyway
+              labelSelector:
+                matchLabels:
+                  gateway.networking.k8s.io/gateway-name: entry
+  podDisruptionBudget:
+    spec:
+      maxUnavailable: 1
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: entry
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: entry
+  listeners:
+    - name: streams
+      protocol: TLS
+      port: 443
+      hostname: "*.{{ .Values.spec.eintritt.domain }}"
+      tls:
+        mode: Passthrough
+      allowedRoutes:
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: TLSRoute
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: {{ .Values.installation.labelPrefix }}/stream
+                operator: Exists
+{{- end }}

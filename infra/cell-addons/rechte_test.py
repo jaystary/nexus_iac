@@ -54,7 +54,9 @@ def plural(kind):
     name = kind.lower()
     if name.endswith("y") and name[-2:-1] not in "aeiou":
         return name[:-1] + "ies"
-    return name + ("es" if name.endswith("s") else "s")
+    if name.endswith("s"):
+        return name + "es" if name.endswith("ss") else name
+    return name + "s"
 
 
 def docs(path):

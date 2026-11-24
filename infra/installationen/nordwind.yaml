@@ -81,6 +81,7 @@ spec:
     sicherungTage: 7
   eintritt:
     identityHost: keycloak.zentrale.svc.cluster.local
+    domain: streams.nordwind.internal
   identity:
     realm: nordwind
     groupClaim: groups
