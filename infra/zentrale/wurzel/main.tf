@@ -67,8 +67,8 @@ locals {
       factory        = local.spec.factory
       bootstrapImage = "${local.ecr}/${local.eingabe.bootstrapImage}"
       identity       = { realm = local.spec.identity.realm, host = local.spec.eintritt.identityHost }
-      # Forgejo delivers webhooks only to listed hosts: the layer's controller.
-      forgejoWebhookHosts = [regex("^https?://([a-z0-9.-]+)(?::[0-9]+)?/", local.spec.git.webhookUrl)[0]]
+      # Forgejo delivers webhooks only to listed hosts: the Service workspace-controller of the layer's chart.
+      forgejoWebhookHosts = ["workspace-controller.${local.spec.workspaces.controller.namespace}.svc.cluster.local"]
       controllerNamespace = local.spec.workspaces.controller.namespace
       datenbank = {
         host            = data.aws_db_instance.zentrale.address

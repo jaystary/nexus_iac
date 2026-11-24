@@ -718,13 +718,12 @@
           }
         },
         "git": {
-          "description": "The declaration repository in the installation's Forgejo (SPEC 4.8). The bootstrap step infra/forgejo-bau/bootstrap.py writes it.",
+          "description": "The declaration repository in the installation's Forgejo (SPEC 4.8). The bootstrap step infra/forgejo-bau/bootstrap.py writes it, with the webhook to the layer's controller Service: http://workspace-controller.<workspaces.controller.namespace>.svc.cluster.local:8080/webhooks/git.",
           "type": "object",
           "additionalProperties": false,
           "required": [
             "declarationRepo",
-            "statusContext",
-            "webhookUrl"
+            "statusContext"
           ],
           "x-optional": true,
           "x-wirkung": {
@@ -751,16 +750,6 @@
                 "kosten": "none",
                 "riskClass": 2,
                 "aenderbar": "mit-neuaufbau"
-              }
-            },
-            "webhookUrl": {
-              "description": "URL of the controller's webhook listener (proposal: http://<controller Service>.<controller namespace>.svc.cluster.local:<port>/webhooks/git, the defaults of the layer's chart). Forgejo may deliver only to its host, and the bootstrap step registers the push, pull-request and review webhook to it.",
-              "type": "string",
-              "pattern": "^https?://[a-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9/_-]*$",
-              "x-wirkung": {
-                "kosten": "none",
-                "riskClass": 2,
-                "aenderbar": "jederzeit"
               }
             }
           }

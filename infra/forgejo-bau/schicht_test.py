@@ -53,7 +53,8 @@ class Schicht(unittest.TestCase):
             self.assertEqual(rule["status_check_contexts"], [f"{spec['git']['statusContext']}/check"])
             self.assertTrue(rule["enable_status_check"] and rule["apply_to_admins"] and not rule["enable_push"])
             hook = api.da[f"/repos/{repo}/hooks/1"]
-            self.assertEqual(hook["config"]["url"], spec["git"]["webhookUrl"])
+            namespace = spec["workspaces"]["controller"]["namespace"]
+            self.assertEqual(hook["config"]["url"], f"http://workspace-controller.{namespace}.svc.cluster.local:8080/webhooks/git")
             self.assertEqual(umgebung.asked[0], "get-secret-value")
             self.assertTrue(umgebung.asked[1].endswith(f"/{spec['workspaces']['controller']['webhookSecretName']}"))
             written = len(api.writes)

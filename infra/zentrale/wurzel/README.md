@@ -4,7 +4,7 @@ One OpenTofu root for the Helm release `zentrale` (chart [`..`](../README.md)). 
 
 ## Input
 
-`infra/zentrale/eingabe/<installation>.yaml`, fields in [`zentrale.schema.json`](../eingabe/zentrale.schema.json). From the manifest `infra/installationen/<installation>.yaml`: `spec.eintritt.identityHost`, `spec.identity.realm`, `spec.git`, `spec.workspaces.controller.namespace`, `spec.netz`, `spec.zugang`. State: `installations/<installation>/zentrale.tfstate` in the account's state bucket.
+`infra/zentrale/eingabe/<installation>.yaml`, fields in [`zentrale.schema.json`](../eingabe/zentrale.schema.json). From the manifest `infra/installationen/<installation>.yaml`: `spec.eintritt.identityHost`, `spec.identity.realm`, `spec.git.declarationRepo`, `spec.workspaces.controller.namespace` (also the webhook host `workspace-controller.<namespace>.svc.cluster.local`), `spec.netz`, `spec.zugang`. State: `installations/<installation>/zentrale.tfstate` in the account's state bucket.
 
 ## Start
 

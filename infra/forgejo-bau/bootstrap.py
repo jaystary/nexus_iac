@@ -25,7 +25,7 @@ repository of another seeder writes only the two team lists of its main rule (Sp
 For an installation whose manifest has spec.git (the workspace layer, docs/SPEC.md 4.8) and without --eingabe it writes only
 the layer's part: the organisation and the private repository of spec.git.declarationRepo with a first commit, the protection
 of main that requires the status <spec.git.statusContext>/check, and the webhook for push, pull request and review to
-spec.git.webhookUrl, signed with the key infra/external-secrets generated in Secrets Manager.
+the layer's controller Service (WEBHOOK), signed with the key infra/external-secrets generated in Secrets Manager.
 The admin token and the CA come from Kubernetes Secrets at run time, never from a file or an argument (Invariant 3);
 no secret value is ever printed. Exit 0 done, 1 Forgejo or cluster failed, 2 input refused.
 """
@@ -55,6 +55,9 @@ _spec.loader.exec_module(installationen)
 HOST, PORT = "forgejo.zentrale.svc.cluster.local", 8444
 ADMIN = ("zentrale", "forgejo-bau-admin", "token")  # standing admin token; the Job forgejo-admin of infra/zentrale creates it
 CA = ("zentrale", "forgejo-tls", "ca.crt")
+# shortcut: Service name, port and path are the defaults of the layer's chart charts/installation (controller.ports.webhook,
+# the controller's /webhooks/git), plain HTTP inside the cluster with an HMAC signature; replace when its installation.yaml carries them.
+WEBHOOK = "http://workspace-controller.{namespace}.svc.cluster.local:8080/webhooks/git"
 BRANCH = "main"
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,38}$")
 # A key chain entry forgejo-<praefix>-<konto>: 8 + 16 + 1 + 39 characters (Spec 11, Geteilt mit Absicht).
@@ -129,7 +132,7 @@ def schicht_eingabe(name, spec):
     git, controller = spec["git"], spec["workspaces"]["controller"]
     org, _, repo = git["declarationRepo"].partition("/")
     return {"installation": name, "organisation": org, "repository": repo, "status": f"{git['statusContext']}/check",
-            "webhook": git["webhookUrl"],
+            "webhook": WEBHOOK.format(namespace=controller["namespace"]),
             "hmac": f"fabrik/{spec['factory']}/{name}/{controller['namespace']}/{controller['webhookSecretName']}"}
 
 

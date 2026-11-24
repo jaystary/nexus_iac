@@ -91,4 +91,3 @@ spec:
   git:
     declarationRepo: nordwind/declarations
     statusContext: workspace
-    webhookUrl: http://workspace-controller.ws-ctrl.svc.cluster.local:8080/webhooks/git

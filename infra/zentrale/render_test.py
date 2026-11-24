@@ -38,7 +38,7 @@ def values(name):
         "factory": spec["factory"],
         "bootstrapImage": f"{registry}/{eingabe['bootstrapImage']}",
         "identity": {"realm": spec["identity"]["realm"], "host": spec["eintritt"]["identityHost"]},
-        "forgejoWebhookHosts": [re.match(r"https?://([a-z0-9.-]+)", spec["git"]["webhookUrl"]).group(1)],
+        "forgejoWebhookHosts": [f"workspace-controller.{spec['workspaces']['controller']['namespace']}.svc.cluster.local"],
         "controllerNamespace": spec["workspaces"]["controller"]["namespace"],
         "datenbank": {
             "host": f"{name}-zentrale.abcdefghijkl.{spec['region']}.rds.amazonaws.com",
