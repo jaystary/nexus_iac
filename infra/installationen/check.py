@@ -443,7 +443,7 @@ def further_factories(path, spec):
 
 
 def further_factory_findings(paths):
-    """Review 18.11. (A3): a further Factory's lease table leases-<f> and memory mem_<f> (infra/lease, infra/context/memory)
+    """Review 18.11. (A3): a further Factory's lease table leases-<f> and memory mem_<f> (roots of the Factory model)
     carry no Cell prefix. Per account they must differ from every name each Cell takes by namen.json from its prefix and
     from those of another Cell's further Factories."""
     taken, further, flow = {}, [], []

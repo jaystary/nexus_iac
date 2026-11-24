@@ -63,14 +63,14 @@
           "minimum": 1,
           "maximum": 3,
           "default": 1,
-          "x-wirkung": {"kosten": "je Knoten ein t4g.large On-Demand, rund 56 USD im Monat (AWS Pricing API 31.10.2026, Spec 05); jeder Knoten zählt in der Kapazitätsregel stellwerk/kapazitaet.yaml als eine Instanz mit 2 vCPU", "riskClass": null, "aenderbar": "jederzeit"}
+          "x-wirkung": {"kosten": "je Knoten ein t4g.large On-Demand, rund 56 USD im Monat (AWS Pricing API 31.10.2026, Spec 05); jeder Knoten zählt in spec.kapazitaet der Account-Datei als eine Instanz mit 2 vCPU", "riskClass": null, "aenderbar": "jederzeit"}
         },
         "natTyp": {
           "description": "Instanztyp der NAT-Instanz (aws_instance.nat), über die alle privaten Subnetze der Cell ihren Egress führen. Alle fünf Typen haben 2 vCPU; die Basis-Bandbreite wächst mit dem Typ von 0,032 Gbit/s (t4g.nano) bis 0,512 Gbit/s (t4g.large), darüber nur Burst. Ein Wechsel ändert die Instanz an Ort und Stelle: Stop und Start, einige Minuten ohne Egress, die öffentliche IP wechselt (Spec 11, NAT-Instanz je Cell).",
           "type": "string",
           "enum": ["t4g.nano", "t4g.micro", "t4g.small", "t4g.medium", "t4g.large"],
           "default": "t4g.nano",
-          "x-wirkung": {"kosten": "USD je Stunde in eu-central-1, Linux, On-Demand (AWS Pricing API 14.11.2026): t4g.nano 0,0048, t4g.micro 0,0096, t4g.small 0,0192, t4g.medium 0,0384, t4g.large 0,0768; jeder Typ zählt in der Kapazitätsregel stellwerk/kapazitaet.yaml als eine Instanz mit 2 vCPU", "riskClass": null, "aenderbar": "jederzeit"}
+          "x-wirkung": {"kosten": "USD je Stunde in eu-central-1, Linux, On-Demand (AWS Pricing API 14.11.2026): t4g.nano 0,0048, t4g.micro 0,0096, t4g.small 0,0192, t4g.medium 0,0384, t4g.large 0,0768; jeder Typ zählt in spec.kapazitaet der Account-Datei als eine Instanz mit 2 vCPU", "riskClass": null, "aenderbar": "jederzeit"}
         },
         "datenKnoten": {
           "description": "Zahl der Knoten des Pools zentrale-daten (Node Group zentrale-daten-ondemand): ein m7g.xlarge On-Demand mit 4 vCPU und 16 GiB für Forgejo und seine Datenbank, im Subnetz und in der Zone des Systempools, mit Label und NoSchedule-Taint fabrik.example.org/node-pool=zentrale-daten. Die Pods ziehen erst mit datenknoten der Eingabe der Zentrale um; zurück in umgekehrter Reihenfolge. Eine Wegwerfprobe hat das Feld nicht (Spec 11, Datenknoten der Zentrale).",
@@ -78,7 +78,7 @@
           "minimum": 0,
           "maximum": 1,
           "default": 0,
-          "x-wirkung": {"kosten": "ein m7g.xlarge On-Demand, 0,1955 USD je Stunde, 4,69 USD am Tag, rund 143 USD im Monat (AWS Pricing API 31.10.2026, Spec 05a); zählt in der Kapazitätsregel stellwerk/kapazitaet.yaml als eine Instanz mit 4 vCPU", "riskClass": null, "aenderbar": "jederzeit"}
+          "x-wirkung": {"kosten": "ein m7g.xlarge On-Demand, 0,1955 USD je Stunde, 4,69 USD am Tag, rund 143 USD im Monat (AWS Pricing API 31.10.2026, Spec 05a); zählt in spec.kapazitaet der Account-Datei als eine Instanz mit 4 vCPU", "riskClass": null, "aenderbar": "jederzeit"}
         },
         "grundlageVorForgejo": {
           "description": "Was die Zentrale vor ihrem Forgejo braucht, kommt ohne Argo CD: cert-manager als EKS-Add-on aus infra/cell, die StorageClass gp3 aus dem Release zentrale der Wurzel infra/zentrale/wurzel; das Verzeichnis der Cell aus blaupause/cell-host rendert dann weder die Application cert-manager mit ihrem Namespace noch gp3 (ein Schreiber je Objekt). Jede neue Cell setzt es, denn Argo CD synct aus dem Forgejo der Zentrale; Cell 01 bleibt bei false, sie hat beides aus Argo CD (Spec 11, Reihenfolge einer leeren Cell, E23.342).",
@@ -94,11 +94,11 @@
           "x-wirkung": {"kosten": "disk: keine eigenen Kosten; seeder: zwei Secrets je 0,40 USD im Monat und ein KMS-Schlüssel 1 USD im Monat", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "Ein Wechsel tauscht die Wurzel der Trust Domain: jedes SVID und jedes veröffentlichte Bundle der Cell wird ungültig; von seeder nach disk entfallen die Root-Secrets; wer das Volume des Servers verliert, verliert mit disk die Wurzel."}
         },
         "verschluesselung": {
-          "description": "Wie viele KMS-Schlüssel die Daten der Cell verschlüsseln. zellschluessel: genau einer, aws_kms_key.ebs von infra/cell (Ausgabe ebs_key_arn); EBS und EFS, der Bucket von infra/forgejo-sicherung und die AgentCore Memories von infra/context/memory nehmen ihn, keine dieser Wurzeln legt einen eigenen an (Entscheidung des Inhabers 19.11.2026). je-dienst: jede dieser Wurzeln hat ihren eigenen Schlüssel; nur Cell 01 setzt es. Eine Wiederaufbauprobe (wiederaufbauVon) ohne das Feld übernimmt den Wert ihres Eigentümers. Signierschlüssel regelt das Feld nicht (Spec 11, Schlüssel der Cell).",
+          "description": "Wie viele KMS-Schlüssel die Daten der Cell verschlüsseln. zellschluessel: genau einer, aws_kms_key.ebs von infra/cell (Ausgabe ebs_key_arn); EBS, EFS und der Bucket von infra/forgejo-sicherung nehmen ihn, keine dieser Wurzeln legt einen eigenen an (Entscheidung des Inhabers 19.11.2026). je-dienst: jede dieser Wurzeln hat ihren eigenen Schlüssel; nur Cell 01 setzt es. Eine Wiederaufbauprobe (wiederaufbauVon) ohne das Feld übernimmt den Wert ihres Eigentümers. Signierschlüssel regelt das Feld nicht (Spec 11, Schlüssel der Cell).",
           "type": "string",
           "enum": ["je-dienst", "zellschluessel"],
           "default": "zellschluessel",
-          "x-wirkung": {"kosten": "zellschluessel: 1 USD im Monat für den einen Schlüssel; je-dienst: 1 USD im Monat je Schlüssel, ein Schlüssel für den Forgejo-Bucket und einer je Factory für AgentCore Memory dazu (Vorschlag: Listenpreis KMS, nicht aus der AWS Pricing API erhoben)", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "Ein Wechsel ersetzt jede AgentCore Memory der Cell und lässt die Kopien im Forgejo-Bucket unter dem alten Schlüssel; der Plan von infra/forgejo-sicherung und infra/spire/aws bricht an prevent_destroy des alten Schlüssels ab, der von infra/context/memory plante dessen Löschung; eine Cell mit alten Schlüsseln im State wird darum neu aufgebaut, nie umgestellt."}
+          "x-wirkung": {"kosten": "zellschluessel: 1 USD im Monat für den einen Schlüssel; je-dienst: 1 USD im Monat je Schlüssel, ein Schlüssel für den Forgejo-Bucket und einer je Factory für AgentCore Memory dazu (Vorschlag: Listenpreis KMS, nicht aus der AWS Pricing API erhoben)", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "Ein Wechsel ersetzt jede AgentCore Memory der Cell und lässt die Kopien im Forgejo-Bucket unter dem alten Schlüssel; der Plan von infra/forgejo-sicherung und infra/spire/aws bricht an prevent_destroy des alten Schlüssels ab, die Memory-Wurzel des Factory-Modells plante dessen Löschung; eine Cell mit alten Schlüsseln im State wird darum neu aufgebaut, nie umgestellt."}
         },
         "cellHost": {
           "description": "Woher Argo CD die Objekte der Cell nimmt, die keiner Factory gehören: verzeichnis synct das committete Verzeichnis blaupause/cells/<installation>/, das tools/cell_host/render.py aus der Rücklesedatei schreibt (Cell 01); chart lässt Argo CD das Chart blaupause/cell-host selbst rendern, mit den Werten, die infra/cell-addons aus den Ausgaben der Wurzeln und den öffentlichen Objekten der laufenden Cell in die Application bootstrap schreibt (GitOps Bridge; Spec 11, Cell als Terragrunt-Unit). Mit chart gibt es weder Rücklesedatei noch Verzeichnis der Cell; jede neue Cell nimmt es, nur Cell 01 setzt verzeichnis.",
@@ -113,7 +113,7 @@
           "minimum": 0,
           "maximum": 2,
           "default": 0,
-          "x-wirkung": {"kosten": "je Knoten ein m7i.xlarge On-Demand mit 4 vCPU und 16 GiB, Preis nicht erhoben (Vorschlag: aus der AWS Pricing API vor der ersten Erhöhung); Cell 01 hat zwei Knoten; jeder Knoten zählt in der Kapazitätsregel stellwerk/kapazitaet.yaml; dazu EFS nach Belegung", "riskClass": 2, "aenderbar": "jederzeit"}
+          "x-wirkung": {"kosten": "je Knoten ein m7i.xlarge On-Demand mit 4 vCPU und 16 GiB, Preis nicht erhoben (Vorschlag: aus der AWS Pricing API vor der ersten Erhöhung); Cell 01 hat zwei Knoten; jeder Knoten zählt in spec.kapazitaet der Account-Datei; dazu EFS nach Belegung", "riskClass": 2, "aenderbar": "jederzeit"}
         },
         "namen": {
           "description": "Kontoweite Namen der Cell (Spec 11, Kontoweite Namen): Jede Wurzel bildet die Namen, die im Account oder in der Region eindeutig sein müssen und den Cell-Namen nicht tragen, aus praefix nach der Vorlage in infra/installationen/namen.json. Pflicht für eine dauerhafte Cell, verboten für eine Wegwerfprobe (sie nutzt die Namen der Cell aus wiederaufbauVon); infra/installationen/check.py verlangt verschiedene Präfixe je Account.",
@@ -185,7 +185,7 @@
           "description": "Betrieb der Cell: wach, oder schlaf außerhalb der Arbeitssitzungen. schlaf setzt desired_size und min_size jeder Node Group von infra/cell auf 0 (max_size bleibt) und stoppt die NAT-Instanz; Control Plane, Volumes, EFS, S3, KMS, ECR und State bleiben, nichts wird gelöscht. Zurück ist wach. Plan und Apply brauchen keinen Tunnel; vorher und nachher laufen die Prüfungen von infra/installationen/schlaf.py. Eine Wegwerfprobe bleibt wach (Spec 11, Schlaf der Cell 01 außerhalb von Sitzungen).",
           "enum": ["wach", "schlaf"],
           "default": "wach",
-          "x-wirkung": {"kosten": "schlaf spart in Cell 01 rund 24 USD je Tag (zwei m7i.xlarge, zwei t4g.large, NAT t4g.large); es bleiben die Control Plane mit 0,10 USD je Stunde und der Speicher. Schlaf- und Wach-Plan brauchen den Go-Eintrag ihres Fußabdrucks in stellwerk/kapazitaet.yaml", "riskClass": null, "aenderbar": "jederzeit"}
+          "x-wirkung": {"kosten": "schlaf spart in Cell 01 rund 24 USD je Tag (zwei m7i.xlarge, zwei t4g.large, NAT t4g.large); es bleiben die Control Plane mit 0,10 USD je Stunde und der Speicher. Schlaf- und Wach-Plan müssen in spec.kapazitaet der Account-Datei passen", "riskClass": null, "aenderbar": "jederzeit"}
         },
         "ecrHistorie": {
           "description": "Zahl der neuesten Bauten, die jedes eigenbau/-, spiegel/- und mocks/-Repository behält (ein Image git-*-amd64, drei Images git-* oder ein Image os-patch-* je Bau); ältere Images ohne keep-Tag verfallen. Gilt in jeder Wurzel, die ein solches Repository deklariert (Spec 11, ECR-Historie).",
