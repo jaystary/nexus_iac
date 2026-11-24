@@ -42,3 +42,24 @@ spec:
       securityContext:
         allowPrivilegeEscalation: false
         capabilities: {drop: [ALL]}
+---
+# The host's side: the host chart puts ingress rules on the CoreDNS pods that name their clients, so CoreDNS under Cilium
+# answers no other namespace. This opens it to the probe; the probe asks whether the layer's egress rules work.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cilium-probe-dns
+  namespace: kube-system
+spec:
+  podSelector:
+    matchLabels:
+      k8s-app: kube-dns
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cilium-probe
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}

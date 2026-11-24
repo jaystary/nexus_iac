@@ -1,6 +1,7 @@
-# The layer's DNS rule (boundary rule 10b, and the controller's patterns): the pod may ask the host's DNS, and only for
-# these names. It is a layer 7 rule: Cilium's DNS proxy answers every other name with REFUSED. example.com stands for the
-# identity host, which does not exist on the probe yet.
+# The layer's DNS rules, as it renders them: boundary rule 10b (matchName, the identity host) and the controller's rule
+# (charts/installation/templates/controller-networkpolicy.yaml: its two patterns and a name). The pod may ask the host's
+# DNS only for these names. It is a layer 7 rule: Cilium's DNS proxy answers every other name with REFUSED. example.com
+# stands for the identity host, which does not exist on the probe yet.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -23,5 +24,6 @@ spec:
               protocol: TCP
           rules:
             dns:
-              - matchName: example.com
+              - matchPattern: "*.svc"
               - matchPattern: "*.svc.*"
+              - matchName: example.com
