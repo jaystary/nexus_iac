@@ -82,7 +82,8 @@ resource "helm_release" "cilium" {
   values    = local.cilium_values
 
   lifecycle {
-    # Without the enforcer every policy of the host is void; the unit lifts this only for the teardown of an installation with an end.
+    # Without the enforcer every policy of the host is void. A teardown excludes the release (terragrunt.hcl): it stays
+    # until the cluster goes.
     prevent_destroy = true
     precondition {
       condition     = local.cilium_mode == "chained" || length(coalesce(data.kubernetes_resources.aws_node.objects, [])) == 0
