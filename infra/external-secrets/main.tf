@@ -51,9 +51,10 @@ locals {
   # Namespace -> running Secrets its PushSecrets copy once (Spec 51 E14.14k); never also a container, see the precondition.
   uebernahme = try(local.eingabe.uebernahme, {})
   # Namespace -> name -> a Secret no running writer has in a new Cell (Spec 51): one random value per Secret for the fields
-  # under zufall, fixed fields under fest, where "{zufall}" stands for it. Written once and write-only, never in the state.
+  # under zufall, fixed fields under fest, where "{zufall}" stands for it. Written write-only, never in the state; a new
+  # version writes a new random value (the rotation of docs/SPEC.md 6.8).
   erzeugen = merge({}, [for ns, names in try(local.eingabe.erzeugen, {}) : { for n, s in names : "${ns}/${n}" => {
-    ns = ns, name = "${local.praefix[ns]}${n}", felder = merge({ for f in try(s.zufall, []) : f => "{zufall}" }, try(s.fest, {}))
+    ns = ns, name = "${local.praefix[ns]}${n}", felder = merge({ for f in try(s.zufall, []) : f => "{zufall}" }, try(s.fest, {})), version = try(s.version, 1)
   } }]...)
   # The role of zentrale reads the RDS-managed master login of the installation's database for the Job datenbank-rollen of
   # the release zentrale: the secret RDS tags with the instance <installation>-zentrale of infra/datenbank, or with an
@@ -225,7 +226,7 @@ resource "aws_secretsmanager_secret_version" "erzeugt" {
   for_each                 = local.erzeugen
   secret_id                = contains(keys(local.secrets), each.key) ? aws_secretsmanager_secret.container[each.key].id : aws_secretsmanager_secret.erzeugt[each.key].id
   secret_string_wo         = jsonencode({ for feld, wert in each.value.felder : feld => replace(wert, "{zufall}", ephemeral.aws_secretsmanager_random_password.erzeugt[each.key].random_password) })
-  secret_string_wo_version = 1
+  secret_string_wo_version = each.value.version
 }
 
 output "rollen" {
