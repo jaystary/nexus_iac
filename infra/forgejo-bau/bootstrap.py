@@ -122,7 +122,8 @@ def factory_von(name):
 
 def andere_eingaben():
     """Every input file of this root, of each Cell (Spec 11, Eingabe je Cell)."""
-    return [HERE / "eingabe.json", *sorted((HERE / "eingabe").glob("*.json"))]
+    # eingabe.json is the input of Cell 01 in the Cell model and absent here; only files that exist are read.
+    return [p for p in [HERE / "eingabe.json", *sorted((HERE / "eingabe").glob("*.json"))] if p.is_file()]
 
 
 def pruefe(e, cell=None):

@@ -19,7 +19,7 @@ spec:
     helm:
       valuesObject:
         enableRuntime: true
-        cell: {{ .Values.installation.name }}
+        installation: {{ .Values.installation.name }}
         registry: {{ .Values.installation.registry }}
         hookdHostNamespace: fab-{{ .Values.installation.factory }}
         # spec.netz.serviceCidr of the Cell manifest; the chart derives the kube-dns address from it (Spec 04).

@@ -13,7 +13,7 @@ Mit `AWS_PROFILE=fabrik-admin`, Tunnel der Cell offen (`infra/tunnel.sh <install
 
 ```sh
 python3 tools/ausrollen/vergleich.py --check
-python3 tools/ausrollen/vergleich.py lesen --cell <installation> --out .artifacts/ausrollen/vergleich/<installation>
+python3 tools/ausrollen/vergleich.py lesen --installation <installation> --out .artifacts/ausrollen/vergleich/<installation>
 python3 tools/ausrollen/vergleich.py vergleichen --a <dir-a> --b <dir-b> --out .artifacts/ausrollen/vergleich/ergebnis.json
 ```
 

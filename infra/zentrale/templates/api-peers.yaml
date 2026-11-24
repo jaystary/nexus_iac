@@ -23,6 +23,8 @@
 {{- if not (index $config.policyUIDs (printf "%s/%s" $namespace $name)) }}{{ fail "API peers requires every named policy UID" }}{{- end }}
 {{- end }}
 {{- end }}
+{{- /* The pinned zentrale-bootstrap image still reads its old wire name cell; mapped here until A5 replaces the CronJob. */}}
+{{- $config = omit (merge (dict "cell" $config.installation) $config) "installation" }}
 {{- $json := toJson $config }}
 {{- $configName := printf "api-peers-%s" (sha256sum $json) }}
 apiVersion: v1

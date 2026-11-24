@@ -8,9 +8,9 @@
   "additionalProperties": {"type": "string", "pattern": "^([A-Za-z0-9 _.:/=+@-]*|\\$\\{[a-z_]+\\})$"},
   "properties": {
     "fabrik.example.org/eigner": {
-      "description": "Eigner der Ressource: der Abbau einer Zentrale, einer Factory, einer Cell oder eines Kontos findet seine Ressourcen über dieses Tag. Die Wurzel setzt den Platzhalter eigner auf <art>.<name>, also zentrale.<installation>, factory.<name>, cell.<name> oder konto.<12 Ziffern>; x-muster ist der erlaubte Wert, den tools/tags/konto.py an jeder Ressource prüft. Punkt statt Schrägstrich, damit derselbe Wert auch als Kubernetes-Label gilt.",
+      "description": "Eigner der Ressource: der Abbau einer Zentrale, einer Factory, einer Installation oder eines Kontos findet seine Ressourcen über dieses Tag. Die Wurzel setzt den Platzhalter eigner auf <art>.<name>, also zentrale.<installation>, factory.<name>, installation.<name> oder konto.<12 Ziffern>; x-muster ist der erlaubte Wert, den tools/tags/konto.py an jeder Ressource prüft. Punkt statt Schrägstrich, damit derselbe Wert auch als Kubernetes-Label gilt.",
       "const": "${eigner}",
-      "x-muster": "^(zentrale|factory|cell|konto)\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+      "x-muster": "^(zentrale|factory|installation|konto)\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
       "x-wirkung": {"kosten": "keine", "riskClass": 1, "aenderbar": "jederzeit"}
     }
   }

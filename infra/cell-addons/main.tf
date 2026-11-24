@@ -25,7 +25,7 @@ variable "installation" {
   description = "A disposable Cell (its manifest names wiederaufbauVon) or a permanent one (the pilot); must equal the workspace."
   validation {
     condition     = can(regex("^[a-z][a-z0-9-]{0,19}[a-z0-9]$", var.installation))
-    error_message = "The Cell must be a Cell name <typ>-<region>-<nn>."
+    error_message = "The installation must be an installation name: 2 to 21 characters, lowercase letters, digits and hyphens, starting with a letter."
   }
 }
 

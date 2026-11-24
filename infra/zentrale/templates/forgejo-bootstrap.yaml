@@ -8,7 +8,7 @@
 {{- if not (regexMatch (printf "^%s/eigenbau/zentrale-bootstrap@sha256:[0-9a-f]{64}$" (regexQuoteMeta .Values.registry)) $image) }}{{ fail "forgejo bootstrap requires the exact own bootstrap repository and digest" }}{{- end }}
 {{- if not (regexMatch "^[a-z][a-z0-9-]{0,19}[a-z0-9]$" ($b.installation | default "")) }}{{ fail "forgejoBootstrap.installation is the installation name" }}{{- end }}
 {{- $eingabe := required "forgejoBootstrap.eingabe is infra/forgejo-bau/eingabe/<installation>.json" $b.eingabe }}
-{{- if ne (fromJson $eingabe).installation $b.installation }}{{ fail "forgejoBootstrap.eingabe belongs to another cell" }}{{- end }}
+{{- if ne (fromJson $eingabe).installation $b.installation }}{{ fail "forgejoBootstrap.eingabe belongs to another installation" }}{{- end }}
 {{- /* pruefen never calls forgejo-cli: no database login, no Forgejo keys, no path to PostgreSQL. */}}
 {{- $cli := eq $b.modus "schreiben" }}
 apiVersion: v1
@@ -31,7 +31,9 @@ metadata:
   labels:
     {{- include "zentrale.labels" . | nindent 4 }}
 data:
-  eingabe.json: {{ $eingabe | quote }}
+  {{- /* The pinned zentrale-bootstrap image still reads its old wire name zelle; mapped here until A5 replaces the Job. */}}
+  {{- $wire := fromJson $eingabe }}{{- $_ := set $wire "zelle" $wire.installation }}{{- $_ := unset $wire "installation" }}
+  eingabe.json: {{ toJson $wire | quote }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -174,7 +176,8 @@ spec:
             {{- end }}
             - name: NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-            - {name: INSTALLATION, value: {{ $b.installation | quote }}}
+            # The pinned image reads the installation as ZELLE, its old wire name.
+            - {name: ZELLE, value: {{ $b.installation | quote }}}
             - {name: MODUS, value: {{ $b.modus | quote }}}
             {{- range $key := list "factory" "stream" "task" "agent" }}
             - name: {{ upper $key }}

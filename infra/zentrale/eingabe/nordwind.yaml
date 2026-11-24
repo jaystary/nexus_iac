@@ -7,8 +7,8 @@ rds:
   sicherungTage: 7
 # Empty-Cell rollout starts with keycloakBereit: false (step 6); remove it before step 8 once keycloak-bootstrap is stored.
 keycloakBereit: false
-# infra/saat runs for this Cell before the Zentrale (dependencies of the units).
-saat: true
+# false: infra/saat and the stand scripts of the chart's saat.yaml are not in this repository (A5 removes saat.yaml).
+saat: false
 postgresWartung: false
 bootstrapImage: eigenbau/zentrale-bootstrap@sha256:1f66b8f94470261c6ca582363b640f2c68908055700de0ef4f5312cdfea362fe
 # The Job forgejo-admin of the release writes bau-admin and zentrale/forgejo-bau-admin, so the wait forgejo-admin needs no person.
