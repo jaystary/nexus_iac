@@ -1144,7 +1144,7 @@ class Bootstrap:
                 "content": base64.b64encode(TOMBSTONES).decode()})
         # Nobody pushes to main, admins included. The controller's status is required once main holds installation.yaml:
         # before that no controller runs to write it, so the first pull request (installation.yaml) merges by review alone and
-        # the next run of this step adds the requirement (tools/ausrollen/ausserhalb-iac.md, A5.3).
+        # the next run of this step adds the requirement (tools/ausrollen/ausserhalb-iac.md, A5.2).
         installiert = self.lies(f"/repos/{repo}/contents/installation.yaml?ref={BRANCH}") is not None
         self.schutz({"rule_name": BRANCH, "enable_push": False, "enable_push_whitelist": False, "apply_to_admins": True,
                      "enable_status_check": installiert, "status_check_contexts": [e["status"]] if installiert else []})

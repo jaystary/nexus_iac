@@ -14,7 +14,7 @@ OpenTofu root (SPEC 4.7), applied after [`../wurzel`](../wurzel/README.md). It p
 
 ## Start
 
-The second step of a rollout (`tools/ausrollen/ausserhalb-iac.md`, A5.2): a plain `make ausrollen` leaves this unit out, since the provider reaches Keycloak only through a port-forward that exists after `../wurzel`. With `infra/tunnel.sh <installation>` running, each in its own terminal:
+The second step of a rollout (`tools/ausrollen/ausserhalb-iac.md`, A5.1): a plain `make ausrollen` leaves this unit out, since the provider reaches Keycloak only through a port-forward that exists after `../wurzel`. With `infra/tunnel.sh <installation>` running, each in its own terminal:
 
 ```bash
 kubectl --context "$INSTALLATION" -n zentrale port-forward --address 127.0.0.1 service/keycloak 18443:8443

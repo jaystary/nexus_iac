@@ -19,7 +19,7 @@ dependencies {
   paths = ["../wurzel"]
 }
 
-# The second step of a rollout (tools/ausrollen/ausserhalb-iac.md, A5.2): the provider reaches Keycloak only through the
+# The second step of a rollout (tools/ausrollen/ausserhalb-iac.md, A5.1): the provider reaches Keycloak only through the
 # port-forward on the Service keycloak and ../wurzel/keycloak_proxy.py, which exist after infra/zentrale/wurzel. A run
 # without KEYCLOAK_PROXY (the proxy's address, http://127.0.0.1:<port>) leaves this unit out, so the first make ausrollen
 # goes through the release; a teardown never leaves it out, and stops here without the proxy, before the release goes.
