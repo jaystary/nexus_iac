@@ -5,7 +5,6 @@ namensraeume:
   # Argo CD's read token of the declaration repository, filled by the Forgejo bootstrap (infra/forgejo-bau, schicht).
   argocd:
     - argocd-deklaration
-  observability: []
   # Namespace of the layer's controller (spec.workspaces.controller.namespace of the manifest).
   ws-ctrl: []
   zentrale: []
@@ -16,8 +15,6 @@ rdsMaster: true
 # generator of the host chart); the role of the namespace may create exactly
 # these entries.
 uebernahme:
-  observability:
-    - grafana-encryption
   zentrale:
     - keycloak-db
     - forgejo-db

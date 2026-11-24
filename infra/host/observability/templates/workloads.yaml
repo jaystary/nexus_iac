@@ -2,11 +2,9 @@
 {{- $root := . -}}
 {{- $pins := .Files.Get "upstream.json" | fromJson -}}
 {{- $specs := dict
-  "collector" (dict "port" 4318 "cpu" "100m" "memory" "128Mi" "limitCPU" "500m" "limitMemory" "256Mi" "uid" 10001 "args" (list "--config=/etc/observability/collector.yaml"))
-  "mimir" (dict "port" 9009 "cpu" "200m" "memory" "768Mi" "limitCPU" "1000m" "limitMemory" "1536Mi" "uid" 10001 "args" (list "-config.file=/etc/observability/mimir.yaml"))
-  "loki" (dict "port" 3100 "cpu" "100m" "memory" "256Mi" "limitCPU" "500m" "limitMemory" "768Mi" "uid" 10001 "args" (list "-config.file=/etc/observability/loki.yaml"))
-  "tempo" (dict "port" 3200 "cpu" "100m" "memory" "256Mi" "limitCPU" "500m" "limitMemory" "768Mi" "uid" 10001 "args" (list "-config.file=/etc/observability/tempo.yaml"))
-  "grafana" (dict "port" 3000 "cpu" "100m" "memory" "256Mi" "limitCPU" "500m" "limitMemory" "512Mi" "uid" 472 "args" (list "--config=/etc/observability/grafana.ini"))
+  "collector" (dict "port" 4318 "portName" "https" "cpu" "100m" "memory" "128Mi" "limitCPU" "500m" "limitMemory" "256Mi" "uid" 10001 "config" "collector.yaml" "args" (list "--config=/etc/observability/collector.yaml"))
+  "mimir" (dict "port" 9009 "portName" "https" "cpu" "200m" "memory" "768Mi" "limitCPU" "1000m" "limitMemory" "1536Mi" "uid" 10001 "config" "mimir.yaml" "args" (list "-config.file=/etc/observability/mimir.yaml"))
+  "alloy" (dict "port" 12345 "portName" "http" "cpu" "50m" "memory" "128Mi" "limitCPU" "250m" "limitMemory" "256Mi" "uid" 473 "config" "alloy.alloy" "args" (list "run" "/etc/observability/alloy.alloy" "--storage.path=/tmp/alloy-data" "--server.http.listen-addr=0.0.0.0:12345" "--disable-reporting"))
 -}}
 {{- range $component, $spec := $specs }}
 {{- $name := include "obs.name" $component }}
@@ -34,9 +32,14 @@ spec:
         {{- include "obs.labels" $root | nindent 8 }}
         app.kubernetes.io/name: {{ $name }}
       annotations:
-        fabrik.example.org/config-sha256: {{ tpl ($root.Files.Get (printf "config/%s" (ternary "grafana.ini" (printf "%s.yaml" $component) (eq $component "grafana")))) $root | sha256sum | quote }}
+        fabrik.example.org/config-sha256: {{ tpl ($root.Files.Get (printf "config/%s" $spec.config)) $root | sha256sum | quote }}
     spec:
+      {{- if eq $component "alloy" }}
+      serviceAccountName: alloy
+      automountServiceAccountToken: true
+      {{- else }}
       automountServiceAccountToken: false
+      {{- end }}
       nodeSelector:
         kubernetes.io/os: linux
         kubernetes.io/arch: arm64
@@ -60,62 +63,47 @@ spec:
             requests: {cpu: {{ $spec.cpu | quote }}, memory: {{ $spec.memory | quote }}}
             limits: {cpu: {{ $spec.limitCPU | quote }}, memory: {{ $spec.limitMemory | quote }}}
           ports:
-            - {name: https, containerPort: {{ $spec.port }}}
+            - {name: {{ $spec.portName }}, containerPort: {{ $spec.port }}}
           {{- if eq $component "collector" }}
           readinessProbe: {tcpSocket: {port: https}, periodSeconds: 5}
-          {{- else }}
+          {{- else if eq $component "mimir" }}
           readinessProbe:
-            httpGet: {scheme: HTTPS, path: {{ ternary "/api/health" "/ready" (eq $component "grafana") }}, port: https}
+            httpGet: {scheme: HTTPS, path: /ready, port: https}
             periodSeconds: 5
             failureThreshold: 12
-          {{- end }}
-          {{- if eq $component "grafana" }}
-          env:
-            - {name: SSL_CERT_FILE, value: /run/observability-tls/ca.crt}
-            - {name: SSL_CERT_DIR, value: /run/observability-tls}
-            {{- /* The image sets these, and they override grafana.ini. */}}
-            - {name: GF_PATHS_DATA, value: /var/lib/observability}
-            - {name: GF_PATHS_LOGS, value: /tmp/grafana-logs}
-            - {name: GF_PATHS_PLUGINS, value: /var/lib/observability/plugins}
+          {{- else }}
+          readinessProbe:
+            httpGet: {scheme: HTTP, path: /-/ready, port: http}
+            periodSeconds: 5
+            failureThreshold: 12
           {{- end }}
           volumeMounts:
             - {name: config, mountPath: /etc/observability, readOnly: true}
             - {name: tls, mountPath: /run/observability-tls, readOnly: true}
             - {name: scratch, mountPath: /tmp}
-            {{- if ne $component "collector" }}
+            {{- if eq $component "mimir" }}
             - {name: data, mountPath: /var/lib/observability}
-            {{- end }}
-            {{- if eq $component "grafana" }}
-            - {name: encryption, mountPath: /run/grafana-secret, readOnly: true}
-            - {name: provisioning, mountPath: /etc/grafana/provisioning, readOnly: true}
-            - {name: dashboards, mountPath: /etc/grafana/dashboards, readOnly: true}
             {{- end }}
       volumes:
         - name: config
           configMap: {name: {{ $name }}-config, defaultMode: 0444}
         - name: tls
+          {{- if eq $component "alloy" }}
+          # Alloy only verifies Mimir's server certificate and never mounts a private key.
+          secret:
+            secretName: mimir-tls
+            defaultMode: 0440
+            items: [{key: ca.crt, path: ca.crt}]
+          {{- else }}
           secret: {secretName: {{ $name }}-tls, defaultMode: 0440}
+          {{- end }}
         - name: scratch
           emptyDir: {sizeLimit: 64Mi}
-        {{- if ne $component "collector" }}
+        {{- if eq $component "mimir" }}
         - name: data
-          persistentVolumeClaim: {claimName: {{ $name }}-data}
+          persistentVolumeClaim: {claimName: mimir-data}
         {{- end }}
-        {{- if eq $component "grafana" }}
-        - name: encryption
-          secret:
-            secretName: grafana-encryption
-            defaultMode: 0440
-            items: [{key: secret-key, path: secret-key}]
-        - name: provisioning
-          configMap:
-            name: grafana-provisioning
-            items:
-              - {key: datasources.yaml, path: datasources/fabrik.yaml}
-              - {key: dashboards.yaml, path: dashboards/fabrik.yaml}
-        - name: dashboards
-          configMap: {name: grafana-dashboard}
-        {{- end }}
+{{- if ne $component "alloy" }}
 ---
 apiVersion: v1
 kind: Service
@@ -129,28 +117,26 @@ spec:
   selector: {app.kubernetes.io/name: {{ $name }}}
   ports:
     - {name: https, port: {{ $spec.port }}, targetPort: https}
-    {{- if eq $component "tempo" }}
-    - {name: otlp-https, port: 4318, targetPort: 4318}
-    {{- end }}
-{{- if and $root.Values.enableRuntime (ne $component "collector") }}
+{{- end }}
+{{- if and $root.Values.enableRuntime (eq $component "mimir") }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ $name }}-data
+  name: mimir-data
   namespace: observability
   labels:
     {{- include "obs.labels" $root | nindent 4 }}
-  {{- /* Only an installation with an end lets the claims go with the Application. */}}
+  {{- /* Only an installation with an end lets the claim go with the Application. */}}
   {{- if not $root.Values.wegwerf }}
   annotations:
     helm.sh/resource-policy: keep
   {{- end }}
 spec:
-  storageClassName: {{ $root.Values.storageClass | required "storageClass names the StorageClass of the four data volumes" }}
+  storageClassName: {{ $root.Values.storageClass | required "storageClass names the StorageClass of Mimir's data volume" }}
   volumeMode: Filesystem
   accessModes: [ReadWriteOnce]
   resources:
-    requests: {storage: {{ ternary "1Gi" "5Gi" (eq $component "grafana") }}}
+    requests: {storage: 5Gi}
 {{- end }}
 {{- end }}

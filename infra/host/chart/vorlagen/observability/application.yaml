@@ -1,8 +1,8 @@
-# Observability stack of the installation: Mimir, Loki, Tempo, Grafana and the stack Collector from the chart
+# Metrics and alerting stack of the installation: OTel Collector, Mimir with ruler, and Grafana Alloy from the chart
 # infra/host/observability, its own OCI artifact paket/observability pinned by spec.host.observability.digest (Argo CD
-# expects path "." for a Helm chart artifact, so it cannot be a directory of this chart's artifact); images by digest from the mirror
-# (infra/host/observability/upstream.json). Its Certificate otel-collector-tls is what the node Collector next to this file
-# (metering.yaml) mounts.
+# expects path "." for a Helm chart artifact, so it cannot be a directory of this chart's artifact); images by digest from
+# the mirror (infra/host/observability/upstream.json). Its Certificate otel-collector-tls is what the node Collector next
+# to this file (metering.yaml) mounts.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -25,9 +25,20 @@ spec:
         factory: {{ .Values.installation.factory }}
         registry: {{ .Values.installation.registry }}
         serviceCidr: {{ .Values.installation.serviceCidr }}
+        vpcCidr: {{ .Values.installation.vpcCidr }}
+        kubernetesApi: {{ .Values.installation.kubernetesApi }}
+        kubeDns: {{ .Values.installation.kubeDns }}
         storageClass: gp3-retain
+        controllerNamespace: {{ dig "workspaces" "controller" "namespace" "workspace-controller" .Values.spec | quote }}
+{{- with dig "observability" "alertReceiver" "" .Values.spec }}
+        alertReceiver: {{ . | quote }}
+{{- end }}
+{{- $alertTargetPort := dig "observability" "alertReceiverTargetPort" nil .Values.spec }}
+{{- if not (kindIs "invalid" $alertTargetPort) }}
+        alertReceiverTargetPort: {{ int $alertTargetPort }}
+{{- end }}
 {{- if .Values.installation.wegwerf }}
-        # The claims go with the Application.
+        # The claim goes with the Application.
         wegwerf: true
 {{- end }}
   destination:
@@ -35,7 +46,7 @@ spec:
     namespace: observability
   syncPolicy:
     automated:
-      # Four retained PVCs hold the telemetry; a file dropped from the chart must not delete them.
+      # One retained PVC holds the metrics and rules; a file dropped from the chart must not delete it.
       prune: false
       selfHeal: true
     syncOptions:

@@ -1,7 +1,6 @@
 # The host chart, installed by Argo CD from the installation's registry (infra/host/chart, pushed by make spiegel as
-# paket/host-chart): this root hands the chart the installation manifest and what it computes from the inputs, the outputs of
-# the roots before it and public objects of the running installation. Argo CD needs neither the identity nor the Git service
-# for it.
+# paket/host-chart): this root hands the chart the installation manifest, what it computes from the inputs, and the outputs
+# of the roots before it. Argo CD needs neither the identity nor the Git service for it.
 locals {
   konto = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml"))
   # local.ecr is the complete base of the registry, under which spiegel/ and paket/ lie.
@@ -49,50 +48,17 @@ data "terraform_remote_state" "cell" {
   config    = { bucket = local.konto.spec.stateBucket.name, key = "cell.tfstate", workspace_key_prefix = "installations", region = local.spec.region }
 }
 
-# What only the running installation has, read from public objects, never a Secret: the CAs in the status of cert-manager's
-# CertificateRequests. An object that is not there yet leaves its file of the chart out until the next apply.
 locals {
-  # Certificate: the public certificate (field) of the request of that Certificate's current revision. Issuer: the CA every
-  # request names that this Issuer signed.
-  zertifikate = { for k, v in {
-    knotenCa        = { namespace = "observability-knoten", art = "certificate", name = "knoten-ca", feld = "certificate" }
-    observabilityCa = { namespace = "observability", art = "issuer", name = "observability-ca", feld = "ca" }
-  } : k => v if local.standalone }
-}
-
-data "kubernetes_resources" "zertifikat" {
-  for_each       = { for k, v in local.zertifikate : k => v if v.art == "certificate" }
-  api_version    = "cert-manager.io/v1"
-  kind           = "Certificate"
-  namespace      = each.value.namespace
-  field_selector = "metadata.name=${each.value.name}"
-}
-
-data "kubernetes_resources" "anfragen" {
-  for_each    = local.zertifikate
-  api_version = "cert-manager.io/v1"
-  kind        = "CertificateRequest"
-  namespace   = each.value.namespace
-}
-
-locals {
-  zertifikat = { for k, v in local.zertifikate : k => try(one(data.kubernetes_resources.zertifikat[k].objects), null) if v.art == "certificate" }
-  # one() refuses two different certificates for one key.
-  ca = { for k, v in local.zertifikate : k => one(distinct([for r in try(concat(data.kubernetes_resources.anfragen[k].objects), []) : trimspace(base64decode(r.status[v.feld]))
-    if try(r.status[v.feld], null) != null && (v.art == "issuer" ? try(r.spec.issuerRef.name, "") == v.name : (
-      try(local.zertifikat[k].metadata.uid, null) != null && anytrue([for o in try(r.metadata.ownerReferences, []) : o.uid == local.zertifikat[k].metadata.uid])
-  && try(r.metadata.annotations["cert-manager.io/certificate-revision"], "") == tostring(try(local.zertifikat[k].status.revision, ""))))])) }
-
   cell_out = one(data.terraform_remote_state.cell[*].outputs)
   # Each value of the chart's .Values.rueck: the id part of an ARN the installation's names give (regex refuses another
-  # account or region), or the public value as published; while one does not exist yet, the marker the chart's template
+  # account or region), or an output of infra/cell; while one does not exist yet, the marker the chart's template
   # host.yaml leaves its file out for.
   kms = "^arn:aws:kms:${local.spec.region}:${local.spec.account}:key/([0-9a-f-]{36})$"
-  rueck = { for k, v in local.standalone ? merge({
+  rueck = { for k, v in local.standalone ? {
     ebsSchluessel              = regex(local.kms, local.cell_out.ebs_key_arn)[0]
     karpenterSicherheitsgruppe = local.cell_out.cluster.security_group_id
     karpenterSubnetz           = local.cell_out.karpenter_subnet_id
-  }, local.ca) : {} : k => coalesce(v, "<<rueck:${k}>>") }
+  } : {} : k => coalesce(v, "<<rueck:${k}>>") }
 
   # Argo CD's access to the registry without a static key: a 12 h token for the role of this namespace
   # (infra/external-secrets, input ecr), written into one credential template per repository prefix.

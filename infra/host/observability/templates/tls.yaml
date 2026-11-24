@@ -17,7 +17,7 @@ metadata:
     {{- include "obs.labels" . | nindent 4 }}
 spec:
   isCA: true
-  commonName: observability-test-ca
+  commonName: observability-ca
   secretName: observability-ca
   duration: 2160h
   renewBefore: 360h
@@ -34,7 +34,7 @@ metadata:
 spec:
   ca: {secretName: observability-ca}
 {{- $root := . }}
-{{- range $component := list "collector" "mimir" "loki" "tempo" "grafana" }}
+{{- range $component := list "collector" "mimir" }}
 {{- $name := include "obs.name" $component }}
 ---
 apiVersion: cert-manager.io/v1

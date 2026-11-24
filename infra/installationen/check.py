@@ -346,6 +346,26 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
         if t_sec is not None and j_sec is not None and j_sec > t_sec:
             out.append(f"{name}: spec.argocd.reconciliationJitter ({argocd['reconciliationJitter']}) must not exceed "
                        f"reconciliationTimeout ({timeout_raw})")
+    obs = spec.get("observability")
+    if isinstance(obs, dict):
+        receiver = obs.get("alertReceiver")
+        target_port = obs.get("alertReceiverTargetPort")
+        if isinstance(receiver, str):
+            url_host = re.sub(r"^https?://", "", receiver).split("/", 1)[0].split(":", 1)[0]
+            is_svc = url_host.endswith(".svc") or url_host.endswith(".svc.cluster.local")
+            parts = url_host.split(".")
+            valid_svc = (len(parts) == 3 and parts[2] == "svc") or (len(parts) == 5 and parts[2:] == ["svc", "cluster", "local"])
+            if is_svc and not valid_svc:
+                out.append(f"{name}: spec.observability.alertReceiver {receiver!r} must target <service>.<namespace>.svc or "
+                           "<service>.<namespace>.svc.cluster.local")
+            if is_svc and target_port is None:
+                out.append(f"{name}: spec.observability.alertReceiverTargetPort is required when spec.observability.alertReceiver "
+                           "targets an in-cluster *.svc Service")
+            if not is_svc and target_port is not None:
+                out.append(f"{name}: spec.observability.alertReceiverTargetPort is only valid when spec.observability.alertReceiver "
+                           "targets an in-cluster *.svc Service")
+        elif target_port is not None:
+            out.append(f"{name}: spec.observability.alertReceiverTargetPort requires an in-cluster spec.observability.alertReceiver")
     return out
 
 

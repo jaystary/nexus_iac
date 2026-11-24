@@ -26,8 +26,8 @@ spec:
             matchLabels: {kubernetes.io/metadata.name: kube-system}
           podSelector:
             matchLabels: {k8s-app: kube-dns}
-        {{- with .Values.serviceCidr }}
-        - ipBlock: {cidr: {{ printf "%s/32" (include "obs.dnsServiceIP" .) }}}
+        {{- with .Values.kubeDns }}
+        - ipBlock: {cidr: {{ printf "%s/32" . }}}
         {{- end }}
       ports:
         - {protocol: UDP, port: 53}
@@ -51,63 +51,80 @@ spec:
     - to:
         - podSelector: {matchLabels: {app.kubernetes.io/name: mimir}}
       ports: [{protocol: TCP, port: 9009}]
-    - to:
-        - podSelector: {matchLabels: {app.kubernetes.io/name: loki}}
-      ports: [{protocol: TCP, port: 3100}]
-    - to:
-        - podSelector: {matchLabels: {app.kubernetes.io/name: tempo}}
-      ports: [{protocol: TCP, port: 3200}, {protocol: TCP, port: 4318}]
-    - to:
-        - podSelector: {matchLabels: {app.kubernetes.io/name: grafana}}
-      ports: [{protocol: TCP, port: 3000}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: grafana-datasources
+  name: mimir-clients
   namespace: observability
   labels:
     {{- include "obs.labels" . | nindent 4 }}
 spec:
   podSelector:
-    matchLabels: {app.kubernetes.io/name: grafana}
+    matchLabels: {app.kubernetes.io/name: mimir}
+  {{- if .Values.alertReceiver }}
   policyTypes: [Ingress, Egress]
+  {{- else }}
+  policyTypes: [Ingress]
+  {{- end }}
   ingress:
     - from:
         - podSelector: {matchLabels: {app.kubernetes.io/name: otel-collector}}
-      ports: [{protocol: TCP, port: 3000}]
-  egress:
-    - to:
-        - podSelector: {matchLabels: {app.kubernetes.io/name: mimir}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: alloy}}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.controllerNamespace | default "workspace-controller" | quote }}}
       ports: [{protocol: TCP, port: 9009}]
+  {{- with .Values.alertReceiver }}
+  {{- $svcNs := include "obs.svcNamespace" . }}
+  egress:
+  {{- if $svcNs }}
+    {{- if kindIs "invalid" $.Values.alertReceiverTargetPort }}
+    {{- fail "in-cluster *.svc alertReceiver requires explicit alertReceiverTargetPort (the backend pod target port for NetworkPolicy egress)" }}
+    {{- end }}
     - to:
-        - podSelector: {matchLabels: {app.kubernetes.io/name: loki}}
-      ports: [{protocol: TCP, port: 3100}]
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ $svcNs | quote }}}
+      ports: [{protocol: TCP, port: {{ int $.Values.alertReceiverTargetPort }}}]
+  {{- else }}
+    # shortcut: external alertReceiver uses IP-block egress excluding link-local/IMDS, VPC and Service CIDRs until FQDN egress policy is wired.
     - to:
-        - podSelector: {matchLabels: {app.kubernetes.io/name: tempo}}
-      ports: [{protocol: TCP, port: 3200}]
-{{- $root := . }}
-{{- range $name, $port := dict "mimir" 9009 "loki" 3100 "tempo" 3200 }}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.0.0/16
+              {{- with $.Values.vpcCidr }}
+              - {{ . }}
+              {{- end }}
+              {{- with $.Values.serviceCidr }}
+              - {{ . }}
+              {{- end }}
+      ports: [{protocol: TCP, port: {{ include "obs.urlPort" . }}}]
+  {{- end }}
+  {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ $name }}-clients
+  name: alloy-ruler
   namespace: observability
   labels:
-    {{- include "obs.labels" $root | nindent 4 }}
+    {{- include "obs.labels" . | nindent 4 }}
 spec:
   podSelector:
-    matchLabels: {app.kubernetes.io/name: {{ $name }}}
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - podSelector: {matchLabels: {app.kubernetes.io/name: otel-collector}}
-        - podSelector: {matchLabels: {app.kubernetes.io/name: grafana}}
-      ports: [{protocol: TCP, port: {{ $port }}}]
-    {{- if eq $name "tempo" }}
-    - from:
-        - podSelector: {matchLabels: {app.kubernetes.io/name: otel-collector}}
-      ports: [{protocol: TCP, port: 4318}]
+    matchLabels: {app.kubernetes.io/name: alloy}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: mimir}}
+      ports: [{protocol: TCP, port: 9009}]
+    {{- if or .Values.vpcCidr .Values.kubernetesApi }}
+    # shortcut: whole VPC CIDR for the EKS control-plane ENIs plus kubernetes.default Service IP, matching metering.yaml.
+    - to:
+        {{- with .Values.vpcCidr }}
+        - ipBlock: {cidr: {{ . }}}
+        {{- end }}
+        {{- with .Values.kubernetesApi }}
+        - ipBlock: {cidr: {{ printf "%s/32" . }}}
+        {{- end }}
+      ports: [{protocol: TCP, port: 443}]
     {{- end }}
-{{- end }}

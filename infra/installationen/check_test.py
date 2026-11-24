@@ -79,6 +79,15 @@ class HostKeys(unittest.TestCase):
         one(self, lambda spec: spec.update(factoryKnoten=1), "unknown field factoryKnoten")
         one(self, lambda spec: spec["registry"].update(bauRepositories=["werkbank"]), "unknown field bauRepositories")
 
+    def test_observability_alert_receiver_target_port(self):
+        self.assertEqual(findings(lambda spec: spec.update(observability={"alertReceiver": "https://am.example.org/alerts"})), [])
+        self.assertEqual(findings(lambda spec: spec.update(observability={"alertReceiver": "http://alertmanager.monitoring.svc", "alertReceiverTargetPort": 9093})), [])
+        self.assertEqual(findings(lambda spec: spec.update(observability={"alertReceiver": "https://alertmanager.observability.svc.cluster.local:9093", "alertReceiverTargetPort": 9093})), [])
+        one(self, lambda spec: spec.update(observability={"alertReceiver": "http://alertmanager.monitoring.svc"}), "spec.observability.alertReceiverTargetPort")
+        one(self, lambda spec: spec.update(observability={"alertReceiver": "https://am.example.org/alerts", "alertReceiverTargetPort": 443}), "spec.observability.alertReceiverTargetPort")
+        one(self, lambda spec: spec.update(observability={"alertReceiverTargetPort": 9093}), "spec.observability.alertReceiverTargetPort")
+        one(self, lambda spec: spec.update(observability={"alertReceiver": "https://bad.svc", "alertReceiverTargetPort": 9093}), "spec.observability.alertReceiver")
+
 
 class IdentityHost(unittest.TestCase):
     def test_the_example_uses_the_service_name(self):

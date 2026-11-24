@@ -111,6 +111,31 @@
             "labelPrefix": {
               "type": "string",
               "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
+            },
+            "controller": {
+              "type": "object",
+              "properties": {
+                "namespace": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+                }
+              }
+            }
+          }
+        },
+        "observability": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "alertReceiver": {
+              "type": "string",
+              "pattern": "^https?://[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?(/[A-Za-z0-9._~/-]*)?$",
+              "maxLength": 2048
+            },
+            "alertReceiverTargetPort": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
             }
           }
         },
@@ -228,14 +253,12 @@
       }
     },
     "rueck": {
-      "description": "Values of the running installation, read by infra/cell-addons from the states of the roots before it and from public objects; a missing one is <<rueck:key>> and its file waits.",
+      "description": "Values of the running installation, read by infra/cell-addons from the states of the roots before it; a missing one is <<rueck:key>> and its file waits.",
       "type": "object",
       "required": [
         "ebsSchluessel",
         "karpenterSicherheitsgruppe",
-        "karpenterSubnetz",
-        "knotenCa",
-        "observabilityCa"
+        "karpenterSubnetz"
       ],
       "additionalProperties": false,
       "properties": {
@@ -249,14 +272,6 @@
         },
         "karpenterSubnetz": {
           "description": "Subnet Karpenter starts nodes in.",
-          "type": "string"
-        },
-        "knotenCa": {
-          "description": "Public certificate of the node log reader's CA.",
-          "type": "string"
-        },
-        "observabilityCa": {
-          "description": "Public certificate of the observability CA.",
           "type": "string"
         }
       }

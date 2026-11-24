@@ -1,6 +1,6 @@
 apiVersion: v2
 name: observability
-description: Telemetry of an installation (Mimir, Loki, Tempo, Grafana and the stack Collector) from upstream images
+description: Metrics and alerting rules of an installation (OTel Collector, Mimir with ruler, and Grafana Alloy) from upstream images
 type: application
-version: 0.1.0
+version: 0.1.1
 appVersion: "source-only"

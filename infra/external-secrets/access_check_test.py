@@ -40,12 +40,16 @@ def konto(ns):
 
 def gut():
     ref = {"kind": "SecretStore", "name": "secrets-manager"}
-    return [konto("zentrale"), store("zentrale"), konto(PUSH_NS), store(PUSH_NS), store("argocd"),
-            {"kind": "ExternalSecret", "metadata": {"name": "keycloak-db", "namespace": "zentrale"},
-             "spec": {"secretStoreRef": ref, "dataFrom": [{"extract": {"key": PREFIX("zentrale") + "keycloak-db"}}],
-                      "data": [{"secretKey": "m", "remoteRef": {"key": MASTER}}]}},
-            {"kind": "PushSecret", "metadata": {"name": "p", "namespace": PUSH_NS},
-             "spec": {"secretStoreRefs": [ref], "data": [{"match": {"remoteRef": {"remoteKey": PREFIX(PUSH_NS) + E["uebernahme"][PUSH_NS][0]}}}]}}]
+    # Avoid duplicating zentrale's ServiceAccount and SecretStore when zentrale is the only uebernahme namespace.
+    base = [konto("zentrale"), store("zentrale"), store("argocd")]
+    if PUSH_NS != "zentrale":
+        base += [konto(PUSH_NS), store(PUSH_NS)]
+    return base + [
+        {"kind": "ExternalSecret", "metadata": {"name": "keycloak-db", "namespace": "zentrale"},
+         "spec": {"secretStoreRef": ref, "dataFrom": [{"extract": {"key": PREFIX("zentrale") + "keycloak-db"}}],
+                  "data": [{"secretKey": "m", "remoteRef": {"key": MASTER}}]}},
+        {"kind": "PushSecret", "metadata": {"name": "p", "namespace": PUSH_NS},
+         "spec": {"secretStoreRefs": [ref], "data": [{"match": {"remoteRef": {"remoteKey": PREFIX(PUSH_NS) + E["uebernahme"][PUSH_NS][0]}}}]}}]
 
 
 def render(docs):

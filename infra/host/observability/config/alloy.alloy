@@ -1,0 +1,23 @@
+logging {
+  level  = "warn"
+  format = "json"
+}
+
+// Discovers workspace-layer PrometheusRule resources across namespaces and syncs them into Mimir's ruler.
+// Mimir runs with multitenancy_enabled: false (tenant "anonymous"), so tenant_id is omitted.
+mimir.rules.kubernetes "host" {
+  address                = "https://mimir.observability.svc.cluster.local:9009"
+  prometheus_http_prefix = "/prometheus"
+  sync_interval          = "1m"
+
+  rule_selector {
+    match_labels = {
+      "app.kubernetes.io/part-of" = "workspace-layer",
+    }
+  }
+
+  tls_config {
+    ca_file     = "/run/observability-tls/ca.crt"
+    min_version = "TLS13"
+  }
+}

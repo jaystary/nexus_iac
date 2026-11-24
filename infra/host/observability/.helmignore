@@ -1,0 +1,5 @@
+# Offline tests and documentation stay out of the OCI artifact, so they never change its digest.
+*_test.py
+__pycache__/
+README.md
+ci/

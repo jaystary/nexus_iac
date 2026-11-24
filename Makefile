@@ -53,6 +53,7 @@ pre-ci: toolchain
 	$(PYTHON) infra/helm_registry_test.py
 	$(PYTHON) tools/ausrollen/vergleich.py --check
 	$(PYTHON) tools/toolchain/fetch_test.py
+	$(PYTHON) infra/host/observability/render_test.py
 	$(PYTHON) infra/spiegel/age.py infra/spiegel/images.txt >/dev/null
 	tofu fmt -check -recursive $(ROOTS)
 	@set -e; for r in $(filter-out $(foreach x,$(NOCH_NICHT_VALIDE),$(firstword $(subst :, ,$(x)))),$(ROOTS)); do \
@@ -89,12 +90,16 @@ pre-ci: toolchain
 	@echo "$(HOST_GOLDEN): equals the render"
 	@helm template host --namespace argocd infra/host/chart $(HOST_VALUES) -f $(HOST_SECOND) >"$(WORK)/second.yaml"
 	@! grep -n $(BEISPIEL) "$(WORK)/second.yaml" || { echo "the render of $(HOST_SECOND) names the example $(BEISPIEL)" >&2; exit 1; }
+	@$(PYTHON) tools/ausrollen/valuesobject.py observability <"$(WORK)/second.yaml" >"$(WORK)/second-observability-values.yaml"
+	@helm lint --quiet --namespace observability infra/host/observability -f "$(WORK)/second-observability-values.yaml"
+	@helm template t --namespace observability infra/host/observability -f "$(WORK)/second-observability-values.yaml" >"$(WORK)/second-observability.yaml"
+	@! grep -n $(BEISPIEL) "$(WORK)/second-observability.yaml" || { echo "the observability render of $(HOST_SECOND) names the example $(BEISPIEL)" >&2; exit 1; }
 	@# The charts the Applications of the host chart install, rendered with the values they pass (chart archives are cached
 	@# by digest); rights, images and the CoreDNS rule are held to these renders, not to the values.
 	@rm -rf "$(WORK)/children"
 	CHART_CACHE="$(CACHE)/charts" $(PYTHON) tools/ausrollen/children.py $(HOST_GOLDEN) "$(WORK)/children" infra/installationen/$(BEISPIEL).yaml
 	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml $(HOST_GOLDEN) "$(WORK)"/children/*.yaml infra/cell-addons/probe/*.yaml
-	$(PYTHON) tools/ausrollen/render_check.py $(HOST_SECOND) "$(WORK)/second.yaml"
+	$(PYTHON) tools/ausrollen/render_check.py $(HOST_SECOND) "$(WORK)/second.yaml" "$(WORK)/second-observability.yaml"
 	@# The Zentrale's release is held to the same rules; its images live in the installation's registry under a path too.
 	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml >"$(WORK)/zentrale.yaml"
 	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml "$(WORK)/zentrale.yaml"

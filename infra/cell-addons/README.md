@@ -23,8 +23,6 @@ INSTALLATION=<installation> terragrunt plan -out=addons.tfplan
 INSTALLATION=<installation> terragrunt apply addons.tfplan
 ```
 
-Two files of the host chart wait for a value of the running installation (`rueck.knotenCa`, `rueck.observabilityCa`, the public CA certificates of the log path): the first apply renders the chart without them, a second apply after the Application `observability` is healthy adds them, and the plan after that shows no change.
-
 ## Configuration
 
 - Every setting comes from `infra/installationen/<installation>.yaml` and the account file; the image digests from `infra/argocd/runtime.json`, the chart digests from `infra/spiegel/images.txt`. No address, instance or account literal.
