@@ -24,8 +24,8 @@ to `installation`. Every root validates offline (`make pre-ci`).
   digest: SPIRE, Karpenter, Kata, storage classes, observability, the entry Gateway, base policies.
 - **One output-only root** (`infra/installation`, to come) computes **`installation.yaml`**, the one file the
   workspace layer reads. It reaches the declaration repository in Forgejo by a pull request, never by OpenTofu.
-- **Every setting comes from an input file with a schema**: the installation manifest, the account file and one input
-  per root. No name of an installation, account, Factory or Stream is bound in code.
+- **Every setting of an installation comes from an input file with a schema**: the installation manifest, the account
+  file and one input per root. The tool pins in `tools/toolchain/versions.json` are checked by `fetch.py` itself. No name of an installation, account, Factory or Stream is bound in code.
 - **Network.** Nothing inbound. Outbound: an internet gateway and a NAT instance (an EC2 instance, not a managed NAT
   gateway), plus endpoints for S3, STS and Secrets Manager. The EKS endpoint is private.
 - **People** reach the host through a Session Manager tunnel (`infra/tunnel.sh`) and a Stream through
@@ -62,7 +62,7 @@ machine that rolls it out.
 | Command | What it does |
 |---|---|
 | `make toolchain` | fetches the pinned tools of `tools/toolchain/versions.json` into `$HOME/.cache/nexus_iac`, each checked against the sha256 its project publishes; a changed cached file stops it |
-| `make pre-ci` | the guard and its tests, the input checks, `vergleich.py --check`, `tofu fmt -check`, `init -backend=false` and `validate` of every root, a Terragrunt render of every unit, `helm lint` and `helm template` of the three charts with `ci/nordwind-values.yaml`; offline except for the first fetch of tools and providers |
+| `make pre-ci` | the guard and its tests, the input checks, `vergleich.py --check`, `tofu fmt -check`, `init -backend=false`, `validate` and `tofu test` of every root and module in Git, that every root with a backend is a Terragrunt unit, a Terragrunt render of every unit without a kubeconfig, `helm lint` and `helm template` of every chart in Git (`ci/nordwind-values.yaml`, the observability chart with the values the host chart's Application passes it); offline except for the first fetch of tools and providers. It writes per checkout only into `.pre-ci/`, which Git ignores; downloads, toolchain and provider plugins are shared in the cache |
 | `make ausrollen-plan INSTALLATION=<name>`, `make ausrollen INSTALLATION=<name>` | one `terragrunt run --all` plan or apply over every unit |
 | `make abbauen-plan INSTALLATION=<name>`, `make abbauen INSTALLATION=<name>` | the same for the teardown; only an installation with an end date can be torn down |
 | `make spiegel INSTALLATION=<name>` | copies the images of `infra/spiegel/images.txt` into the installation's ECR with `crane` |
@@ -75,6 +75,8 @@ German names in paths and inputs come from the starting material (`installatione
 - The requirement is [`docs/SPEC.md`](docs/SPEC.md). Its work packages A0 to B7 are the issues of this repository.
 - One issue, one branch, one pull request. The pull request carries each proof bullet with its command and output.
 - `make pre-ci` is the one check before review; it needs Python 3, `make`, `git` and network for the first fetch.
+- The workflow `pre-ci` runs a pull request's code as the runner's user on the shared build server, with the shared
+  cache writable: accepted for this private repository with trusted authors only, so there is no isolation between runs.
 - Proof is plan and apply on a throwaway probe installation, torn down right after. Only the coordinator runs anything
   against AWS, and every apply needs the owner's yes. OpenTofu state and KMS keys are never deleted.
 - [`AGENTS.md`](AGENTS.md) has the rules.

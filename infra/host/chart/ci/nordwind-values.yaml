@@ -18,13 +18,20 @@ installation:
   spireGeneration: a1a1a1a1-b2b2-4c3c-8d4d-e5e5e5e5e5e1
   factoryKnoten: 2
   wegwerf: false
+# Placeholder PEMs, so the pod-log files render too.
 rueck:
   ebsSchluessel: a1a1a1a1-b2b2-4c3c-8d4d-e5e5e5e5e5e2
   efsDateisystem: fs-0123456789abcdef0
   karpenterSicherheitsgruppe: sg-0123456789abcdef0
   karpenterSubnetz: subnet-0123456789abcdef0
-  knotenCa: <<rueck:knotenCa>>
-  observabilityCa: <<rueck:observabilityCa>>
+  knotenCa: |
+    -----BEGIN CERTIFICATE-----
+    ZXhhbXBsZSBvbmx5
+    -----END CERTIFICATE-----
+  observabilityCa: |
+    -----BEGIN CERTIFICATE-----
+    ZXhhbXBsZSBvbmx5
+    -----END CERTIFICATE-----
   spireWurzelKmsSchluessel: a1a1a1a1-b2b2-4c3c-8d4d-e5e5e5e5e5e3
   spireWurzelSchluesselSuffix: AbCdEf
   spireWurzelZertifikatSuffix: GhIjKl
