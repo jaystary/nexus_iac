@@ -79,12 +79,12 @@ spec:
     spec:
       serviceAccountName: keycloak
       automountServiceAccountToken: false
-      # One pod per zone where the pods may run (SPEC 6.1); zones with only tainted nodes do not count, so a single
-      # schedulable zone still takes both pods.
+      # Zones as a preference only (SPEC 6.1): a zone that has no room may never leave a pod unscheduled, and today's
+      # host has one zone.
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
-          whenUnsatisfiable: DoNotSchedule
+          whenUnsatisfiable: ScheduleAnyway
           nodeTaintsPolicy: Honor
           labelSelector:
             matchLabels: {app.kubernetes.io/name: keycloak}
