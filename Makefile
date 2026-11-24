@@ -73,7 +73,8 @@ pre-ci: toolchain
 	  echo "helm $$p: lint and template ok"; \
 	done
 
-# Each is one terragrunt run --all over every unit of the installation INSTALLATION.
+# Each is one terragrunt run --all over every unit of the installation INSTALLATION. TG_FILTER in the environment, read by
+# Terragrunt itself, narrows each to some units: TG_FILTER=./infra/cell runs that unit alone (docs/SPEC.md 8, A1).
 TERRAGRUNT_ALLE = @test -n "$(INSTALLATION)" || { echo "usage: make $@ INSTALLATION=<installation>" >&2; exit 2; }; \
 	terragrunt run --all --non-interactive --parallelism $(PARALLELITAET)
 ausrollen-plan: toolchain
@@ -85,8 +86,11 @@ ausrollen: toolchain
 abbauen-plan: toolchain
 	$(TERRAGRUNT_ALLE) -- plan -destroy -lock=false
 
+# A unit that fails stops the teardown of every unit it depends on, infra/cell last; say so, they still run and cost money.
 abbauen: toolchain
-	$(TERRAGRUNT_ALLE) -- destroy
+	$(TERRAGRUNT_ALLE) -- destroy || { echo "make abbauen FAILED: the unit named above and every unit it depends on (infra/cell" \
+	  "last) are NOT destroyed and still cost money. Fix the cause, run make abbauen again, then count what is left with" \
+	  "tools/ausrollen/ausserhalb-iac.md, Abbau einer Cell, step 4." >&2; exit 1; }
 
 # Copies the images of infra/spiegel/images.txt into the installation's ECR, after infra/cell is applied.
 spiegel: toolchain

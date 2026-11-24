@@ -27,7 +27,7 @@ to `installation`. Every root validates offline (`make pre-ci`).
 - **Every setting of an installation comes from an input file with a schema**: the installation manifest, the account
   file and one input per root. The tool pins in `tools/toolchain/versions.json` are checked by `fetch.py` itself. No name of an installation, account, Factory or Stream is bound in code.
 - **Network.** Nothing inbound. Outbound: an internet gateway and a NAT instance (an EC2 instance, not a managed NAT
-  gateway), plus endpoints for S3, STS and Secrets Manager. The EKS endpoint is private.
+  gateway), plus the S3 gateway endpoint; no paid interface endpoint. The EKS endpoint is private.
 - **People** reach the host through a Session Manager tunnel (`infra/tunnel.sh`) and a Stream through
   `kubectl port-forward` to the entry Gateway. There is no domain, no load balancer and no hosted zone.
 - **Hand steps** outside OpenTofu stand in one file with their exact commands: `tools/ausrollen/ausserhalb-iac.md`.
@@ -47,7 +47,7 @@ infra/cell-addons/           Argo CD, External Secrets, the Application of the h
 infra/host/chart/            the host chart; infra/host/observability/ its metrics stack
 infra/zentrale/              Keycloak and Forgejo: chart, root (wurzel/), realm (keycloak/), RDS module (rds/)
 infra/spiegel/               the mirror list (images and charts by digest) and the copy step
-infra/external-secrets/, infra/forgejo-bau/, infra/forgejo-sicherung/, infra/spire/aws/, infra/gateways/endpoints/, ledger/aws/
+infra/external-secrets/, infra/forgejo-bau/, infra/forgejo-sicherung/, infra/spire/aws/, ledger/aws/
 tools/ausrollen/             the hand steps in order, and the read-only comparison
 tools/guard/                 the guard of make pre-ci
 ```
