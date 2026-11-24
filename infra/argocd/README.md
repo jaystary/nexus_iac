@@ -1,10 +1,9 @@
-# Argo CD: Upstream- und Runtime-Pins
+# Argo CD: the runtime pins
 
-Zwei Pin-Dateien, kein Code. Argo CD Core selbst kommt aus der OpenTofu-Wurzel [`infra/cell-addons`](../cell-addons/README.md), in Cell 01 wie in jeder wegwerfbaren Cell ([Spec 51](../../docs/specs/51-revision-1-zustand.md#argo-cd-core-der-cell-01-aus-infracell-addons-e1414a), E14.14a). Die frühere Skript-Installation (`render.py`, `infra/build/argocd.sh`, `infra/build/argocd-os-patch.sh`) ist gelöscht; ihre Objekte in Cell 01 übernimmt das Release `argocd` ohne Skript-Schreiber.
+One file, no code. Argo CD itself comes from the OpenTofu root [`infra/cell-addons`](../cell-addons/README.md).
 
-- `upstream.json` bindet Argo CD 3.5.6 (Apache-2.0, Commit `c2b1e30`, Release 20.10.2026, verkürzte Altersfrist nur nach E-32) und Redis 8.2.10-alpine (AGPLv3 unter anderem, historischer Build vom 21.09.2026) an Index, Linux-ARM64-Manifest, Config-Digest, Signatur- und Provenance-Identität. Es ist die Belegbasis der Runtime-Pins und der Katalogzeilen in [`infra/spiegel/images.txt`](../spiegel/images.txt).
-- `runtime.json` nennt die zwei Images, die laufen: die am 02.11.2026 gepatchten ARM64-Images aus dem ECR-Spiegel (Argo `sha256:9f487883…`, Redis `sha256:10d74f23…`) mit Quellcommit, Task, Receipt-, SBOM- und Scan-Hashes (ECR Basic, keine OS-Befunde am 02.11.2026). `infra/cell-addons/main.tf` liest daraus die Digests, `plan_guard.py` erlaubt an jedem Pod nur diese beiden. `advisory_review_complete`, `runtime_gates_complete` und `gitops_active` bleiben `false`.
+`runtime.json` names the two images that run, each by the digest the mirror catalog [`infra/spiegel/images.txt`](../spiegel/images.txt) holds for it: Argo CD v3.6.1 (the upstream index for amd64 and arm64, created 2026-11-04; the version the workspace layer is tested on) and Redis 8.2.10-alpine (the upstream ARM64 image). `infra/cell-addons/main.tf` reads the digests from it, and its plan refuses a render in which a pod runs any other image.
 
-Ein neuer Pin ist eine geprüfte Änderung dieser Dateien und des Katalogs; ein Multi-Arch-Pin (Argo CD 3.5.7, Redis 8.2.11) steht als offene Frage in Spec 51, weil die ARM64-Pins die Pods auf den ARM-Systemknoten der Cell 01 legen.
+A new pin is a change of this file and of the catalog line in the same commit; `make spiegel` copies the image before the plan.
 
-Mode C: Die Dateien sind Daten; Argo CD und die Wurzel brauchen kein Modell.
+Operation without a model: the file is data.

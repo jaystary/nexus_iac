@@ -1,7 +1,7 @@
-{{- /* Spec 11 "Abbau einer Cell", Spec 51 PushSecret: the deletionPolicy of the PushSecret of entry (list root namespace name).
-     Delete only in a Cell with an end and only where no OpenTofu root declares the entry's container (cell.wurzelEintraege):
+{{- /* The deletionPolicy of the PushSecret of entry (list root namespace name).
+     Delete only in an installation with an end and only where no OpenTofu root declares the entry's container (derived.wurzelEintraege):
      that root removes container and value at its destroy and may still read the value there (the Keycloak login of the
-     Zentrale), so the PushSecret never deletes it first. Same file in blaupause/factory-host. */ -}}
+     Zentrale), so the PushSecret never deletes it first. */ -}}
 {{- define "eintrag.loeschen" -}}
 {{- $root := index . 0 -}}
 {{- if and $root.Values.installation.wegwerf (not (has (printf "%s/%s" (index . 1) (index . 2)) ($root.Values.installation.wurzelEintraege | default list))) -}}

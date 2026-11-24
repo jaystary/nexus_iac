@@ -1,0 +1,16 @@
+# Example values of the installation nordwind for make pre-ci: the shape of the list infra/cell-addons/host.tf hands this
+# chart, here the Application host.
+objects:
+  - apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      name: host
+      namespace: argocd
+    spec:
+      project: default
+      source:
+        repoURL: oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/paket/host-chart
+        targetRevision: 0.1.0
+        path: .
+      destination:
+        server: https://kubernetes.default.svc

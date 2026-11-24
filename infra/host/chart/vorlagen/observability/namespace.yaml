@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observability
+  labels:
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1102-observability
+    fabrik.example.org/agent: bootstrap
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}

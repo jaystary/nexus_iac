@@ -34,7 +34,7 @@ The workspace is the installation's name; every value comes from its manifest
 - **Storage** (`speicher.tf`): the installation's KMS key and the EBS CSI role with its boundary, limited to volumes
   and snapshots that carry the installation tag.
 - **Registry** (`spiegel.tf`): with `spec.registry.art: eigen`, one repository `<pfad>spiegel/<image>` per line of
-  [`infra/spiegel/images.txt`](../spiegel/images.txt) and `<pfad>paket/host-chart`, tags immutable. The output
+  [`infra/spiegel/images.txt`](../spiegel/images.txt), `<pfad>paket/host-chart` and `<pfad>paket/observability`, tags immutable. The output
   `registry` is the ECR host with `spec.registry.pfad` (a throw-away rebuild takes its owner's path). Every repository
   carries `prevent_destroy`; the unit lifts it only while a throw-away installation is torn down, which then deletes
   the repositories with their images.

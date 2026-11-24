@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""rechte.json holds exactly the kinds Argo CD must write: those of the host chart, of the charts its Applications install,
+and of the workspace layer, each in the whitelist of its scope, and exactly the charts those Applications pull.
+
+Usage: rechte_test.py CHILD_RENDER...   (from anywhere; reads rechte.json beside it, the committed render of the host chart
+and the renders tools/ausrollen/children.py writes for its Applications)
+Exit 0 when rechte.json grants what is needed and nothing more, else 1 with one line per finding.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+HERE = Path(__file__).resolve().parent
+GOLDEN = HERE.parent / "host" / "chart" / "ci" / "nordwind-golden.yaml"
+
+# The kinds the workspace layer applies through Argo CD and prunes when a Stream goes (docs/SPEC.md 4.6; the layer's own
+# list is the ClusterRole in its deploy/throwaway-host/templates/argocd.yaml): (group, resource, kind, cluster-scoped).
+LAYER = [
+    ("", "secrets", "Secret", False),
+    ("", "pods", "Pod", False),
+    ("scheduling.k8s.io", "priorityclasses", "PriorityClass", True),
+    ("flowcontrol.apiserver.k8s.io", "flowschemas", "FlowSchema", True),
+    ("flowcontrol.apiserver.k8s.io", "prioritylevelconfigurations", "PriorityLevelConfiguration", True),
+    ("admissionregistration.k8s.io", "validatingadmissionpolicies", "ValidatingAdmissionPolicy", True),
+    ("admissionregistration.k8s.io", "validatingadmissionpolicybindings", "ValidatingAdmissionPolicyBinding", True),
+    ("karpenter.sh", "nodepools", "NodePool", True),
+    ("spire.spiffe.io", "clusterspiffeids", "ClusterSPIFFEID", True),
+    ("gateway.networking.k8s.io", "tlsroutes", "TLSRoute", False),
+    ("snapshot.storage.k8s.io", "volumesnapshots", "VolumeSnapshot", False),
+    ("cilium.io", "ciliumnetworkpolicies", "CiliumNetworkPolicy", False),
+    ("argoproj.io", "appprojects", "AppProject", False),
+    ("argoproj.io", "applicationsets", "ApplicationSet", False),
+    ("monitoring.coreos.com", "prometheusrules", "PrometheusRule", False),
+]
+# Built-in kinds without a namespace; a CRD in a render tells its own scope.
+CLUSTER = {
+    ("", "Namespace"), ("", "PersistentVolume"), ("apiextensions.k8s.io", "CustomResourceDefinition"),
+    ("rbac.authorization.k8s.io", "ClusterRole"), ("rbac.authorization.k8s.io", "ClusterRoleBinding"),
+    ("storage.k8s.io", "StorageClass"), ("storage.k8s.io", "CSIDriver"), ("scheduling.k8s.io", "PriorityClass"),
+    ("node.k8s.io", "RuntimeClass"), ("snapshot.storage.k8s.io", "VolumeSnapshotClass"),
+    ("flowcontrol.apiserver.k8s.io", "FlowSchema"), ("flowcontrol.apiserver.k8s.io", "PriorityLevelConfiguration"),
+    ("networking.k8s.io", "IngressClass"),
+} | {("admissionregistration.k8s.io", k) for k in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding",
+     "MutatingAdmissionPolicy", "MutatingAdmissionPolicyBinding", "ValidatingWebhookConfiguration", "MutatingWebhookConfiguration")}
+WRITE = {"get", "list", "watch", "create", "update", "patch"}
+# Writing a role that grants more than the writer holds needs these two.
+ROLES = {("rbac.authorization.k8s.io", "clusterroles"), ("rbac.authorization.k8s.io", "roles")}
+
+
+def plural(kind):
+    name = kind.lower()
+    if name.endswith("y") and name[-2:-1] not in "aeiou":
+        return name[:-1] + "ies"
+    return name + ("es" if name.endswith("s") else "s")
+
+
+def docs(path):
+    return [d for d in yaml.safe_load_all(path.read_text(encoding="utf-8")) if isinstance(d, dict) and d.get("kind")]
+
+
+def needed(objects):
+    """{(group, resource, kind): cluster-scoped} of every object; the plural and scope of a CRD in the renders win."""
+    crds = {(d["spec"]["group"], d["spec"]["names"]["kind"]): (d["spec"]["names"]["plural"], d["spec"]["scope"] == "Cluster")
+            for d in objects if d["kind"] == "CustomResourceDefinition"}
+    out = {}
+    for d in objects:
+        group, kind = d["apiVersion"].rpartition("/")[0], d["kind"]
+        resource, cluster = crds.get((group, kind), (plural(kind), (group, kind) in CLUSTER))
+        out[(group, resource, kind)] = cluster
+    return out
+
+
+def main(children):
+    rights = json.loads((HERE / "rechte.json").read_text(encoding="utf-8"))
+    host = docs(GOLDEN)
+    assert host, f"{GOLDEN} holds no object"
+    rendered = needed(host + [d for c in children for d in docs(Path(c))])
+    want = {(g, r): WRITE | ({"bind", "escalate"} if (g, r) in ROLES else set()) for g, r, _ in rendered}
+    scope = {(g, k): c for (g, _, k), c in rendered.items()}
+    for g, r, k, c in LAYER:
+        want[(g, r)] = want.get((g, r), WRITE) | {"delete"}
+        scope[(g, k)] = c
+
+    out = []
+    granted = {}
+    for rule in rights["clusterRules"]:
+        for g in rule["apiGroups"]:
+            for r in rule["resources"]:
+                if (g, r) in granted:
+                    out.append(f"rechte.json clusterRules: {g or 'core'}/{r} in two rules")
+                granted[(g, r)] = set(rule["verbs"])
+    for key in sorted(set(want) | set(granted)):
+        if want.get(key) != granted.get(key):
+            out.append(f"rechte.json clusterRules: {key[0] or 'core'}/{key[1]} grants {sorted(granted.get(key, []))}, needs {sorted(want.get(key, []))}")
+    for name, cluster in (("clusterResourceWhitelist", True), ("namespaceResourceWhitelist", False)):
+        have = {(e["group"], e["kind"]) for e in rights[name]}
+        need = {gk for gk, c in scope.items() if c == cluster}
+        out += [f"rechte.json {name}: {g or 'core'}/{k} missing" for g, k in sorted(need - have)]
+        out += [f"rechte.json {name}: {g or 'core'}/{k} not needed" for g, k in sorted(have - need)]
+
+    charts = {a["spec"]["source"]["repoURL"].split("/spiegel/", 1)[1] for a in host
+              if a["kind"] == "Application" and "/spiegel/" in a["spec"]["source"]["repoURL"]}
+    if set(rights["ociCharts"]) != charts:
+        out.append(f"rechte.json ociCharts: {sorted(rights['ociCharts'])}, the Applications pull {sorted(charts)}")
+
+    for line in out:
+        print(line)
+    print(f"rechte: {len(rendered)} kinds rendered, {len(LAYER)} of the layer, {len(out)} finding(s)")
+    return 1 if out else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,59 +1,25 @@
-# Host namespaces of the platform services of Cell 01 (Spec 51, Bootstrap-Application der Cell 01; E14.14c). The labels keep
-# the live Pod Security exactly; fabrik-system also what pilot-host-namespace-isolation (infra/factory/access.yaml) demands.
+# Host namespaces that no other file of the chart and no root writes. argocd is written by infra/cell-addons, karpenter,
+# kata-system and the observability namespaces by their own files here.
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: fabrik-system
+  name: spire
   labels:
-    fabrik.example.org/factory: {{ .Values.installation.factory }}
-    fabrik.example.org/stream: plattform
-    fabrik.example.org/task: t-1031-cell-bootstrap
-    fabrik.example.org/agent: bootstrap
-    pod-security.kubernetes.io/enforce: restricted
-    pod-security.kubernetes.io/enforce-version: v1.36
-    pod-security.kubernetes.io/audit: restricted
-    pod-security.kubernetes.io/audit-version: v1.36
-    pod-security.kubernetes.io/warn: restricted
-    pod-security.kubernetes.io/warn-version: v1.36
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    # The agent and the CSI driver mount host paths and the agent shares the host's process namespace.
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}
 ---
+# Exists before the identity and Git services arrive, because the secret stores of external-secrets/namensraeume/zentrale.yaml
+# live in it. This file is its one writer; infra/zentrale/wurzel installs into it and never creates it.
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: stellwerk
+  name: zentrale
   labels:
-    fabrik.example.org/factory: {{ .Values.installation.factory }}
-    fabrik.example.org/stream: plattform
-    fabrik.example.org/task: t-1031-cell-bootstrap
-    fabrik.example.org/agent: bootstrap
-    pod-security.kubernetes.io/enforce: restricted
-    pod-security.kubernetes.io/enforce-version: v1.36
-{{- if .Values.installation.werkstattRunner }}
----
-# Self-hosted GitHub Actions runners of the workshop (Spec 60, E23.82): runner pods and the GitHub App Secret, no way into
-# the cluster. Baseline, not restricted: the workshop's jobs install packages with sudo, which needs privilege escalation in
-# the unprivileged runner container (Spec 60, Runner-Modus); the runner itself runs as uid 1001.
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: werkstatt-runner
-  labels:
-    fabrik.example.org/factory: {{ .Values.installation.factory }}
-    fabrik.example.org/stream: plattform
-    fabrik.example.org/task: t-1114-werkstatt-runner
-    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    # (proposal) baseline until the identity, Git and database pods are shown to pass restricted; warn names what does not.
     pod-security.kubernetes.io/enforce: baseline
-    pod-security.kubernetes.io/enforce-version: v1.37
----
-# Controller and listener of the workshop runners (Spec 60): they alone talk to the API server and to GitHub.
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: werkstatt-runner-system
-  labels:
-    fabrik.example.org/factory: {{ .Values.installation.factory }}
-    fabrik.example.org/stream: plattform
-    fabrik.example.org/task: t-1114-werkstatt-runner
-    fabrik.example.org/agent: bootstrap
-    pod-security.kubernetes.io/enforce: restricted
-    pod-security.kubernetes.io/enforce-version: v1.37
-{{- end }}
+    pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v{{ .Values.spec.kubernetes.minor }}

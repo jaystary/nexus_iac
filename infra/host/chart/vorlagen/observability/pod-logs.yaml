@@ -1,0 +1,291 @@
+# Pod logs to Loki, second step: the two public CA copies, the reader otel-knoten and the log Collector otel-logs. The file
+# waits until infra/cell-addons has read the two CA certificates of the first step (pod-logs-ca.yaml) into rueck.
+# Reader -> mTLS -> otel-logs (secret pattern scan) -> Loki.
+# Public copy of the CA certificate observability-knoten/knoten-ca from its current CertificateRequest.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-knoten-client-ca
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-logs
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+immutable: true
+data:
+  ca.crt: |
+{{ .Values.rueck.knotenCa | trim | indent 4 }}
+---
+# Public copy of the CA certificate observability/observability-ca from its current CertificateRequest, read by
+# infra/cell-addons; until it exists this file waits for the next apply.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: observability-ca
+  namespace: observability-knoten
+  labels:
+    app.kubernetes.io/name: otel-knoten
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+immutable: true
+data:
+  ca.crt: |
+{{ .Values.rueck.observabilityCa | trim | indent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-knoten-config
+  namespace: observability-knoten
+  labels:
+    app.kubernetes.io/name: otel-knoten
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+data:
+  knoten.yaml: |
+{{ include "host.otel-knoten" . | indent 4 }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: otel-knoten
+  namespace: observability-knoten
+  labels:
+    app.kubernetes.io/name: otel-knoten
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: otel-knoten}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: otel-knoten
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/installation: {{ .Values.installation.name }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1110-e7-5e
+        fabrik.example.org/agent: bootstrap
+      annotations:
+        fabrik.example.org/config-sha256: {{ printf "%s\n" (include "host.otel-knoten" .) | sha256sum | quote }}
+    spec:
+      serviceAccountName: otel-knoten
+      # Every node, whatever taint its pool carries.
+      tolerations:
+        - {operator: Exists}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        # containerd writes the log files 0640 root:root, kubelet the directories 0755: group 0 reads them without user 0
+        # or a capability.
+        supplementalGroups: [0]
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: collector
+          image: {{ .Values.installation.registry }}/spiegel/docker.io/otel/opentelemetry-collector-contrib@sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
+          imagePullPolicy: IfNotPresent
+          args: [--config=/etc/otel-knoten/knoten.yaml]
+          env:
+            - name: K8S_NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 192Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/otel-knoten, readOnly: true}
+            - {name: pod-logs, mountPath: /var/log/pods, readOnly: true}
+            - {name: client-tls, mountPath: /run/otel-knoten-client, readOnly: true}
+            - {name: observability-ca, mountPath: /run/observability-ca, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: otel-knoten-config, defaultMode: 0444}
+        - name: pod-logs
+          hostPath: {path: /var/log/pods, type: Directory}
+        - name: client-tls
+          secret:
+            secretName: otel-knoten-client
+            defaultMode: 0440
+            items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]
+        # Reviewed public copy of observability/observability-ca, written after the first sync (runtime.md, Pod-Logs nach Loki).
+        - name: observability-ca
+          configMap: {name: observability-ca, defaultMode: 0444}
+---
+# The receiver of the pod logs in observability: its own Collector, not otel-collector, whose log pipeline replaces every
+# body and whose synchronous trace path must not carry log load.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-logs-config
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-logs
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+data:
+  logs.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          http:
+            endpoint: 0.0.0.0:4318
+            include_metadata: false
+            max_request_body_size: 8388608
+            read_timeout: 5s
+            write_timeout: 5s
+            tls:
+              cert_file: /run/otel-logs-tls/tls.crt
+              key_file: /run/otel-logs-tls/tls.key
+              client_ca_file: /run/otel-knoten-client-ca/ca.crt
+              min_version: "1.3"
+              reload_interval: 1h
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_mib: 160
+        spike_limit_mib: 32
+      # The patterns of the secret pre-scan in jev/review.py in RE2 form, plus bearer tokens, unquoted assignments and
+      # bare base64 lines (a PEM body logged line by line). A matching record is dropped, never rewritten.
+      filter/secrets:
+        error_mode: propagate
+        log_conditions:
+          - 'IsMatch(log.body, "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b")'
+          - 'IsMatch(log.body, "(?i)aws_secret_access_key\\s*[:=]\\s*\\S{30,}")'
+          - 'IsMatch(log.body, "-----BEGIN [A-Z ]*PRIVATE KEY-----")'
+          - 'IsMatch(log.body, "\\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})")'
+          - 'IsMatch(log.body, "\\bxox[abprs]-[A-Za-z0-9-]{10,}")'
+          - 'IsMatch(log.body, "\\bsk-[A-Za-z0-9_-]{20,}")'
+          - 'IsMatch(log.body, "\\beyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.")'
+          - 'IsMatch(log.body, "(?i)(?:api[_-]?key|secret|token|passw(?:or)?d)[\"\\x27]?\\s*[:=]\\s*[\"\\x27][^\"\\x27\\s$][^\"\\x27\\s]{15,}[\"\\x27]")'
+          - 'IsMatch(log.body, "\\bFABRIK_CANARY_\\w+")'
+          - 'IsMatch(log.body, "(?i)\\bbearer\\s+[A-Za-z0-9._~+/-]{20,}")'
+          - 'IsMatch(log.body, "(?i)(?:api[_-]?key|secret|token|passw(?:or)?d)=[^\"\\x27\\s$&][^\"\\x27\\s&]{15,}")'
+          - 'IsMatch(log.body, "^\\s*[A-Za-z0-9+/]{60,}={0,2}\\s*$")'
+      transform/schema:
+        error_mode: propagate
+        log_statements:
+          - 'keep_keys(resource.attributes, ["factory", "cell", "stream", "task.id", "agent", "ticket", "lauf", "k8s.namespace.name", "k8s.pod.name", "k8s.container.name"])'
+          - 'keep_keys(log.attributes, ["log.iostream"])'
+    exporters:
+      otlp_http/loki:
+        endpoint: https://loki.observability.svc.cluster.local:3100/otlp
+        tls: {ca_file: /run/otel-logs-tls/ca.crt, min_version: "1.3"}
+        timeout: 5s
+        sending_queue: {enabled: false}
+        retry_on_failure: {enabled: false}
+    service:
+      telemetry:
+        logs: {level: error, encoding: json}
+        metrics:
+          readers:
+            - pull:
+                exporter:
+                  prometheus: {host: 127.0.0.1, port: 8888}
+      pipelines:
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, filter/secrets, transform/schema]
+          exporters: [otlp_http/loki]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-logs
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-logs
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: otel-logs}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: otel-logs
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/installation: {{ .Values.installation.name }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1110-e7-5e
+        fabrik.example.org/agent: bootstrap
+      annotations:
+        fabrik.example.org/config-sha256: "76b68a9df8d99df95f138c3ba40f8e80043ed1aae012dc9c217989f7ebb482b6"
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/os: linux}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: collector
+          image: {{ .Values.installation.registry }}/spiegel/docker.io/otel/opentelemetry-collector-contrib@sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
+          imagePullPolicy: IfNotPresent
+          args: [--config=/etc/otel-logs/logs.yaml]
+          ports:
+            - {name: otlp-https, containerPort: 4318}
+          readinessProbe: {tcpSocket: {port: otlp-https}, periodSeconds: 5}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 192Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/otel-logs, readOnly: true}
+            - {name: tls, mountPath: /run/otel-logs-tls, readOnly: true}
+            - {name: otel-knoten-client-ca, mountPath: /run/otel-knoten-client-ca, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: otel-logs-config, defaultMode: 0444}
+        - name: tls
+          secret: {secretName: otel-logs-tls, defaultMode: 0440}
+        # Reviewed public copy of observability-knoten/knoten-ca, written after the first sync (runtime.md, Pod-Logs nach Loki).
+        - name: otel-knoten-client-ca
+          configMap: {name: otel-knoten-client-ca, defaultMode: 0444}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-logs
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-logs
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: otel-logs}
+  ports:
+    - {name: otlp-https, port: 4318, targetPort: otlp-https}

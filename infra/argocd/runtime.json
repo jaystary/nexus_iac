@@ -1,39 +1,12 @@
 {
-  "advisory_profile": "aws-ecr-basic-os",
-  "advisory_review_complete": false,
-  "artifact_key_arn": "arn:aws:kms:eu-central-1:999988887777:key/00000000-0000-4000-8000-000000000000",
-  "base_receipt_sha256": "9c5e6d3bd696624538b90430dd1754b6f848672ec8c295cdb3a27e5c6b7fd7b2",
-  "gitops_active": false,
   "images": {
     "argocd": {
-      "base_digest": "sha256:35cab048d4536c3214c4b3d01da45803b943e4470ad3637d925d0a927c074986",
-      "digest": "sha256:9f487883b3c45b5ed0bc1dce3e090cfbab4e4731e8e479b901d13ec922347cc9",
-      "patch_attestation_verified": true,
-      "sbom_attestation_verified": true,
-      "sbom_sha256": "39319d1dd05f7931003c0d00d268ee7a721d2460e67e26c0024e2a8b756aee37",
-      "scan_completed_at": "2026-11-02T10:27:21Z",
-      "scan_findings": 0,
-      "scan_sha256": "114f8753a4c9a8a34ec74f91fcdc825cf92e9450ed145bdb8b0f580ae9649a67",
-      "scan_status": "COMPLETE",
-      "signature_verified": true
+      "source": "quay.io/argoproj/argocd:v3.6.1",
+      "digest": "sha256:296e3d74f449b2ce45265613fcb68c18ed7366488360c8ea32f5f2a93d2e5c54"
     },
     "redis": {
-      "base_digest": "sha256:0f16771e42330c740f93cc57e2ebd1d60c75569b6e4e2aa90ff4bc8f65618078",
-      "digest": "sha256:10d74f23bcd208bcd901f811b938add1e38a4d86bd55543be78644f9ab815e33",
-      "patch_attestation_verified": true,
-      "sbom_attestation_verified": true,
-      "sbom_sha256": "f4da730a0762cde1a23444dad4bb9318521c11ff6b1c134cd2b79f9d162b49ae",
-      "scan_completed_at": "2026-11-02T10:27:34Z",
-      "scan_findings": 0,
-      "scan_sha256": "fa4a7141ffe858455981dab21e06126ce46b0006d1b9c4a73f4d8ab82c3fbe85",
-      "scan_status": "COMPLETE",
-      "signature_verified": true
+      "source": "docker.io/library/redis:8.2.10-alpine",
+      "digest": "sha256:0f16771e42330c740f93cc57e2ebd1d60c75569b6e4e2aa90ff4bc8f65618078"
     }
-  },
-  "receipt_sha256": "87abb35899cde489a8c74f7c77930995520e412b97743b68f62ffed320dfd0dd",
-  "review_sha256": "b51e5a61ee1f1e7f3c73e3d33b28b46b4364003b6e53db5bed5eddf54d7b3095",
-  "runtime_gates_complete": false,
-  "schema_version": 1,
-  "source_commit": "6ebdc5fe21a6a1d06f2fad9f8737639805696e21",
-  "task": "t-1031-cloud-build"
+  }
 }

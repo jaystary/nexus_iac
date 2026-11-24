@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Values of the observability chart; the Application observability of the host chart passes them.",
+  "type": "object",
+  "required": [
+    "installation",
+    "factory",
+    "registry",
+    "storageClass",
+    "task",
+    "enableRuntime"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "installation": {
+      "description": "Name of the installation; label and resource attribute of everything the stack writes.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$"
+    },
+    "factory": {
+      "description": "spec.factory of the installation manifest; label of the stack's pods and selector of its network rules.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "registry": {
+      "description": "Complete base of the installation's registry (host and path prefix); the images are <registry>/<ecr_repository of upstream.json>@<digest>. No default: a render without it fails.",
+      "type": "string",
+      "minLength": 1
+    },
+    "storageClass": {
+      "description": "StorageClass of the four data volumes.",
+      "type": "string",
+      "minLength": 1
+    },
+    "task": {
+      "description": "Value of the label fabrik.example.org/task on the stack's objects.",
+      "type": "string",
+      "minLength": 1
+    },
+    "enableRuntime": {
+      "description": "false renders only the namespace-independent configuration; true the workloads.",
+      "type": "boolean"
+    },
+    "serviceCidr": {
+      "description": "Service CIDR of the cluster; required with enableRuntime, the kube-dns address follows from it.",
+      "type": "string"
+    },
+    "wegwerf": {
+      "description": "The installation has an end: the claims go with the Application.",
+      "type": "boolean"
+    }
+  }
+}

@@ -69,5 +69,3 @@ metadata:
 data:
   fabrik.json: |
     {{- .Files.Get "config/dashboard.json" | nindent 4 }}
-  bau-pruefschichten.json: |
-    {{- .Files.Get "dashboards/bau-pruefschichten.json" | nindent 4 }}

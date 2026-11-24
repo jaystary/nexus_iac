@@ -39,10 +39,7 @@ spec:
       automountServiceAccountToken: false
       nodeSelector:
         kubernetes.io/os: linux
-        kubernetes.io/arch: amd64
-        fabrik.example.org/node-pool: m1-pilot
-      tolerations:
-        - {key: fabrik.example.org/node-pool, operator: Equal, value: m1-pilot, effect: NoSchedule}
+        kubernetes.io/arch: arm64
       securityContext:
         runAsNonRoot: true
         runAsUser: {{ $spec.uid }}
@@ -52,7 +49,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: {{ $component }}
-          image: {{ printf "%s/%s@%s" $root.Values.registry $pin.ecr_repository $pin.amd64_digest | quote }}
+          image: {{ printf "%s/%s@%s" $root.Values.registry $pin.ecr_repository $pin.arm64_digest | quote }}
           imagePullPolicy: IfNotPresent
           args: {{ $spec.args | toJson }}
           securityContext:
@@ -64,9 +61,6 @@ spec:
             limits: {cpu: {{ $spec.limitCPU | quote }}, memory: {{ $spec.limitMemory | quote }}}
           ports:
             - {name: https, containerPort: {{ $spec.port }}}
-            {{- if and (eq $component "collector") $root.Values.bauLanes $root.Values.bauLanes.enabled }}
-            - {name: bau-lanes, containerPort: {{ $root.Values.bauLanes.port | default 4319 }}}
-            {{- end }}
           {{- if eq $component "collector" }}
           readinessProbe: {tcpSocket: {port: https}, periodSeconds: 5}
           {{- else }}
@@ -91,12 +85,6 @@ spec:
             {{- if ne $component "collector" }}
             - {name: data, mountPath: /var/lib/observability}
             {{- end }}
-            {{- if eq $component "collector" }}
-            - {name: hookd-client-ca, mountPath: /run/hookd-client-ca, readOnly: true}
-            {{- if and $root.Values.bauLanes $root.Values.bauLanes.enabled }}
-            - {name: bau-lanes-client-ca, mountPath: /run/bau-lanes-client-ca, readOnly: true}
-            {{- end }}
-            {{- end }}
             {{- if eq $component "grafana" }}
             - {name: encryption, mountPath: /run/grafana-secret, readOnly: true}
             - {name: provisioning, mountPath: /etc/grafana/provisioning, readOnly: true}
@@ -112,17 +100,6 @@ spec:
         {{- if ne $component "collector" }}
         - name: data
           persistentVolumeClaim: {claimName: {{ $name }}-data}
-        {{- end }}
-        {{- if eq $component "collector" }}
-        - name: hookd-client-ca
-          configMap: {name: hookd-client-ca, defaultMode: 0444}
-        {{- if and $root.Values.bauLanes $root.Values.bauLanes.enabled }}
-        - name: bau-lanes-client-ca
-          secret:
-            secretName: bau-lanes-ca
-            defaultMode: 0444
-            items: [{key: ca.crt, path: ca.crt}]
-        {{- end }}
         {{- end }}
         {{- if eq $component "grafana" }}
         - name: encryption
@@ -152,9 +129,6 @@ spec:
   selector: {app.kubernetes.io/name: {{ $name }}}
   ports:
     - {name: https, port: {{ $spec.port }}, targetPort: https}
-    {{- if and (eq $component "collector") $root.Values.bauLanes $root.Values.bauLanes.enabled }}
-    - {name: bau-lanes, port: {{ $root.Values.bauLanes.port | default 4319 }}, targetPort: bau-lanes}
-    {{- end }}
     {{- if eq $component "tempo" }}
     - {name: otlp-https, port: 4318, targetPort: 4318}
     {{- end }}
@@ -167,13 +141,13 @@ metadata:
   namespace: observability
   labels:
     {{- include "obs.labels" $root | nindent 4 }}
-  {{- /* Spec 11 "Abbau einer Cell": only a Cell with an end lets the claims go with the Application. */}}
+  {{- /* Only an installation with an end lets the claims go with the Application. */}}
   {{- if not $root.Values.wegwerf }}
   annotations:
     helm.sh/resource-policy: keep
   {{- end }}
 spec:
-  storageClassName: gp3
+  storageClassName: {{ $root.Values.storageClass | required "storageClass names the StorageClass of the four data volumes" }}
   volumeMode: Filesystem
   accessModes: [ReadWriteOnce]
   resources:

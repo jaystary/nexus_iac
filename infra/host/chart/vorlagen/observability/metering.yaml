@@ -1,0 +1,241 @@
+# CPU, memory and volumes per pod through the standard Collector, on every node.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: otel-node
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-node
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1102-observability
+    fabrik.example.org/agent: bootstrap
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: observability-otel-node
+  labels:
+    app.kubernetes.io/name: otel-node
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1102-observability
+    fabrik.example.org/agent: bootstrap
+rules:
+  - apiGroups: [""]
+    resources: [pods, namespaces]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [nodes/stats]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: observability-otel-node
+  labels:
+    app.kubernetes.io/name: otel-node
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1102-observability
+    fabrik.example.org/agent: bootstrap
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: observability-otel-node
+subjects:
+  - kind: ServiceAccount
+    name: otel-node
+    namespace: observability
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-node-config
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-node
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1102-observability
+    fabrik.example.org/agent: bootstrap
+data:
+  metering.yaml: |
+    receivers:
+      kubeletstats:
+        collection_interval: 30s
+        auth_type: serviceAccount
+        endpoint: https://${env:K8S_NODE_IP}:10250
+        ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        metric_groups: [pod, volume]
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_mib: 96
+        spike_limit_mib: 16
+      filter/metering:
+        error_mode: propagate
+        metric_conditions:
+          - 'not IsMatch(metric.name, "^k8s\\.(pod\\.cpu\\.time|pod\\.memory\\.working_set|volume\\.available|volume\\.capacity)$")'
+          # The receiver sets k8s.volume.type only with extra_metadata_labels, which needs the kubelet's /pods; the Task volume has a fixed name.
+          - 'IsMatch(metric.name, "^k8s\\.volume\\.") and resource.attributes["k8s.volume.name"] != "task-work"'
+      k8sattributes:
+        auth_type: serviceAccount
+        filter: {node_from_env_var: K8S_NODE_NAME}
+        pod_association:
+          - sources: [{from: resource_attribute, name: k8s.pod.uid}]
+        extract:
+          metadata: [k8s.pod.name]
+          labels:
+            - {tag_name: task_id, key: fabrik.example.org/task, from: pod}
+            - {tag_name: workflow, key: workflows.argoproj.io/workflow, from: pod}
+      transform/metering:
+        error_mode: propagate
+        metric_statements:
+          - 'keep_keys(resource.attributes, ["task_id", "workflow", "k8s.pod.name", "k8s.volume.name"])'
+          - 'set(scope.name, "fabrik")'
+          - 'set(scope.version, "")'
+          - 'keep_keys(scope.attributes, [])'
+          - 'set(metric.description, "")'
+          - 'set(datapoint.exemplars, nil)'
+    exporters:
+      prometheus_remote_write/mimir:
+        http:
+          endpoint: https://mimir.observability.svc.cluster.local:9009/api/v1/push
+          tls: {ca_file: /run/observability-tls/ca.crt, min_version: "1.3"}
+          timeout: 5s
+        timeout: 5s
+        retry_on_failure: {enabled: false}
+        remote_write_queue: {enabled: false}
+        resource_to_telemetry_conversion: {enabled: true, exclude_service_attributes: true}
+        target_info: {enabled: false}
+        max_batch_request_parallelism: 1
+    service:
+      telemetry:
+        logs: {level: error, encoding: json}
+        metrics: {level: none}
+      pipelines:
+        metrics:
+          receivers: [kubeletstats]
+          processors: [memory_limiter, filter/metering, k8sattributes, transform/metering]
+          exporters: [prometheus_remote_write/mimir]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: otel-node
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-node
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1102-observability
+    fabrik.example.org/agent: bootstrap
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: otel-node}
+  template:
+    metadata:
+      annotations:
+        # The Collector reads its file once at start; the digest of metering.yaml in the ConfigMap rolls the pods on a change.
+        fabrik.example.org/konfiguration-sha256: b7d6c5ae5ba778cea3e0e09e5003440ffd7f538df589340cdf725b248aa90b4b
+      labels:
+        app.kubernetes.io/name: otel-node
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/installation: {{ .Values.installation.name }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1102-observability
+        fabrik.example.org/agent: bootstrap
+    spec:
+      serviceAccountName: otel-node
+      tolerations:
+        - {operator: Exists}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: collector
+          image: {{ .Values.installation.registry }}/spiegel/docker.io/otel/opentelemetry-collector-contrib@sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
+          imagePullPolicy: IfNotPresent
+          args: [--config=/etc/observability/metering.yaml]
+          env:
+            - name: K8S_NODE_IP
+              valueFrom: {fieldRef: {fieldPath: status.hostIP}}
+            - name: K8S_NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/observability, readOnly: true}
+            - {name: tls, mountPath: /run/observability-tls, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: otel-node-config, defaultMode: 0444}
+        - name: tls
+          secret:
+            secretName: otel-collector-tls
+            defaultMode: 0440
+            items: [{key: ca.crt, path: ca.crt}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: otel-node
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-node
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1102-observability
+    fabrik.example.org/agent: bootstrap
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: otel-node}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: mimir}}
+      ports: [{protocol: TCP, port: 9009}]
+    # shortcut: whole VPC for kubelet and API because Karpenter nodes change IPs, narrow when the CNI can select nodes.
+    - to:
+        - ipBlock: {cidr: {{ .Values.installation.vpcCidr }}}
+        # shortcut: the whole Service CIDR for default/kubernetes, narrow it to the API address once a policy engine can name it.
+        - ipBlock: {cidr: {{ .Values.installation.serviceCidr }}}
+      ports:
+        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 10250}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mimir-otel-node
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-node
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1102-observability
+    fabrik.example.org/agent: bootstrap
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: mimir}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: otel-node}}
+      ports: [{protocol: TCP, port: 9009}]

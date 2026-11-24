@@ -24,11 +24,16 @@ NOCH_NICHT_VALIDE :=
 BEISPIEL := nordwind
 # Charts with their namespace; each renders with <chart>/ci/$(BEISPIEL)-values.yaml, the observability chart with the
 # values the host chart passes it. pre-ci fails on a Chart.yaml not listed.
-CHARTS := infra/host/chart:host infra/host/observability:observability infra/zentrale:zentrale infra/cell-addons/bootstrap:argocd
+CHARTS := infra/host/chart:host infra/host/observability:observability infra/zentrale:zentrale infra/cell-addons/objects:argocd
+# The host chart reads the installation manifest as its values, with what infra/cell-addons computes beside it.
+HOST_VALUES := -f infra/installationen/$(BEISPIEL).yaml -f infra/host/chart/ci/$(BEISPIEL)-values.yaml
+HOST_GOLDEN := infra/host/chart/ci/$(BEISPIEL)-golden.yaml
+# A second invented installation over the example: other names, an end, a value of the running installation missing.
+HOST_SECOND := infra/host/chart/ci/second-values.yaml
 # At most this many units at once (proposal: all of them together time out starting their providers on a loaded machine).
 PARALLELITAET ?= 4
 
-.PHONY: toolchain pre-ci ausrollen-plan ausrollen abbauen-plan abbauen spiegel
+.PHONY: toolchain pre-ci host-golden ausrollen-plan ausrollen abbauen-plan abbauen spiegel
 toolchain:
 	$(PYTHON) tools/toolchain/fetch.py
 	mkdir -p "$(TF_PLUGIN_CACHE_DIR)"
@@ -64,14 +69,32 @@ pre-ci: toolchain
 	@set -e; for f in $$(git ls-files --cached --others --exclude-standard '*Chart.yaml'); do d=$${f%/Chart.yaml}; \
 	  case " $(CHARTS) " in *" $$d:"*) ;; *) echo "$$d is not in CHARTS of the Makefile"; exit 1;; esac; done
 	@# The observability chart takes the values the host chart's Application passes it, so a renamed key shows here.
-	helm template t --namespace host infra/host/chart -f infra/host/chart/ci/$(BEISPIEL)-values.yaml \
+	helm template host --namespace argocd infra/host/chart $(HOST_VALUES) \
 	  | $(PYTHON) tools/ausrollen/valuesobject.py observability >"$(WORK)/infra_host_observability.yaml"
 	@set -e; for c in $(CHARTS); do p=$${c%%:*}; n=$${c##*:}; \
 	  v=$$p/ci/$(BEISPIEL)-values.yaml; [ -f $$v ] || v="$(WORK)/$$(echo $$p | tr / _).yaml"; \
-	  helm lint --quiet --namespace $$n $$p -f $$v; \
-	  helm template t --namespace $$n $$p -f $$v >/dev/null; \
+	  v="-f $$v"; [ $$p != infra/host/chart ] || v="$(HOST_VALUES)"; \
+	  helm lint --quiet --namespace $$n $$p $$v; \
+	  helm template t --namespace $$n $$p $$v >/dev/null; \
 	  echo "helm $$p: lint and template ok"; \
 	done
+	@# Generator drift: a changed template or example input without the new render fails here.
+	@helm template host --namespace argocd infra/host/chart $(HOST_VALUES) | diff -q $(HOST_GOLDEN) - >/dev/null \
+	  || { echo "$(HOST_GOLDEN) differs from the render of infra/host/chart; if the change is meant, run make host-golden" >&2; exit 1; }
+	@echo "$(HOST_GOLDEN): equals the render"
+	@helm template host --namespace argocd infra/host/chart $(HOST_VALUES) -f $(HOST_SECOND) >"$(WORK)/second.yaml"
+	@! grep -n $(BEISPIEL) "$(WORK)/second.yaml" || { echo "the render of $(HOST_SECOND) names the example $(BEISPIEL)" >&2; exit 1; }
+	@# The charts the Applications of the host chart install, rendered with the values they pass (chart archives are cached
+	@# by digest); rights, images and the CoreDNS rule are held to these renders, not to the values.
+	@rm -rf "$(WORK)/children"
+	CHART_CACHE="$(CACHE)/charts" $(PYTHON) tools/ausrollen/children.py $(HOST_GOLDEN) "$(WORK)/children" infra/installationen/$(BEISPIEL).yaml
+	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml $(HOST_GOLDEN) "$(WORK)"/children/*.yaml
+	$(PYTHON) tools/ausrollen/render_check.py $(HOST_SECOND) "$(WORK)/second.yaml"
+	$(PYTHON) infra/cell-addons/rechte_test.py "$(WORK)"/children/*.yaml
+
+# Rewrites the committed render after an intended change of the host chart or of the example inputs.
+host-golden: toolchain
+	helm template host --namespace argocd infra/host/chart $(HOST_VALUES) > $(HOST_GOLDEN)
 
 # Each is one terragrunt run --all over every unit of the installation INSTALLATION. TG_FILTER in the environment, read by
 # Terragrunt itself, narrows each to some units: TG_FILTER=./infra/cell runs that unit alone (docs/SPEC.md 8, A1).
@@ -92,9 +115,12 @@ abbauen: toolchain
 	  "last) are NOT destroyed and still cost money. Fix the cause, run make abbauen again, then count what is left with" \
 	  "tools/ausrollen/ausserhalb-iac.md, Abbau einer Cell, step 4." >&2; exit 1; }
 
-# Copies the images of infra/spiegel/images.txt into the installation's ECR, after infra/cell is applied.
+# Copies the charts without OCI upstream, this checkout's host and observability charts and the images of
+# infra/spiegel/images.txt into the installation's registry, after infra/cell is applied. The digests printed for
+# paket/host-chart and paket/observability are spec.host.chart.digest and spec.host.observability.digest.
 spiegel: toolchain
 	@test -n "$(INSTALLATION)" || { echo "usage: make $@ INSTALLATION=<installation>" >&2; exit 2; }
 	@set -eu; registry=$$(cd infra/cell && terragrunt output -raw registry); \
 	  region=$$($(PYTHON) -c 'import sys; sys.path.insert(0, "infra/installationen"); import check; print(check.parse_yaml(open(sys.argv[1]).read())["spec"]["region"])' "infra/installationen/$(INSTALLATION).yaml"); \
+	  for chart in temporal vcluster spire host observability; do infra/spiegel/chart-oci.sh "$$registry" $$chart; done; \
 	  infra/spiegel.sh "$$registry" "$$region"

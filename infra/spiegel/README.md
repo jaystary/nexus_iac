@@ -1,5 +1,14 @@
 # Privater Image-Spiegel
 
+**Current state (this repository).** `make spiegel INSTALLATION=<name>` runs `chart-oci.sh <registry> <chart>` for
+`temporal`, `vcluster`, `spire` (release archives, SHA-256 checked, packed to the catalog digest) and for `host` and
+`observability` (this checkout's charts, pushed to `paket/host-chart` and `paket/observability`; each prints
+`mirrored <ref>@<digest>`, the value of `spec.host.chart.digest` and `spec.host.observability.digest`), then
+`infra/spiegel.sh` for every line of `images.txt`. `chart-oci.sh --archive=<dir> <chart>` only writes the checked archive
+(used by `make pre-ci` to render the SPIRE chart). The versions in force are the lines of `images.txt` (Argo CD chart
+10.18.0, External Secrets 2.15.0); `age.py` holds charts to `CHART_RELEASES` and the host's images to `IMAGE_RELEASES`.
+The sections below describe the starting material.
+
 `images.txt` ist der gemeinsame Source-Katalog. Das vorhandene permanente Cell-Modul erzeugt pro Repository genau ein ECR-Repository mit unveränderlichen Tags und Scan-on-push; Cell99 erzeugt keines. `make spiegel` kopiert mit dem vorhandenen Root-Werkzeug digesttreu in den eigenen Account. Es gibt keinen Modellaufruf und keine zusätzliche IAM-Rolle.
 
 Kata4.3.1 ist durch die am02.11.2026 ausdrücklich genehmigte E-39-Altersausnahme freigegeben, ausschließlich für die exakte Chart-/Index-/AMD64-Child-/Config-Tuple in `infra/kata/upstream.json`. `age.py` enthält den festen Source-Entscheid `E-39` und prüft den unveränderten einzelnen Imageindex vor AWS-/Registryzugriff. Kein CLI-/Env-Skip, keine vom Aufrufer gewählte Uhrzeit. Veränderte/mehrfache Kata-Pins oder unbekannte Entscheidungen werden abgelehnt. Ohne Source-Entscheid gilt weiter04.11.2026 21:47:55UTC. E39 ersetzt keine Signature-/SBOM-/Scan-/Mirror-/Runtime-Abnahme und erweitert keine Rolle oder Image-Pushberechtigung.

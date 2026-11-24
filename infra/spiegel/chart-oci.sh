@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# Packs a chart without OCI upstream (temporal, vcluster) as an OCI chart and copies it into the mirror (E14.10).
-# usage: infra/spiegel/chart-oci.sh <registry> temporal|vcluster   (Root, from the repository root; needs helm 4, crane, aws, curl, python3)
+# Packs a chart without OCI upstream (temporal, vcluster, spire) as an OCI chart and copies it into the mirror (E14.10).
+# With host or observability it packs this checkout's chart of that name and copies it to paket/<chart name>.
+# usage: infra/spiegel/chart-oci.sh <registry> temporal|vcluster|spire|host|observability   (Root, from the repository root; needs helm 4, crane, aws, curl, python3)
 # <registry> is the output registry of infra/cell: the ECR host with the installation's path.
+# With --archive=<dir> in place of <registry> it only writes the checked archive into <dir> and touches no registry
+# (tools/ausrollen/children.py renders the chart from it).
 # The catalog pins the manifest digest. helm derives the manifest from the archive and its mtime, so the archive is
 # checked by SHA-256, its mtime and TZ are fixed, the result is built in a throwaway local registry and must match
 # the catalog digest before anything reaches ECR (tags there are immutable).
 set -euo pipefail
 # The pinned crane and helm of make toolchain, also when the script runs without make.
 PATH="$(python3 "$(dirname "$0")/../../tools/toolchain/fetch.py" --dir)/bin:$PATH"
-if [[ $# != 2 || ! $1 =~ ^[0-9]{12}\.dkr\.ecr\.eu-central-1\.amazonaws\.com(/[a-z0-9][a-z0-9._-]*)*$ ]]; then
-  echo 'usage: chart-oci.sh <registry> temporal|vcluster' >&2
+usage='usage: chart-oci.sh <registry>|--archive=<dir> temporal|vcluster|spire|host|observability'
+archive=
+if [[ $# == 2 && $1 == --archive=?* ]]; then
+  archive=${1#--archive=}
+elif [[ $# != 2 || ! $1 =~ ^[0-9]{12}\.dkr\.ecr\.eu-central-1\.amazonaws\.com(/[a-z0-9][a-z0-9._-]*)*$ ]]; then
+  echo "$usage" >&2
   exit 2
 fi
 registry=$1
@@ -30,8 +37,24 @@ case $2 in
     sha256=96ac5c5fb841c8708991b04382b81971405788378f7dbc413ec2fdb67f1d95dc
     mtime=202610051851.02
     ;;
+  spire)
+    source=spiffe.github.io/helm-charts-hardened/spire
+    version=0.31.0
+    url=https://github.com/spiffe/helm-charts-hardened/releases/download/spire-0.31.0/spire-0.31.0.tgz
+    sha256=2149508759dddc5e6a9248ee27b8b8d22371e42d7039a24f573c7ed262c3a889
+    mtime=2611161359.49 # two-digit year: 2026
+    ;;
+  host | observability)
+    # No catalog line: the pin of this chart is spec.host.<chart or observability> of the installation manifest, which
+    # infra/cell-addons checks against the registry.
+    dir="$here/../host/$([[ $2 == host ]] && echo chart || echo observability)"
+    source=$(awk '$1 == "name:" { print $2 }' "$dir/Chart.yaml")
+    version=$(awk '$1 == "version:" { print $2 }' "$dir/Chart.yaml")
+    url=
+    mtime=8001010000.00 # two-digit year: 1980
+    ;;
   *)
-    echo 'usage: chart-oci.sh <registry> temporal|vcluster' >&2
+    echo "$usage" >&2
     exit 2
     ;;
 esac
@@ -39,10 +62,14 @@ name=${source##*/}
 
 # The age and pin gate reads the whole catalog first, as spiegel.sh does.
 catalog=$(python3 "$here/age.py" "$here/images.txt")
-pin=$(printf '%s\n' "$catalog" | awk -v ref="$source:$version@" 'index($0, ref) == 1')
-[[ $pin =~ ^[^@[:space:]]+:[^:/@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "chart-oci: the catalog needs exactly one $source:$version line" >&2; exit 2; }
-digest=${pin##*@}
-dst="$registry/spiegel/$source:$version"
+digest=
+dst="$registry/paket/$source:$version"
+if [[ -n $url ]]; then
+  pin=$(printf '%s\n' "$catalog" | awk -v ref="$source:$version@" 'index($0, ref) == 1')
+  [[ $pin =~ ^[^@[:space:]]+:[^:/@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "chart-oci: the catalog needs exactly one $source:$version line" >&2; exit 2; }
+  digest=${pin##*@}
+  dst="$registry/spiegel/$source:$version"
+fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/chart-oci.XXXXXX")
 server=
@@ -54,23 +81,41 @@ trap cleanup EXIT
 export DOCKER_CONFIG="$work/docker" # the registry login lives only in this directory
 mkdir -p "$work/docker" "$work/pack"
 
-curl --fail --silent --show-error --location --output "$work/pack/$name-$version.tgz" "$url"
-actual=$(shasum -a 256 "$work/pack/$name-$version.tgz")
-[[ ${actual%% *} == "$sha256" ]] || { echo 'chart-oci: archive SHA-256 differs; stopping' >&2; exit 1; }
+if [[ -n $url ]]; then
+  curl --fail --silent --show-error --location --output "$work/pack/$name-$version.tgz" "$url"
+  actual=$(shasum -a 256 "$work/pack/$name-$version.tgz")
+  [[ ${actual%% *} == "$sha256" ]] || { echo 'chart-oci: archive SHA-256 differs; stopping' >&2; exit 1; }
+else
+  # The same files give the same archive: helm 4 writes each file's mtime into it, so every mtime is fixed first. The
+  # chart's .helmignore keeps its test inputs out.
+  cp -R "$dir" "$work/$name"
+  find "$work/$name" -exec env TZ=UTC touch -t "$mtime" {} +
+  (cd "$work" && TZ=UTC helm package "$name" --destination pack >/dev/null)
+fi
 TZ=UTC touch -t "$mtime" "$work/pack/$name-$version.tgz"
+if [[ -n $archive ]]; then
+  mkdir -p "$archive"
+  command cp -f "$work/pack/$name-$version.tgz" "$archive/"
+  echo "$archive/$name-$version.tgz"
+  exit 0
+fi
 
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 crane registry serve --address "127.0.0.1:$port" >"$work/registry.log" 2>&1 &
 server=$!
+up=
 for _ in $(seq 1 50); do
-  if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then break; fi
+  if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then up=1; break; fi
   sleep 0.2
 done
+[[ -n $up ]] || { echo "chart-oci: the local registry did not open port $port:" >&2; cat "$work/registry.log" >&2; exit 1; }
 TZ=UTC helm push "$work/pack/$name-$version.tgz" "oci://127.0.0.1:$port/pack" --plain-http >/dev/null
 local_ref="127.0.0.1:$port/pack/$name:$version"
-[[ $(crane digest "$local_ref") == "$digest" ]] || { echo "chart-oci: built digest differs from the catalog pin $digest; stopping" >&2; exit 1; }
+built=$(crane digest "$local_ref")
+[[ -n $digest ]] || digest=$built
+[[ $built == "$digest" ]] || { echo "chart-oci: built digest differs from the catalog pin $digest; stopping" >&2; exit 1; }
 
-aws ecr get-login-password --region eu-central-1 | crane auth login "${registry%%/*}" -u AWS --password-stdin >/dev/null 2>&1
+aws ecr get-login-password --region eu-central-1 | crane auth login "${registry%%/*}" -u AWS --password-stdin >/dev/null
 if [[ $(crane digest "$dst" 2>/dev/null || true) != "$digest" ]]; then crane copy "$local_ref" "$dst"; fi
 [[ $(crane digest "$dst") == "$digest" ]] || { echo "chart-oci: digest mismatch for $dst" >&2; exit 1; }
 echo "mirrored $dst@$digest"

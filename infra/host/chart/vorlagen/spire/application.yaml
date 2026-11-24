@@ -1,0 +1,75 @@
+# The trust root: one SPIRE server (sqlite3 and the disk key manager on a retained volume), an agent and the CSI driver on
+# every node, and the controller manager, from the hardened chart spire 0.31.0 of spiffe/helm-charts-hardened; chart and
+# images by digest from the mirror (infra/spiegel/images.txt). The bundle is ConfigMap spire/spire-bundle.
+{{- $mirror := printf "%s/spiegel" .Values.installation.registry }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: spire
+  namespace: argocd
+{{- if .Values.installation.wegwerf }}
+  # Deleting this Application deletes what it holds, not only the Application.
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+{{- end }}
+spec:
+  project: default
+  source:
+    repoURL: oci://{{ $mirror }}/spiffe.github.io/helm-charts-hardened/spire
+    targetRevision: sha256:a3e4ac4762c53200e4aa24d94bf5caf6a6c64aff930578147e3be3b5af3d11e9
+    path: .
+    helm:
+      releaseName: spire
+      # The chart's test pods pull a curl image from outside the mirror; Argo CD skips them anyway, this says so.
+      skipTests: true
+      valuesObject:
+        global:
+          # The chart's hook Jobs run a kubectl image; Argo CD applies and deletes the objects itself.
+          installAndUpgradeHooks: {enabled: false}
+          deleteHooks: {enabled: false}
+          spire:
+            clusterName: {{ .Values.installation.name }}
+            trustDomain: {{ .Values.installation.trustDomain }}
+            caSubject: {organization: {{ .Values.installation.name }}, commonName: {{ .Values.installation.trustDomain }}}
+            persistence: {storageClass: gp3-retain}
+        spire-server:
+          image: {registry: {{ $mirror }}/ghcr.io, tag: "sha256:ff546f4c62dafc479a0cd79eae9a7b6df2975754d75efd31706098e0d7548837"}
+          replicaCount: 1
+          bundleConfigMap: spire-bundle
+          # Named, so the chart adds no init container that changes the volume's owner with a further image.
+          podSecurityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+          controllerManager:
+            image: {registry: {{ $mirror }}/ghcr.io, tag: "sha256:4d2e7d0f46535190a0fb6b276db44b8b3fd9376b9f42e58c643ba407a3e5e15e"}
+            # The workspace layer's ClusterSPIFFEID objects name no class.
+            watchClassless: true
+            # No identity that nobody declared: the chart's defaults would give one to every pod.
+            identities:
+              clusterSPIFFEIDs:
+                default: {enabled: false}
+                oidc-discovery-provider: {enabled: false}
+                test-keys: {enabled: false}
+        spire-agent:
+          image: {registry: {{ $mirror }}/ghcr.io, tag: "sha256:ab3a8ce70435374cc5d84c81eabf0278dc046ddbc0a736d59694ba9e5975b1b6"}
+          # The chart's default is always: an agent would then trust a new server bundle without a person's look.
+          rebootstrapMode: never
+          # No second socket names, and with them no init container from a further image.
+          socketAlternate: {names: []}
+          tolerations: [{operator: Exists}]
+        spiffe-csi-driver:
+          image: {registry: {{ $mirror }}/ghcr.io, tag: "sha256:53bfb07bdde667f7f20f0d46cadca17043064c48d7603902fd090f03f38a40a1"}
+          nodeDriverRegistrar:
+            image: {registry: {{ $mirror }}/registry.k8s.io, tag: "sha256:b7fefd08651f00ac4df1a196ed4c621c2451fbb899297fe9fad9e36c667af0c0"}
+          tolerations: [{operator: Exists}]
+        spiffe-oidc-discovery-provider: {enabled: false}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: spire
+  syncPolicy:
+    automated:
+      # The server's volume holds the trust root's keys; a file dropped from the chart must not delete it.
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff: { duration: 30s, factor: 2, maxDuration: 10m }
