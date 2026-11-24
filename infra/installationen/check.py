@@ -27,6 +27,24 @@ ENDE_TAGE = 14
 # replace when infra/cell writes that rewrite.
 IDENTITY_HOST = "keycloak.zentrale.svc.cluster.local"
 WERTE = ("enum", "const", "pattern", "minimum", "maximum", "exclusiveMinimum", "format")
+DEFAULT_SANDBOXED_FAMILIES = ["m7i"]
+# AWS EC2 nested virtualization supported families (x86_64 Intel on Nitro):
+# https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/amazon-ec2-nested-virtualization.html (read 2026-11-25)
+NESTED_VIRTUALIZATION_FAMILIES = frozenset({
+    "m7i", "m7i-flex", "m8i", "m8id", "m8i-flex",
+    "c7i", "c7i-flex", "c8i", "c8id", "c8i-flex",
+    "r7i", "r7iz", "r8i", "r8id", "r8i-flex", "x8i",
+    "i7i", "i7ie",
+})
+# x86_64 EC2 families offering .metal sizes in eu-central-1 (AWS EC2 price list, 2026-11-24;
+# excludes Graviton/ARM families such as m7g because kata-deploy ships amd64 shims only).
+X86_METAL_FAMILIES = frozenset({
+    "c5", "c5d", "c5n", "c6a", "c6i", "c6id", "c6in", "c7a", "c7i", "c8a", "c8i", "c8id",
+    "i3", "i3en", "i4i", "i7i", "i7ie",
+    "m5", "m5d", "m5dn", "m5n", "m5zn", "m6a", "m6i", "m6id", "m6idn", "m6in", "m7a", "m7i", "m8a", "m8azn", "m8i", "m8id",
+    "r5", "r5b", "r5d", "r5dn", "r5n", "r6a", "r6i", "r6id", "r6idn", "r6in", "r7a", "r7i", "r7iz", "r8a", "r8i", "r8id",
+    "x2idn", "x2iedn", "x8i", "z1d",
+})
 
 class YamlError(Exception):
     pass
@@ -272,6 +290,29 @@ def _duration_seconds(value):
     return None
 
 
+def sandboxed_family_check(prefix, sandboxed, strict_types=False):
+    """Validate spec.knoten.sandboxed families against nestedVirtualization; return (nested, supported_families, findings)."""
+    if not isinstance(sandboxed, dict):
+        return None, [], ([f"{prefix}spec.knoten.sandboxed must be a mapping"] if strict_types else [])
+    nested = sandboxed["nestedVirtualization"] if "nestedVirtualization" in sandboxed else True
+    families = sandboxed["instanceFamilies"] if "instanceFamilies" in sandboxed else DEFAULT_SANDBOXED_FAMILIES
+    if not isinstance(nested, bool):
+        return None, [], ([f"{prefix}spec.knoten.sandboxed.nestedVirtualization {nested!r} must be a boolean"] if strict_types else [])
+    if not isinstance(families, list) or not families or not all(isinstance(f, str) and f for f in families):
+        return None, [], ([f"{prefix}spec.knoten.sandboxed.instanceFamilies must be a non-empty list of family names"] if strict_types else [])
+    allowed = NESTED_VIRTUALIZATION_FAMILIES if nested else X86_METAL_FAMILIES
+    why = "AWS EC2 nested virtualization (x86_64)" if nested else "x86_64 bare-metal (.metal) Kata pools"
+    supported, findings = [], []
+    for family in families:
+        if not strict_types and not re.fullmatch(r"[a-z][0-9]+[a-z0-9-]*", family):
+            continue
+        if family not in allowed:
+            findings.append(f"{prefix}spec.knoten.sandboxed.instanceFamilies includes {family!r}, which does not support {why}")
+        else:
+            supported.append(family)
+    return nested, supported, findings
+
+
 # What the roots of the Zentrale (infra/datenbank, infra/zentrale/wurzel, infra/zentrale/keycloak) read from the manifest
 # of an installation with a Zentrale (its input, spec.identity or spec.git): optional in the schema, required here, so a gap stops the lint, not the plan.
 ZENTRALE_PFLICHT = [("datenbank",), ("eintritt", "identityHost"), ("identity", "realm"), ("identity", "groupScheme"),
@@ -310,6 +351,9 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
     pool = dig(spec, "knoten", "steuerung") or {}
     if isinstance(pool.get("max"), int) and pool["max"] < pool.get("min", 1):
         out.append(f"{name}: spec.knoten.steuerung.max {pool['max']} is below min {pool.get('min', 1)}")
+    if isinstance(spec.get("knoten"), dict) and "sandboxed" in spec["knoten"]:
+        _, _, fam_findings = sandboxed_family_check(f"{name}: ", spec["knoten"]["sandboxed"], strict_types=False)
+        out += fam_findings
     release, minor = dig(spec, "kubernetes", "nodeRelease"), dig(spec, "kubernetes", "minor")
     if isinstance(release, str) and not release.startswith(f"{minor}."):
         out.append(f"{name}: spec.kubernetes.nodeRelease {release} is no release of spec.kubernetes.minor {minor}")

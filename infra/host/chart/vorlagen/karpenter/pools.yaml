@@ -1,6 +1,8 @@
 # The node pool every Stream without a pool of its own shares, and the two node classes a pool can name. Sizes and families
 # are a proposal until a first measurement; the limits come from spec.knoten.shared.
 {{- $i := .Values.installation }}
+{{- $sandboxed := $i.knoten.sandboxed | default dict }}
+{{- $nested := not (and (hasKey $sandboxed "nestedVirtualization") (not $sandboxed.nestedVirtualization)) }}
 {{- range $class := list "default" "sandboxed" }}
 apiVersion: karpenter.k8s.aws/v1
 kind: EC2NodeClass
@@ -21,6 +23,11 @@ spec:
       volumeSize: 50Gi
       volumeType: gp3
     rootVolume: true
+{{- if and (eq $class "sandboxed") $nested }}
+  # Filters EC2 types to those reporting nested-virtualization and enables it on launch (proposal: cheaper than .metal).
+  cpuOptions:
+    nestedVirtualization: enabled
+{{- end }}
   instanceProfile: {{ $i.name }}-karpenter-node
   metadataOptions:
     httpEndpoint: enabled
@@ -48,11 +55,6 @@ spec:
       kubelet:
         config:
           podPidsLimit: {{ $i.knoten.podPidsLimit | default 4096 }}
-{{- if eq $class "sandboxed" }}
-        # (proposal) The one label the Kata installer and its RuntimeClass select; no pool names this class yet.
-        flags:
-          - --node-labels={{ $i.labelPrefix }}/kata=true
-{{- end }}
 ---
 {{- end }}
 apiVersion: karpenter.sh/v1

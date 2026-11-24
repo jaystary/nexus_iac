@@ -50,6 +50,7 @@ pre-ci: toolchain
 	$(PYTHON) infra/konten/check.py
 	$(PYTHON) infra/installationen/check_test.py
 	$(PYTHON) infra/konten/vorhanden_test.py
+	$(PYTHON) infra/konten/check_test.py
 	$(PYTHON) infra/helm_registry_test.py
 	$(PYTHON) infra/spire/aws/destroy_exclude_test.py
 	$(PYTHON) tools/ausrollen/vergleich.py --check
@@ -105,6 +106,7 @@ pre-ci: toolchain
 	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml >"$(WORK)/zentrale.yaml"
 	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml "$(WORK)/zentrale.yaml"
 	$(PYTHON) infra/external-secrets/access_check.py $(BEISPIEL) $(HOST_GOLDEN) "$(WORK)/zentrale.yaml"
+	$(PYTHON) infra/host/chart/ci/kata_test.py
 	$(PYTHON) infra/cell-addons/rechte_test.py "$(WORK)"/children/*.yaml
 
 # Rewrites the committed render after an intended change of the host chart or of the example inputs.

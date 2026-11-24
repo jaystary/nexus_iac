@@ -73,6 +73,20 @@ class HostKeys(unittest.TestCase):
         self.assertEqual(len(found), 1, found)
         self.assertIn("spec.registry.pfad", found[0])
 
+    def test_the_sandboxed_node_class_input(self):
+        self.assertEqual(findings(lambda spec: spec["knoten"].pop("sandboxed", None)), [])
+        self.assertEqual(findings(lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": False, "instanceFamilies": ["m7i", "c7i"]})), [])
+        self.assertEqual(findings(lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": True, "instanceFamilies": ["m7i", "m8i", "c7i-flex"]})), [])
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": True, "instanceFamilies": ["m7g"]}), "does not support AWS EC2 nested virtualization")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": True, "instanceFamilies": ["m6i"]}), "does not support AWS EC2 nested virtualization")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": False, "instanceFamilies": ["m7g"]}), "does not support x86_64 bare-metal")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": False, "instanceFamilies": ["m7i-flex"]}), "does not support x86_64 bare-metal")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": "enabled"}), "$.spec.knoten.sandboxed.nestedVirtualization")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"instanceFamilies": []}), "$.spec.knoten.sandboxed.instanceFamilies")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"instanceFamilies": ["m7i", "m7i"]}), "$.spec.knoten.sandboxed.instanceFamilies")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"instanceFamilies": ["M7I"]}), "$.spec.knoten.sandboxed.instanceFamilies[0]")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"unknown": True}), "$.spec.knoten.sandboxed: unknown field unknown")
+
     def test_keys_of_the_factory_model_are_gone(self):
         one(self, lambda spec: spec.update(factoryKnoten=1), "unknown field factoryKnoten")
         one(self, lambda spec: spec["registry"].update(bauRepositories=["werkbank"]), "unknown field bauRepositories")

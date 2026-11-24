@@ -30,9 +30,6 @@ docker.io/grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3
 quay.io/microcks/microcks-uber:1.15.0@sha256:97e74ff545d020f9f20141a0edc4ec1a99f32b7bfeacc81aadd47d8ffc642ffe
 docker.io/mitmproxy/mitmproxy:12.2.3@sha256:00b77b5d8804c8ad18cb6caefbf9d5849e895e8986c5ce011f4ae30f4385962f
 
-# E-60 CI, AMD64 manifests only because the pool and m1-pilot are x86; evidence: infra/ci/upstream.json.
-quay.io/argoproj/workflow-controller:v4.1.5@sha256:67b446fa9aa6844383b831afc34fd65231b033a8586a35652dfb364aaf35fa03
-quay.io/argoproj/argoexec:v4.1.5@sha256:e9f41adeb7b90a8549036e7c48421eb0e5c134a0151e6a56c45c66553b314ff9
 # Kueue v0.20.4 for bau-ci (Spec 48 section 5.5), released 2026-10-29T13:20:20Z (E-76: 7 days), AMD64 manifest of index sha256:f246385d…; root infra/bau-ci/plattform.
 registry.k8s.io/kueue/kueue:v0.20.4@sha256:c0638fdd47fb9a8b256a6f67222cc60f7d6f9ddd2eb2459db29df5997bac3667
 public.ecr.aws/karpenter/controller:1.15.0@sha256:ab0f953e1460c61566d48209b517734ba79fe2105f335af1ff85faa8b6baf157
@@ -40,9 +37,6 @@ docker.io/library/golang:1.27.2-trixie@sha256:2d658507a011f1eadc0114d7a421b312b2
 # Bases of the build repositories in spec.registry.bauRepositories of the Cell (E-76: 7 days), AMD64 manifests; copied by the runner job (infra/build/mirror-one.sh).
 docker.io/library/golang:1.27.3-trixie@sha256:5bbe76a31abbe0f1449d7820e550131c020b097c24d3bcfc5ad1231779982c1c
 docker.io/library/python:3.15.2-slim-trixie@sha256:3053ea19f29305df68292b41291d621e0cbc9c1c826822c631713891ea0b64e9
-# Spec 43: makes workload Pods from OpenShell's Sandbox objects. AMD64 manifest only because m1-pilot is x86; evidence: infra/agent-sandbox/upstream.json.
-registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.7@sha256:d13d49c483356be2d117c7de5c65f9780a83e3096ef82df5ea9d727967322596
-docker.io/ubuntu/squid:6.6-24.04_edge@sha256:8a3baed477e2c282ab8aa5edad442f69873246964f225c5c2ae8364b6610963c
 # Temporal probe and TaskWorkflow histories (E5.2d, E5.3e); age checked 07.11.2026, see 00-pruefbericht.md.
 docker.io/temporalio/server:1.32.1@sha256:acecbab5b0b8ae9cf4012b508866ca97feda3709577bf157b537239f40029049
 docker.io/temporalio/admin-tools:1.32.1@sha256:9ef0dc5b063bf4ffd5c1512de72e0e73e225bd2c7006a18ce69bd592a8862a83

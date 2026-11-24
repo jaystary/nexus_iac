@@ -7,15 +7,12 @@
   "infra/zentrale/values.yaml": 1
  },
  "factory-name": {
-  "infra/ausrollen-vergleich.schema.json": 1,
-  "infra/ausrollen-vergleich.yaml": 1,
   "infra/installationen/README.md": 4,
   "infra/installationen/installation.schema.json": 3,
   "infra/installationen/schlaf.py": 1,
   "infra/konto/README.md": 1,
-  "infra/spiegel/images.txt": 2,
   "tools/ausrollen/ausserhalb-iac.md": 7,
-  "tools/ausrollen/vergleich.py": 4
+  "tools/ausrollen/vergleich.py": 3
  },
  "repo-name": {
   "infra/installationen/README.md": 2

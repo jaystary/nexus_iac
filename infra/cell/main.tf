@@ -46,13 +46,11 @@ output "cluster" {
     certificate_authority = try(base64decode(aws_eks_cluster.cell.certificate_authority[0].data), null)
   }
 
-  # E-89 (spec 11, E6.12): the compute this root may run, node groups at max_size and the NAT instance, stays within the
-  # limits of spec.kapazitaet of the account file; a larger footprint needs a higher limit there.
-  # shortcut: counts this root's instances only; the account's other instances are bounded by spec.quote of the account file
-  # (infra/konto) and Karpenter's pools by their NodePool limits; count them here once a live inventory is wanted at plan time.
+  # The installation's compute (managed node groups at max_size, NAT instance, and declared Karpenter pool CPU limits) stays
+  # within spec.kapazitaet of the account file as one sum; a larger footprint needs a higher limit there.
   precondition {
     condition     = module.kapazitaet.passt
-    error_message = "The Cell's node groups and NAT instance exceed spec.kapazitaet of the account file: an instance type without vcpu entry or above vcpuJeInstanz, or more than instanzen or vcpuGesamt."
+    error_message = "The installation's managed compute and Karpenter pool limits exceed spec.kapazitaet of the account file: ${join("; ", module.kapazitaet.befunde)}"
   }
 }
 
@@ -60,6 +58,7 @@ module "kapazitaet" {
   source     = "./kapazitaet"
   kapazitaet = local.konto.spec.kapazitaet
   rechner    = local.rechner
+  pools      = local.karpenter_pools
 }
 
 locals {
@@ -67,6 +66,11 @@ locals {
     [for g in [aws_eks_node_group.system, aws_eks_node_group.steuerung] : { typen = g.instance_types, anzahl = g.scaling_config[0].max_size }],
     [{ typen = [aws_instance.nat.instance_type], anzahl = 1 }],
   )
+  karpenter_pools = {
+    for name in try(keys(local.spec.knoten), []) :
+    name => (try(local.spec.knoten[name].limits.cpu, null) != null ? try(tostring(local.spec.knoten[name].limits.cpu), "") : "")
+    if try(contains(keys(local.spec.knoten[name]), "limits"), false)
+  }
 }
 
 # The subnet of the node groups; the CI nodes of Karpenter start in the same one.

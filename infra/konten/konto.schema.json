@@ -79,15 +79,15 @@
           }
         },
         "kapazitaet": {
-          "description": "Obergrenze der Rechenleistung, die die Wurzel infra/cell einer Installation in diesem Account anlegen darf: Knotengruppen mit max_size und die NAT-Instanz. Die Vorbedingung des Outputs cluster in infra/cell/main.tf bricht den Plan ab, wenn ein Typ ohne Eintrag in vcpu, ein Typ über vcpuJeInstanz oder mehr als instanzen oder vcpuGesamt verlangt wird. Die Werte des Beispiels sind ein Vorschlag (die kleinste Variante innerhalb von quote.vcpuOnDemand).",
+          "description": "Obergrenze der Rechenleistung, die eine Installation in diesem Account anlegen darf: verwaltete Knotengruppen mit max_size, die NAT-Instanz und deklarierte Karpenter-Pool-Limits (shared, sowie sandboxed wenn vorhanden) als eine gemeinsame Summe gegen vcpuGesamt. Die eine Regel liegt im Modul infra/cell/kapazitaet; sowohl die Vorbedingung des Outputs cluster in infra/cell/main.tf als auch infra/konten/check.py rufen sie auf. Zudem prüft infra/konten/check.py offline, dass jede Familie in spec.knoten.sandboxed.instanceFamilies zu nestedVirtualization passt und mindestens einen zulässigen Typ in vcpu innerhalb von vcpuJeInstanz und vcpuGesamt hat. Die Werte des Beispiels sind ein Vorschlag (die kleinste Variante innerhalb von quote.vcpuOnDemand).",
           "type": "object",
           "additionalProperties": false,
           "required": ["vcpuJeInstanz", "instanzen", "vcpuGesamt", "vcpu"],
           "x-wirkung": {"kosten": "keine; die Grenze ist eine Obergrenze, kein Verbrauch", "riskClass": null, "aenderbar": "jederzeit"},
           "properties": {
             "vcpuJeInstanz": {"description": "Höchste vCPU-Zahl eines einzelnen Instanztyps.", "type": "integer", "minimum": 1, "x-wirkung": {"kosten": "keine; eine höhere Grenze erlaubt mehr Instanzen und damit mehr Kosten", "riskClass": null, "aenderbar": "jederzeit"}},
-            "instanzen": {"description": "Höchste Zahl der Instanzen zusammen, Knotengruppen mit max_size gezählt, die NAT-Instanz mit 1.", "type": "integer", "minimum": 1, "x-wirkung": {"kosten": "keine; eine höhere Grenze erlaubt mehr Instanzen und damit mehr Kosten", "riskClass": null, "aenderbar": "jederzeit"}},
-            "vcpuGesamt": {"description": "Höchste vCPU-Summe aller Instanzen zusammen; je Gruppe max_size mal die vCPU ihres größten Typs.", "type": "integer", "minimum": 1, "x-wirkung": {"kosten": "keine; eine höhere Grenze erlaubt mehr Instanzen und damit mehr Kosten", "riskClass": null, "aenderbar": "jederzeit"}},
+            "instanzen": {"description": "Höchste Zahl der verwalteten Instanzen zusammen, Knotengruppen mit max_size gezählt, die NAT-Instanz mit 1.", "type": "integer", "minimum": 1, "x-wirkung": {"kosten": "keine; eine höhere Grenze erlaubt mehr Instanzen und damit mehr Kosten", "riskClass": null, "aenderbar": "jederzeit"}},
+            "vcpuGesamt": {"description": "Höchste vCPU-Summe aus verwalteten Instanzen (je Gruppe max_size mal vCPU des größten Typs, plus NAT-Instanz) und deklarierten Karpenter-Pool-Limits (spec.knoten.<pool>.limits.cpu) zusammen.", "type": "integer", "minimum": 1, "x-wirkung": {"kosten": "keine; eine höhere Grenze erlaubt mehr Instanzen und damit mehr Kosten", "riskClass": null, "aenderbar": "jederzeit"}},
             "vcpu": {"description": "vCPU je Instanztyp, den eine Installation nutzen darf (Typname wie t4g.large); ein Typ ohne Eintrag ist nicht erlaubt.", "type": "object", "additionalProperties": {"type": "integer", "minimum": 1}, "x-wirkung": {"kosten": "keine; ein Eintrag erlaubt den Typ", "riskClass": null, "aenderbar": "jederzeit"}}
           }
         },

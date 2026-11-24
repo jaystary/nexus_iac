@@ -67076,11 +67076,14 @@ spec:
           name: custom-configs
           readOnly: true
       nodeSelector:
-        kubernetes.io/arch: amd64
-        ws.nordwind.example.org/kata: "true"
+        ws.nordwind.example.org/runtime: sandboxed
       priorityClassName: system-node-critical
       serviceAccountName: kata-deploy-sa
       terminationGracePeriodSeconds: 600
+      tolerations:
+      - effect: NoSchedule
+        key: ws.nordwind.example.org/pool
+        operator: Exists
       volumes:
       - emptyDir: {}
         name: tmp
@@ -67135,8 +67138,6 @@ spec:
           name: kata-deploy-custom-configs
         name: custom-configs
   updateStrategy:
-    rollingUpdate:
-      maxUnavailable: 1
     type: OnDelete
 ---
 # Source: host-chart/templates/host.yaml
@@ -67674,6 +67675,8 @@ spec:
       volumeSize: 50Gi
       volumeType: gp3
     rootVolume: true
+  cpuOptions:
+    nestedVirtualization: enabled
   instanceProfile: nordwind-karpenter-node
   kubelet:
     maxPods: 110
@@ -67697,9 +67700,6 @@ spec:
       kubelet:
         config:
           podPidsLimit: 4096
-        # (proposal) The one label the Kata installer and its RuntimeClass select; no pool names this class yet.
-        flags:
-          - --node-labels=ws.nordwind.example.org/kata=true
 ---
 # Source: host-chart/templates/host.yaml
 apiVersion: external-secrets.io/v1
@@ -67934,7 +67934,7 @@ spec:
     consolidateAfter: 5m
     consolidationPolicy: WhenEmpty
   limits:
-    cpu: "16"
+    cpu: "10"
     memory: 64Gi
   template:
     metadata:
@@ -68207,10 +68207,7 @@ overhead:
     memory: 130Mi
 scheduling:
   nodeSelector:
-    kata-deploy.katacontainers.io/default: "true"
-    katacontainers.io/kata-runtime: "true"
-    kubernetes.io/arch: amd64
-    ws.nordwind.example.org/kata: "true"
+    ws.nordwind.example.org/runtime: sandboxed
 ---
 # Source: host-chart/templates/host.yaml
 apiVersion: external-secrets.io/v1
@@ -68405,10 +68402,10 @@ spec:
       resources:
       - nodes
   validations:
-  - expression: has(oldObject.metadata.labels) && 'ws.nordwind.example.org/kata' in
-      oldObject.metadata.labels && oldObject.metadata.labels['ws.nordwind.example.org/kata']
-      == 'true'
-    message: Kata installer may change only nodes labelled for Kata
+  - expression: has(oldObject.metadata.labels) && 'ws.nordwind.example.org/runtime'
+      in oldObject.metadata.labels && oldObject.metadata.labels['ws.nordwind.example.org/runtime']
+      == 'sandboxed'
+    message: Kata installer may change only nodes labelled for the sandboxed runtime
   - expression: object.spec == oldObject.spec
     message: Kata installer may not change a node spec
   - expression: has(object.metadata.labels) && object.metadata.labels.all(k, (k.startsWith('katacontainers.io/')
