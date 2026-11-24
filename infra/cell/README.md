@@ -13,7 +13,8 @@ The workspace is the installation's name; every value comes from its manifest
   with `AmazonEKSClusterAdminPolicy` for each `spec.zugang.admins` (the deploy identity) and for
   `spec.zugang.breakGlassRole`; the add-ons `vpc-cni`, `kube-proxy`, `coredns`, `eks-pod-identity-agent`,
   `aws-ebs-csi-driver` with its snapshotter, `snapshot-controller` and `cert-manager`, each at
-  `spec.kubernetes.addons.<key>`.
+  `spec.kubernetes.addons.<key>`. The network policy agent of `vpc-cni` is off, because Cilium, chained to it by
+  `infra/cell-addons`, enforces policy; with `spec.netz.cni: eni` the add-on `vpc-cni` is not created.
 - **Nodes** (`eks.tf`, `steuerung.tf`): the managed node groups `system-ondemand` (`spec.systemKnoten` nodes of the size
   class, untainted) and `steuerung-ondemand` (`spec.knoten.steuerung`, label and `NoSchedule` taint
   `<spec.workspaces.labelPrefix>/pool=steuerung`). Both launch templates carry IMDSv2 with hop limit 1, a root volume

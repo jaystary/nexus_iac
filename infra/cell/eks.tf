@@ -132,19 +132,22 @@ resource "aws_eks_access_policy_association" "admin" {
   }
 }
 
-# A permanent Cell runs the add-on's verified Standard default (no enforcing mode), a rebuild Cell (wiederaufbauVon) explicit
-# Standard; Strict with no policy yet denies every pod, so no Cell renders it before the Strict acceptance (Spec 11 "VPC CNI").
+# The VPC CNI stays the IP manager and Cilium, chained to it by infra/cell-addons, is the only policy enforcer: the add-on's
+# own network policy agent is off. In mode eni (spec.netz.cni) Cilium replaces the VPC CNI, and the add-on is not created.
 resource "aws_eks_addon" "vpc_cni" {
   cluster_name                = aws_eks_cluster.cell.name
   addon_name                  = "vpc-cni"
   addon_version               = try(local.addons.vpcCni, null)
   resolve_conflicts_on_create = "OVERWRITE"
   configuration_values = jsonencode({
-    enableNetworkPolicy = "true"
+    enableNetworkPolicy = "false"
     podLabels           = local.bootstrap_pod_labels
     # aws-node tags the ENIs it creates (Spec 03); ENIs that exist keep their tags until their node goes.
-    env = merge({ ADDITIONAL_ENI_TAGS = jsonencode(local.installation_volume_tags) }, local.disposable_installation ? { NETWORK_POLICY_ENFORCING_MODE = "standard" } : {})
+    env = { ADDITIONAL_ENI_TAGS = jsonencode(local.installation_volume_tags) }
   })
+  lifecycle {
+    enabled = try(local.spec.netz.cni, "chained") == "chained"
+  }
 }
 
 resource "aws_eks_addon" "kube_proxy" {
