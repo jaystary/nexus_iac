@@ -126,9 +126,13 @@ This repository must end with none.
 | `stellwerk/*.cel.yaml`, `infra/context/lakehouse/` | none: their roots were not copied | – |
 
 Removed by A0: the capacity limits are `spec.kapazitaet` of the account file (schema in `infra/konten/konto.schema.json`,
-checked by `infra/konten/check.py`); `infra/spiegel.sh` and `infra/spiegel/chart-oci.sh` call the pinned `crane`; the
+checked by `infra/konten/check.py`, enforced by the module `infra/cell/kapazitaet` and its offline `tofu test`);
+`infra/spiegel.sh` and `infra/spiegel/chart-oci.sh` put the pinned tools of `make toolchain` first on `PATH`; the
 Makefile has `ausrollen`, `ausrollen-plan`, `abbauen`, `abbauen-plan` and `spiegel`; `infra/cell-addons` reads the
 Factories from `keycloak.factories` of its Zentrale input in place of module `fabriken`, no longer reads the state of
 `infra/context/memory` (the host values lose `memoryId` and `adressen.agentcore`), and reads the host chart's schema from
 `infra/host/chart/`; `infra/ausrollen-vergleich.yaml` has no check of a root that is not here; `exclude_from_copy` names
-`docs/` and `tools/` only; `infra/cell/no_name_literals_test.py` reads the Factory names from the example installations.
+`docs/` and `tools/` only; `infra/cell/no_name_literals_test.py` reads the installation and Factory names from the
+example installations; `infra/cell-addons/factory-host.json` is empty, so no input names the Cell model's running Cell;
+the host chart lost its unused `release` values (keys of the Factory's `fabrik-cell`, among them a provenance string
+of `stellwerk/rbac-matrix.yaml`), whose template was left out.

@@ -2,6 +2,8 @@
 # Copies every image from infra/spiegel/images.txt into the cell's ECR mirror, digest-preserving and idempotent.
 # Usage: infra/spiegel.sh <registry> <region>   (make spiegel passes both from the cell manifest via tofu output)
 set -euo pipefail
+# The pinned crane of make toolchain, also when the script runs without make.
+PATH="$(python3 "$(dirname "$0")/../tools/toolchain/fetch.py" --dir)/bin:$PATH"
 
 registry=$1
 region=$2

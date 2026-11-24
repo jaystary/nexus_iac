@@ -5,6 +5,8 @@
 # checked by SHA-256, its mtime and TZ are fixed, the result is built in a throwaway local registry and must match
 # the catalog digest before anything reaches ECR (tags there are immutable).
 set -euo pipefail
+# The pinned crane and helm of make toolchain, also when the script runs without make.
+PATH="$(python3 "$(dirname "$0")/../../tools/toolchain/fetch.py" --dir)/bin:$PATH"
 if [[ $# != 2 || ! $1 =~ ^[0-9]{12}\.dkr\.ecr\.eu-central-1\.amazonaws\.com$ ]]; then
   echo 'usage: chart-oci.sh <registry> temporal|vcluster' >&2
   exit 2
