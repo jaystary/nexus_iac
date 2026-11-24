@@ -88,6 +88,11 @@ generate "abbau" {
   if_disabled = "remove_terragrunt"
   disable     = local.standalone && !include.root.locals.endet
   contents    = <<-EOF
+    resource "helm_release" "cilium" {
+      lifecycle {
+        prevent_destroy = false
+      }
+    }
     resource "kubernetes_namespace_v1" "argocd" {
       lifecycle {
         prevent_destroy = false
