@@ -1,7 +1,7 @@
 # The Cell's host objects that belong to no Factory, rendered by Argo CD itself from the chart blaupause/cell-host (GitOps
 # Bridge, spec 11 "Cell als Terragrunt-Unit"): this root hands the chart its values in the Application bootstrap, from the
 # Cell input, the outputs of the roots before it and the public objects of the running Cell. For every Cell with a bootstrap
-# (local.pilot) unless spec.cellHost is verzeichnis: Cell 01 keeps the committed directory blaupause/installations/<installation>/ and its
+# (local.pilot) unless spec.cellHost is verzeichnis: Cell 01 keeps the committed directory blaupause/cells/<installation>/ and its
 # bootstrap in main.tf.
 locals {
   cell_host = local.pilot && try(local.spec.cellHost, "chart") == "chart"

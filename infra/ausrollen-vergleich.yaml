@@ -153,7 +153,7 @@ pruefungen:
     befehl: [tofu, -chdir=infra/gateways/endpoints, state, list]
     beziehung: gleich-nach-namen
     weglassen: []
-  # What Argo CD syncs from blaupause/installations/<installation>/ once bootstrap is Synced and Healthy.
+  # What Argo CD syncs from blaupause/cells/<installation>/ once bootstrap is Synced and Healthy.
   - id: namensraeume
     schritt: bootstrap-sync
     befehl: [kubectl, --context, <installation>, get, namespaces, -o, 'jsonpath={range .items[*]}{.metadata.name} {.metadata.labels.pod-security\.kubernetes\.io/enforce}{"\n"}{end}']

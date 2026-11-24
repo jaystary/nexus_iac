@@ -530,7 +530,7 @@ resource "helm_release" "argocd" {
 }
 
 # External Secrets Operator of the pilot (Spec 51, E14.14e): the second release of this root after E-124 Punkt 2, so it needs
-# no repo-creds from Argo CD; its stores, generator and ExternalSecrets come from blaupause/installations/<installation>/ through bootstrap.
+# no repo-creds from Argo CD; its stores, generator and ExternalSecrets come from blaupause/cells/<installation>/ through bootstrap.
 locals {
   catalog       = [for l in split("\n", file("${path.module}/../spiegel/images.txt")) : trimspace(l)]
   eso_chart_pin = regex("^([^@]+):[^:/@]+@(sha256:[0-9a-f]{64})$", one([for l in local.catalog : l if startswith(l, "ghcr.io/external-secrets/charts/external-secrets:")]))

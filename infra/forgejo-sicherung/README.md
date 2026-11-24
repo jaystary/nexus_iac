@@ -8,7 +8,7 @@ Sicherung und Restore-Probe nach [Spec 48 Abschnitt 7](../../docs/specs/48-bauen
 | `probe/main.tf` | Restore-Probe der Forgejo, einziger Schreiber von `zentrale-probe` (AK-48-41): Volume aus dem letzten Snapshot (`quelle=snapshot`) oder leer für die S3-Kopie (`quelle=s3`), Namespace, Netz, PostgreSQL, Jobs, Keycloak und Forgejo aus dem Chart `infra/zentrale`; mit `bruecke_ca_pem` dazu `ci-bridge` im Probenmodus in `bau-ci` |
 | `probe/skripte/` | Shell der Probe-Jobs: PostgreSQL, Wiederherstellung, `git fsck` |
 | `sicherung.py` | `zentrale`: rendert CronJobs, ServiceAccounts, NetworkPolicies und die ConfigMap mit `daten.py` als YAML; `probe-beleg` (liest die Probe, schreibt `restore-probe.json`); `postgres-probe`, `probe-ende` |
-| `blaupause/installations/<installation>/workloads/forgejo-sicherung/zentrale.yaml` | die Ausgabe von `sicherung.py zentrale`; einziger Schreiber der Objekte ist die Bootstrap-Application der Cell (Spec 51, E14.14j). `sicherung_test.py` scheitert, sobald Code und Datei auseinanderlaufen |
+| `blaupause/cells/<installation>/workloads/forgejo-sicherung/zentrale.yaml` | die Ausgabe von `sicherung.py zentrale`; einziger Schreiber der Objekte ist die Bootstrap-Application der Cell (Spec 51, E14.14j). `sicherung_test.py` scheitert, sobald Code und Datei auseinanderlaufen |
 | `daten.py` | Schritte im Pod: Export, Upload, Download, Secrets der Probe, Prüfung, Dumps aller Datenbanken und ihre Prüfung |
 
 `probe/`, `sicherung.py`, `daten.py`, ihre Tests und das gerenderte `zentrale.yaml` liegen im Factory-Repository, nicht im Paket `factory-iac`: Eine Cell aus dem Paket bekommt Bucket, DLM-Policies und Rollen, aber noch keine CronJobs.
