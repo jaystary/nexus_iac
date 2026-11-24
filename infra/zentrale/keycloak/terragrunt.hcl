@@ -1,0 +1,60 @@
+# Unit of the realm root. It writes into the Keycloak of the release zentrale: applied after infra/zentrale/wurzel,
+# destroyed before it.
+include "root" {
+  path   = find_in_parent_folders("root.hcl")
+  expose = true
+}
+
+locals {
+  endet = include.root.locals.endet
+  # Keycloak data of an installation without an end is never deleted (AGENTS.md): every resource of this root, read from its
+  # .tf files so a new one is covered.
+  objekte = concat([], [
+    for f in fileset(get_terragrunt_dir(), "*.tf") : regexall("(?m)^resource \"([a-z0-9_]+)\" \"([a-z0-9_]+)\"", file("${get_terragrunt_dir()}/${f}"))
+    if length(regexall("override\\.tf$", f)) == 0
+  ]...)
+}
+
+dependencies {
+  paths = ["../wurzel"]
+}
+
+# The second step of a rollout (tools/ausrollen/ausserhalb-iac.md, A5.1): the provider reaches Keycloak only through the
+# port-forward on the Service keycloak and ../wurzel/keycloak_proxy.py, which exist after infra/zentrale/wurzel. A run
+# without KEYCLOAK_PROXY (the proxy's address, http://127.0.0.1:<port>) leaves this unit out, so the first make ausrollen
+# goes through the release; a teardown never leaves it out, and stops here without the proxy, before the release goes.
+exclude {
+  if                   = get_env("KEYCLOAK_PROXY", "") == "" && !include.root.locals.zerstoeren
+  actions              = ["all"]
+  exclude_dependencies = false
+}
+
+terraform {
+  # Only this unit goes through the proxy, and only towards Keycloak: AWS and the tunnel to the API server go direct.
+  extra_arguments "proxy" {
+    commands = ["plan", "apply", "destroy", "refresh", "import", "output", "show", "state", "console"]
+    env_vars = {
+      HTTPS_PROXY = get_env("KEYCLOAK_PROXY", "")
+      NO_PROXY    = "amazonaws.com,127.0.0.1,localhost"
+    }
+  }
+}
+
+# Only an installation with an end is ever destroyed.
+prevent_destroy = !local.endet
+
+# Override file (not checked in): a plan that would remove an object of this root from an installation without an end stops
+# with "Instance cannot be destroyed" and cannot be applied. An installation with an end gets a file without blocks, so a file
+# another installation left behind never holds its teardown.
+generate "keycloak_bleibt" {
+  path      = "keycloak_bleibt_override.tf"
+  if_exists = "overwrite_terragrunt"
+  contents = local.endet ? "# An installation with an end: its Keycloak objects go with it.\n" : join("\n", [
+    for o in local.objekte : "resource \"${o[0]}\" \"${o[1]}\" {\n  lifecycle {\n    prevent_destroy = true\n  }\n}\n"
+  ])
+}
+
+inputs = {
+  installation = include.root.locals.installation
+  endet        = include.root.locals.endet
+}

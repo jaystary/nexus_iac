@@ -43,6 +43,8 @@ pre-ci: toolchain
 	$(PYTHON) -m unittest discover -s tools/guard
 	$(PYTHON) infra/cell/no_name_literals_test.py
 	$(PYTHON) infra/zentrale/wurzel/keycloak_proxy_test.py
+	$(PYTHON) infra/zentrale/render_test.py
+	$(PYTHON) infra/forgejo-bau/schicht_test.py
 	$(PYTHON) infra/installationen/check.py
 	$(PYTHON) infra/konten/check.py
 	$(PYTHON) infra/installationen/check_test.py
@@ -90,6 +92,9 @@ pre-ci: toolchain
 	CHART_CACHE="$(CACHE)/charts" $(PYTHON) tools/ausrollen/children.py $(HOST_GOLDEN) "$(WORK)/children" infra/installationen/$(BEISPIEL).yaml
 	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml $(HOST_GOLDEN) "$(WORK)"/children/*.yaml infra/cell-addons/probe/*.yaml
 	$(PYTHON) tools/ausrollen/render_check.py $(HOST_SECOND) "$(WORK)/second.yaml"
+	@# The Zentrale's release is held to the same rules; its images live in the installation's registry under a path too.
+	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml >"$(WORK)/zentrale.yaml"
+	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml "$(WORK)/zentrale.yaml"
 	$(PYTHON) infra/cell-addons/rechte_test.py "$(WORK)"/children/*.yaml
 
 # Rewrites the committed render after an intended change of the host chart or of the example inputs.

@@ -194,6 +194,22 @@
     },
     {
       "apiGroups": [
+        "generators.external-secrets.io"
+      ],
+      "resources": [
+        "passwords"
+      ],
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch"
+      ]
+    },
+    {
+      "apiGroups": [
         "flowcontrol.apiserver.k8s.io"
       ],
       "resources": [
@@ -592,6 +608,10 @@
     {
       "group": "gateway.networking.k8s.io",
       "kind": "TLSRoute"
+    },
+    {
+      "group": "generators.external-secrets.io",
+      "kind": "Password"
     },
     {
       "group": "monitoring.coreos.com",

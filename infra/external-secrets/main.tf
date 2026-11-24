@@ -44,8 +44,7 @@ locals {
   installation = local.eingabe.installation
   spec         = yamldecode(file("${path.module}/../installationen/${local.installation}.yaml")).spec
   # The slash before * keeps zentrale away from zentrale-probe.
-  # fab-<f> and kontext-<f> belong to Factory <f>, every other namespace to the Cell's Factory (Spec 11, E23.316).
-  praefix = { for ns, _ in local.eingabe.namensraeume : ns => "fabrik/${try(regex("^(?:fab|kontext)-([a-z][a-z0-9-]*)$", ns)[0], local.spec.factory)}/${local.installation}/${ns}/" }
+  praefix = { for ns, _ in local.eingabe.namensraeume : ns => "fabrik/${local.spec.factory}/${local.installation}/${ns}/" }
   secrets = merge({}, [for ns, names in local.eingabe.namensraeume : { for n in names : "${ns}/${n}" => { ns = ns, name = "${local.praefix[ns]}${n}" } }]...)
   # Namespace -> ECR repository prefixes its role may pull from (Argo CD's repo-creds, Spec 51).
   ecr = try(local.eingabe.ecr, {})
@@ -56,10 +55,11 @@ locals {
   erzeugen = merge({}, [for ns, names in try(local.eingabe.erzeugen, {}) : { for n, s in names : "${ns}/${n}" => {
     ns = ns, name = "${local.praefix[ns]}${n}", felder = merge({ for f in try(s.zufall, []) : f => "{zufall}" }, try(s.fest, {}))
   } }]...)
-  # Spec 51 (E23.321): the role of zentrale reads the RDS-managed master login of the cell's Zentrale database for the Job
-  # temporal-rolle; exactly that secret and its key, read back fresh from the instance.
-  rds_master = try(local.eingabe.rdsMaster, false)
-  oidc       = trimprefix(data.aws_eks_cluster.cell.identity[0].oidc[0].issuer, "https://")
+  # The role of zentrale reads the RDS-managed master login of the installation's database for the Job datenbank-rollen of
+  # the release zentrale: exactly the secret RDS tags with the instance <installation>-zentrale of infra/datenbank.
+  rds_master  = try(local.eingabe.rdsMaster, false)
+  rds_instanz = "arn:aws:rds:${local.spec.region}:${local.spec.account}:db:${local.installation}-zentrale"
+  oidc        = trimprefix(data.aws_eks_cluster.cell.identity[0].oidc[0].issuer, "https://")
   tags = {
     "fabrik.example.org/installation" = local.installation
     "fabrik.example.org/typ"          = local.spec.typ
@@ -119,18 +119,6 @@ data "aws_iam_openid_connect_provider" "host" {
   url = data.aws_eks_cluster.cell.identity[0].oidc[0].issuer
 }
 
-# The instance of infra/zentrale/rds, named <installation>-zentrale; without it a plan with rdsMaster fails, so the switch follows its apply.
-data "aws_db_instance" "zentrale" {
-  count                  = local.rds_master ? 1 : 0
-  db_instance_identifier = "${local.installation}-zentrale"
-  lifecycle {
-    postcondition {
-      condition     = length(self.master_user_secret) == 1
-      error_message = "rdsMaster needs the instance's RDS-managed master secret (manage_master_user_password)."
-    }
-  }
-}
-
 # Permissions and boundary in one document (Spec 05: a boundary for every role we create).
 resource "aws_iam_policy" "leser" {
   for_each = local.praefix
@@ -162,21 +150,25 @@ resource "aws_iam_policy" "leser" {
     # Spec 51 (E23.321): the two statements differ in their attributes (one has a Condition), so the conditional carries them as
     # JSON strings, which always unify, and the for decodes each one back into the statement list.
     [for statement in(local.rds_master && each.key == "zentrale" ? [jsonencode({
-      # The master login of the Zentrale database for the Job temporal-rolle, read only, this one secret.
-      Sid      = "ReadRdsMaster"
-      Effect   = "Allow"
-      Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
-      Resource = [data.aws_db_instance.zentrale[0].master_user_secret[0].secret_arn]
+      # The master login of the installation's database for the Job datenbank-rollen, read only: RDS names its managed
+      # secret rds!db-<id> and tags it with the instance's ARN, which this root knows before the instance exists, so the
+      # grant needs no read of infra/datenbank, applied after this root.
+      Sid       = "ReadRdsMaster"
+      Effect    = "Allow"
+      Action    = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+      Resource  = ["arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:rds!db-*"]
+      Condition = { StringEquals = { "secretsmanager:ResourceTag/aws:rds:primaryDBInstanceArn" = local.rds_instanz } }
       }), jsonencode({
-      # Its key decrypts only through Secrets Manager of the region and only for that secret.
+      # Its key (aws/secretsmanager, infra/datenbank sets none) decrypts only through Secrets Manager of the region and only
+      # for an RDS-managed secret, which the statement above narrows to the one of this instance.
       Sid      = "DecryptRdsMaster"
       Effect   = "Allow"
       Action   = ["kms:Decrypt"]
-      Resource = [data.aws_db_instance.zentrale[0].master_user_secret[0].kms_key_id]
-      Condition = { StringEquals = {
-        "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"
-        "kms:EncryptionContext:SecretARN" = data.aws_db_instance.zentrale[0].master_user_secret[0].secret_arn
-      } }
+      Resource = ["arn:aws:kms:${local.spec.region}:${local.spec.account}:key/*"]
+      Condition = {
+        StringEquals = { "kms:ViaService" = "secretsmanager.${local.spec.region}.amazonaws.com" }
+        StringLike   = { "kms:EncryptionContext:SecretARN" = "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:rds!db-*" }
+      }
   })] : []) : jsondecode(statement)]) })
 }
 

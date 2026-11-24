@@ -1,9 +1,11 @@
-"""Input lint of the keys the host roots read (docs/SPEC.md 4.12): each refusal names its key."""
+"""Input lint of the keys the host roots and the Zentrale read (docs/SPEC.md 4.12): each refusal names its key."""
 
 import copy
 import json
 import pathlib
 import unittest
+
+import json
 
 import check
 
@@ -77,6 +79,37 @@ class HostKeys(unittest.TestCase):
         one(self, lambda spec: spec.update(factoryKnoten=1), "unknown field factoryKnoten")
         one(self, lambda spec: spec["registry"].update(bauRepositories=["werkbank"]), "unknown field bauRepositories")
 
+
+class IdentityHost(unittest.TestCase):
+    def test_the_example_uses_the_service_name(self):
+        doc = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(doc["spec"]["eintritt"]["identityHost"], check.IDENTITY_HOST)
+
+    def test_another_identity_host_is_refused(self):
+        found = findings(lambda spec: spec["eintritt"].update(identityHost="id.nordwind.example.org"))
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("spec.eintritt.identityHost", found[0])
+        self.assertIn("not built", found[0])
+
+
+class Zentrale(unittest.TestCase):
+    def test_a_block_the_schema_leaves_optional_is_required_with_a_zentrale_input(self):
+        example = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(check.manifest_findings_of(example, "nordwind.yaml", zentrale=True), [])
+        for keys in [("datenbank",), ("eintritt",), ("identity",), ("git",), ("workspaces", "controller")]:
+            doc = copy.deepcopy(example)
+            del check.dig(doc["spec"], *keys[:-1])[keys[-1]]
+            self.assertEqual(check.validate(copy.deepcopy(doc), SCHEMA), [], keys)  # optional for the schema
+            found = check.manifest_findings_of(doc, "nordwind.yaml", zentrale=True)
+            self.assertTrue(found, keys)
+            self.assertTrue(all(f.startswith(f"nordwind.yaml: spec.{'.'.join(keys)}") and "required with a Zentrale" in f
+                                for f in found), found)
+            self.assertEqual(check.manifest_findings_of(doc, "nordwind.yaml"), [], keys)
+
+    def test_every_required_field_names_a_key_of_the_example(self):
+        example = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
+        for keys in check.ZENTRALE_PFLICHT:
+            self.assertIsNotNone(check.dig(example["spec"], *keys), keys)
 
 if __name__ == "__main__":
     unittest.main()

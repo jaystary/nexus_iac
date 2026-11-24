@@ -1,0 +1,30 @@
+# Unit of the database root. The instance lies in the installation's network: applied after infra/cell and
+# infra/cell-addons (the order cell, cell-addons, datenbank, zentrale/wurzel, zentrale/keycloak), destroyed before them,
+# because the subnet group holds the VPC.
+include "root" {
+  path   = find_in_parent_folders("root.hcl")
+  expose = true
+}
+
+dependencies {
+  paths = ["../cell", "../cell-addons"]
+}
+
+# Lifts prevent_destroy of the instance only while a throw-away installation is torn down (root.hcl, abbau); any other plan
+# that would replace or remove it stops.
+generate "abbau" {
+  path      = "abbau_override.tf"
+  if_exists = "overwrite_terragrunt"
+  contents  = <<-EOF
+    resource "aws_db_instance" "zentrale" {
+      lifecycle {
+        prevent_destroy = ${!include.root.locals.abbau}
+      }
+    }
+  EOF
+}
+
+inputs = {
+  installation = include.root.locals.installation
+  endet        = include.root.locals.endet
+}

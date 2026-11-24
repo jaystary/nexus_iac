@@ -18,7 +18,7 @@
     DISABLE_SSH = true
     [database]
     DB_TYPE = postgres
-    HOST = postgres-rw:5432
+    HOST = {{ required "datenbank.host is the address of the RDS instance" .Values.datenbank.host }}:5432
     NAME = forgejo
     USER = forgejo
     PASSWD_URI = file:/var/run/db/password
@@ -85,20 +85,22 @@
       exit 1
     fi
     source_id=$(printf '%s\n' "$sources" | awk '$2 == "keycloak" {print $1}')
+    # Forgejo 15.0.11 takes the client secret only as the argument --secret (cmd/admin_auth_oauth.go), so it stands in this
+    # init container's argv exactly once, when the source is made; an update leaves the stored secret alone. The value never
+    # changes: Keycloak's realm import, the only other holder, sets it once too.
     if [ -n "$source_id" ]; then
       set -- update-oauth --id "$source_id"
     else
-      set -- add-oauth
+      set -- add-oauth --secret "$(cat /var/run/oidc/client-secret)"
     fi
-    # The secret is read only inside this trusted service container, never by the caller.
-    # Login needs the group /forgejo; teams map full group paths, so a stream role (leaf engineer) is no
-    # team of fabrik (Spec 12 E19.94). group_paths is the full-path mapper of the client (infra/zentrale/keycloak).
+    # Login needs the group /forgejo; group_paths is the full-path mapper of the client in the chart's realm import
+    # (templates/keycloak.yaml). A member lands in the team deklaration of the declaration repository's organisation (write
+    # on code and pull requests, made by infra/forgejo-bau) and leaves it with the group. Keycloak names itself by the identity host (KC_HOSTNAME), so discovery asks under that name.
     if ! cli admin auth "$@" --name keycloak --provider openidConnect \
-      --key forgejo --secret "$(cat /var/run/oidc/client-secret)" \
-      --auto-discover-url '{{ include "zentrale.keycloakURL" . }}/realms/fabrik/.well-known/openid-configuration' \
+      --key forgejo \
+      --auto-discover-url 'https://{{ required "identity.host is spec.eintritt.identityHost of the manifest" .Values.identity.host }}:8443/realms/{{ required "identity.realm is spec.identity.realm of the manifest" .Values.identity.realm }}/.well-known/openid-configuration' \
       --scopes profile --scopes email --required-claim-name group_paths --required-claim-value /forgejo \
-      --group-claim-name group_paths --admin-group /platform-engineer \
-      --group-team-map '{"/engineer":{"fabrik":["engineer"]},"/platform-engineer":{"fabrik":["platform-engineer","Owners"]},"/fabrik/{{ .Values.factory }}/stream/referenz/engineer":{"{{ .Values.factory }}":["referenz-engineer","referenz-daten"]},"/fabrik/{{ .Values.factory }}/stream/unternehmen/engineer":{"{{ .Values.factory }}":["unternehmen-engineer","unternehmen-daten"]},"/fabrik/{{ .Values.factory }}/stream/unternehmen/lead":{"{{ .Values.factory }}":["unternehmen-lead","unternehmen-kontext-merge","unternehmen-kontext-pulls"]}}' \
+      --group-claim-name group_paths --group-team-map {{ printf "{%q:{%q:[%q]}}" "/forgejo" (required "deklaration.organisation is the owner of spec.git.declarationRepo" .Values.deklaration.organisation) "deklaration" | squote }} \
       --group-team-map-removal >/dev/null 2>&1; then
       echo 'Forgejo OIDC source initialization failed' >&2
       exit 1
@@ -112,6 +114,21 @@ metadata:
   name: forgejo-config
 data:
 {{- $config }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: forgejo-data
+  {{- /* Only an installation with an end lets the claim go with the release. */}}
+  {{- if not .Values.wegwerf }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ .Values.storageClass | quote }}
+  resources:
+    requests: {storage: 5Gi}
 ---
 apiVersion: v1
 kind: Service
@@ -225,9 +242,7 @@ spec:
             secretName: keycloak-tls
             items: [{key: ca.crt, path: ca.crt}]
         - name: postgres-ca
-          secret:
-            secretName: postgres-ca
-            items: [{key: ca.crt, path: ca.crt}]
+          configMap: {name: rds-ca}
         - name: db
           secret:
             secretName: forgejo-db

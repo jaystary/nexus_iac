@@ -40,7 +40,13 @@ spec:
   duration: 2160h
   renewBefore: 360h
   dnsNames:
-    - {{ $name }}.{{ $.Release.Namespace }}.svc.cluster.local
+    {{- $service := printf "%s.%s.svc.cluster.local" $name $.Release.Namespace }}
+    - {{ $service }}
+    {{- $host := required "identity.host is spec.eintritt.identityHost of the manifest" $.Values.identity.host }}
+    {{- /* The name Keycloak gives itself (KC_HOSTNAME), listed once when it is the Service name. */}}
+    {{- if and (eq $name "keycloak") (ne $host $service) }}
+    - {{ $host }}
+    {{- end }}
   privateKey:
     algorithm: ECDSA
     size: 256

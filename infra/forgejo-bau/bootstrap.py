@@ -22,6 +22,12 @@ repository of another seeder writes only the two team lists of its main rule (Sp
 (method and path, never a body). With a INSTALLATION it reaches that Cell's Forgejo through its own
 `kubectl --context INSTALLATION -n zentrale port-forward service/forgejo :8444` on a free local port, closed at the end; without a INSTALLATION
 (the Cell of eingabe.json) through 127.0.0.1:8444; --connect names another loopback forward.
+For an installation whose manifest has spec.git (the workspace layer, docs/SPEC.md 4.8) and without --eingabe it writes only
+the layer's part: the organisation and the private repository of spec.git.declarationRepo with the first commit tombstones.yaml,
+then the protection of main (no push; the status <spec.git.statusContext>/check once main holds installation.yaml), the team
+the Keycloak group /forgejo maps to, Argo CD's read-only account with its token in Secrets Manager, and the webhook for push,
+pull request and review to the layer's controller Service (WEBHOOK), signed with the key infra/external-secrets generated in
+Secrets Manager. A missing container or an unreadable value there fails the run.
 The admin token and the CA come from Kubernetes Secrets at run time, never from a file or an argument (Invariant 3);
 no secret value is ever printed. Exit 0 done, 1 Forgejo or cluster failed, 2 input refused.
 """
@@ -51,7 +57,16 @@ _spec.loader.exec_module(installationen)
 HOST, PORT = "forgejo.zentrale.svc.cluster.local", 8444
 ADMIN = ("zentrale", "forgejo-bau-admin", "token")  # standing admin token; the Job forgejo-admin of infra/zentrale creates it
 CA = ("zentrale", "forgejo-tls", "ca.crt")
+# shortcut: Service name, port and path are the defaults of the layer's chart charts/installation (controller.ports.webhook,
+# the controller's /webhooks/git), plain HTTP inside the cluster with an HMAC signature; replace when its installation.yaml carries them.
+WEBHOOK = "http://workspace-controller.{namespace}.svc.cluster.local:8080/webhooks/git"
 BRANCH = "main"
+# The layer's part (schicht): the first commit of the declaration repository is the layer's empty tombstones.yaml (its
+# docs/guide/examples/first-stream/tombstones.yaml); the team the login maps /forgejo to; Argo CD's reading account, whose
+# name is also its container's in infra/external-secrets and the key the release zentrale reads.
+TOMBSTONES = b"schema: workspaces/v1\ntombstones: []\n"
+SCHICHT_TEAM = "deklaration"
+SCHICHT_LESER = "argocd-deklaration"
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,38}$")
 # A key chain entry forgejo-<praefix>-<konto>: 8 + 16 + 1 + 39 characters (Spec 11, Geteilt mit Absicht).
 DIENST = re.compile(r"^[a-z][a-z0-9-]{1,63}$")
@@ -118,6 +133,18 @@ def factory_von(name):
     if not isinstance(spec.get("factory"), str) or not NAME.fullmatch(spec["factory"]):
         raise Eingabefehler(f"{name} is no permanent Cell of infra/installationen with a Factory")
     return spec["factory"]
+
+
+def schicht_eingabe(name, spec):
+    """The layer's declaration repository from the manifest (docs/SPEC.md 4.8); its fields are linted by installation.schema.json."""
+    git, controller = spec["git"], spec["workspaces"]["controller"]
+    org, _, repo = git["declarationRepo"].partition("/")
+    return {"installation": name, "organisation": org, "repository": repo, "status": f"{git['statusContext']}/check",
+            "webhook": WEBHOOK.format(namespace=controller["namespace"]),
+            "hmac": f"fabrik/{spec['factory']}/{name}/{controller['namespace']}/{controller['webhookSecretName']}",
+            # Read-only, this repository only; the container is argocd/<SCHICHT_LESER> of infra/external-secrets.
+            "konten": {SCHICHT_LESER: {"recht": "read", "scopes": ["read:repository"],
+                                       "ablage": {"art": "secretsmanager", "name": f"fabrik/{spec['factory']}/{name}/argocd/{SCHICHT_LESER}"}}}}
 
 
 def andere_eingaben():
@@ -573,8 +600,8 @@ class Bootstrap:
                 continue  # vorhanden reports it open
             self.da[repo] = True  # in a dry run too, so the plan shows the accounts that follow
 
-    def schutz(self):
-        want, path = schutzregel(self.e), f"/repos/{self.org}/{self.repo}/branch_protections"
+    def schutz(self, want=None):
+        want, path = want or schutzregel(self.e), f"/repos/{self.org}/{self.repo}/branch_protections"
         cur = self.lies(f"{path}/{BRANCH}")
         if cur is None:
             self.schreibe("POST", path, want)
@@ -1100,6 +1127,75 @@ class Bootstrap:
                 if not self.dry and not gleich(self.lies(f"{path}/{BRANCH}") or {}, want_rule):
                     raise Fehler(f"protection of {full} {BRANCH} not as requested")
 
+    def schicht(self):
+        """The declaration repository of the workspace layer (docs/SPEC.md 4.8). A second run changes nothing."""
+        e, repo = self.e, f"{self.org}/{self.repo}"
+        self.organisation()
+        r = self.lies(f"/repos/{repo}")
+        if r is None:
+            self.schreibe("POST", f"/orgs/{self.org}/repos", {"name": self.repo, "private": True, "default_branch": BRANCH,
+                                                              "description": "Declarations of the installation"})
+        elif not r.get("private"):
+            self.schreibe("PATCH", f"/repos/{repo}", {"private": True})
+        # Seed, then lock: the first commit is the layer's empty tombstones.yaml, written while main has no rule yet.
+        if self.lies(f"/repos/{repo}/branches/{BRANCH}") is None:
+            self.schreibe("POST", f"/repos/{repo}/contents/tombstones.yaml", {
+                "message": f"chore: first state of {repo}\n\nTask: {self.factory}/{LABELS['fabrik.example.org/task']}\nAgent: {LABELS['fabrik.example.org/agent']}\n",
+                "content": base64.b64encode(TOMBSTONES).decode()})
+        # Nobody pushes to main, admins included. The controller's status is required once main holds installation.yaml:
+        # before that no controller runs to write it, so the first pull request (installation.yaml) merges by review alone and
+        # the next run of this step adds the requirement (tools/ausrollen/ausserhalb-iac.md, A5.2).
+        installiert = self.lies(f"/repos/{repo}/contents/installation.yaml?ref={BRANCH}") is not None
+        self.schutz({"rule_name": BRANCH, "enable_push": False, "enable_push_whitelist": False, "apply_to_admins": True,
+                     "enable_status_check": installiert, "status_check_contexts": [e["status"]] if installiert else []})
+        self.schicht_team(repo)
+        # Argo CD's read access: a technical account with read on this one repository, its token in the container
+        # infra/external-secrets made; the release zentrale brings it to Argo CD's namespace.
+        for name, k in e["konten"].items():
+            if not self.dry and not self.umg.ablage_bereit(k["ablage"]):
+                raise Fehler(f"{k['ablage']['name']}: no container in Secrets Manager for the token of {name}; apply infra/external-secrets first")
+        self.konten()
+        self.schicht_hook(repo)
+
+    def schicht_team(self, repo):
+        """The team the Forgejo login maps the Keycloak group /forgejo to (templates/forgejo.yaml of infra/zentrale): write on
+        code and pull requests of the declaration repository and nothing else. Other teams of the organisation are left alone."""
+        name, t = SCHICHT_TEAM, {"gruppe": "/forgejo", "recht": "write", "einheiten": ["repo.code", "repo.pulls"], "repository": repo}
+        body, cur = team_koerper(name, t), {x["name"]: x for x in self.liste(f"/orgs/{self.org}/teams")}.get(name)
+        if cur is None:
+            self.schreibe("POST", f"/orgs/{self.org}/teams", body)
+            cur = None if self.dry else {x["name"]: x for x in self.liste(f"/orgs/{self.org}/teams")}.get(name)
+        elif any(cur.get(k) != body[k] for k in ("permission", "includes_all_repositories", "units_map")):
+            self.schreibe("PATCH", f"/teams/{cur['id']}", body)
+        self.team_repository(name, cur, repo)
+
+    def schicht_hook(self, repo):
+        e, path = self.e, f"/repos/{repo}/hooks"
+        want = {"type": "forgejo", "active": True, "branch_filter": "*"}
+        # The events of the layer's own harness; Forgejo answers pull_request as the family pull_request_* on a read.
+        events = ["pull_request", "pull_request_review", "push"]
+        cur = next((h for h in self.liste(path) if (h.get("config") or {}).get("url") == e["webhook"]), None)
+        if cur is not None and all(cur.get(k) == v for k, v in want.items()) and (cur.get("config") or {}).get("content_type") == "json" \
+                and all(any(x == ev or x.startswith(f"{ev}_") for x in cur.get("events") or []) for ev in events):
+            return
+        methode, ziel = ("POST", path) if cur is None else ("PATCH", f"{path}/{cur['id']}")
+        if self.dry:
+            self.schreibe(methode, ziel)
+            return
+        r = self.umg.sm("get-secret-value", e["hmac"])
+        if r.returncode:
+            raise Fehler(f"{e['hmac']}: Secrets Manager answered no value, no webhook; apply infra/external-secrets, then run again")
+        # A person writes the entry as a string, a PushSecret as binary; both hold the same JSON document.
+        try:
+            antwort = json.loads(r.stdout)
+            wert = antwort["SecretString"] if "SecretString" in antwort else base64.b64decode(antwort["SecretBinary"]).decode()
+            geheim = json.loads(wert)["current"]
+            if not isinstance(geheim, str) or not geheim:
+                raise ValueError
+        except (KeyError, ValueError, TypeError):
+            raise Fehler(f"{e['hmac']}: the value is no JSON document with a non-empty key current") from None
+        self.schreibe(methode, ziel, dict(want, events=events, config={"url": e["webhook"], "content_type": "json", "secret": geheim}))
+
     def lauf(self):
         self.organisation()
         self.repository()
@@ -1165,10 +1261,15 @@ def main(argv=None, umgebung=None, api=None):
     try:
         if a.cell is not None and installation(a.cell) is None:
             raise Eingabefehler(f"{a.cell} is not a permanent Cell of infra/installationen")
+        spec = installation(a.cell) if a.cell else None
+        schicht = bool(spec and "git" in spec and not a.eingabe)
         try:
-            pfad = a.eingabe or (HERE.parents[1] / installationen.eingabe("infra/forgejo-bau", a.cell) if a.cell else HERE / "eingabe.json")
-            e = pruefe(json.loads(pathlib.Path(pfad).read_text()), a.cell)
-        except (OSError, ValueError) as err:
+            if schicht:
+                e = schicht_eingabe(a.cell, spec)
+            else:
+                pfad = a.eingabe or (HERE.parents[1] / installationen.eingabe("infra/forgejo-bau", a.cell) if a.cell else HERE / "eingabe.json")
+                e = pruefe(json.loads(pathlib.Path(pfad).read_text()), a.cell)
+        except (OSError, ValueError, KeyError) as err:
             raise Eingabefehler(f"input unreadable: {type(err).__name__}")
         eigene = a.cell and not a.connect and api is None
         connect = None if eigene else verbindung(a.connect or f"127.0.0.1:{PORT}")
@@ -1176,7 +1277,7 @@ def main(argv=None, umgebung=None, api=None):
             umgebung = umgebung or Kube(e["installation"], f"https://{HOST}:{PORT}/{e['organisation']}/{e['repository']}.git", factory_von(e["installation"]))
             api = api or Forgejo(umgebung.secret(*ADMIN), umgebung.secret(*CA), connect)
             b = Bootstrap(e, api, umgebung, a.dry_run)
-            b.lauf()
+            b.schicht() if schicht else b.lauf()
     except Eingabefehler as err:
         print(f"refused: {err}", file=sys.stderr)
         return 2

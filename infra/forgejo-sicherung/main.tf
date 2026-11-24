@@ -1,6 +1,6 @@
-# Backup of the Zentrale's Forgejo (Spec 48 section 7) and CNPG (Spec 51 Phase 0): hourly DLM snapshots of forgejo-data and of the
-# CNPG volume, bucket for the daily copy, the nightly ticket export and the nightly dump of every database, one Pod Identity role
-# per job. No workload credentials, no secret values.
+# Backup of the Zentrale's Forgejo (SPEC 6.2): hourly DLM snapshots of forgejo-data, bucket for the daily copy, the nightly
+# ticket export and the nightly dump of every database, one Pod Identity role per job. The database itself is RDS and keeps
+# its own automated backups (infra/datenbank). No workload credentials, no secret values.
 terraform {
   required_version = ">= 1.11.0"
   required_providers {
@@ -37,12 +37,8 @@ locals {
   volume     = data.aws_ebs_volume.forgejo
   snapshots  = "arn:aws:ec2:${local.spec.region}::snapshot/*"
   # DLM ORs target tags, so exactly one tag selects exactly this volume; restored volumes never carry it (copy_tags = false).
-  target_key    = "fabrik:forgejo-sicherung"
-  source_key    = "fabrik:forgejo-sicherung-quelle"
-  pg_volume     = data.aws_ebs_volume.postgres
-  pg_target_key = "fabrik:postgres-sicherung"
-  pg_source_key = "fabrik:postgres-sicherung-quelle"
-  pg_tags       = merge(local.tags, { "fabrik.example.org/task" = "t-1107-postgres-sicherung", "fabrik.example.org/agent" = "postgres-sicherung" })
+  target_key = "fabrik:forgejo-sicherung"
+  source_key = "fabrik:forgejo-sicherung-quelle"
   # Opt-in vCluster S3 snapshot readiness from the Cell manifest (E13.147, E14.36); off by default for zero drift.
   vcluster_sicherung_aktiv = var.vcluster_sicherung_aktiv_override != null ? var.vcluster_sicherung_aktiv_override : try(local.spec.vclusterSicherung.aktiv, false) == true
   tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "zentrale.${var.installation}" })), {
@@ -54,7 +50,7 @@ locals {
     "fabrik.example.org/agent"        = "forgejo-sicherung"
   })
   # One statement set per snapshotted volume, each narrowed to that volume and its key.
-  dlm_create = { for name, volume in { forgejo = local.volume, postgres = local.pg_volume } : name => [
+  dlm_create = { for name, volume in { forgejo = local.volume } : name => [
     { Sid = "Describe", Effect = "Allow", Action = ["ec2:DescribeVolumes", "ec2:DescribeInstances", "ec2:DescribeSnapshots", "ec2:DescribeTags"], Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = local.spec.region } } },
     { Sid = "SnapshotOnly${title(name)}Data", Effect = "Allow", Action = ["ec2:CreateSnapshot"], Resource = ["arn:aws:ec2:${local.spec.region}:${local.spec.account}:volume/${volume.id}", local.snapshots] },
     { Sid = "TagSnapshots", Effect = "Allow", Action = ["ec2:CreateTags"], Resource = local.snapshots },
@@ -187,96 +183,6 @@ resource "aws_iam_role_policy" "dlm_delete" {
     Condition = { StringEquals = {
       "ec2:ResourceTag/aws:dlm:lifecycle-policy-id" = aws_dlm_lifecycle_policy.forgejo.id
       "ec2:ResourceTag/${local.source_key}"         = local.volume.id
-    } }
-  }] })
-}
-
-# CNPG volume of the Zentrale (Spec 51 Phase 0): data and WAL on one volume, so a snapshot is crash-consistent and PostgreSQL
-# replays the WAL on start. CNPG names the claim postgres-<serial>; the wildcard follows a replaced instance, a second match stops the plan.
-# shortcut: a replaced instance's new volume gets the target tag only at the next tofu apply; replace with RDS (E5.2c).
-data "aws_ebs_volume" "postgres" {
-  filter {
-    name   = "tag:kubernetes.io/created-for/pvc/namespace"
-    values = ["zentrale"]
-  }
-  filter {
-    name   = "tag:kubernetes.io/created-for/pvc/name"
-    values = ["postgres-*"]
-  }
-  filter {
-    name   = "tag:kubernetes.io/cluster/${var.installation}"
-    values = ["owned"]
-  }
-  lifecycle {
-    postcondition {
-      condition     = self.encrypted && self.volume_type == "gp3" && try(self.tags[local.pg_target_key], self.id) == self.id
-      error_message = "Only the encrypted gp3 CNPG volume may be targeted, and a foreign target tag is never adopted."
-    }
-  }
-}
-
-resource "aws_ec2_tag" "postgres" {
-  resource_id = local.pg_volume.id
-  key         = local.pg_target_key
-  value       = local.pg_volume.id
-}
-
-resource "aws_iam_role" "dlm_postgres" {
-  name                 = "${var.installation}-postgres-dlm"
-  permissions_boundary = aws_iam_policy.dlm_postgres_boundary.arn
-  tags                 = local.pg_tags
-  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
-    Effect = "Allow", Principal = { Service = "dlm.amazonaws.com" }, Action = "sts:AssumeRole"
-  }] })
-}
-
-resource "aws_iam_role_policy" "dlm_postgres_create" {
-  name   = "postgres-snapshot"
-  role   = aws_iam_role.dlm_postgres.id
-  policy = jsonencode({ Version = "2012-10-17", Statement = local.dlm_create.postgres })
-}
-
-resource "aws_iam_policy" "dlm_postgres_boundary" {
-  name = "${var.installation}-postgres-dlm-boundary"
-  tags = local.pg_tags
-  policy = jsonencode({ Version = "2012-10-17", Statement = concat(local.dlm_create.postgres, [
-    { Sid = "DeleteOnlySnapshotsOfThisVolume", Effect = "Allow", Action = ["ec2:DeleteSnapshot"], Resource = local.snapshots, Condition = { StringEquals = { "ec2:ResourceTag/${local.pg_source_key}" = local.pg_volume.id } } }
-  ]) })
-}
-
-resource "aws_dlm_lifecycle_policy" "postgres" {
-  description        = "CNPG Zentrale hourly latest 48 own snapshots"
-  execution_role_arn = aws_iam_role.dlm_postgres.arn
-  # A Cell with an end takes no snapshots: nothing deletes them when its policy goes (spec 11 "Abbau einer Cell").
-  state = var.endet ? "DISABLED" : "ENABLED"
-  tags  = local.pg_tags
-  policy_details {
-    policy_type    = "EBS_SNAPSHOT_MANAGEMENT"
-    resource_types = ["VOLUME"]
-    target_tags    = { (local.pg_target_key) = local.pg_volume.id }
-    schedule {
-      name = "stuendlich-48"
-      create_rule {
-        interval      = 1
-        interval_unit = "HOURS"
-        times         = ["00:15"]
-      }
-      retain_rule { count = 48 }
-      copy_tags   = false
-      tags_to_add = merge(local.pg_tags, { (local.pg_source_key) = local.pg_volume.id })
-    }
-  }
-  depends_on = [aws_iam_role_policy.dlm_postgres_create, aws_ec2_tag.postgres]
-}
-
-resource "aws_iam_role_policy" "dlm_postgres_delete" {
-  name = "own-policy-snapshot-retention"
-  role = aws_iam_role.dlm_postgres.id
-  policy = jsonencode({ Version = "2012-10-17", Statement = [{
-    Sid = "OnlyOwnPolicySnapshots", Effect = "Allow", Action = ["ec2:DeleteSnapshot"], Resource = local.snapshots,
-    Condition = { StringEquals = {
-      "ec2:ResourceTag/aws:dlm:lifecycle-policy-id" = aws_dlm_lifecycle_policy.postgres.id
-      "ec2:ResourceTag/${local.pg_source_key}"      = local.pg_volume.id
     } }
   }] })
 }
@@ -440,6 +346,5 @@ output "sicherung" {
     volume_id     = local.volume.id
     dlm_policy_id = aws_dlm_lifecycle_policy.forgejo.id
     kms_key_arn   = local.schluessel
-    postgres      = { volume_id = local.pg_volume.id, dlm_policy_id = aws_dlm_lifecycle_policy.postgres.id }
   }
 }

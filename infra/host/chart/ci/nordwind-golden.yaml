@@ -5962,44 +5962,6 @@ metadata:
     fabrik.example.org/factory: werk
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-zentrale
-  name: sicherung-db
-  namespace: zentrale
-spec:
-  data:
-  - remoteRef:
-      key: fabrik/werk/nordwind/zentrale/sicherung-db
-      property: username
-    secretKey: username
-  - remoteRef:
-      key: fabrik/werk/nordwind/zentrale/sicherung-db
-      property: password
-    secretKey: password
-  refreshInterval: 1h
-  secretStoreRef:
-    kind: SecretStore
-    name: secrets-manager
-  target:
-    creationPolicy: Owner
-    deletionPolicy: Retain
-    name: sicherung-db
-    template:
-      metadata:
-        labels:
-          fabrik.example.org/agent: bootstrap
-          fabrik.example.org/factory: werk
-          fabrik.example.org/stream: plattform
-          fabrik.example.org/task: t-1031-zentrale
-      type: kubernetes.io/basic-auth
----
-# Source: host-chart/templates/host.yaml
-apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata:
-  labels:
-    fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: werk
-    fabrik.example.org/stream: plattform
-    fabrik.example.org/task: t-1031-zentrale
   name: keycloak-bootstrap
   namespace: zentrale
 spec:
@@ -6186,6 +6148,82 @@ spec:
         - 2xlarge
 ---
 # Source: host-chart/templates/host.yaml
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  name: keycloak-db
+  namespace: zentrale
+spec:
+  allowRepeat: true
+  length: 43
+  noUpper: false
+  symbols: 0
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  name: forgejo-db
+  namespace: zentrale
+spec:
+  allowRepeat: true
+  length: 43
+  noUpper: false
+  symbols: 0
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  name: keycloak-bootstrap
+  namespace: zentrale
+spec:
+  allowRepeat: true
+  length: 43
+  noUpper: false
+  symbols: 0
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  name: forgejo-oidc
+  namespace: zentrale
+spec:
+  allowRepeat: true
+  length: 43
+  noUpper: false
+  secretKeys:
+  - client-secret
+  symbols: 0
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  name: forgejo-security
+  namespace: zentrale
+spec:
+  allowRepeat: true
+  length: 43
+  noUpper: false
+  secretKeys:
+  - secret-key
+  - internal-token
+  - jwt-secret
+  symbols: 0
+---
+# Source: host-chart/templates/host.yaml
 apiVersion: external-secrets.io/v1alpha1
 kind: PushSecret
 metadata:
@@ -6227,8 +6265,15 @@ spec:
   - kind: SecretStore
     name: secrets-manager
   selector:
-    secret:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
       name: keycloak-db
+  template:
+    data:
+      password: '{{ .password }}'
+      username: keycloak
+    engineVersion: v2
   updatePolicy: IfNotExists
 ---
 # Source: host-chart/templates/host.yaml
@@ -6250,31 +6295,15 @@ spec:
   - kind: SecretStore
     name: secrets-manager
   selector:
-    secret:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
       name: forgejo-db
-  updatePolicy: IfNotExists
----
-# Source: host-chart/templates/host.yaml
-apiVersion: external-secrets.io/v1alpha1
-kind: PushSecret
-metadata:
-  name: sicherung-db
-  namespace: zentrale
-spec:
-  dataTo:
-  - conversionStrategy: None
-    remoteKey: fabrik/werk/nordwind/zentrale/sicherung-db
-    storeRef:
-      kind: SecretStore
-      name: secrets-manager
-  deletionPolicy: None
-  refreshInterval: 1h
-  secretStoreRefs:
-  - kind: SecretStore
-    name: secrets-manager
-  selector:
-    secret:
-      name: sicherung-db
+  template:
+    data:
+      password: '{{ .password }}'
+      username: forgejo
+    engineVersion: v2
   updatePolicy: IfNotExists
 ---
 # Source: host-chart/templates/host.yaml
@@ -6296,8 +6325,15 @@ spec:
   - kind: SecretStore
     name: secrets-manager
   selector:
-    secret:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
       name: keycloak-bootstrap
+  template:
+    data:
+      password: '{{ .password }}'
+      username: bootstrap
+    engineVersion: v2
   updatePolicy: IfNotExists
 ---
 # Source: host-chart/templates/host.yaml
@@ -6319,7 +6355,9 @@ spec:
   - kind: SecretStore
     name: secrets-manager
   selector:
-    secret:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
       name: forgejo-oidc
   updatePolicy: IfNotExists
 ---
@@ -6342,7 +6380,9 @@ spec:
   - kind: SecretStore
     name: secrets-manager
   selector:
-    secret:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
       name: forgejo-security
   updatePolicy: IfNotExists
 ---

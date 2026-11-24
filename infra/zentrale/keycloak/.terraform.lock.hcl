@@ -1,6 +1,31 @@
 # This file is maintained automatically by "tofu init".
 # Manual edits may be lost in future updates.
 
+provider "registry.opentofu.org/hashicorp/aws" {
+  version     = "6.69.1"
+  constraints = "6.69.1"
+  hashes = [
+    "h1:P5hFaa6R9ZGrEC1SVqETd41yTiscV6Vn6eV6M6TEyd4=",
+    "h1:nqCg6epkPJ6nmQSE9pixmqwXSQEfqaUaOCYDLFOWKKg=",
+    "h1:rqF7c3gQJBIZsudR0ZKK6AelHqLfqfmE2kKc3g+ojXY=",
+    "zh:2c654ec9ec3ea7df88eec27dd0a6389bf99b50e085b07ab5c542c05795ab16bf",
+    "zh:3ab10525d38208c63b32de8e037c10bae6b36107668b5b366ca69ee0be0e715f",
+    "zh:3cb49ed424b650de880e31f2910c2a5f78c670365962dbfc85093b46bc7684c0",
+    "zh:432b9fd680abe0bf60d34ac81b0b886fc651f642b4f2ebf128856c0fa6d5d628",
+    "zh:4be20d9ae9365828a745da1ebc323d1f1e2b6427a219df559a7c8a1609e16ceb",
+    "zh:522e51e5bf8bdcca3b27aa3fe7ea7c5072322387fdfad0913d892cc8b715fc09",
+    "zh:5d8177725146736907d9a65869889a65d669520a2a061642dd416bf4286c7d53",
+    "zh:5f8cecfa3fd37cf8f3d6ceb885cf0b05b3768a0931511214f62655e2d53ec31b",
+    "zh:889bff04fe32c1498f60566ab84c8eb0b2fe23ef58a4ba089f0b1f7d63142b05",
+    "zh:99e2797ea0193af088882f0a3de451df380257205481a3cc67aa40446700a230",
+    "zh:a309d73f66b577f35c6412bd62e239e6fce1f59c167caeece0b40d20220f6b37",
+    "zh:a4449853cc0c767d702332c4af81d9796b4e55ea1cead1dd0cfff1ab604e458a",
+    "zh:da7390b14b3cd51fa429c6c6b8cc18fd8ab0f29197b0dc1a684d5bf59c9d5d85",
+    "zh:f0107fc5637804487fa320a10907c9a2cec650115816e6add0b4654ede603dfa",
+    "zh:f073a72a36c918dde37512aa93229719eba57fe55b9808731d2adeb699f6256d",
+  ]
+}
+
 provider "registry.opentofu.org/keycloak/keycloak" {
   version     = "5.10.0"
   constraints = "5.10.0"
@@ -24,5 +49,29 @@ provider "registry.opentofu.org/keycloak/keycloak" {
     "zh:d84272132308613bd1b3ab8a8ff269d9f0ac0e9055059ede404dd23ce016422b",
     "zh:fc057d13df301e21ac0c86a46b164c27ef97da6503aacebb2f8233b4c32268b8",
     "zh:ff1dd0eb09fc7b7365b4eb71c8b585c314e807374d751f90743d9bec16b0bbfc",
+  ]
+}
+provider "registry.opentofu.org/hashicorp/kubernetes" {
+  version     = "3.4.0"
+  constraints = "3.4.0"
+  hashes = [
+    "h1:2m2YqDSRlJWRxSGQxyKBth977W69nFZ80eKu9cOEnHU=",
+    "h1:FzWZ6/fS11+8QuzKCgSzAm1/mzt3qHGwMLOYy67c95Q=",
+    "h1:t6gJ20iUhRS89LHFYZCHDc74tB38m+QLjySBlbFmG4s=",
+    "zh:042e0f4c38165d6a06dde2aa31476e15c8c05ca8858caa9520be00e82effc132",
+    "zh:04eb68a8cb045a7db65723f228167f658954a9df74b32fe19014a9ee38525337",
+    "zh:126fbf9765f8bf0efd7d46e7d0081979f5f9c15054eb5226ceb0ee8d5f154de5",
+    "zh:13a353b7fc32386eac286b01ef484c9580c0d1501c5d16db2c2c5014a9c6218d",
+    "zh:482d0259b346476c0b9c56b25c3dcd54bd29d60ff731603cd8f9cdcc4c9311f4",
+    "zh:62df4432adbfcc54e26b507284aefed6e65f5ab2316bf219d3cc20aeb59f60d9",
+    "zh:684f9848e3f04dcdb4ebe5020a721ff401b01605d8059a914d9f803d33f2706a",
+    "zh:90756cdbe14e104936a9af6f8c379c283ef61028f8055ca8f5fc0cbe9c57adae",
+    "zh:96f7a0d1aeb583178f1dd1aa3cad40b472b24e4e1cd0817f9ba24738f760fb4f",
+    "zh:a69b704910d1f5595f0470c586b244b3c7539cd5f95acdb9e3997a42042ebd1d",
+    "zh:ad77d39c46c7c52048e5d2e1c59aa1ef0dd502cfe3401868bb2af6906d38b349",
+    "zh:d1c4bb46f480726a9dfd5e974871a04a3ffd87c96fa6c876beafabeea5d81484",
+    "zh:d7f1768e7a8786c64a3ffb584239d8844e4603470e1dda175dda8cd7ee43de09",
+    "zh:e88f75a5b9c3724d578a06645904d701de7206e9de6ce709abf0e8c1f8940c9a",
+    "zh:f8eb2aec8ed0805a8d7efcdfe440ff59b9968a6a86b68ac9236849237f659033",
   ]
 }
