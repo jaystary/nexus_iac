@@ -10,10 +10,10 @@ Read on 2026-11-24 from primary sources: the projects' documentation and source 
 
 | Object | Rule | Kind | In chaining mode |
 |---|---|---|---|
-| `allow-control-plane-cni-egress`, per Stream (lines 420 to 454) | `toEndpoints` the pods of `host.dns`, port 53 UDP and TCP, `rules.dns: [matchName: <identity host>]` | layer 7 (DNS proxy) | not supported by Cilium; open |
+| `allow-control-plane-cni-egress`, per Stream (lines 420 to 454) | `toEndpoints` the pods of `host.dns`, port 53 UDP and TCP, `rules.dns: [matchName: <identity host>, matchName: <identity host>.<namespace>.svc.cluster.local, matchName: <identity host>.svc.cluster.local, matchName: <identity host>.cluster.local]` (at L `818a588`) | layer 7 (DNS proxy) | not supported by Cilium; open |
 | same object | `toEntities: [kube-apiserver]` | layer 3 | expected to work |
 | `allow-snapshot-to-host-apiserver`, `access: admin` Streams (lines 458 to 475) | `toEntities: [kube-apiserver]` | layer 3 | expected to work |
-| `workspace-controller-cni-egress` (lines 263 ff.) | `toEndpoints` the pods of `host.dns` with `rules.dns: [matchPattern: "*.svc", matchPattern: "*.svc.*", matchName: <each host that is not a Service name>]` | layer 7 (DNS proxy) | not supported by Cilium; open |
+| `workspace-controller-cni-egress` (lines 263 ff.) | `toEndpoints` the pods of `host.dns` with `rules.dns: [matchPattern: "**.svc.cluster.local", matchName: <each host that is not a Service name, and the same with .cluster.local>]` (at L `818a588`; before, `*.svc` and `*.svc.*`, which match one label per `*` only) | layer 7 (DNS proxy) | not supported by Cilium; open |
 | same object | `toServices` (`k8sService`) for the Git API, the token endpoint and the metrics query when their host is a `*.svc` name; `toFQDNs: [matchName]` only when it is not | layer 3; `toFQDNs` needs the DNS proxy | `toServices` expected to work |
 | same object | `toEntities: [kube-apiserver]` | layer 3 | expected to work |
 
@@ -36,7 +36,11 @@ No `toFQDNs` rule is rendered for the Stream boundary. With this repository's Se
 - Decision 2 stands as written: chaining first, proven in A2. The specification now says that the DNS rule is unsupported in this mode, so a green A2 proves that it works, not that the project stands behind it.
 - A2 tests what the layer renders: the DNS rule alone, with no `toFQDNs` (4.2, 6.9, A2 corrected).
 - CoreDNS and the other add-on pods start before Cilium. They must be restarted after the Cilium release, or the DNS rule's `toEndpoints` selects nothing (4.2, A2).
-- A lookup of the identity host first walks the search list, and every such name is refused. If a resolver stops there, A2's first command fails; the documented remedy is `dnsProxy.dnsRejectResponseCode=nameError`. It is not set until A2 shows the need.
+- A lookup of the identity host first walks the search list. The layer allows the cluster's three expansions exactly (L `818a588`), but not the fourth search domain an EKS pod carries, so a denied name is answered `NXDOMAIN`: `dnsProxy.dnsRejectResponseCode: nameError` is set in `infra/cell-addons/cilium.tf`. Evidence:
+  - Chart 1.20.5: `dnsProxy.dnsRejectResponseCode: refused`, "available options are '[nameError refused]'" (`values.yaml` line 4324 f.), rendered as `tofqdns-dns-reject-response-code` (`templates/cilium-configmap.yaml` lines 1436 to 1438).
+  - Agent 1.20.5: the flag `tofqdns-dns-reject-response-code`; `nameError` "is useful when stub resolvers, like the one in Alpine Linux's libc (musl), treat a REFUSED as a resolution error. This happens when trying a DNS search list, as in kubernetes, and breaks even whitelisted DNS names" (`pkg/option/config.go` lines 642 to 653); the proxy answers `RcodeNameError` for it, `RcodeRefused` otherwise (`pkg/fqdn/dnsproxy/proxy.go` lines 603 to 610).
+  - musl 1.2.6 (Alpine 3.24, `main/musl/APKBUILD`): `name_from_dns` returns 0 for rcode 3 (NXDOMAIN), so `name_from_dns_search` tries the next search domain, but `EAI_FAIL` for any other non-zero rcode such as 5 (REFUSED), and the search loop returns on any non-zero result (`src/network/lookup_name.c` lines 174 to 178 and 218 to 228, <https://git.musl-libc.org/cgit/musl/tree/src/network/lookup_name.c?h=v1.2.6>). The search ends with `EAI_FAIL`, not `EAI_AGAIN` (that is rcode 2, SERVFAIL), as the layer's report had it; the effect is the same.
+  - The fourth search domain: for `ClusterFirst` the kubelet appends the node's search domains after `<namespace>.svc.<domain>`, `svc.<domain>` and `<domain>` (`pkg/kubelet/network/dns/dns.go` lines 165 to 174 at `v1.36.0`); an EC2 node in a VPC with the default DHCP options has `<region>.compute.internal` (`infra/cell` sets no DHCP options). The probe prints `/etc/resolv.conf` first, because this is not run.
 - While a node's Cilium agent restarts, lookups under a DNS rule on that node fail (6.9).
 
 **If chaining cannot carry the DNS rule: Cilium in ENI mode in place of the VPC CNI.**

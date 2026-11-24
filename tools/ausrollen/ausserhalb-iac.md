@@ -180,7 +180,7 @@ k wait pods -A --all $LIVE --for=condition=Ready --timeout=300s && rest=$(ohne) 
   && echo "every pod is under Cilium" || echo "not done: ${rest:-a kubectl call failed or a pod is not Ready}"
 ```
 
-**2. The probe of the layer's two rule kinds**, once per Cilium version, on a probe installation, after step 1. The manifests are `infra/cell-addons/probe/`; nothing of it stays. `dns.yaml` holds the layer's DNS rules as the layer renders them, `api.yaml` its API rule; nothing of this repository restricts CoreDNS for ingress, so the probe needs no rule there. The lines that decide a rule use names with the final dot: BusyBox `nslookup` then sends exactly that name, and the search list cannot hide the answer. One line without the dot shows what the search list does. The probe image is the catalog's Alpine 3.24 (BusyBox 1.37 `nslookup` and `wget`, musl `getent`); each `nslookup` asks for A and AAAA, so a refused name prints its line twice.
+**2. The probe of the layer's two rule kinds**, once per Cilium version, on a probe installation, after step 1. The manifests are `infra/cell-addons/probe/`; nothing of it stays. `dns.yaml` holds the layer's two DNS rules as `nexus-workspaces` renders them at `818a588` (the boundary's and the controller's), `api.yaml` its API rule; nothing of this repository restricts CoreDNS for ingress, so the probe needs no rule there. Lines with the final dot send exactly that name (BusyBox `nslookup` never applies the search list to a name with a dot); lines without it go through musl's search list, as a layer client does. The release sets `dnsProxy.dnsRejectResponseCode: nameError`, so a denied name gets `NXDOMAIN`, not `REFUSED`: a denial shows as `NXDOMAIN` for a name that exists. The probe image is the catalog's Alpine 3.24 (BusyBox 1.37 `nslookup` and `wget`, musl 1.2.6 `getent`); each `nslookup` asks for A and AAAA, so a failed name prints its line twice.
 
 ```sh
 k() { kubectl --context <installation> "$@"; }; p() { k -n cilium-probe exec probe -- "$@"; }
@@ -189,23 +189,25 @@ REGISTRY=$(cd infra/cell && INSTALLATION=<installation> terragrunt output -raw r
 k -n kube-system get networkpolicy,ciliumnetworkpolicy -o name   # none selects CoreDNS (k8s-app: kube-dns) for ingress
 sed "s#999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind#$REGISTRY#" infra/cell-addons/probe/pod.yaml | k apply -f -
 k -n cilium-probe wait --for=condition=Ready pod/probe --timeout=120s
+p cat /etc/resolv.conf     # "search cilium-probe.svc.cluster.local svc.cluster.local cluster.local <region>.compute.internal" and "options ndots:5":
+                           # the fourth domain comes from the VPC through the node; without it the last line of b) proves nothing
 
 # a) default deny alone
-p nslookup example.com.   # ";; connection timed out; no servers could be reached", exit 1
-p sh -c "$API"            # "wget: download timed out", exit 1
+p nslookup example.com.    # ";; connection timed out; no servers could be reached", exit 1
+p sh -c "$API"             # "wget: download timed out", exit 1
 
 # b) the DNS rules
 k apply -f infra/cell-addons/probe/dns.yaml
-p nslookup example.com.    # matchName (boundary rule 10b): "Name: example.com" and an address, exit 0
-p nslookup example.org.    # no rule: "** server can't find example.org.: REFUSED", exit 1
-p nslookup kubernetes.default.svc.cluster.local.   # pattern "*.svc.*": the name in which a layer client's lookup of <name>.<namespace>.svc ends.
-                           # The layer needs "Name: kubernetes.default.svc.cluster.local" and the service address, exit 0.
-                           # Cilium compiles the pattern to ^[-a-zA-Z0-9_]*[.]svc[.][-a-zA-Z0-9_]*[.]$: expected REFUSED, exit 1 (docs/SPEC.md 12)
-p nslookup kubernetes.default.svc.   # pattern "*.svc": the form <name>.<namespace>.svc as the layer writes a host. Let through means
-                           # any answer but REFUSED (CoreDNS forwards a name outside cluster.local: NXDOMAIN).
-                           # Cilium compiles the pattern to ^[-a-zA-Z0-9_]*[.]svc[.]$: expected REFUSED, exit 1 (docs/SPEC.md 12)
-p getent hosts example.com   # without the dot, the search list: musl stops at the first refused name (example.com.cilium-probe.svc.cluster.local.),
-                           # nothing printed, exit 2. Decides no rule; shows whether a musl client of the layer needs dnsProxy.dnsRejectResponseCode=nameError
+p nslookup example.com.    # proves the exact name (boundary rule 10b, and the controller's name): "Name: example.com" and an address, exit 0
+p nslookup example.org.    # proves a denial: the name exists, no rule allows it: "** server can't find example.org.: NXDOMAIN", exit 1
+p nslookup kubernetes.default.svc.cluster.local.   # proves the controller's pattern "**.svc.cluster.local" (two labels before .svc):
+                           # "Name: kubernetes.default.svc.cluster.local" and the service address, exit 0
+p getent hosts kubernetes.default.svc   # proves the pattern covers the search path of the layer's host form <name>.<namespace>.svc:
+                           # kubernetes.default.svc.cilium-probe.svc.cluster.local and .svc.svc.cluster.local get NXDOMAIN from CoreDNS,
+                           # then kubernetes.default.svc.cluster.local answers: the service address and the name, exit 0
+p getent hosts example.com # proves the reject code: the three cluster expansions are allowed exactly (NXDOMAIN from CoreDNS), the fourth,
+                           # example.com.<region>.compute.internal, is denied. With nameError musl goes on to example.com: an address and
+                           # "example.com", exit 0. With the default refused musl stops there: nothing printed, exit 2
 p sh -c "$API"             # still "wget: download timed out": a DNS rule opens no address
 
 # c) the API rule
@@ -217,8 +219,8 @@ p wget -T 5 -O- http://example.com.   # "wget: download timed out": the entity o
 AGENT=$(k -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=$(k -n cilium-probe get pod probe -o jsonpath='{.spec.nodeName}') -o name)
 k -n kube-system exec $AGENT -c cilium-agent -- cilium-dbg status          # "CNI Chaining: aws-cni"; "Proxy Status: OK, ..." with at least 1 redirect active
 k -n kube-system exec $AGENT -c cilium-agent -- cilium-dbg endpoint list   # the row with k8s:app=probe: "Enabled" for ingress and for egress
-k -n kube-system get cm cilium-config -o jsonpath='{.data.cni-chaining-mode} {.data.ipam} {.data.enable-l7-proxy}{"\n"}'   # "aws-cni cluster-pool true"
-k -n kube-system get ds aws-node -o jsonpath='{.spec.template.spec.containers[?(@.name=="aws-eks-nodeagent")].args}{"\n"}'   # holds "--enable-network-policy=false" (the host roots, pull request 19)
+k -n kube-system get cm cilium-config -o jsonpath='{.data.cni-chaining-mode} {.data.ipam} {.data.enable-l7-proxy} {.data.tofqdns-dns-reject-response-code}{"\n"}'   # "aws-cni cluster-pool true nameError"
+k -n kube-system get ds aws-node -o jsonpath='{.spec.template.spec.containers[?(@.name=="aws-eks-nodeagent")].args}{"\n"}'   # holds "--enable-network-policy=false" (`infra/cell/eks.tf`)
 k get policyendpoints.networking.k8s.aws -A   # "No resources found" (or the kind is unknown): the VPC CNI's agent holds no policy
 
 # e) away
@@ -233,7 +235,7 @@ Reading a failure, before the mode is blamed. The status of a `CiliumNetworkPoli
 | b) `example.com.` times out | `k -n kube-system exec $AGENT -c cilium-agent -- cilium-dbg policy get \| grep -c probe-dns` prints 0, or `k -n kube-system logs $AGENT -c cilium-agent \| grep probe-dns` names a rejection | the policy is not loaded: a mistake in the release's values (`enable-l7-proxy`), not the mode |
 | b) `example.com.` times out | `cilium-dbg monitor --type drop` during the lookup prints `Policy denied` at a CoreDNS pod | a policy selects CoreDNS for ingress, which `render_check.py` forbids for this repository's charts: find its writer |
 | b) `example.com.` times out, nothing denied, or `example.org.` gets an answer | `cilium-dbg monitor --type l7` during the lookup: no DNS record means the query never reaches the proxy; a request without a forwarded answer means the answer does not come back | in mode `chained`: the limit Cilium names for chaining (layer 7 through the proxy). Decision 2's alternative, ENI mode, is not built |
-| b) `example.com.` answers, the two pattern lines print REFUSED | none | the layer's patterns (docs/SPEC.md 12), not the mode: each `*` stands for one label |
+| b) `nslookup` lines answer, `getent hosts example.com` exits 2 | `cilium-config` above shows the reject code; `cilium-dbg monitor --type l7` during the lookup shows the denied name and the answer code | not `nameError`: the release's values. `nameError` and still exit 2: a fourth search domain is not the cause, read the monitor |
 | c) the API call times out | `EP=$(k -n default get endpointslices -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[0].endpoints[0].addresses[0]}'); p wget -T 5 -S -O- --no-check-certificate https://$EP/readyz` answers | the policy sees the service address before kube-proxy translates it; report it |
 | c) both calls time out | `cilium-dbg ip list` shows the endpoint addresses without `reserved:kube-apiserver` | the entity does not cover the EKS endpoint: `host.apiServerEgress: cidrs` |
 

@@ -1,11 +1,13 @@
-# The layer's DNS rules, as it renders them: boundary rule 10b (matchName, the identity host) and the controller's rule
-# (charts/installation/templates/controller-networkpolicy.yaml: its two patterns and a name). The pod may ask the host's
-# DNS only for these names. It is a layer 7 rule: Cilium's DNS proxy answers every other name with REFUSED. example.com
-# stands for the identity host, which does not exist on the probe yet.
+# The layer's two DNS rules, as nexus-workspaces renders them at 818a588 for a pod in namespace cilium-probe, with
+# example.com standing for the identity host (it does not exist on the probe yet). The pod may ask the host's DNS only for
+# these names; Cilium's DNS proxy rejects every other name (dnsProxy.dnsRejectResponseCode in cilium.tf).
+#
+# Boundary rule 10b, allow-control-plane-cni-egress (charts/boundary/templates/networkpolicies.yaml): the identity host and
+# its three ndots:5 search-path expansions for the cluster's search domains, each exact.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: probe-dns
+  name: probe-dns-boundary
   namespace: cilium-probe
 spec:
   endpointSelector:
@@ -24,6 +26,36 @@ spec:
               protocol: TCP
           rules:
             dns:
-              - matchPattern: "*.svc"
-              - matchPattern: "*.svc.*"
-              - matchName: example.com
+              - matchName: "example.com"
+              - matchName: "example.com.cilium-probe.svc.cluster.local"
+              - matchName: "example.com.svc.cluster.local"
+              - matchName: "example.com.cluster.local"
+---
+# The controller's rule, workspace-controller-cni-egress (charts/installation/templates/controller-networkpolicy.yaml):
+# every cluster-local Service and its search-path expansions by one pattern, and each host that is not a Service name with
+# its cluster.local expansion, exact.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: probe-dns-controller
+  namespace: cilium-probe
+spec:
+  endpointSelector:
+    matchLabels:
+      app: probe
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            "k8s:k8s-app": kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchPattern: "**.svc.cluster.local"
+              - matchName: "example.com"
+              - matchName: "example.com.cluster.local"
