@@ -32,7 +32,6 @@ docker.io/grafana/tempo:3.0.5@sha256:54bfbf8713813b5eb56e0ddf580553f48f9d55d7d8b
 quay.io/microcks/microcks-uber:1.15.0@sha256:97e74ff545d020f9f20141a0edc4ec1a99f32b7bfeacc81aadd47d8ffc642ffe
 docker.io/mitmproxy/mitmproxy:12.2.3@sha256:00b77b5d8804c8ad18cb6caefbf9d5849e895e8986c5ce011f4ae30f4385962f
 
-cr.agentgateway.dev/agentgateway:v1.6.0@sha256:9d3e6044ddcdc0878b1787f77bd401252b95e22684203fb5e874c4c42d2ed90c
 # E-60 CI, AMD64 manifests only because the pool and m1-pilot are x86; evidence: infra/ci/upstream.json.
 quay.io/argoproj/workflow-controller:v4.1.5@sha256:67b446fa9aa6844383b831afc34fd65231b033a8586a35652dfb364aaf35fa03
 quay.io/argoproj/argoexec:v4.1.5@sha256:e9f41adeb7b90a8549036e7c48421eb0e5c134a0151e6a56c45c66553b314ff9
@@ -96,10 +95,9 @@ quay.io/cilium/cilium-envoy:v1.39.6-1794557904-dee711ff0e84b106edd0abcdd71961af1
 # operator and chart left with their last use.
 quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
 codeberg.org/forgejo/forgejo:15.0.11-rootless@sha256:3cd6bc2b74c87cbde0a0fd527c9665cb416f5a0540dee54fe5afb3fa2df9f40c
-# Issue #5, entry. agentgateway v1.7.0 (agentgateway/agentgateway, release 2026-10-27T17:18:28Z; age.py CHART_RELEASES): both
-# charts are OCI by the project; controller and proxy are indexes amd64+arm64 created 2026-10-27. The Gateway API CRDs
-# v1.7.0 are a file of the host chart, not an image.
-cr.agentgateway.dev/charts/agentgateway-crds:v1.7.0@sha256:946b739c0fcda4d47a72d1589d184b6fd507772e733cbedf02789bafd0468064
+# Issue #5, entry. agentgateway v1.7.0 (agentgateway/agentgateway, release 2026-10-27T17:18:28Z; age.py): the chart is OCI by
+# the project; controller and proxy are indexes amd64+arm64 created 2026-10-27. Its CRDs and the Gateway API CRDs v1.7.0
+# are files of the host chart, not artifacts.
 cr.agentgateway.dev/charts/agentgateway:v1.7.0@sha256:40340d639e35206317c934e9af3e29575cf7c5377b2940679732baac6e108c15
 cr.agentgateway.dev/controller:v1.7.0@sha256:87c1363bf0cbc7fdb375866e592294114c8763097d2d0c9fc45fcb1fe00a4ab8
 cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b

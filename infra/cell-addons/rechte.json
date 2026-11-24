@@ -680,7 +680,6 @@
   ],
   "ociCharts": [
     "cr.agentgateway.dev/charts/agentgateway",
-    "cr.agentgateway.dev/charts/agentgateway-crds",
     "spiffe.github.io/helm-charts-hardened/spire"
   ]
 }

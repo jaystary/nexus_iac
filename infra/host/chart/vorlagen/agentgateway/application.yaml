@@ -1,38 +1,7 @@
-# The entry controller: agentgateway v1.7.0, its CRDs and its controller as two Applications of the project's own charts,
-# charts and images by digest from the mirror (infra/spiegel/images.txt). The controller writes the GatewayClass
+# The entry controller: agentgateway v1.7.0 as an Application of the project's chart, chart and images by digest from the
+# mirror (infra/spiegel/images.txt); its CRDs are crds.yaml beside this file. The controller writes the GatewayClass
 # agentgateway itself and, for each Gateway of that class, the proxy's Deployment and Service.
 {{- $mirror := printf "%s/spiegel/cr.agentgateway.dev" .Values.installation.registry }}
-apiVersion: argoproj.io/v1alpha1
-kind: Application
-metadata:
-  name: agentgateway-crds
-  namespace: argocd
-{{- if .Values.installation.wegwerf }}
-  # Deleting this Application deletes what it holds, not only the Application.
-  finalizers: [resources-finalizer.argocd.argoproj.io]
-{{- end }}
-spec:
-  project: default
-  source:
-    repoURL: oci://{{ $mirror }}/charts/agentgateway-crds
-    targetRevision: sha256:946b739c0fcda4d47a72d1589d184b6fd507772e733cbedf02789bafd0468064
-    path: .
-    helm:
-      releaseName: agentgateway-crds
-  destination:
-    server: https://kubernetes.default.svc
-    namespace: agentgateway-system
-  syncPolicy:
-    automated:
-      prune: false
-      selfHeal: true
-    syncOptions:
-      # One of the CRDs is larger than the annotation a client-side apply writes.
-      - ServerSideApply=true
-    retry:
-      limit: 5
-      backoff: { duration: 30s, factor: 2, maxDuration: 10m }
----
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -52,9 +21,12 @@ spec:
       valuesObject:
         # The proxy of a Gateway without parameters comes from the mirror too.
         image: {registry: {{ $mirror }}}
-        # "<repository>@sha256" and the bare digest as tag render a pure digest reference.
+        # "<repository>@sha256" and the bare digest as tag render a pure digest reference; the registry is set here, not
+        # left to the global default.
         controller:
-          image: {repository: controller@sha256, tag: 87c1363bf0cbc7fdb375866e592294114c8763097d2d0c9fc45fcb1fe00a4ab8}
+          image: {registry: {{ $mirror }}, repository: controller@sha256, tag: 87c1363bf0cbc7fdb375866e592294114c8763097d2d0c9fc45fcb1fe00a4ab8}
+        # Pod Security restricted: the chart sets everything but the seccomp profile.
+        podSecurityContext: {seccompProfile: {type: RuntimeDefault}}
         # Only the entry is built; the model gateway is not part of this installation yet.
         agentgatewayModels: {enabled: false}
   destination:

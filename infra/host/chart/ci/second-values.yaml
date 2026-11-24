@@ -15,6 +15,8 @@ spec:
     pfad: suedwind/
   netz:
     cidr: 10.62.0.0/16
+  eintritt:
+    domain: streams.suedwind.internal
 derived:
   registry: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/suedwind
   wegwerf: true
