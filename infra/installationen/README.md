@@ -6,7 +6,7 @@ Eine Datei je Cell, `<installation>.yaml`; der Dateiname ist der Name der Cell u
 
 | Feld | Bedeutung | Erlaubt | Änderbar |
 |---|---|---|---|
-| `metadata.name` | Name der Installation, gleich Dateiname | `^[a-z][a-z0-9-]{0,19}[a-z0-9]$`, 2 bis 21 Zeichen | nie |
+| `metadata.name` | Name der Installation, gleich Dateiname | `^[a-z][a-z0-9-]{0,19}[a-z0-9]$`, 2 bis 21 Zeichen, ohne `-zentrale-` (sonst könnte die Datenbankrolle einer anderen Installation ihre Instanz lesen, `infra/external-secrets`) | nie |
 | `spec.typ` | Art der Cell | `bau`, `exp`, `prod` | nie |
 | `spec.groesse` | Größenklasse; XS = `t4g.large` On-Demand als Systemknoten, je Knoten rund 56 USD im Monat | nur `XS` (S, M, L sind nicht gebaut) | mit Neuaufbau |
 | `spec.systemKnoten` | Zahl der Knoten des Systempools `system-ondemand` (Dienste der Zentrale, Add-ons); je Knoten rund 56 USD im Monat | optional, 1–3; Default 1; eine Wegwerfprobe verlangt 1 | jederzeit, ohne Neuaufbau |

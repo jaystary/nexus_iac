@@ -298,6 +298,10 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
     endpunkt = dig(spec, "datenbank", "endpunkt")
     if isinstance(endpunkt, str) and not re.fullmatch(re.escape(f"{dig(doc, 'metadata', 'name')}-zentrale-") + "[0-9]{12}", endpunkt):
         out.append(f"{name}: spec.datenbank.endpunkt {endpunkt} is not named <installation>-zentrale-<YYYYMMDDHHMM>")
+    # IAM's ? matches any character: <a>-zentrale-???????????? would also match the instance of an installation named
+    # <a>-zentrale-<three characters>, so no installation name holds -zentrale-.
+    if "-zentrale-" in str(dig(doc, "metadata", "name")):
+        out.append(f"{name}: metadata.name holds -zentrale-, which another installation's database role could match")
     # The break-glass role is no deploy identity, and infra/cell admits only roles of the installation's account.
     role = dig(spec, "zugang", "breakGlassRole")
     if isinstance(role, str) and (role in (dig(spec, "zugang", "admins") or []) or f"::{spec.get('account')}:" not in role):

@@ -118,6 +118,13 @@ class Zentrale(unittest.TestCase):
         found = findings(lambda spec: spec["datenbank"].update(endpunkt="nordwind-zentrale-999988887777-"))
         self.assertIn("$.spec.datenbank.endpunkt", found[0])
 
+    def test_no_name_another_installations_database_role_could_match(self):
+        doc = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
+        doc["metadata"]["name"] = "nordwind-zentrale-abc"  # its instance nordwind-zentrale-abc-zentrale matches nordwind's role
+        found = check.manifest_findings_of(doc, "nordwind.yaml")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("metadata.name holds -zentrale-", found[0])
+
     def test_every_required_field_names_a_key_of_the_example(self):
         example = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
         for keys in check.ZENTRALE_PFLICHT:
