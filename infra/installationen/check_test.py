@@ -110,10 +110,13 @@ class Zentrale(unittest.TestCase):
         self.assertEqual(findings(lambda spec: spec["datenbank"].pop("sicherungTage")), [])  # default 7
         one(self, lambda spec: spec["datenbank"].update(sicherungTage=0), "$.spec.datenbank.sicherungTage")
 
-    def test_a_restored_instance_carries_the_installations_name(self):
-        self.assertEqual(findings(lambda spec: spec["datenbank"].update(endpunkt="nordwind-zentrale-r1")), [])
-        one(self, lambda spec: spec["datenbank"].update(endpunkt="other-zentrale-r1"), "spec.datenbank.endpunkt")
-        one(self, lambda spec: spec["datenbank"].update(endpunkt="nordwind-zentrale-r1-"),"$.spec.datenbank.endpunkt")
+    def test_a_restored_instance_carries_the_installations_name_and_a_minute(self):
+        # The minute is the account placeholder: the guard reads any other run of twelve digits as an account number.
+        self.assertEqual(findings(lambda spec: spec["datenbank"].update(endpunkt="nordwind-zentrale-999988887777")), [])
+        one(self, lambda spec: spec["datenbank"].update(endpunkt="other-zentrale-999988887777"), "spec.datenbank.endpunkt")
+        one(self, lambda spec: spec["datenbank"].update(endpunkt="nordwind-zentrale-r1"), "spec.datenbank.endpunkt")
+        found = findings(lambda spec: spec["datenbank"].update(endpunkt="nordwind-zentrale-999988887777-"))
+        self.assertIn("$.spec.datenbank.endpunkt", found[0])
 
     def test_every_required_field_names_a_key_of_the_example(self):
         example = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))

@@ -294,10 +294,10 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) has no namen and no registry; it uses those of its owner")
     if disposable and "trustDomain" in spec:
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) has no trustDomain; it keeps that of its owner")
-    # The role of infra/external-secrets reads the master secret only of an instance named <installation>-zentrale(-<suffix>).
+    # The role of infra/external-secrets reads the master secret only of <installation>-zentrale and <installation>-zentrale-<minute>.
     endpunkt = dig(spec, "datenbank", "endpunkt")
-    if isinstance(endpunkt, str) and not endpunkt.startswith(f"{dig(doc, 'metadata', 'name')}-zentrale-"):
-        out.append(f"{name}: spec.datenbank.endpunkt {endpunkt} is not named <installation>-zentrale-<suffix>")
+    if isinstance(endpunkt, str) and not re.fullmatch(re.escape(f"{dig(doc, 'metadata', 'name')}-zentrale-") + "[0-9]{12}", endpunkt):
+        out.append(f"{name}: spec.datenbank.endpunkt {endpunkt} is not named <installation>-zentrale-<YYYYMMDDHHMM>")
     # The break-glass role is no deploy identity, and infra/cell admits only roles of the installation's account.
     role = dig(spec, "zugang", "breakGlassRole")
     if isinstance(role, str) and (role in (dig(spec, "zugang", "admins") or []) or f"::{spec.get('account')}:" not in role):

@@ -557,7 +557,7 @@
               }
             },
             "endpunkt": {
-              "description": "Identifier of the RDS instance the applications use, when it is not the instance of infra/datenbank: an instance restored to a point in time (tools/ausrollen/ausserhalb-iac.md, B1), named <installation>-zentrale-<suffix>. infra/zentrale/wurzel reads its address and master secret. Absent: <installation>-zentrale.",
+              "description": "Identifier of the RDS instance the applications use, when it is not the instance of infra/datenbank: an instance restored to a point in time (tools/ausrollen/ausserhalb-iac.md, B1), named <installation>-zentrale-<YYYYMMDDHHMM>, the minute it was restored to. infra/zentrale/wurzel reads its address and master secret. Absent: <installation>-zentrale.",
               "type": "string",
               "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
               "maxLength": 63,
