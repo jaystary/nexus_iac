@@ -1,0 +1,497 @@
+# Installation base on AWS: specification
+
+Status: draft of 2026-11-24, revised the same day for the owner's decisions (section 2.0) and for its place, the repository `nexus_iac`. Inputs: the gap list `gap.md` beside this file; the layer `nexus-workspaces` (SPEC v3, `docs/host-prerequisites.md`, `schemas/installation.schema.json`, `harness/preflight-checks.yaml`); the kernel `nexus_v2` (`kernel/deploy/`); the package `factory-iac` (release 1, `paket.json` `quelle.commit` `f1f037f80`); the Factory repository at that commit. Path prefixes: **P** release 1 of the package `factory-iac`, the starting material of this repository (the same paths here, see `docs/origin.md`), **L** layer, **K** kernel, **F** Factory repository. *(proposal)* marks a value or claim without a checked source. *(decision n)* marks text that rests on decision n of section 2.1, all decided since. Release facts were read on 2026-11-24 from the cited pages.
+
+## 1. Purpose and boundary
+
+An **installation** is one host cluster with the base on it: the four Zentrale services (identity, Git, delivery, registry), the trust root, the core gateway, the workspace controller, and the kernel if the installation uses it. Streams run as virtual clusters on that host. Hard separation is a second installation. What older documents call a Cell is the host cluster of one installation; "Cell" appears here only where it names existing code.
+
+This spec covers (A) how this repository, `nexus_iac`, starting from release 1 of the package `factory-iac`, produces a new installation on AWS (EKS, eu-central-1) and writes the layer's `installation.yaml`, and (B) how the base services run for production use there. It does not cover the layer's own charts and controller, the kernel's code, the Factory model (Factory operator, Stellwerk, Factory vCluster), or any change to the running Cell 01 (section 10).
+
+| Repository | Owns | Changed by this spec |
+|---|---|---|
+| `nexus_iac` (this repository) | AWS account and network, EKS host, node pools, keys, ECR mirror, the host chart (O4), Zentrale services, Argo CD, the generator of `installation.yaml` | yes: Parts A and B |
+| `nexus-workspaces` (L) | installation chart (admission A1 to A8, priority classes, APF, ApplicationSet), boundary chart, vCluster values, `workspace-controller`, preflight, schemas | no; findings for it are in section 12 |
+| `nexus_v2` (K) | kernel image and its chart `kernel/deploy/` | no; installed as is when the core is declared |
+| `factory-iac` (P) | release 1 of the Cell model, the source of the starting material | no; it stays untouched |
+| Factory repository (F) | today's source of `blaupause/cell-host`, and Cell 01 | no; files are copied out, nothing is removed (4.0) |
+
+## 2. Decisions
+
+### 2.0 Decided by the owner
+
+| # | Decision |
+|---|---|
+| O1 | One host cluster per installation with the base on it; Streams are virtual clusters on that host; hard separation is a second installation. |
+| O2 | The production base lives in its own repository, `nexus_iac`, which is its own source from the first commit. `factory-iac` stays untouched as release 1 of the Cell model. |
+| O3 | The bootstrap approach stays: OpenTofu brings up the cluster and Argo CD; Argo CD then installs the host parts (SPIRE, Karpenter controller, Kata, observability, storage classes, network policies and the rest) from a chart. |
+| O4 | The host chart lives with the infrastructure, in `nexus_iac` under `infra/host/chart`, beside the roots. |
+| O5 | Entry and reach: no domain, no load balancer, no AWS Load Balancer Controller, no hosted zone, no root `infra/eintritt`. The entry is a Gateway inside the host cluster (ClusterIP); people use the tunnel to the private EKS endpoint and `kubectl port-forward`; certificates come from the installation's own CA. A load balancer and a zone come later, when someone needs reach without a tunnel. |
+| O6 | Outbound access stays as release 1 has it: an internet gateway and a NAT instance, nothing inbound, no managed NAT gateway. Private endpoints in place of the internet path are a later change, in another account. |
+
+Places for the host chart considered and not chosen (O4):
+- **Factory repository**: in the new structure it need not exist before an installation does, and every root change would need a second commit there plus a pin bump.
+- **Workspace layer**: it is cloud-neutral and names host bootstrap as the package's part (L `host-prerequisites.md` §1); the chart is full of EKS specifics (`EC2NodeClass`, IAM role ARNs, EBS KMS keys).
+- **Kernel** (`nexus_v2`): the kernel is optional in an installation and its chart "creates no cluster-wide object" (K `README.md` §4); its CI runs only on `kernel/**` (K `.github/workflows/pre-ci.yml` lines 5 and 8), so a chart outside `kernel/` is never checked and one inside triggers the Rust, Lean and Kani jobs for a YAML change.
+- **Enterprise** (`nexus-enterprise`): it holds a company's authored sources above the kernel and refuses any installation name (its `AGENTS.md`, "Boundaries"); a host chart is not a company source.
+
+### 2.1 The former open decisions, decided on 2026-11-24
+
+No decision of the owner is open. *(decision n)* in the text below marks what rests on decision n.
+
+| n | Decided |
+|---|---|
+| 1 | Kubernetes **1.36** for a new host, as an input key. The vendor's list of supported host versions for the pinned vCluster 0.37.7 names 1.34 to 1.36 (<https://vcluster.com/docs/vcluster/manage/upgrade/supported_versions>), and Cilium 1.20.5 lists 1.33 to 1.36 (<https://docs.cilium.io/en/stable/network/kubernetes/compatibility/>); EKS cannot downgrade a cluster. |
+| 2 | Cilium 1.20.5 chained to the AWS VPC CNI, with the VPC CNI's policy agent off, proven first (A2); the VPC CNI stays the IP manager AWS supports. If either of the layer's two rules fails in chaining mode: Cilium in ENI mode replacing the VPC CNI. |
+| 3 | Entry: agentgateway v1.7.0 as the controller; no domain, no zone, no load balancer (O5). |
+| 4 | One instance per stateful service with a proven restore; two Keycloak pods. |
+| 5 | Amazon RDS for PostgreSQL 18, single-AZ, the smallest class (`db.t4g.micro`), one instance with one database each for Keycloak, Forgejo and, with the core, the kernel. |
+| 6 | The core (core gateway and kernel) is not part of the first proof; it is work package B6. |
+| 7 | The Factory-only roots of the Cell model are not brought into this repository. |
+| 8 | This repository says `installation`; the rename of what the starting material still calls `cell` is work package A0. |
+| 9 | Private reach only: the tunnel and port-forward (O5). |
+
+### 2.2 Decisions taken here
+
+1. This repository is the source of a new installation and reads no Factory checkout; the planned "release manifest" (P `README.md` line 71) is replaced by the moved chart and the input files.
+2. Cilium is a `helm_release` in `infra/cell-addons`, applied before Argo CD and ESO, so every later pod starts under it.
+3. The CSI snapshot controller is the EKS add-on `snapshot-controller` in `infra/cell`; that root reaches only the AWS API (as P `infra/cell/cert-manager.tf`).
+4. Gateway API CRDs: experimental channel v1.7.0, because the layer's preflight checks the channel annotation (L `harness/preflight-checks.yaml` line 575 ff.); `TLSRoute` v1 is served by both channels.
+5. `installation.yaml` is computed by one output-only root, `infra/installation`, and reaches the declaration repository only through a pull request; OpenTofu never writes into Git.
+6. ECR access for Argo CD (ESO generator `ECRAuthorizationToken` and the repo-creds `ExternalSecret`s) moves from the chart into `infra/cell-addons`, because the host chart itself is pulled with it.
+7. Node pools: `system` (managed, untainted) runs the base; `steuerung` (managed, labelled and tainted) is `pools.controlPlane`; `shared` is a Karpenter `NodePool`; own pools come from the layer's boundary chart.
+8. Kubelet `podPidsLimit` 4096 (the layer's value) by AL2023 `NodeConfig` in every launch template and both `EC2NodeClass` objects.
+9. Tag key `fabrik.example.org/installation` on every new resource; the six existing keys stay until decision 8 is applied.
+10. Every new image and chart enters `infra/spiegel/images.txt` by digest at least 7 days after release; the copy stays the listed hand step `make spiegel`, now with `crane` v0.22.1 pinned in this repository (today it comes from the Factory repository's `go.mod`, P `README.md` "What the package reads").
+11. Secrets are made in the cluster by ESO generators and pushed to Secrets Manager by `PushSecret` where a second consumer needs them; no secret value enters OpenTofu state (same reason as P `ausserhalb-iac.md` line 13).
+12. Keycloak keeps the starting material's own Deployment template with the vendor's documented production settings; the Keycloak Operator is not used: its Helm chart is experimental and its realm import only creates (<https://www.keycloak.org/operator/realm-import>), while the realm root already writes the realm.
+13. SPIRE comes from the project's chart `spiffe/helm-charts-hardened` `spire` 0.31.0 (server 1.16.0, agent, CSI driver, controller manager) instead of the hand-kept manifests (F `addons/spire/*`); the deletion of own YAML outweighs the new chart.
+14. Forgejo runs the LTS line 15 (15.0.12, supported to 2027-07-15, <https://forgejo.org/releases/>) from the date it is 7 days old (2026-11-25); 17.x ends 2027-01-28. U24 is proven on it in section 9; if it fails, 17.x with a planned upgrade.
+15. No ExternalDNS and no hosted zone (O5): the entry names resolve inside the cluster by a CoreDNS rewrite (4.4). No pull-through cache: tag immutability stops ECR updating cached tags (<https://docs.aws.amazon.com/AmazonECR/latest/userguide/pull-through-cache.html>), and every pin is copied by digest anyway.
+16. The EKS Argo CD capability is not used: login is AWS Identity Center only and it cannot reach a Forgejo inside the VPC (<https://docs.aws.amazon.com/eks/latest/userguide/argocd-comparison.html>).
+
+## 3. Target picture
+
+```
+ AWS account (once): infra/konto (state bucket, budget, tags) · ledger/aws (CUR 2.0)
+ ┌──────────────────────────── VPC: infra/cell ──────────────────────────────────────────────┐
+ │ 2 AZ private subnets · public subnet, internet gateway, NAT instance · S3 endpoint        │
+ │ ┌──────────── EKS 1.36, private endpoint, API auth mode: infra/cell ──────────────────────┐│
+ │ │ nodes: system │ steuerung (taint) │ Karpenter: shared, own-<stream>, sandboxed         ││
+ │ │ EKS add-ons: vpc-cni · kube-proxy · coredns · ebs-csi + snapshotter ·                  ││
+ │ │              snapshot-controller · cert-manager · eks-pod-identity-agent              ││
+ │ │ infra/cell-addons: Cilium (chained) → Argo CD → ESO + ECR creds → Application `host` ││
+ │ │ Argo CD ← oci://<ecr>/paket/host-chart (version, digest checked):                     ││
+ │ │   Gateway API CRDs · agentgateway + Gateway `entry` (ClusterIP Service)              ││
+ │ │   SPIRE (server, agent, CSI, controller manager) · Karpenter · Kata                   ││
+ │ │   storage and snapshot classes · observability (OTel, Mimir) · base policies          ││
+ │ │ infra/zentrale/wurzel: Keycloak ×2 · Forgejo ──── RDS PostgreSQL: infra/datenbank    ││
+ │ │ infra/zentrale/keycloak: realm, groups, controller client                             ││
+ │ │ Argo CD Application `installation` (layer) ← declaration repo in Forgejo              ││
+ │ │   per Stream: stream-<name> { vc-<name>, boundary, CoreDNS } ← TLSRoute ← entry       ││
+ │ │ core (decision 6): core gateway (layer's choice) · kernel-node (K kernel/deploy)     ││
+ │ └──────────────────────────────────────────────────────────────────────────────────────┘│
+ │ ECR spiegel/* paket/* · S3 backups · KMS keys · Secrets Manager                           │
+ └──────────────────────────────────────────────────────────────────────────────────────────┘
+ people: Session Manager tunnel to the private EKS endpoint (infra/tunnel.sh) → kubectl port-forward
+         → Service of the Gateway `entry` (a Stream's API server) and Service of Keycloak (login)
+```
+
+| # | Part | Writer | Depends on |
+|---|---|---|---|
+| 1 | state bucket, budget, cost tags; SCAD switch in the console | `infra/konto`; SCAD by hand (P `ausserhalb-iac.md` line 9) | admin identity |
+| 2 | VPC, subnets, NAT; KMS keys; ECR repositories incl. `paket/` | `infra/cell` | 1 |
+| 3 | EKS cluster, access entries, node groups, add-ons, Karpenter and Pod Identity roles | `infra/cell`, `infra/spire/aws` | 2 |
+| 4 | *(not built, O5: no zone, no load balancer, no root `infra/eintritt`)* | – | – |
+| 5 | images and charts in ECR, the host chart as OCI artifact | hand step `make spiegel` (listed) | 2 |
+| 6 | RDS instance, databases, owners | `infra/datenbank` (new, from P `infra/zentrale/rds`) *(decision 5)* | 2 |
+| 7 | Cilium, Argo CD, ESO, ECR creds, Application `host` | `infra/cell-addons` | 3, 5 |
+| 8 | host parts of 4.0 | Argo CD, Application `host` | 7 |
+| 9 | CoreDNS rewrites for the identity host and for `*.<entry domain>` | `infra/cell` (add-on configuration) | 3, 8 |
+| 10 | Keycloak, Forgejo, their Secrets | `infra/zentrale/wurzel` | 6, 8 |
+| 11 | realm, groups, clients | `infra/zentrale/keycloak` | 10 |
+| 12 | Forgejo organisation, declaration repository, branch protection, webhook | hand step `forgejo-bootstrap` (listed) | 11 |
+| 13 | `installation.yaml` | `infra/installation` output, then a pull request (listed) | 3 to 12 |
+| 14 | layer: installation chart, controller, ApplicationSet | Application `installation`, written by `infra/cell-addons` | 12, 13 |
+| 15 | core *(decision 6)* | Applications of the host chart, `core.enabled` | 6, 8, 11 |
+
+**Installation ready** means all of these hold (read-only commands):
+1. `make ausrollen-plan INSTALLATION=<name>` plans every unit with no change.
+2. `kubectl get application -n argocd host installation -o jsonpath='{range .items[*]}{.status.sync.status}/{.status.health.status} {end}'` prints `Synced/Healthy` twice.
+3. `python3 harness/preflight.py --profile <throwaway-probe-host|production-host>` of the layer passes every check that applies to a standalone installation (all checks when `core` is declared).
+4. From a pod on the host, `curl --cacert <installation CA> https://<identity host>:8443/realms/<realm>/.well-known/openid-configuration` answers 200, and its `issuer` equals `installation.identity.issuer`.
+5. `kubectl get gateway -n agentgateway-system entry -o jsonpath='{.status.conditions[?(@.type=="Programmed")].status}'` is `True`.
+6. `make installation-diff INSTALLATION=<name>` exits 0 (section 5).
+
+## 4. Part A: changes to the IaC for the new structure
+
+### 4.0 The host chart moves into this repository (O3, O4)
+
+**What comes in.** From F `blaupause/cell-host/` at the package's source commit into `infra/host/chart/` of this repository (the first commit holds the files unchanged, `docs/origin.md`; the changes below are work package A3):
+
+| From F | To this repository | Change on the way |
+|---|---|---|
+| `Chart.yaml`, `values.yaml`, `values.schema.json`, `templates/{host.yaml,_welle.tpl,_eintrag.tpl,_otel-knoten.tpl}` | `infra/host/chart/` | values `cell.*` become `installation.*` *(decision 8)*; the `<<rueck:…>>` wait marks stay |
+| `vorlagen/addons/spire/*`, `templates/_spire-server.tpl` | `vorlagen/spire/application.yaml` | replaced by one Application of the hardened `spire` chart (2.2 item 13) |
+| `vorlagen/addons/karpenter/{controller,crds}.yaml` | `vorlagen/karpenter/` | `ci.yaml` is replaced by NodePool `shared` and the `EC2NodeClass` pair (4.1) |
+| `vorlagen/addons/kata/kata.yaml` | `vorlagen/kata/` | neutral node label instead of `m1-pilot` (4.1) |
+| `vorlagen/addons/observability/*`, and F `infra/observability/chart/` | `vorlagen/observability/`, `infra/host/observability/` | the Application's `repoURL` becomes the OCI artifact; `hookdHostNamespace` goes; ruler added (4.10) |
+| `vorlagen/addons/cert-manager/guard.yaml` | `vorlagen/cert-manager/` | the cert-manager Application goes: it is the EKS add-on of `infra/cell` (one writer) |
+| `vorlagen/addons/external-secrets/{dns.yaml, namensraeume/{observability,zentrale}.yaml}` | `vorlagen/external-secrets/` | `namensraeume/argocd.yaml` moves to `infra/cell-addons` (2.2 item 6) |
+| `vorlagen/namensraeume.yaml` | `vorlagen/` | host namespaces only: `argocd`, `spire`, `observability`, `karpenter`, `kata-system`, `zentrale`, `agentgateway-system` |
+| `vorlagen/workloads/basis/{speicherklassen,speicherklasse-wegwerf}.yaml` | `vorlagen/speicher/` | plus `VolumeSnapshotClass` (4.3) |
+| F `infra/basis/images-aus-ecr.yaml` | `vorlagen/basis/` | registry from values |
+| F `infra/forgejo-sicherung/{sicherung.py output}` | not moved | replaced by RDS backups and DLM (6.2) |
+
+**What stays in F**, because it belongs to a Factory and not to a host: `templates/factory-host.yaml`, `vorlagen/plattform/**`, `vorlagen/workloads/werkstatt-runner/**`, `vorlagen/workloads/basis/{bau-jobs-vorlage,bau-namespaces,fabrik-cell}.yaml`, the ESO namespaces `bau-ci`, `fabrik-system`, `stellwerk`, `werkstatt-runner`, `eso-probe` and `probe.yaml`, and `blaupause/{crds,factories,factory-host,cells}/`, F `infra/basis/bau-dns.yaml`. Nothing is removed from F and nothing changes in Cell 01, which keeps syncing `blaupause/cells/<its name>` from its own Forgejo (P `infra/cell-addons/main.tf` lines 177 to 184).
+
+**How Argo CD gets the source before the installation's Git service runs.** Today the Application `bootstrap` reads `https://<forgejo>:8444/<org>/<repo>.git` at `targetRevision: main` (P `infra/cell-addons/main.tf` lines 135 and 150; `cell_host.tf` lines 223 to 226). That source exists only after Forgejo runs, its bootstrap made the repository (step 12) and a person pushed the Factory repository into it (step 14, `zell_push.sh`); the pin is whatever commit was pushed. For a new installation the chart is packaged as an OCI Helm chart and copied into the installation's ECR (`paket/host-chart`, immutable tags) by the listed hand step that already mirrors images. The Application `host` names `oci://<ecr>/paket/host-chart` at the chart version. Argo CD already pulls OCI charts from ECR through ESO-made repo-creds (P `infra/external-secrets/eingabe/external-secrets.schema.json` line 28), and `infra/cell-addons` already reads chart digests from ECR (`data "aws_ecr_image" "chart"`, P `main.tf` line 514). The host parts therefore sync right after Argo CD, before Keycloak and Forgejo; the Git service is no longer a precondition of the base. The chart's source of truth stays in Git, in this repository; ECR is only its delivery path. Argo CD's OCI Helm source: <https://argo-cd.readthedocs.io/en/stable/user-guide/helm/>.
+
+**How the pin is set.** The chart version is `version` in `infra/host/chart/Chart.yaml`. The installation manifest key `spec.host.chart: {version, digest}` names it, and a precondition in `infra/cell-addons` refuses the plan when the ECR digest of that tag differs. A root change the chart depends on (an IAM role name, a node label) and the chart change land in one commit and one chart version.
+
+**Rule for the copy.** The moved chart is part of this repository: no account number, no name of a person, no attribution to a model, vendor or tool. The guards (P `infra/cell/no_name_literals_test.py` pattern and the account placeholder check) cover `infra/host/` through `tools/guard/`; F comments that name Cell 01, tickets or people are dropped when the chart is reworked (A3) and not rewritten in F.
+
+### 4.1 Host cluster and nodes (`infra/cell`; host chart)
+
+| Change | Gap | Detail |
+|---|---|---|
+| Kubernetes minor as input | H1, X7 | `spec.kubernetes.minor` (enum `1.34`, `1.35`, `1.36`) replaces `local.kubernetes = "1.37"` (P `main.tf` line 24); add-on versions become a map keyed by minor in `infra/cell/addons.json`, each verified by `aws eks describe-addon-versions` at pin time *(decision 1)* |
+| Admin access | H5 | `spec.zugang.admins` keeps the deploy identity the Helm and Kubernetes providers apply through; new `spec.zugang.breakGlassRole`: an access entry with `AmazonEKSClusterAdminPolicy` for a role nobody holds standing (L D16) |
+| Control-plane pool | H12 | managed node group `steuerung`, label `<labelPrefix>/pool: steuerung`, taint `<labelPrefix>/pool=steuerung:NoSchedule`, from `spec.knoten.steuerung` (default 1 × `t4g.medium`, 1 to 3 *(proposal)*) |
+| `podPidsLimit` | H6 | AL2023 `NodeConfig` user data (`kubelet.config.podPidsLimit`) in the `system` and `steuerung` launch templates; value `spec.knoten.podPidsLimit` |
+| Karpenter IAM | H11 | ungated from `factoryKnoten` (P `m1-capacity.tf` line 4); namespace and service account stay `karpenter:karpenter` (P `karpenter.tf` lines 35 to 36) |
+| m1 pool | H13 | `m1-pilot` is not created for an installation (`spec.factoryKnoten` absent) |
+| Tags | H22 | 2.2 item 9; Karpenter NodePool templates carry the installation key |
+| Snapshots | H21 | `aws_eks_addon "snapshot_controller"` (no IAM needed, <https://docs.aws.amazon.com/eks/latest/userguide/workloads-add-ons-available-eks.html>) |
+| Outputs | H10 | `cluster_name`, `oidc_issuer_url`, `private_subnet_cidrs`, `api_service_ip`, `ebs_kms_key_arn`, `node_role_name`, `registry`, `steuerung_selector` |
+
+Host chart, `vorlagen/karpenter/`: NodePool `shared` (label `<labelPrefix>/pool: shared`, no taint, limits from `spec.knoten.shared`), and two `EC2NodeClass` objects, `default` (Graviton, AL2023) and `sandboxed` (x86 with nested virtualization as P `m1-capacity.tf` lines 11 to 15, or `.metal` *(proposal)*), each with KMS-encrypted root volume, IMDSv2 hop limit 1, `kubelet.podPidsLimit` and the installation tag (H15). Kata (H16, X6): the `RuntimeClass` selector and the installer's admission policy move from `m1-pilot` to the label `<labelPrefix>/kata: "true"`, set only by the `sandboxed` class; the RuntimeClass carries no toleration, so it cannot clash with rule A1; an own pool's toleration comes from the layer's `enforceTolerations`.
+
+### 4.2 Network (`infra/cell`, `infra/cell-addons`, host chart)
+
+- Cilium `helm_release` first in `infra/cell-addons`: `cni.chainingMode=aws-cni`, `cni.exclusive=false`, `enableIPv4Masquerade=false`, `routingMode=native`, `l7Proxy=true`, no kube-proxy replacement (<https://docs.cilium.io/en/stable/installation/cni-chaining-aws-cni/>) *(decision 2)*. Then `vpc-cni` `enableNetworkPolicy = "false"` (P `eks.tf` line 142), so one enforcer remains (H9).
+- Base policies of the host namespaces come from the host chart and from the Zentrale release (P `templates/grundlage-netz.yaml`). The `apiPeers` CronJob of the Zentrale release (P `templates/api-peers.yaml`) stays disabled: the layer forbids endpoint patching (L `host-prerequisites.md` §2.3) and `host.apiServerEgress: cniEntity` needs no addresses.
+- Argo CD controller egress (Z9): a rule to pods `app=vcluster` on TCP 8443 in namespaces carrying `<labelPrefix>/stream` is added to the policy in P `main.tf` lines 456 to 470 *(unverified port; section 9 step 7 checks it)*.
+- The CoreDNS add-on's `corefile` gets one `rewrite name` from the identity host to `keycloak.zentrale.svc.cluster.local`, so control planes reach Keycloak at its pod address and the layer's `identity.podSelector` rule matches after DNAT; the certificate carries both names *(proposal; the add-on schema is read with `aws eks describe-addon-configuration` before the change)*.
+
+### 4.3 Storage and snapshots
+
+- `infra/cell/speicher.tf`: `sidecars.snapshotter.forceEnable = true` (P line 234); `ec2:CreateSnapshot`, `ec2:DeleteSnapshot` and `ec2:CreateTags` on `snapshot/*`, limited by the installation tag, in `aws_iam_policy.ebs_boundary` (H19).
+- Host chart: `StorageClass` `gp3-retain` (`Retain`, `WaitForFirstConsumer`, gp3, encrypted, `kmsKeyId` = `ebs_kms_key_arn`, expansion on) is `storage.controlPlaneClass` also on a probe, because restore is part of the proof (H20); `VolumeSnapshotClass` `ebs-delete` (`driver: ebs.csi.aws.com`, `deletionPolicy: Delete`) is `storage.volumeSnapshotClass`. A probe's teardown deletes its retained volumes by the listed step (pattern P `ausserhalb-iac.md` line 49).
+
+### 4.4 Entry (host chart; `infra/cell` for the names) *(O5)*
+
+- Not built: a root `infra/eintritt`, a load balancer, the AWS Load Balancer Controller, a Route 53 zone of any kind.
+- Host chart: Gateway API experimental-channel CRDs v1.7.0 (2026-10-29, kubernetes-sigs; `TLSRoute` v1 is GA since v1.5.0, <https://gateway-api.sigs.k8s.io/reference/api-types/tlsroute/>) (H17); agentgateway v1.7.0 with `GatewayClass` `agentgateway` and Gateway `entry` (listener `TLS`, `tls.mode: Passthrough`, hostname `*.<domain>`, `allowedRoutes.namespaces` by selector on `<labelPrefix>/stream`), its Service of type `ClusterIP` *(unverified which parameter of the controller sets the type)* (H18).
+- Names: `spec.eintritt.domain` is a name from the input file that only has to resolve inside the cluster. One `rewrite name regex` in the CoreDNS add-on's `corefile` answers `*.<domain>` with the entry Service *(proposal; the layer's host prerequisites ask for no resolution of these names; the add-on schema is read first, as in 4.2)*. The identity service is not routed through the entry: everyone reaches it at `https://<identity host>:8443`, pods by the rewrite of 4.2.
+- People reach a Stream as they reach the host: the Session Manager tunnel to the private EKS endpoint (P `infra/tunnel.sh`), then `kubectl port-forward` to the entry Service and a kubeconfig whose `server` is the local port and whose `tls-server-name` is `<stream>.<domain>`. For the login, a second port-forward to the identity Service on local port 8443 and a hosts entry for the identity host, so that the issuer name in a token is the name the person's machine reaches. Both are listed hand steps with their exact commands.
+- Later, when someone needs reach without a tunnel: an internal load balancer and a private zone.
+
+### 4.5 Trust root (host chart; `infra/spire/aws`)
+
+Application `spire` of the hardened chart: trust domain from `spec.trustDomain`, server 1 replica with `sqlite3` on a `gp3-retain` PVC and `disk` key manager *(decision 4)*, agent with `rebootstrap_mode = "never"` (C1), CSI driver 0.3.0 (C2; 0.4.0 is dated 2026-11-24, too young), controller manager 0.8.1 (C3), bundle ConfigMap `spire/spire-bundle`. `infra/spire/aws` writes nothing for an installation with `spec.spireSchluessel: disk`; with decision 4 replicated it grants the server's Pod Identity role the `aws_kms` key manager's KMS actions on keys tagged with the installation, and `spireSchluessel` gains the value `kms`. Outputs: `trust_domain`, `bundle_configmap`.
+
+### 4.6 Delivery (`infra/cell-addons`, `infra/argocd`)
+
+- Argo CD 3.6.1, the layer's tested version (Z7; 3.6 is tested on Kubernetes 1.34 to 1.37, <https://argo-cd.readthedocs.io/en/stable/operator-manual/tested-kubernetes-versions/>), in `infra/argocd/runtime.json` and `images.txt` with its argo-helm chart. ESO to 2.15.0 (only the current minor is supported, <https://external-secrets.io/latest/introduction/stability-support/>).
+- `rechte.json` `clusterRules` and the AppProject whitelists gain the layer's kinds (Z8): `secrets`, `pods`, `priorityclasses`, `flowschemas`, `prioritylevelconfigurations`, `validatingadmissionpolicies`, `validatingadmissionpolicybindings`, `nodepools`, `clusterspiffeids`, `tlsroutes`, `volumesnapshots`, `ciliumnetworkpolicies`, `appprojects`, `applicationsets`, `prometheusrules`, with `delete` where the layer prunes (list: L `deploy/throwaway-host/templates/argocd.yaml` lines 55 to 104). `rechte.json` becomes this repository's own source; its test derives it from the rendered host chart and the layer's list instead of F `blaupause/cells/<cell>/` (P `infra/cell-addons/README.md`).
+- Application `installation`: sources are the layer's installation chart from `oci://<ecr>/spiegel/…` at the ring pin, and the declaration repository as `$values` for `installation.yaml`; `count` waits until `installation.yaml` is on `main` (as P does with `argocd_crds_bereit`).
+- ESO generator `ECRAuthorizationToken` and ExternalSecrets `spiegel-repo-creds` and `paket-repo-creds` in `argocd` are written here (2.2 item 6).
+
+### 4.7 Identity (`infra/zentrale/wurzel`, `infra/zentrale/keycloak`)
+
+- Keycloak 26.8.2 (2026-11-05; the layer's tried version, Z1), 2 replicas, `KC_CACHE=ispn` with the default `jdbc-ping` stack, database on RDS *(decision 5)*, `KC_HOSTNAME=https://<identity host>:8443` from `spec.eintritt.identityHost`, certificate from the installation's own CA through cert-manager (6.8). `automountServiceAccountToken: true` for the Keycloak pod only, so the `kubernetes` identity provider verifies host tokens (Z4) *(unverified; U5)*.
+- Realm name from `spec.identity.realm`, not the fixed `fabrik` (P `keycloak/main.tf` line 155).
+- Realm root adds: identity provider `host-kubernetes` (type `kubernetes`, issuer `oidc_issuer_url`); client `spec.identity.controllerClientId` with authenticator `federated-jwt` bound to it, full scope off, optional scope `kc-admin-api` carrying `realm-management` `manage-clients` and `manage-identity-providers` (L `SPEC.md` §7.1); group mapper with claim `spec.identity.groupClaim` and the tree of `spec.identity.groupScheme` (Z2); for a probe only, a synthetic user from `spec.identity.probeUser` (never a real person).
+- Outputs: `issuer`, `admin_url`, `realm` (Z3).
+
+### 4.8 Git (`infra/zentrale/wurzel`; hand step `forgejo-bootstrap`)
+
+- Forgejo 15.0.12 (2.2 item 14); `forgejoWebhookHosts` gains `<controller service>.<controller namespace>.svc.cluster.local` (Z6); database on RDS.
+- The listed bootstrap step (P `infra/forgejo-bau/bootstrap.py`, extended by inputs) creates the organisation, the repository named by `spec.git.declarationRepo`, branch protection on `main` requiring `<statusContext>/check`, and the push, pull-request and review webhook to the controller with the HMAC secret read from Secrets Manager (6.8).
+- Outputs: `api_url`, `declaration_repo_url`.
+
+### 4.9 Registry and mirror list (`infra/spiegel/images.txt`, `infra/cell`)
+
+Added by digest (Z10): vCluster chart and images 0.37.7 (the layer's pin), `ghcr.io/loft-sh/kubernetes` v1.36.6 and v1.35.10, coredns 1.15.0, the layer's installation and boundary charts and controller image, Cilium 1.20.5, Gateway API CRDs v1.7.0, agentgateway v1.7.0, SPIRE 1.16.0 with the `spire` chart 0.31.0, spiffe-csi-driver 0.3.0, spire-controller-manager 0.8.1, Argo CD 3.6.1, ESO 2.15.0, Keycloak 26.8.2, Forgejo 15.0.12, Prometheus Operator CRDs. ECR prefix `paket/` for the host chart in `infra/cell/spiegel.tf`.
+
+### 4.10 Metrics (host chart)
+
+Prometheus Operator CRDs (`PrometheusRule` only), and a sync of `PrometheusRule` objects into the Mimir ruler by Grafana Alloy's `mimir.rules.kubernetes` component *(proposal; maintenance facts not verified, section 12)* (H23, C7). Output `metrics_query_url` = Mimir's Prometheus-compatible query base *(proposal: `/prometheus` prefix, section 12)* (C6).
+
+### 4.11 The core, when declared *(decision 6)*
+
+Host chart `core.enabled`: the core gateway as the layer specifies it, with no product chosen by this repository (6.11); the kernel from K `kernel/deploy` packaged into `spiegel/`, its database on RDS with `sslmode=verify-full` and the RDS CA bundle, blobs in an S3 bucket of `infra/datenbank` (K values `blobs`, N52d) (C5, C8). Outputs: the `core.*` keys of section 5.
+
+### 4.12 Inputs
+
+New or changed keys of the installation manifest (today `infra/zellen/<cell>.yaml` with `cell.schema.json`; directory and schema renamed by decision 8). Each key enters the schema with type, pattern and `x-wirkung` like the existing keys; `infra/zellen/check.py` lints them offline.
+
+| Key | Type | Read by |
+|---|---|---|
+| `spec.kubernetes.minor` | enum `1.34`, `1.35`, `1.36` | `infra/cell` |
+| `spec.zugang.breakGlassRole` | IAM role ARN, optional | `infra/cell` |
+| `spec.knoten.steuerung`, `.shared`, `.podPidsLimit` | `{typ, min, max}`; `{limits: {cpu, memory}}`; integer 1 to 4096 | `infra/cell`, host chart |
+| `spec.host.chart` | `{version, digest}` | `infra/cell-addons` |
+| `spec.eintritt` | `{domain, identityHost}` | `infra/cell` (CoreDNS rewrites), Keycloak, host chart |
+| `spec.datenbank` | `{art: rds \| cnpg, klasse, speicherGb, sicherungTage, multiAz}` | `infra/datenbank` *(decision 5)* |
+| `spec.identity` | `{realm, groupClaim, groupScheme, controllerClientId, probeUser (probe only)}` | `infra/zentrale/keycloak` |
+| `spec.git` | `{declarationRepo, statusContext}` | bootstrap step, `infra/installation` |
+| `spec.workspaces` | `{labelPrefix, controller: {namespace, serviceAccount, webhookSecretName}, catalogSources, modelTokensPerDay, capacity, sizes, rings, dataClasses, hostedModelClearance, declassifications, snapshots, runtimesAllowed}` | `infra/installation` (passed through, checked against the layer's schema) |
+| `spec.core` | optional `{kernelAudience, kernelPath, controllerPath, usageKinds, tokenProxyPath}` | `infra/installation`, host chart |
+| `spec.trustDomain` | pattern widened to a DNS name; the `<typ>.fabrik` suffix (P `README.md` line 154) stays only for Cell-model inputs | `infra/spire/aws`, host chart |
+| `spec.factory` | pattern narrowed to the layer's 1 to 30 characters | all |
+
+## 5. The output: `installation.yaml`
+
+One generator: the output-only root `infra/installation`. Its `dependency` blocks read the other roots' outputs; its output `installation_yaml` is `yamlencode` of `{schema: workspaces/v1, installation: {…}}`; it writes no resource. Drift: an input or root output change shows as a changed output in `make ausrollen-plan`, and the read-only check `make installation-diff INSTALLATION=<name>` compares that output with `installation.yaml` on `main` of the declaration repository and exits 1 on any difference. Offline, the output is validated against the layer's `schemas/installation.schema.json` at the pinned layer version (an input lint).
+
+| Key | Source |
+|---|---|
+| `name` | input: installation name |
+| `factory` | input `spec.factory` |
+| `modelTokensPerDay`, `capacity`, `sizes`, `dataClasses`, `hostedModelClearance`, `declassifications`, `snapshots`, `labelPrefix` | input `spec.workspaces` |
+| `rings` | input `spec.workspaces.rings` (ring number to versions); refs and digests computed from `images.txt` and `registry` |
+| `identity.issuer`, `adminUrl` | outputs of `infra/zentrale/keycloak` |
+| the issuer's CA | output `issuer_ca_pem` of `infra/zentrale/keycloak`; the layer's schema has no key for it yet (section 12), so it is left out until the layer has the field |
+| `identity.service`, `port`, `podSelector` | fixed: `zentrale/keycloak`, 8443, `app.kubernetes.io/name: keycloak` (P `templates/keycloak.yaml` lines 120 to 124) |
+| `identity.groupClaim`, `groupScheme` | input `spec.identity` |
+| `identity.tokenProxyPath` | input `spec.core.tokenProxyPath`, else fixed `/identity/token` *(proposal; the layer's schema requires the key also in standalone)* |
+| `identity.workloadSubject`, `egressCidrs` | omitted |
+| `git.declarationRepo`, `apiUrl` | outputs of `infra/zentrale/wurzel` |
+| `git.provider` | fixed `forgejo` |
+| `git.statusContext` | input `spec.git.statusContext` |
+| `delivery.namespace`, `podSelector` | fixed `argocd`, `app.kubernetes.io/name: argocd-application-controller` |
+| `delivery.catalogSources` | input |
+| `controller.*` | input `spec.workspaces.controller`; `identityClientId` = `spec.identity.controllerClientId` |
+| `registry.url` | output `registry` of `infra/cell` + `/spiegel` |
+| `core.*` | outputs of 4.5 and 4.11, input `spec.core`; omitted when `spec.core` is absent |
+| `entry.gateway`, `dataPlaneNamespace`, `podSelector` | fixed names of the host chart: `agentgateway-system/entry`, `agentgateway-system`, the proxy's pod labels |
+| `entry.domain` | input `spec.eintritt.domain` |
+| `host.apiServerEgress`, `cniPolicyKind` | fixed `cniEntity`, `CiliumNetworkPolicy` *(decision 2)* |
+| `host.apiServerCidrs`, `apiServerPort` | omitted; outputs `private_subnet_cidrs` and 443 exist for `cidrs` mode if the entity rule fails (section 9) |
+| `host.dns` | fixed `kube-system`, `k8s-app: kube-dns`, 53 |
+| `storage.*` | fixed `gp3-retain`, `ebs-delete` |
+| `pools.controlPlane.nodeSelector` | output `steuerung_selector` |
+| `pools.shared.nodeSelector` | fixed `<labelPrefix>/pool: shared` |
+| `pools.own` | fixed `karpenter`, `default`, `sandboxed` |
+| `runtimes` | `sandboxed` fixed `kata-clh-runtime-rs`; `allowed` from input |
+
+**The declaration repository** is created by the bootstrap step (4.8). At the start it holds `installation.yaml` (the generator's output, first commit pushed by the listed hand step; the layer's `check` admits an empty base, L `SPEC.md` §4.6), `tombstones.yaml` with an empty list, and `streams/` with a `.gitkeep`-free empty tree. Every later change of `installation.yaml` is a pull request of Risk Class 3 (L D21), opened from the generator's output.
+
+## 6. Part B: the base services for production
+
+### 6.1 Identity (Keycloak)
+- **Today:** 26.8.1, 1 replica, `Recreate`, `KC_CACHE=local`; CNPG database; self-signed in-cluster CA; secrets from a pre-install hook, never rotated (gap part 5).
+- **Target and solution:** the vendor's single-cluster setup: `ispn` cache with the default `jdbc-ping` discovery, at least as many replicas as zones (two), topology spread across zones, a PodDisruptionBudget of 1 (<https://www.keycloak.org/high-availability/single-cluster/concepts>, <https://www.keycloak.org/server/caching>, which calls `local` "only for development and testing").
+- **Availability:** two pods over two AZs; the database is single-AZ *(decision 4)*, so a zone loss of the database is a restore, not a failover.
+- **Data:** database `keycloak` on RDS; realm config is code in `infra/zentrale/keycloak`.
+- **Backup and restore:** RDS automated backups (6.7); the drill restores RDS to a point in time into a new instance, switches the endpoint input, and shows a login and the controller's client assertion working.
+- **Secrets:** DB login from the RDS-managed master secret is not used by apps; each app gets its own role whose password ESO generates (6.8); the bootstrap admin is generated by ESO and pushed to Secrets Manager, which replaces hand step 7 of P `ausserhalb-iac.md` (A′).
+- **Upgrade:** new digest in `images.txt` and the release values; a minor upgrade of Keycloak runs with all pods replaced, a short login outage *(proposal)*.
+- **Exposure:** `https://<identity host>:8443` at its Service inside the cluster (rewrite of 4.2); certificate from the installation's own CA for the identity host plus the Service name; people by port-forward (O5).
+- **Layer contract:** discovery over verified HTTPS from control planes (4.2 rewrite), audience-scoped tokens, RFC 7523 client assertions, the controller's admin path (4.7).
+- **Open:** U5 on 26.8.2 against a real virtual cluster's key set (section 9 step 9).
+
+### 6.2 Git (Forgejo)
+- **Today:** 15.0.10, 1 replica, PVC `forgejo-data` 5 GiB + CNPG database; hourly DLM snapshots; dump CronJobs outside the package (gap part 5).
+- **Target and solution:** single replica: Forgejo says it "is not HA-ready yet" (<https://code.forgejo.org/forgejo-helm/forgejo-helm/src/branch/main/docs/ha-setup.md>). Backup as the vendor describes: database with its native tool, the data directory, and the secrets of `app.ini` (<https://forgejo.org/docs/latest/admin/setup/backup/>); `forgejo dump` is not used for restore, its SQL re-import has known bugs (<https://forgejo.org/docs/latest/admin/upgrade/>).
+- **Availability:** one pod; an outage stops declaration changes and syncs only (L `SPEC.md` §10.2).
+- **Data:** repositories on `forgejo-data` (`gp3-retain`), database `forgejo` on RDS.
+- **Backup and restore:** DLM policy hourly, 48 kept, targeting the volume by the EBS CSI tag `kubernetes.io/created-for/pvc/name = forgejo-data` (release 1's DLM pattern, P `infra/forgejo-sicherung/main.tf` lines 156 to 180, without the readback marker); RDS point in time aligned to the snapshot time. Drill: new PVC from a snapshot, RDS restored to the same minute, Forgejo started, `forgejo doctor check --all` clean and the declaration repository's `main` at the expected commit.
+- **Secrets:** `SECRET_KEY`, `INTERNAL_TOKEN`, `JWT_SECRET` generated once by ESO, pushed to Secrets Manager, mounted by `*_URI` file references as today.
+- **Upgrade:** LTS patch by digest; a line change (15 to a later LTS) after a drill on a probe.
+- **Exposure:** in-cluster HTTPS; people reach it through the entry with a `TLSRoute` `git` *(proposal)*.
+- **Layer contract:** HTTPS with OIDC login, branch protection with the required status, HMAC webhooks to the controller's host, status writes with identity-service tokens (U24).
+- **Open:** U24 on 15.0.12 (section 9 step 8).
+
+### 6.3 Delivery (Argo CD)
+- **Today:** Argo CD Core 3.5.6, chart defaults, one Redis, no server or Dex.
+- **Target and solution:** Argo CD 3.6.1 core install, non-HA *(decision 4)*; the HA manifests need three nodes for anti-affinity (<https://argo-cd.readthedocs.io/en/stable/operator-manual/high_availability/>).
+- **Availability:** one controller; an outage stops changes of rendered objects only.
+- **Data:** none of its own: every Application, AppProject and repo-creds object is written by `infra/cell-addons` or by the layer from Git; Redis is a cache.
+- **Backup and restore:** none needed beyond Git and OpenTofu; restore is `make ausrollen` of `infra/cell-addons`. `argocd admin export` (<https://argo-cd.readthedocs.io/en/stable/operator-manual/disaster_recovery/>) is kept as a read-only record before upgrades.
+- **Secrets:** no admin account; ECR creds by ESO generator (12-hour tokens, refreshed); Forgejo read credentials for the declaration repository by ESO from Secrets Manager.
+- **Upgrade:** pin in `runtime.json` and chart; minor upgrades follow the layer's tested version.
+- **Exposure:** none outside the cluster.
+- **Layer contract:** Matrix of two Git generators with `pathParamPrefix`, Go templates with `templatePatch`, multi-source, `PreSync`, non-cascading deletion, RBAC for the layer's kinds (4.6); U11 and U17 are proven by the layer on 3.6.1.
+- **Open:** the controller's memory ceiling with many Streams (L U14).
+
+### 6.4 Registry (ECR)
+- **Today:** ECR `spiegel/*`, immutable tags, scan on push; filled by `make spiegel` (a script outside IaC).
+- **Target and solution:** the same, plus `paket/` for the host chart; copy by digest with `crane` v0.22.1 (google/go-containerregistry, 2026-09-04, <https://github.com/google/go-containerregistry/releases>) pinned by checksum in this repository.
+- **Availability and data:** AWS-managed; repositories stay after teardown (P `README.md` "What stays").
+- **Backup:** none; every artifact is re-copied from upstream by its pin.
+- **Secrets:** IAM only; node role pulls; Argo CD by ESO token.
+- **Upgrade:** a new pin line and `make spiegel`.
+- **Exposure:** through the NAT or VPC endpoints; no path from Stream workloads (layer default-deny).
+- **Layer contract:** OCI v2, pulls by digest from nodes, charts and images mirrored (L `SPEC.md` §7.4).
+- **Open:** the copy stays a hand step until a declarative catalog exists (P `ausserhalb-iac.md` line 30).
+
+### 6.5 Trust root (SPIRE)
+- **Today:** 1.15.4, one server, sqlite and `disk` keys on a 1 GiB PVC, no backup, no controller manager, CSI 0.2.13.
+- **Target and solution:** the project's chart `spire` 0.31.0 (2026-11-16, <https://github.com/spiffe/helm-charts-hardened/releases>) with server 1.16.0 (2026-11-05), controller manager 0.8.1, CSI driver 0.3.0. The chart states that more than one server needs an external database; all servers share one datastore and keys can live in AWS KMS (<https://spiffe.io/docs/latest/planning/scaling_spire/>, <https://raw.githubusercontent.com/spiffe/spire/main/doc/plugin_server_keymanager_aws_kms.md>).
+- **Availability:** one server *(decision 4)*; issued SVIDs stay valid until expiry (default X.509 SVID TTL 1 h, CA TTL 24 h, <https://raw.githubusercontent.com/spiffe/spire/main/doc/spire_server.md>), so a restore must finish within the SVID TTL to avoid new-identity failures.
+- **Data:** sqlite datastore and keys on `gp3-retain`, KMS-encrypted volume.
+- **Backup and restore:** DLM hourly on the volume tagged `kubernetes.io/created-for/pvc/name = spire-data-spire-server-0`, 48 kept. Drill: delete the server pod and its PVC, create the PVC from the newest snapshot, start; the bundle in `spire/spire-bundle` keeps the same root, agents re-attest, a workload's SVID renews.
+- **Secrets and rotation:** CA and JWT keys rotate by SPIRE itself on its TTLs; no seeder.
+- **Upgrade:** server before agents, one minor at a time (SPIRE's compatibility rule) *(proposal)*.
+- **Exposure:** in-cluster only.
+- **Layer contract:** U23: server, agent on every node, `csi.spiffe.io` ephemeral with plugin dir 0700, `ClusterSPIFFEID` reconciled.
+- **Open:** whether the `aws_kms` plugin takes Pod Identity credentials (its docs name access keys and the EC2 role only); matters only for decision 4 replicated.
+
+### 6.6 Entry gateway
+- **Today:** none.
+- **Target and solution:** agentgateway v1.7.0 (Linux Foundation; 2026-10-27, <https://github.com/agentgateway/agentgateway/releases>), TLS passthrough conformant (Gateway API conformance report v1.7.0, profile GATEWAY-TLS core: success, <https://gateway-api.sigs.k8s.io/implementations/>), as a ClusterIP Service inside the cluster (O5); no load balancer. Considered: Envoy Gateway v1.10.0 (2026-11-06, CNCF, <https://gateway.envoyproxy.io/docs/tasks/security/tls-passthrough/>), Istio 1.32.0, NGINX Gateway Fabric v2.9.1, Traefik v3.8.0, all conformant; Cilium's Gateway API needs kube-proxy replacement (<https://docs.cilium.io/en/stable/network/servicemesh/gateway-api/gateway-api/>), which chaining mode does not give.
+- **Availability:** two proxy replicas across zones.
+- **Data:** none.
+- **Backup:** none; declared.
+- **Secrets:** none; passthrough keeps TLS at the backends.
+- **Upgrade:** controller and proxy by digest; Gateway API CRD upgrades before the controller.
+- **Exposure:** inside the cluster only; people by the tunnel and port-forward (O5); `*.<domain>`.
+- **Layer contract:** `Programmed=True`, listener TLS Passthrough on `*.<entry.domain>`, Stream namespaces allowed (U22); vCluster 0.37.7 renders `TLSRoute` under `gateway.networking.k8s.io/v1` (L `docs/probe-results/early-probe.md` row U22).
+- **Open:** a Stream's API server sees the proxy's address, not the caller's; audit rests on the token's subject *(proposal)*.
+
+### 6.7 Database
+- **Today:** CNPG 1.30.1, one instance, DLM snapshots, nightly `pg_dump` outside the package.
+- **Target and solution:** RDS for PostgreSQL single-AZ *(decision 5)*: automated backups `spec.datenbank.sicherungTage` (default 7) with point-in-time restore, deletion protection on, storage encrypted with the installation's key, minor version auto-upgrade in a window; Multi-AZ DB instance when decision 4 is replicated (<https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZSingleStandby.html>).
+- **Availability:** one instance; RDS replaces a failed host in the same zone.
+- **Data:** one database and one owner role each: `keycloak`, `forgejo`, and `kern` (decision 6).
+- **Backup and restore:** drill: restore to a point in time into a new instance, change `spec.datenbank.endpunkt` (a new input), apply; apps reconnect; then the old instance is removed by its root after the owner's go.
+- **Secrets:** master password managed by RDS in Secrets Manager, rotated every 7 days (<https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html>), used only by the role bootstrap; app role passwords generated by ESO.
+- **Upgrade:** minors managed; a major version is a blue-green or snapshot restore done as its own change.
+- **Exposure:** private subnets, a security group allowing 5432 from the node security group only; TLS required (`rds.force_ssl=1`).
+- **Layer contract:** none directly; the kernel needs TLS with `verify-full` (L `host-prerequisites.md` §2.7).
+- **Open:** whether one shared instance is acceptable for core and Zentrale together (decision 4 note; the kernel may get its own instance in B6).
+
+### 6.8 Secrets, certificates and DNS
+- **Secrets:** ESO 2.15.0 (external-secrets, <https://github.com/external-secrets/external-secrets/releases>). `Password` generators make every app password and Forgejo key once; `PushSecret` writes those a second consumer needs to Secrets Manager (<https://external-secrets.io/latest/provider/aws-secrets-manager/>). The controller's webhook HMAC secret `controller.webhookSecretName` is such a pair: ESO writes it into `controller.namespace` and pushes it, the bootstrap step reads it from Secrets Manager to register the hook. Rotation every 90 days by a new generator version with two keys accepted during overlap, as the layer requires (L `SPEC.md` §7.2). This removes the pre-install hook that writes six secrets once (P `ausserhalb-iac.md` line 57).
+- **Certificates:** cert-manager v1.21.3 as the EKS community add-on (<https://docs.aws.amazon.com/eks/latest/userguide/community-addons.html>), issuing from the installation's own CA as release 1 does (P `templates/tls.yaml`), for every name, the identity host included (O5: no ACME, no public certificate); `Certificate` objects per backend because cert-manager does not issue for Passthrough listeners (<https://cert-manager.io/docs/usage/gateway/>). Renewal is automatic. Who must trust the CA: the layer's controller (its chart values `controller.caBundles`, which exist), each Stream's API server (needs a field in the layer's `installation.yaml`, section 12), and a person's machine (the CA file, a listed hand step).
+- **DNS:** none outside the cluster (O5); two rewrites in the CoreDNS add-on (4.2, 4.4).
+- **Open:** the layer's field for the issuer's CA (section 12).
+
+### 6.9 Network policy enforcer
+- **Today:** VPC CNI v1.23.1 with its policy agent; no DNS-name rules.
+- **Target and solution:** Cilium 1.20.5 (2026-11-17, CNCF graduated, <https://github.com/cilium/cilium/releases>) chained to the VPC CNI. The chaining page lists "Layer 7 Policy" as possibly limited (issue 12454) (<https://docs.cilium.io/en/stable/installation/cni-chaining-aws-cni/>); `toFQDNs` needs the L7 DNS proxy, and the `kube-apiserver` entity covers API servers outside the cluster for egress (<https://docs.cilium.io/en/stable/security/policy/layer3/>), EKS not named. AWS's own DNS-name policies work only on EKS Auto Mode nodes (<https://docs.aws.amazon.com/eks/latest/userguide/auto-net-pol.html>), so they are no option here.
+- **Availability:** a DaemonSet; existing connections keep flowing during an agent restart *(proposal)*.
+- **Upgrade:** one minor at a time, before the host's Kubernetes minor moves.
+- **Layer contract:** `host.cniPolicyKind: CiliumNetworkPolicy`, the DNS `matchName` rule to the identity host and `toEntities: [kube-apiserver]` (U8).
+- **Open:** both rules are unproven on EKS chaining; work package A2 settles it, the fallback is `host.apiServerEgress: cidrs` for the API rule; for the DNS rule there is no fallback inside the layer's contract.
+
+### 6.10 Metrics and alerts
+- **Today:** OTel Collector 0.164.0 writing to Mimir 3.2.4 from F `infra/observability/chart`; no query output, no rule loading.
+- **Target:** the same stack moved with the chart (4.0); single Mimir in monolithic mode on `gp3-retain` *(proposal)*; `core.metricsQuery` = Mimir's Prometheus query base; `PrometheusRule` objects synced into Mimir's ruler (4.10); alert delivery to an Alertmanager receiver named by input *(proposal)*.
+- **Backup:** none; metrics are rebuildable, the bill is the binding total (L `SPEC.md` §9).
+- **Layer contract:** the six ceiling alerts loaded (W42), pod-IP-only Stream enrichment in the collector (`k8sattributes`) when the core is declared.
+- **Open:** query path and tenant header; Alloy's maintenance facts.
+
+### 6.11 Core gateway and kernel *(decision 6)*
+- **Core gateway:** this repository follows whatever the layer merges and specifies no product of its own. The layer's choice in progress (issue #11 of `nexus-workspaces`), not merged and not on its `main`: agentgateway v1.7.0 with `envoyproxy/ratelimit` and Valkey 8.1 for the per-Stream token limits, and callers identified by SPIFFE only; this is known from the layer builder's report, not from merged code. Release 1 mirrors agentgateway v1.6.0 today (P `infra/spiegel/images.txt`), for the Factory model only. The entry Gateway of 6.6 is independent of this choice.
+- **Kernel:** the kernel from K `kernel/deploy` (two replicas over one PostgreSQL, K `values.yaml` line 70) with RDS database `kern`, SVIDs from SPIRE, issuer and audience from Keycloak, S3 blobs.
+- **Backup and restore:** the journal is the RDS database (6.7); blobs in a versioned S3 bucket.
+- **Open:** the kernel's signing key service (K `values.yaml` line 41: a stand-in until the owner chooses); the chart takes static S3 keys (`access`, `secret`, `token`, K `values.yaml` line 100), while Pod Identity would need none; what issue #11 of the layer merges for the core gateway.
+
+## 7. Operating the installation without a model
+
+Every operation is a declaration and a deterministic writer. Release: a pin in `images.txt` or `Chart.yaml`, `make spiegel`, `make ausrollen`; Argo CD syncs by digest. Rollback: the previous version and digest in the input, the same two commands. Database restore: RDS point-in-time restore and a changed endpoint input. Scaling: Karpenter by NodePool limits, node groups by input, Streams by declaration. A Stream's restore follows the layer's runbook (L `docs/runbooks/restore-admin-stream.md`). None of these calls a model.
+
+## 8. Work packages
+
+Group 1 ends in the live proof of section 9 (standalone, one Stream). Group 2 brings the production properties of Part B. Each proof below runs on a throwaway installation from this repository and is torn down after it; state and KMS keys stay. A0 comes in front: it has no proof against AWS.
+
+| WP | Goal | Depends on | Cloud objects created |
+|---|---|---|---|
+| A0 | the repository stands alone and is checked offline; the rename of `cell` | – | none |
+| A1 | host roots for the new structure | A0 | VPC, subnets, internet gateway, NAT instance `t4g.nano`, EKS 1.36, node groups `system` 1 × `t4g.large`, `steuerung` 1 × `t4g.medium`, KMS keys, ECR repositories, IAM roles |
+| A2 | Cilium chained, both layer rules proven | A1 | none beyond A1 |
+| A3 | host chart moved and delivered by OCI | A1, A2 | Karpenter node `shared` 1 × `t4g.large` *(proposal)*, EBS volumes |
+| A4 | entry, and the people path by port-forward | A3; A5 for its proof | none |
+| A5 | Zentrale for the layer | A3 | RDS `db.t4g.micro`, 20 GiB, Secrets Manager secrets |
+| A6 | `installation.yaml`, declaration repo, layer on top, live proof | A4, A5 | EBS volumes and snapshots of one Stream |
+| B1 | Zentrale data: backups and restore drills | A6 | RDS restored instance (temporary), EBS snapshots |
+| B2 | SPIRE on the hardened chart with backup | A3 | EBS snapshots |
+| B3 | secrets by ESO, rotation | A5 | Secrets Manager secrets |
+| B4 | metrics, rule loading, ceiling alerts | A3 | none |
+| B5 | Kata, sandboxed and own pools | A3 | one nested-virt x86 node (temporary) |
+| B6 | core: core gateway and kernel *(decision 6)* | B2, A5 | S3 bucket, RDS database |
+| B7 | release of this repository | A6 to B6 | none |
+
+**A0.** Removes every read of a Factory checkout that the roots need to validate, renames `cell` to `installation` *(decision 8)*, pins the toolchain, writes the make targets, and puts `tofu fmt`, `tofu validate`, the Terragrunt render and `helm template` into `make pre-ci`. Proof: `make pre-ci` exit 0 on the runner; nothing against AWS.
+
+**A1.** Builds 4.1, 4.3 (IAM and snapshotter), the `paket/` repository, tags, outputs, the inputs of 4.12 for these roots. Proof: `make ausrollen INSTALLATION=<probe>` exit 0 for `infra/konto`, `infra/cell`; a second plan shows no change; `kubectl get --raw /api/v1/nodes/<node>/proxy/configz | jq .kubeletconfig.podPidsLimit` gives 4096 on both groups (break-glass principal); `kubectl get nodes -l <labelPrefix>/pool=steuerung -o jsonpath='{..taints}'` shows the taint; `kubectl get deploy -n kube-system snapshot-controller` Available.
+
+**A2.** Builds 4.2's Cilium release and the VPC CNI switch. Proof: in a test namespace, a `CiliumNetworkPolicy` allowing DNS `matchName: <issuer host>` and egress `toFQDNs` to it: `getent hosts <issuer host>` answers, `getent hosts example.org` times out; a second policy with `toEntities: [kube-apiserver]`: `curl -k https://kubernetes.default.svc/readyz` answers 200 with the policy and times out without it. Then `kubectl delete ns` of the test namespace. If either fails twice, the cause is fixed in this package before A3 (ENI mode is decision 2's alternative).
+
+**A3.** Builds 4.0 and the chart parts of 4.1, 4.3, 4.5 (single server), 4.6, 4.10 (CRDs only), the OCI publish line in `make spiegel`, the precondition on the digest. Proof: `kubectl get application -n argocd host` is `Synced/Healthy`; `helm template infra/host/chart` with the probe inputs equals the committed golden render (generator-drift test, offline); the name guard passes on `infra/host/`; `kubectl get ec2nodeclass default sandboxed` Ready; a pod with the `shared` selector brings up one node.
+
+**A4.** Builds 4.4. Proof: `kubectl get gateway -n agentgateway-system entry` `Programmed=True`; from a host pod `getent hosts echo.<domain>` returns the entry Service's address; through the tunnel and a port-forward to the entry Service, with a test `TLSRoute` to a TLS echo server, `openssl s_client -connect 127.0.0.1:<port> -servername echo.<domain>` shows the echo server's own certificate; through the second port-forward and the hosts entry, the synthetic user's login returns a token whose `iss` is `https://<identity host>:8443/realms/<realm>`; no load balancer and no hosted zone exist.
+
+**A5.** Builds 4.7, 4.8, `infra/datenbank`, 4.2's rewrite and Argo CD egress, 4.6's version and RBAC. Proof: readiness facts 4 of section 3; `curl` to the token endpoint with `client_assertion` = a projected host token of the controller's service account and `scope=kc-admin-api` answers 200, without the scope the admin API answers 403; the declaration repository exists with branch protection requiring `<statusContext>/check` (`GET /api/v1/repos/{owner}/{repo}/branch_protections`).
+
+**A6.** Builds section 5, the first commit, the Application `installation`, then runs section 9. Proof: section 9's checks; `make installation-diff` exit 0; the layer's preflight passes.
+
+**B1.** Builds 6.1, 6.2 and 6.7 production settings: Keycloak two replicas, PDB, spread; DLM for `forgejo-data`; RDS backup settings. Proof: delete one Keycloak pod during a login loop, no failed login; RDS restored to a minute into a new instance, Keycloak and Forgejo pointed at it, login and `git ls-remote` of the declaration repository succeed; Forgejo volume restored from a snapshot, `forgejo doctor check --all` clean.
+
+**B2.** Builds 6.5. Proof: `kubectl get crd clusterspiffeids.spire.spiffe.io` Established; the restore drill of 6.5: bundle fingerprint equal before and after, a probe pod's SVID renews.
+
+**B3.** Builds 6.8 secrets: ESO generators for every Zentrale secret, the webhook secret pair, rotation with overlap; the bootstrap hook and hand step 7 retired for an installation. Proof: `kubectl get externalsecret -A` all `Ready`; after a rotation both keys verify a signed test webhook, after the overlap only the new one; `tofu state pull | grep -c <value>` is 0 for every root (no secret in state).
+
+**B4.** Builds 4.10, 6.10. Proof: `curl <metrics_query_url>/api/v1/query?query=up` from the controller namespace answers 200; the ruler lists group `workspace-host-ceiling-alerts` with six rules.
+
+**B5.** Builds Kata on `sandboxed` and own pools. Proof: a Stream with `pool: own`, `runtime: sandboxed` runs a pod with `runtimeClassName: kata-clh-runtime-rs` on a node of the `sandboxed` class; after `sleeping` the NodePool has zero nodes within its consolidation time.
+
+**B6.** Builds 4.11 and 6.11. Proof: kernel `/readyz` 200; a `usesKernel: true` Stream pod receives `spiffe://<trustDomain>/stream/<name>` and calls the kernel over mTLS; `installation.core` present and the layer's preflight passes all checks.
+
+**B7.** Finishes decisions 7 and 8 in this repository (no Cell-model name is left, the guard's baseline is empty), README and `tools/ausrollen/ausserhalb-iac.md` updated (every hand step of this spec with its exact command); nothing is delivered to `factory-iac`. Proof: `make pre-ci` green; one fresh probe from `main` reaches "installation ready" and is torn down with zero leftovers (P `ausserhalb-iac.md` "Abbau", step 4).
+
+## 9. The live proof
+
+A standalone installation with one Stream `probe` (`access: admin`, `pool: shared`, `runtime: default`, `usesKernel: false`, `size: small`), from this repository's `main`, in the existing account, region eu-central-1.
+
+Bring up, in this order: (1) `infra/konto` unchanged; (2) `make ausrollen` for `infra/cell`, `infra/datenbank`; (3) `make spiegel`; (4) `infra/cell-addons` (Cilium, Argo CD, ESO, Application `host`); (5) the tunnel and the port-forwards of 4.4; (6) `infra/zentrale/wurzel`, `infra/zentrale/keycloak`; (7) the bootstrap step; (8) `infra/installation` and the first commit; (9) `infra/cell-addons` again (Application `installation`); (10) a pull request adding `streams/probe.yaml`, merged after `<statusContext>/check` succeeds.
+
+Checks (each a command and its answer):
+1. The Stream comes up: `kubectl get statefulset -n stream-probe vc-probe -o jsonpath='{.status.readyReplicas}'` is 1; `kubectl --server https://127.0.0.1:<port> --tls-server-name probe.<domain> get ns` through the entry lists the virtual namespaces with the token of check 2.
+2. A person logs in through the identity service: the synthetic user `spec.identity.probeUser` gets a token by authorization code with PKCE (`kubectl oidc-login get-token`, kubelogin *(proposal; tool not reviewed)*); `kubectl --server https://127.0.0.1:<port> --tls-server-name probe.<domain> auth whoami` shows its `sub` and the group path of `groupScheme`; the same token against the kernel audience would be refused (D19) when the core exists.
+3. Isolation: a workload pod in the Stream cannot resolve the issuer host or reach the host API (`getent hosts`, `curl` time out).
+4. A workload's token is accepted at the identity service: `kubectl --server https://127.0.0.1:<port> --tls-server-name probe.<domain> create token workload -n default --audience <stream client>` gives a token, and a host-side probe Job posts it as `client_assertion` to the token endpoint and gets 200 with `azp` of the Stream's client. In a standalone installation a workload has no network path to identity (it goes through `core.gateway`), so the path from inside the Stream is part of B6.
+5. Snapshot and restore: the layer's snapshot CronJob runs once (`kubectl create job --from=cronjob/<snapshot job> -n stream-probe probe-snap`), the `VolumeSnapshot` is `readyToUse`; a ConfigMap created inside before the snapshot is deleted inside after it; the restore runbook (L `docs/runbooks/restore-admin-stream.md`) brings the ConfigMap back.
+6. The layer's preflight `--profile throwaway-probe-host` passes its standalone checks; `make installation-diff` exits 0.
+7. Delivery reaches the control plane: the Stream's root Application is `Synced` (Z9's port).
+8. Git: the controller's `<statusContext>/check` status appears on the pull request of step 10, written with an identity-service token (U24).
+9. Teardown: the Stream goes `detached`, then `make abbauen INSTALLATION=<probe>`; the inventory commands of P `ausserhalb-iac.md` "Abbau" step 4 count 0 for instances, volumes, ENIs, VPCs, load balancers, RDS instances, Secrets Manager secrets of the probe; KMS keys are scheduled for deletion with the 7-day window (owner's rule of 2026-11-19).
+
+Objects that cost money while it runs: EKS control plane; nodes `t4g.large` ×2 and `t4g.medium` ×1; NAT `t4g.nano`; RDS `db.t4g.micro` with 20 GiB; EBS volumes and snapshots; Secrets Manager secrets; KMS keys; ECR storage. About 0.40 USD per hour, below 10 USD for a day's run *(proposal; list prices not checked; computed with a load balancer that is no longer built)*. What stays: OpenTofu states (empty), KMS keys until their deletion window ends, ECR repositories.
+
+## 10. A later move of Cell 01
+
+A move would make Cell 01's host an installation: Streams become virtual clusters on the host instead of namespaces inside the Factory vCluster `fab-<factory>` (gap X3), the host chart from this repository replaces `blaupause/cells/<cell>/`, SPIRE moves from the seeder root (`spireSchluessel: seeder`) to the chart, and the Zentrale data (Keycloak realm, Forgejo repositories, CNPG databases) moves to RDS or stays on CNPG. Its host runs Kubernetes 1.37, which no pinned vCluster lists, and EKS cannot downgrade; so the move is either a new installation beside it with data copied over, or a wait until the layer pins a vCluster release listing 1.37. To decide first: new host or in place; the fate of the Factory model running there; whether its trust root is kept (the seeder binds it) or a new one is made; and a data move plan that never deletes Forgejo, Keycloak or state. Nothing of this spec changes Cell 01.
+
+## 11. Not in scope
+
+The layer's charts, controller and probes; the kernel's code; the Factory model and its roots (gap part 3, "Unused"); Tasks, charters, capabilities; a second Factory per installation (L D10); multi-region or cross-account installations; installations outside AWS; Cell 01; cost reports; GPU pools.
+
+## 12. Open points
+
+| Point | Settles it |
+|---|---|
+| Cilium chaining delivers `toFQDNs` `matchName` and `toEntities: [kube-apiserver]` on EKS 1.36 | probe A2 |
+| vCluster pod port behind Service 443 (Z9) | check 7 of section 9 |
+| U5 on Keycloak 26.8.2 with a real virtual cluster's key set; the `kubernetes` provider's need for the mounted token | probes A5 and section 9 check 4 |
+| U24 on Forgejo 15.0.12 (status writes with identity-service tokens) | section 9 check 8 |
+| EKS CoreDNS add-on accepts a `corefile` rewrite | `aws eks describe-addon-configuration --addon-name coredns` before A5 |
+| Exact add-on versions for 1.36 (`snapshot-controller`, `coredns`, `vpc-cni`, `aws-ebs-csi-driver`, `cert-manager`) | `aws eks describe-addon-versions --kubernetes-version 1.36` at pin time |
+| Mimir query path and tenant header; Alloy `mimir.rules.kubernetes` maintenance facts | Mimir and Alloy docs and releases, before B4 |
+| `aws_kms` SPIRE key manager with Pod Identity | a probe in B2, only if decision 4 is replicated |
+| The layer's `installation.yaml` has no field for the issuer's CA, and the issuer's certificate comes from the installation's own CA (O5) | dependency on `nexus-workspaces`: its builder has acknowledged the finding and adds an optional field. Until then the controller trusts the CA through `controller.caBundles`, and the checks in which a Stream's API server verifies the issuer wait (A6) |
+| The parameter that makes the entry Gateway's Service a ClusterIP; the CoreDNS rewrite for `*.<entry domain>`; `tls-server-name` through a port-forward to a passthrough Gateway | probe A4 |
+| RDS class and storage sizing for production; whether the kernel gets its own instance | owner with a measurement in B6 |
+| Kernel signing key service; Pod Identity instead of static S3 keys in K `kernel/deploy` | owner and the kernel repository |
+| Core gateway product, token-limit backend and caller identification (the layer's choice in progress, issue #11 of `nexus-workspaces`, not merged) | the merged state of that issue, before B6 |
+| kubelogin as the proof's login tool | maintenance gate before section 9 |
+| vCluster 0.37 standalone support ends 2026-12-08 (<https://vcluster.com/docs/vcluster/manage/upgrade/supported_versions>); the layer pins 0.37.7 | finding for the layer: move rings to 0.38.x |
+| The layer's preflight text asks for `TLSRoute` `v1alpha2` or `v1alpha3` (L `harness/preflight-checks.yaml` line 598), while vCluster renders `v1` and v1alpha2 left the API in Gateway API 1.6 | finding for the layer: check for `v1` and accept either channel |
+| The layer names a "Cell key-list ConfigMap" (L `SPEC.md` §5.6) although D3 removes the Cell | finding for the layer |
+| Prices of the proof objects | AWS price list before the owner's go |
+
+Corrections to the gap list found while checking it: (1) its claim that no endpoint-patching CronJob exists in P is wrong: P `infra/zentrale/templates/api-peers.yaml` renders the CronJob `api-peers` that patches API addresses into eleven NetworkPolicies when `apiPeers.enabled` is set (also P `ausserhalb-iac.md` line 60); the layer's statement in L `host-prerequisites.md` line 183 is therefore right. (2) H17 and the layer call `TLSRoute` experimental; it is GA in the Standard channel since Gateway API v1.5.0. (3) X7 says CNPG 1.30 "does not list 1.37"; its matrix lists 1.37 as tested but not supported. The other claims checked held: H1, H5, H6, H8, H19, C1, Z1, Z3, Z4, Z6, Z7, Z9, part 5's DLM and Keycloak rows.

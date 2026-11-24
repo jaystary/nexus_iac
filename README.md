@@ -1,0 +1,73 @@
+# nexus_iac
+
+Infrastructure as code for one **installation** of the Nexus workspace layer on AWS.
+
+An installation is one host cluster (EKS, eu-central-1) with the base on it: identity (Keycloak), Git (Forgejo),
+delivery (Argo CD), registry (ECR), the trust root (SPIRE), the entry Gateway, and later the core gateway and the
+kernel. Streams run on that host as virtual clusters; the workspace layer `nexus-workspaces` creates them. Hard
+separation is a second installation.
+
+## Status
+
+Starting material from release 1 of the Cell model (`factory-iac`) and the host chart of the Factory repository.
+**Nothing in this repository has been planned or applied from here yet.** The roots still read files of a Factory
+checkout and still say `cell`; `docs/origin.md` lists every such place and the issue that removes it. `make pre-ci`
+runs Python checks only.
+
+## The picture, in words
+
+- **OpenTofu roots** (`infra/<root>`, one Terragrunt unit each, shared `infra/root.hcl`) write everything in AWS and
+  bring up the cluster: the account objects (`infra/konto`), network, EKS, node pools, keys and ECR (`infra/cell`), the
+  database (`infra/datenbank`, to come), Cilium, Argo CD and External Secrets (`infra/cell-addons`), Keycloak and
+  Forgejo (`infra/zentrale/wurzel`), the realm (`infra/zentrale/keycloak`).
+- **Argo CD** then installs the **host chart** (`infra/host/chart`) from the installation's ECR, pinned by version and
+  digest: SPIRE, Karpenter, Kata, storage classes, observability, the entry Gateway, base policies.
+- **One output-only root** (`infra/installation`, to come) computes **`installation.yaml`**, the one file the
+  workspace layer reads. It reaches the declaration repository in Forgejo by a pull request, never by OpenTofu.
+- **Every setting comes from an input file with a schema**: the installation manifest, the account file and one input
+  per root. No name of an installation, account, Factory or Stream is bound in code.
+- **Network.** Nothing inbound. Outbound: an internet gateway and a NAT instance (an EC2 instance, not a managed NAT
+  gateway), plus endpoints for S3, STS and Secrets Manager. The EKS endpoint is private.
+- **People** reach the host through a Session Manager tunnel (`infra/tunnel.sh`) and a Stream through
+  `kubectl port-forward` to the entry Gateway. There is no domain, no load balancer and no hosted zone.
+- **Hand steps** outside OpenTofu stand in one file with their exact commands: `tools/ausrollen/ausserhalb-iac.md`.
+
+## Layout
+
+```
+docs/SPEC.md                 the requirement
+docs/gap.md                  the comparison the specification started from
+docs/origin.md               where the starting material comes from, what was left out, what still depends on a Factory checkout
+docs/release-1/              README and walkthrough of release 1, as reference for the copied roots
+infra/root.hcl               what every Terragrunt unit shares
+infra/zellen/, infra/konten/ installation manifests and account files, their schemas and lints (renamed by issue A0)
+infra/konto/                 account: state bucket, budget, cost tags
+infra/cell/                  network, EKS, node pools, keys, registry, storage
+infra/cell-addons/           Argo CD, External Secrets, the Application of the host chart
+infra/host/chart/            the host chart; infra/host/observability/ its metrics stack
+infra/zentrale/              Keycloak and Forgejo: chart, root (wurzel/), realm (keycloak/), RDS module (rds/)
+infra/spiegel/               the mirror list (images and charts by digest) and the copy step
+infra/external-secrets/, infra/forgejo-bau/, infra/forgejo-sicherung/, infra/spire/aws/, infra/gateways/endpoints/, ledger/aws/
+tools/ausrollen/             the hand steps in order, and the read-only comparison
+tools/guard/                 the guard of make pre-ci
+```
+
+German names in paths and inputs come from the starting material (`zellen` Cells, `konten` accounts, `eingabe` input,
+`wurzel` root, `ausrollen` roll out, `abbauen` tear down, `spiegel` mirror). They stay as they are.
+
+## How work happens
+
+- The requirement is [`docs/SPEC.md`](docs/SPEC.md). Its work packages A0 to B7 are the issues of this repository.
+- One issue, one branch, one pull request. The pull request carries each proof bullet with its command and output.
+- `make pre-ci` is the one check before review; it needs Python 3, `make` and `git`.
+- Proof is plan and apply on a throwaway probe installation, torn down right after. Only the coordinator runs anything
+  against AWS, and every apply needs the owner's yes. OpenTofu state and KMS keys are never deleted.
+- [`AGENTS.md`](AGENTS.md) has the rules.
+
+## Later
+
+- Reach without a tunnel: an internal load balancer and a private zone.
+- No internet path: private endpoints in place of the internet gateway and the NAT instance, in another account.
+- A move of the Cell model's running Cell (specification section 10).
+
+`factory-iac` stays as it is: release 1 of the Cell model. Nothing here is delivered there.

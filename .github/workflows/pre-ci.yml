@@ -1,0 +1,30 @@
+# The check a pull request has to pass before it is merged: the same command as on a laptop.
+name: pre-ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+# A newer push to the same pull request makes the older run worthless; on main every merge is checked.
+concurrency:
+  group: pre-ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+# The account has no hosted minutes: every job runs on the build server (`nexus-build`). The
+# job runs the code of a pull request as the runner's user, on a machine that other jobs share:
+# this workflow is for a private repository with trusted authors only. It holds no secret and no
+# AWS credential, never runs on `pull_request_target`, and leaves no token in the checkout.
+jobs:
+  pre-ci:
+    runs-on: [self-hosted, nexus-build]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: false
+          persist-credentials: false
+      # The runner keeps its checkout; this removes everything a previous run left, also what
+      # git ignores. Nothing here is worth keeping between runs yet: a package that needs a cache
+      # keeps it outside the checkout.
+      - run: git clean -ffdx
+      - run: make pre-ci
