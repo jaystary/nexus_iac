@@ -9,7 +9,7 @@ metadata:
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
     pod-security.kubernetes.io/enforce: privileged
-    pod-security.kubernetes.io/enforce-version: v1.37
+    pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}
   name: kata-system
 ---
 apiVersion: networking.k8s.io/v1
@@ -50,37 +50,6 @@ spec:
   policyTypes:
   - Ingress
   - Egress
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  labels:
-    fabrik.example.org/agent: kata-installer
-    fabrik.example.org/factory: {{ .Values.installation.factory }}
-    fabrik.example.org/stream: plattform
-    fabrik.example.org/task: t-1031-cloud-build
-  name: kata-installer-dns
-  namespace: kube-system
-spec:
-  ingress:
-  - from:
-    - namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: kata-system
-      podSelector:
-        matchLabels:
-          fabrik.example.org/task: t-1031-cloud-build
-          name: kata-deploy
-    ports:
-    - port: 53
-      protocol: TCP
-    - port: 53
-      protocol: UDP
-  podSelector:
-    matchLabels:
-      k8s-app: kube-dns
-  policyTypes:
-  - Ingress
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -156,7 +125,7 @@ data:
 kind: ConfigMap
 metadata:
   labels:
-    app.kubernetes.io/instance: m1-kata
+    app.kubernetes.io/instance: kata
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: kata-deploy
     fabrik.example.org/agent: kata-installer
@@ -174,13 +143,13 @@ data:
 kind: ConfigMap
 metadata:
   labels:
-    app.kubernetes.io/instance: m1-kata
+    app.kubernetes.io/instance: kata
     app.kubernetes.io/name: kata-deploy
     fabrik.example.org/agent: kata-installer
     fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
-  name: m1-kata-kata-deploy-state
+  name: kata-kata-deploy-state
   namespace: kata-system
 ---
 apiVersion: rbac.authorization.k8s.io/v1

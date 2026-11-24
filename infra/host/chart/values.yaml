@@ -1,5 +1,4 @@
 # Defaults of the host chart. Argo CD gets the installation manifest (infra/installationen/<name>.yaml: metadata and spec) and
 # what the roots compute (rueck, derived) from infra/cell-addons. Digests stay in the templates: they are pins and the same
 # for every installation.
-golden: false
 rueck: {}

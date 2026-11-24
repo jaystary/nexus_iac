@@ -1,7 +1,7 @@
 # Pod logs to Loki, first step: namespace observability-knoten (privileged, the reader
 # needs hostPath), the reader CA and the certificates on both sides, account, rights and network. Nothing here mounts or
-# runs anything, so its sync leaves no object Degraded; the waves start the CA Issuer only after its CA certificate is
-# Ready and the client certificate only after that Issuer. pod-logs.yaml follows in the second step with the CA copies
+# runs anything, so its sync leaves no object Degraded. No waves order the chain: cert-manager retries a Certificate until
+# its Issuer is ready and an Issuer until its CA Secret exists. pod-logs.yaml follows in the second step with the CA copies
 # read from these certificates.
 apiVersion: v1
 kind: Namespace
@@ -14,7 +14,7 @@ metadata:
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
     pod-security.kubernetes.io/enforce: privileged
-    pod-security.kubernetes.io/enforce-version: v1.36
+    pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -243,33 +243,3 @@ spec:
     - from:
         - podSelector: {matchLabels: {app.kubernetes.io/name: otel-logs}}
       ports: [{protocol: TCP, port: 3100}]
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: observability-pod-logs-coredns
-  namespace: kube-system
-  labels:
-    app.kubernetes.io/name: otel-knoten
-    fabrik.example.org/factory: {{ .Values.installation.factory }}
-    fabrik.example.org/installation: {{ .Values.installation.name }}
-    fabrik.example.org/stream: plattform
-    fabrik.example.org/task: t-1110-e7-5e
-    fabrik.example.org/agent: bootstrap
-spec:
-  podSelector:
-    matchLabels: {k8s-app: kube-dns}
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: observability-knoten}
-          podSelector:
-            matchLabels: {app.kubernetes.io/name: otel-knoten}
-        - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: observability}
-          podSelector:
-            matchLabels: {app.kubernetes.io/name: otel-logs}
-      ports:
-        - {protocol: UDP, port: 53}
-        - {protocol: TCP, port: 53}

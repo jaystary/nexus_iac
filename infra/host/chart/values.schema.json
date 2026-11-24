@@ -9,10 +9,6 @@
     "rueck"
   ],
   "properties": {
-    "golden": {
-      "description": "Test transport: render each file raw into one ConfigMap.",
-      "type": "boolean"
-    },
     "metadata": {
       "type": "object",
       "required": [
@@ -31,11 +27,14 @@
       "required": [
         "account",
         "region",
+        "typ",
         "factory",
         "netz",
         "trustDomain",
+        "kubernetes",
         "knoten",
-        "workspaces"
+        "workspaces",
+        "host"
       ],
       "properties": {
         "account": {
@@ -68,14 +67,14 @@
         "knoten": {
           "type": "object",
           "required": [
-            "shared",
-            "podPidsLimit"
+            "shared"
           ],
           "properties": {
             "podPidsLimit": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 4096
+              "maximum": 4096,
+              "description": "Absent, 4096: the default of infra/installationen/installation.schema.json."
             },
             "shared": {
               "type": "object",
@@ -115,10 +114,11 @@
           }
         },
         "host": {
-          "description": "Required by templates/host.yaml, which names the key when it is missing.",
+          "description": "Pins of this repository's charts; templates/host.yaml names spec.host.chart when its version is not this chart's, the Application observability pulls spec.host.observability by digest.",
           "type": "object",
           "required": [
-            "chart"
+            "chart",
+            "observability"
           ],
           "properties": {
             "chart": {
@@ -130,13 +130,54 @@
               "additionalProperties": false,
               "properties": {
                 "version": {
-                  "type": "string"
+                  "type": "string",
+                  "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
                 },
                 "digest": {
                   "type": "string",
                   "pattern": "^sha256:[0-9a-f]{64}$"
                 }
               }
+            },
+            "observability": {
+              "type": "object",
+              "required": [
+                "version",
+                "digest"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "version": {
+                  "type": "string",
+                  "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$"
+                }
+              }
+            }
+          }
+        },
+        "typ": {
+          "description": "Kind of the installation; tag of the nodes Karpenter starts.",
+          "type": "string",
+          "minLength": 1
+        },
+        "grundlageVorForgejo": {
+          "description": "true: the release of infra/zentrale/wurzel writes the StorageClass gp3, so this chart does not (one writer). Absent is false.",
+          "type": "boolean"
+        },
+        "kubernetes": {
+          "type": "object",
+          "required": [
+            "minor"
+          ],
+          "properties": {
+            "minor": {
+              "description": "Kubernetes minor of the cluster; the Pod Security version of every namespace the chart writes.",
+              "type": "string",
+              "pattern": "^1\\.[0-9]+$"
             }
           }
         }

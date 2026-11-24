@@ -14,7 +14,7 @@ metadata:
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     pod-security.kubernetes.io/enforce: restricted
-    pod-security.kubernetes.io/enforce-version: v1.37
+    pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}
   name: karpenter
 ---
 apiVersion: rbac.authorization.k8s.io/v1

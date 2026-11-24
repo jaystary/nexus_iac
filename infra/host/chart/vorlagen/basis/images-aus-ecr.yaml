@@ -1,6 +1,10 @@
 # Pods run images from the installation's registry, pinned by digest. Two kinds of namespaces are left out: those of the
 # EKS add-ons, whose images AWS owns (kube-system, cert-manager), and those of a Stream, which the workspace layer's own
 # admission rules bind.
+# shortcut: the whole of kube-system and cert-manager is exempt, because which service accounts the EKS add-ons run under at
+# the pinned add-on versions cannot be read offline; narrow it to those accounts by matchConditions once the probe's
+# `kubectl -n kube-system get pods -o custom-columns=SA:.spec.serviceAccountName,IMAGE:.spec.containers[*].image` (and the same
+# for cert-manager) lists them (tools/ausrollen/ausserhalb-iac.md, issue #4).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

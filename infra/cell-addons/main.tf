@@ -191,7 +191,7 @@ resource "kubernetes_namespace_v1" "argocd" {
     name = "argocd"
     labels = merge(local.labels, {
       "pod-security.kubernetes.io/enforce"         = "restricted"
-      "pod-security.kubernetes.io/enforce-version" = "v1.37"
+      "pod-security.kubernetes.io/enforce-version" = "v${local.spec.kubernetes.minor}"
     })
   }
   lifecycle {
@@ -264,8 +264,8 @@ locals {
     redis          = { image = local.redis_image, resources = local.small }
     # shortcut: the chart's redis-secret-init Job has no env field, so it runs without DISABLE_HTTP2; set it once the chart offers one.
     redisSecretInit = { image = local.argocd_image, resources = local.init, securityContext = local.pod_security }
-    # Egress the repo server needs for OCI charts (ECR endpoints and S3 on 443) and its Redis cache, and the secret-init Job
-    # for the API.
+    # Egress the repo server needs for OCI charts (ECR endpoints and S3 on 443), the declaration repository (the pods behind
+    # the Service forgejo in zentrale, port 8444) and its Redis cache, and the secret-init Job for the API.
     extraObjects = [{
       apiVersion = "networking.k8s.io/v1"
       kind       = "NetworkPolicy"
@@ -276,6 +276,13 @@ locals {
         egress = [
           { ports = [{ protocol = "UDP", port = 53 }, { protocol = "TCP", port = 53 }, { protocol = "TCP", port = 443 }] },
           { to = [{ podSelector = { matchLabels = { "app.kubernetes.io/name" = "argocd-redis" } } }], ports = [{ protocol = "TCP", port = 6379 }] },
+          {
+            to = [{
+              namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "zentrale" } }
+              podSelector       = { matchLabels = { "app.kubernetes.io/name" = "forgejo" } }
+            }]
+            ports = [{ protocol = "TCP", port = 8444 }]
+          },
         ]
       }
       }, {
@@ -394,7 +401,7 @@ resource "kubernetes_namespace_v1" "external_secrets" {
     name = "external-secrets"
     labels = merge(local.eso_labels, {
       "pod-security.kubernetes.io/enforce"         = "restricted"
-      "pod-security.kubernetes.io/enforce-version" = "v1.37"
+      "pod-security.kubernetes.io/enforce-version" = "v${local.spec.kubernetes.minor}"
     })
   }
   lifecycle {

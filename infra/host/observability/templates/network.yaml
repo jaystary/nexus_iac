@@ -12,31 +12,6 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: observability-coredns
-  namespace: kube-system
-  labels:
-    {{- include "obs.labels" . | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels: {k8s-app: kube-dns}
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: observability}
-          podSelector:
-            matchLabels: {fabrik.example.org/factory: {{ .Values.factory }}}
-            matchExpressions:
-              - key: app.kubernetes.io/name
-                operator: In
-                values: [otel-collector, mimir, loki, tempo, grafana]
-      ports:
-        - {protocol: UDP, port: 53}
-        - {protocol: TCP, port: 53}
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
   name: observability-dns
   namespace: observability
   labels:
@@ -69,23 +44,9 @@ spec:
   podSelector:
     matchLabels: {app.kubernetes.io/name: otel-collector}
   policyTypes: [Ingress, Egress]
-  {{- $bauEnabled := and .Values.bauLanes .Values.bauLanes.enabled }}
   ingress:
     {{- /* Nothing on the host sends to the OTLP port 4318 yet; who does gets a rule here and a certificate of the observability CA. */}}
-    {{- if $bauEnabled }}
-    - from:
-        - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: {{ .Values.bauLanes.clientNamespace | default "observability" | quote }}}
-          podSelector:
-            matchLabels:
-              {{- if .Values.bauLanes.clientPodLabels }}
-              {{- toYaml .Values.bauLanes.clientPodLabels | nindent 14 }}
-              {{- else }}
-              app.kubernetes.io/name: bau-lanes-client
-              {{- end }}
-      ports: [{protocol: TCP, port: {{ .Values.bauLanes.port | default 4319 }}}]
-    {{- else }} []
-    {{- end }}
+    []
   egress:
     - to:
         - podSelector: {matchLabels: {app.kubernetes.io/name: mimir}}

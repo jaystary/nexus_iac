@@ -8,13 +8,18 @@ metadata:
     fabrik.example.org/installation: {{ .Values.installation.name }}
     # The agent and the CSI driver mount host paths and the agent shares the host's process namespace.
     pod-security.kubernetes.io/enforce: privileged
-    pod-security.kubernetes.io/enforce-version: v1.36
+    pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}
 ---
 # Exists before the identity and Git services arrive, because the secret stores of external-secrets/namensraeume/zentrale.yaml
-# live in it; their release (infra/zentrale/wurzel) installs into it and sets its Pod Security level.
+# live in it. This file is its one writer; infra/zentrale/wurzel installs into it and never creates it.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: zentrale
   labels:
     fabrik.example.org/installation: {{ .Values.installation.name }}
+    # (proposal) baseline until the identity, Git and database pods are shown to pass restricted; warn names what does not.
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v{{ .Values.spec.kubernetes.minor }}

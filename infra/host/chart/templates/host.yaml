@@ -15,10 +15,8 @@
       "vpcCidr" $s.netz.cidr
       "trustDomain" $s.trustDomain
       "labelPrefix" $s.workspaces.labelPrefix
-      "knoten" $s.knoten
-      "chart" $s.host.chart) .Values.derived -}}
+      "knoten" $s.knoten) .Values.derived -}}
 {{- $ctx := merge (dict "Values" (merge (dict "installation" $inst) .Values)) . -}}
-{{- if not .Values.golden }}
 {{- /* Objects only: a file with another suffix is an input of a generator and no manifest. */ -}}
 {{- range $path, $_ := .Files.Glob "vorlagen/**.yaml" }}
 {{- $text := tpl ($.Files.Get $path) $ctx }}
@@ -26,19 +24,6 @@
      a later apply; Argo CD syncs the others. */ -}}
 {{- if not (or (contains "<<rueck:" $text) (contains "<<eingabe:" $text)) }}
 ---
-{{ include "welle.dokumente" (dict "text" $text "an" $inst.wegwerf) }}
+{{ include "welle.dokumente" $text }}
 {{- end }}
-{{- end }}
-{{- end }}
-{{- /* Test transport only (golden: true): the raw render of each file, which Helm would otherwise split and sort by kind. */ -}}
-{{- if .Values.golden }}
-{{- $out := dict }}
-{{- range $path, $_ := .Files.Glob "vorlagen/**" }}
-{{- $x := set $out $path (tpl ($.Files.Get $path) $ctx) }}
-{{- end }}
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: golden
-data: {{ toJson $out }}
 {{- end }}

@@ -42,7 +42,7 @@ spec:
     spec:
       kubelet:
         config:
-          podPidsLimit: {{ $i.knoten.podPidsLimit }}
+          podPidsLimit: {{ $i.knoten.podPidsLimit | default 4096 }}
 {{- if eq $class "sandboxed" }}
         # (proposal) The one label the Kata installer and its RuntimeClass select; no pool names this class yet.
         flags:
