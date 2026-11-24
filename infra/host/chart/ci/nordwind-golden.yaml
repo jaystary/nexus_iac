@@ -558,11 +558,14 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   annotations:
+    argocd.argoproj.io/sync-options: Force=true,Replace=true
     argocd.argoproj.io/sync-wave: "-2"
   name: gp3-retain
 parameters:
   encrypted: "true"
   kmsKeyId: arn:aws:kms:eu-central-1:999988887777:key/1a2b3c4d-1111-2222-3333-a1b2c3d4e5f6
+  tagSpecification_1: fabrik.example.org/installation-pvc=nordwind/{{ .PVCNamespace
+    }}/{{ .PVCName }}
   type: gp3
 provisioner: ebs.csi.aws.com
 reclaimPolicy: Retain
@@ -67563,8 +67566,12 @@ spec:
             names: []
           tolerations:
           - operator: Exists
+          trustBundleFormat: pem
         spire-server:
           bundleConfigMap: spire-bundle
+          bundlePublisher:
+            k8sConfigMap:
+              format: pem
           controllerManager:
             identities:
               clusterSPIFFEIDs:

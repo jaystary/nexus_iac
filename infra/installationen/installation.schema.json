@@ -46,7 +46,7 @@
           "x-wirkung": {"kosten": "keine; Tag fabrik.example.org/typ, die Wiederaufbauprobe verlangt bau", "riskClass": null, "aenderbar": "nie"}
         },
         "trustDomain": {
-          "description": "Trust Domain der SPIRE-Wurzel dieser Installation, ein DNS-Name. infra/spire/aws bildet Secret-Namen, Tags und Generation daraus, jeder SPIRE-Seeder bindet sich daran. Pflicht für jede Cell ohne wiederaufbauVon, verboten für eine Wegwerfprobe (sie behält die ihres Eigentümers); infra/installationen/check.py verlangt verschiedene Trust Domains aller Installationen im Repository.",
+          "description": "Trust domain of the installation's SPIRE root, a DNS name; read by infra/spire/aws and the host chart's SPIRE Application. Required for every installation without wiederaufbauVon, forbidden for a disposable rebuild (it keeps its owner's); infra/installationen/check.py requires distinct trust domains across all installations in the repository.",
           "type": "string",
           "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$",
           "x-optional": true,
@@ -200,11 +200,11 @@
           "x-wirkung": {"kosten": "keine: das Add-on kostet nichts, seine Pods laufen auf den Systemknoten", "riskClass": null, "aenderbar": "mit-neuaufbau", "text": "Änderbar nur vor dem ersten Apply der Zentrale; danach hätte cert-manager oder gp3 zwei Schreiber. Früher verweigerte infra/zentrale/wurzel/plan_guard.py, gp3 an einem bestehenden Release hinzuzufügen oder zu entfernen."}
         },
         "spireSchluessel": {
-          "description": "Wo der SPIRE-Server der Cell seine CA- und JWT-Schlüssel hält. disk: der KeyManager disk von SPIRE hält sie in einer Datei auf dem persistenten Volume des Servers (gp3, verschlüsselt mit dem Schlüssel der Cell), ohne UpstreamAuthority (selbstsignierte CA je Cell); infra/spire/aws legt weder Schlüssel noch Rolle an, Server, Agent und CSI-Treiber kommen aus dem Chart blaupause/cell-host, kein Seeder. seeder: Root in zwei Secrets-Manager-Secrets, einmal vom Seeder infra/spire/bootstrap/seed.sh erzeugt, Server von Hand gerendert; nur Cell 01 setzt es. Eine Wiederaufbauprobe (wiederaufbauVon) ohne das Feld übernimmt den Wert ihres Eigentümers (Spec 51 Grundsatz 6).",
+          "description": "Where the installation's SPIRE server keeps its CA and JWT keys (docs/SPEC.md 4.5, 6.5). disk: SPIRE's disk key manager stores them on the server's encrypted gp3-retain PVC, backed up hourly by DLM in infra/spire/aws (decision 4: single server with proven restore). A disposable rebuild (wiederaufbauVon) without this field takes its owner's.",
           "type": "string",
-          "enum": ["seeder", "disk"],
+          "enum": ["disk"],
           "default": "disk",
-          "x-wirkung": {"kosten": "disk: keine eigenen Kosten; seeder: zwei Secrets je 0,40 USD im Monat und ein KMS-Schlüssel 1 USD im Monat", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "Ein Wechsel tauscht die Wurzel der Trust Domain: jedes SVID und jedes veröffentlichte Bundle der Cell wird ungültig; von seeder nach disk entfallen die Root-Secrets; wer das Volume des Servers verliert, verliert mit disk die Wurzel."}
+          "x-wirkung": {"kosten": "hourly DLM snapshots of the 1 GiB SPIRE PVC (48 kept); no separate KMS key", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "Changing the key mode replaces the trust domain's root and invalidates every issued SVID and bundle."}
         },
         "verschluesselung": {
           "description": "Wie viele KMS-Schlüssel die Daten der Cell verschlüsseln. zellschluessel: genau einer, aws_kms_key.ebs von infra/cell (Ausgabe ebs_key_arn); EBS und EFS nehmen ihn, keine dieser Wurzeln legt einen eigenen an (Entscheidung des Inhabers 19.11.2026). je-dienst: jede dieser Wurzeln hat ihren eigenen Schlüssel; nur Cell 01 setzt es. Eine Wiederaufbauprobe (wiederaufbauVon) ohne das Feld übernimmt den Wert ihres Eigentümers. Signierschlüssel regelt das Feld nicht (Spec 11, Schlüssel der Cell).",

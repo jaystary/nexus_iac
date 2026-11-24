@@ -481,8 +481,7 @@
         "storage.k8s.io"
       ],
       "resources": [
-        "csidrivers",
-        "storageclasses"
+        "csidrivers"
       ],
       "verbs": [
         "get",
@@ -491,6 +490,23 @@
         "create",
         "update",
         "patch"
+      ]
+    },
+    {
+      "apiGroups": [
+        "storage.k8s.io"
+      ],
+      "resources": [
+        "storageclasses"
+      ],
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
       ]
     }
   ],

@@ -51,6 +51,7 @@ pre-ci: toolchain
 	$(PYTHON) infra/installationen/check_test.py
 	$(PYTHON) infra/konten/vorhanden_test.py
 	$(PYTHON) infra/helm_registry_test.py
+	$(PYTHON) infra/spire/aws/destroy_exclude_test.py
 	$(PYTHON) tools/ausrollen/vergleich.py --check
 	$(PYTHON) tools/toolchain/fetch_test.py
 	$(PYTHON) infra/host/observability/render_test.py

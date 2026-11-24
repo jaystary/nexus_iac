@@ -79,8 +79,19 @@ def main(children):
     rights = json.loads((HERE / "rechte.json").read_text(encoding="utf-8"))
     host = docs(GOLDEN)
     assert host, f"{GOLDEN} holds no object"
-    rendered = needed(host + [d for c in children for d in docs(Path(c))])
-    want = {(g, r): WRITE | ({"bind", "escalate"} if (g, r) in ROLES else set()) for g, r, _ in rendered}
+    all_docs = host + [d for c in children for d in docs(Path(c))]
+    rendered = needed(all_docs)
+    # Force=true deletes and recreates immutable objects (e.g. StorageClass), so Argo CD needs delete even on permanent hosts.
+    crds = {(d["spec"]["group"], d["spec"]["names"]["kind"]): d["spec"]["names"]["plural"]
+            for d in all_docs if d["kind"] == "CustomResourceDefinition"}
+    force_delete = set()
+    for d in all_docs:
+        opts = (d.get("metadata") or {}).get("annotations", {}).get("argocd.argoproj.io/sync-options", "")
+        if "Force=true" in {o.strip() for o in opts.split(",")}:
+            g, k = d["apiVersion"].rpartition("/")[0], d["kind"]
+            force_delete.add((g, crds.get((g, k), plural(k))))
+    want = {(g, r): WRITE | ({"bind", "escalate"} if (g, r) in ROLES else set()) | ({"delete"} if (g, r) in force_delete else set())
+            for g, r, _ in rendered}
     scope = {(g, k): c for (g, _, k), c in rendered.items()}
     for g, r, k, c in LAYER:
         want[(g, r)] = want.get((g, r), WRITE) | {"delete"}
