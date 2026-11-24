@@ -3,40 +3,38 @@
 # infra/cell) are restarted once by hand: tools/ausrollen/ausserhalb-iac.md.
 locals {
   # Chart and images at the catalog's pins, pulled by digest from the installation's mirror.
-  cilium_pin = { for n in ["charts/cilium", "cilium", "operator-generic", "operator-aws", "cilium-envoy"] :
+  cilium_pin = { for n in ["charts/cilium", "cilium", "operator-generic", "cilium-envoy"] :
   n => regex("^([^@]+):([^:/@]+)@(sha256:[0-9a-f]{64})$", one([for l in local.catalog : l if startswith(l, "quay.io/cilium/${n}:")])) }
   cilium_chart  = "oci://${local.registry}/${local.cilium_pin["charts/cilium"][0]}@${local.cilium_pin["charts/cilium"][2]}"
   cilium_image  = { for n, p in local.cilium_pin : n => { repository = "${local.registry}/${p[0]}", tag = p[1], digest = p[2], useDigest = true } }
   cilium_images = [for n, p in local.cilium_pin : "${local.registry}/${p[0]}:${p[1]}@${p[2]}" if n != "charts/cilium"]
 
-  # The one place where the two modes differ; spec.netz.cni of the manifest chooses.
+  # The one place where the modes differ. Mode eni (decision 2's alternative) would be a second entry here; it is not built,
+  # and the release refuses it below.
   cilium_modes = {
-    # The VPC CNI stays the IP manager and Cilium attaches to the pod interfaces it made
-    # (https://docs.cilium.io/en/v1.20/installation/cni-chaining-aws-cni/).
-    chained = { cni = { chainingMode = "aws-cni", exclusive = false }, enableIPv4Masquerade = false, routingMode = "native" }
-    # Cilium manages interfaces and addresses in place of the VPC CNI (proposal: rendered, never applied;
-    # https://docs.cilium.io/en/v1.20/installation/k8s-install-helm/, tab EKS).
-    eni = { eni = { enabled = true } }
+    # The VPC CNI stays the IP manager. The four values of https://docs.cilium.io/en/v1.20/installation/cni-chaining-aws-cni/,
+    # and ipam cluster-pool as Cilium's own EKS chaining test sets it (.github/workflows/conformance-aws-cni.yaml at v1.20.5).
+    chained = { cni = { chainingMode = "aws-cni", exclusive = false }, enableIPv4Masquerade = false, routingMode = "native", ipam = { mode = "cluster-pool" } }
   }
-  cilium_mode = try(local.spec.netz.cni, "chained")
+  # An absent key or null is chained.
+  cilium_mode = coalesce(try(local.spec.netz.cni, null), "chained")
 
-  cilium_values = [jsonencode(merge(local.cilium_modes[local.cilium_mode], {
+  cilium_values = [jsonencode(merge(try(local.cilium_modes[local.cilium_mode], {}), {
     image = local.cilium_image["cilium"]
     # The layer's DNS rules need the DNS proxy; kube-proxy stays the EKS add-on of infra/cell.
     l7Proxy              = true
-    kubeProxyReplacement = "false"
+    kubeProxyReplacement = false
     # A changed value reaches the running pods with the apply, not with a restart by hand.
     rollOutCiliumPods = true
-    # images-aus-ecr admits only pods with these four labels.
+    # The bootstrap labels of the other add-on pods (main.tf).
     podLabels = local.labels
     envoy     = { enabled = true, image = local.cilium_image["cilium-envoy"], podLabels = local.labels, rollOutPods = true }
     operator = {
-      # The chart appends the flavour of the mode to the repository: operator-generic or operator-aws.
+      # The chart appends the flavour to the repository: operator-generic outside ENI mode.
       image = {
         repository    = "${local.registry}/quay.io/cilium/operator"
         tag           = local.cilium_pin["operator-generic"][1]
         genericDigest = local.cilium_pin["operator-generic"][2]
-        awsDigest     = local.cilium_pin["operator-aws"][2]
         useDigest     = true
       }
       # shortcut: one operator, because the chart's two need two untainted nodes and the smallest installation has one; raise it with a second system node.
@@ -55,15 +53,6 @@ locals {
   if contains(["Pod", "Deployment", "DaemonSet", "StatefulSet", "ReplicaSet", "ReplicationController", "Job", "CronJob"], try(d.kind, ""))]
   cilium_rendered = flatten([for p in local.cilium_pods : [for c in concat(try(p.containers, []), try(p.initContainers, []), try(p.ephemeralContainers, [])) : c.image]])
   cilium_outside  = [for d in local.cilium_docs : d.metadata.name if try(d.kind, "") == "Service" && contains(["LoadBalancer", "NodePort"], try(d.spec.type, "ClusterIP"))]
-}
-
-# The VPC CNI's DaemonSet. Two IP managers on one node break pod networking, so mode eni waits until infra/cell no longer
-# installs the add-on vpc-cni.
-data "kubernetes_resources" "aws_node" {
-  api_version    = "apps/v1"
-  kind           = "DaemonSet"
-  namespace      = "kube-system"
-  field_selector = "metadata.name=aws-node"
 }
 
 # The release's render, like data.helm_template.argocd: read at plan; the release below holds it to the pinned digests.
@@ -93,8 +82,8 @@ resource "helm_release" "cilium" {
     # until the cluster goes.
     prevent_destroy = true
     precondition {
-      condition     = local.cilium_mode == "chained" || length(coalesce(data.kubernetes_resources.aws_node.objects, [])) == 0
-      error_message = "spec.netz.cni eni needs a host without the VPC CNI: the DaemonSet kube-system/aws-node still exists."
+      condition     = contains(keys(local.cilium_modes), local.cilium_mode)
+      error_message = "spec.netz.cni eni is not built. It needs infra/cell without the vpc-cni add-on, an IAM role for the Cilium operator with the EC2 interface rights, the taint node.cilium.io/agent-not-ready on every node, and Cilium's ENI values here (docs/SPEC.md 4.2). Leave the key out or set chained."
     }
     precondition {
       condition     = length(local.cilium_rendered) > 0 && alltrue([for i in local.cilium_rendered : contains(local.cilium_images, i)]) && length(local.cilium_outside) == 0

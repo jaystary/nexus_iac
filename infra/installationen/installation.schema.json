@@ -315,8 +315,8 @@
               "x-wirkung": {"kosten": "keine; Netzregeln der Plattform", "riskClass": null, "aenderbar": "mit-neuaufbau"}
             },
             "cni": {
-              "description": "How Cilium runs on the host (infra/cell-addons/cilium.tf). chained: Cilium is chained to the AWS VPC CNI, which stays the IP manager, and enforces network policy. eni: Cilium manages interfaces and addresses in place of the VPC CNI; infra/cell-addons refuses it while the DaemonSet kube-system/aws-node exists, and infra/cell does not build its side yet (docs/SPEC.md 4.2).",
-              "enum": ["chained", "eni"],
+              "description": "How Cilium runs on the host (infra/cell-addons/cilium.tf). chained, an absent key or null: Cilium is chained to the AWS VPC CNI, which stays the IP manager, and enforces network policy. eni: Cilium manages interfaces and addresses in place of the VPC CNI (decision 2's alternative); it is not built, so this lint and the plan of infra/cell-addons refuse it (docs/SPEC.md 4.2).",
+              "enum": ["chained", "eni", null],
               "default": "chained",
               "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "A change replaces the pod network of every node; a host is rebuilt, never switched."}
             }
