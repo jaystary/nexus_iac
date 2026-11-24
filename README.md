@@ -85,7 +85,7 @@ German names in paths and inputs come from the starting material (`installatione
 
 ## Later
 
-- Reach without a tunnel: an internal load balancer and a private zone.
+- Reach without a tunnel: an internal load balancer and a private zone, when someone needs it. Today the entry is a ClusterIP Service, reached through the tunnel and `kubectl port-forward` (`tools/ausrollen/ausserhalb-iac.md`, block "Issue #5").
 - No internet path: private endpoints in place of the internet gateway and the NAT instance, in another account.
 - A move of the Cell model's running Cell (specification section 10).
 

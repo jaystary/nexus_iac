@@ -1,0 +1,61 @@
+# Who reaches the entry and where its pods go. Nothing in agentgateway-system is reachable from another pod: people reach
+# the proxy through kubectl port-forward, which connects inside the pod's network namespace, and the kubelet's probes come
+# from the node, which Cilium admits by default (allow-localhost). No policy here selects CoreDNS; each pod keeps its own
+# egress rule to DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: entry-default-deny
+  namespace: agentgateway-system
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# The controller: the API server, DNS, and the proxies' xDS connections on its port 9978.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: entry-controller
+  namespace: agentgateway-system
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: agentgateway}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {gateway.networking.k8s.io/gateway-name: entry}}
+      ports: [{protocol: TCP, port: 9978}]
+  egress:
+    - to:
+        - ipBlock: {cidr: {{ .Values.installation.vpcCidr }}}
+        - ipBlock: {cidr: {{ .Values.installation.kubernetesApi }}/32}
+      ports: [{protocol: TCP, port: 443}]
+    - to:
+        - ipBlock: {cidr: {{ .Values.installation.kubeDns }}/32}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+# The proxy of the Gateway entry: the controller's xDS, each Stream's API server (pods app=vcluster on 8443 in the namespaces
+# that carry the Stream label), and DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: entry-proxy
+  namespace: agentgateway-system
+spec:
+  podSelector: {matchLabels: {gateway.networking.k8s.io/gateway-name: entry}}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: agentgateway}}
+      ports: [{protocol: TCP, port: 9978}]
+    - to:
+        - namespaceSelector:
+            matchExpressions: [{key: {{ .Values.installation.labelPrefix }}/stream, operator: Exists}]
+          podSelector: {matchLabels: {app: vcluster}}
+      ports: [{protocol: TCP, port: 8443}]
+    - to:
+        - ipBlock: {cidr: {{ .Values.installation.kubeDns }}/32}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]

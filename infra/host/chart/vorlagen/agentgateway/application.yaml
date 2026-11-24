@@ -1,0 +1,43 @@
+# The entry controller: agentgateway v1.7.0 as an Application of the project's chart, chart and images by digest from the
+# mirror (infra/spiegel/images.txt); its CRDs are crds.yaml beside this file. The controller writes the GatewayClass
+# agentgateway itself and, for each Gateway of that class, the proxy's Deployment and Service.
+{{- $mirror := printf "%s/spiegel/cr.agentgateway.dev" .Values.installation.registry }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: agentgateway
+  namespace: argocd
+{{- if .Values.installation.wegwerf }}
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+{{- end }}
+spec:
+  project: default
+  source:
+    repoURL: oci://{{ $mirror }}/charts/agentgateway
+    targetRevision: sha256:40340d639e35206317c934e9af3e29575cf7c5377b2940679732baac6e108c15
+    path: .
+    helm:
+      releaseName: agentgateway
+      valuesObject:
+        # The proxy of a Gateway without parameters comes from the mirror too.
+        image: {registry: {{ $mirror }}}
+        # "<repository>@sha256" and the bare digest as tag render a pure digest reference; the registry is set here, not
+        # left to the global default.
+        controller:
+          image: {registry: {{ $mirror }}, repository: controller@sha256, tag: 87c1363bf0cbc7fdb375866e592294114c8763097d2d0c9fc45fcb1fe00a4ab8}
+        # Pod Security restricted: the chart sets everything but the seccomp profile.
+        podSecurityContext: {seccompProfile: {type: RuntimeDefault}}
+        # Only the entry is built; the model gateway is not part of this installation yet.
+        agentgatewayModels: {enabled: false}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: agentgateway-system
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff: { duration: 30s, factor: 2, maxDuration: 10m }

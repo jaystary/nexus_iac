@@ -575,7 +575,7 @@
           }
         },
         "eintritt": {
-          "description": "How the installation's services are reached. No domain and no load balancer: the name resolves only inside the cluster.",
+          "description": "How the installation's services are reached: the identity host, and the entry, the Gateway entry in agentgateway-system, a ClusterIP Service reached through kubectl port-forward. No load balancer and no zone.",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -588,6 +588,7 @@
             "aenderbar": "mit-neuaufbau"
           },
           "properties": {
+            "domain": {"description": "DNS name under which each Stream's API server is addressed: the entry's listener takes *.<domain>, a Stream is <stream>.<domain>. No zone holds it; a client sends it as the TLS server name. Lowercase labels, at least two.", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "maxLength": 200, "x-optional": true, "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "mit-neuaufbau"}},
             "identityHost": {
               "description": "Host name of the identity service: KC_HOSTNAME is https://<identityHost>:8443, the certificate keycloak-tls carries it, and every token's issuer starts with it. It must be keycloak.zentrale.svc.cluster.local, the Service's own name, which the cluster resolves without a rewrite; infra/installationen/check.py refuses any other, as the CoreDNS rewrite is not built. A person reaches it by a port-forward and a hosts line for 127.0.0.1 and ::1.",
               "type": "string",

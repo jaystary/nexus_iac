@@ -74,6 +74,22 @@
     },
     {
       "apiGroups": [
+        "agentgateway.dev"
+      ],
+      "resources": [
+        "agentgatewayparameters"
+      ],
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch"
+      ]
+    },
+    {
+      "apiGroups": [
         "apiextensions.k8s.io"
       ],
       "resources": [
@@ -224,6 +240,22 @@
         "update",
         "patch",
         "delete"
+      ]
+    },
+    {
+      "apiGroups": [
+        "gateway.networking.k8s.io"
+      ],
+      "resources": [
+        "gateways"
+      ],
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch"
       ]
     },
     {
@@ -558,6 +590,10 @@
       "kind": "ServiceAccount"
     },
     {
+      "group": "agentgateway.dev",
+      "kind": "AgentgatewayParameters"
+    },
+    {
       "group": "apps",
       "kind": "DaemonSet"
     },
@@ -607,6 +643,10 @@
     },
     {
       "group": "gateway.networking.k8s.io",
+      "kind": "Gateway"
+    },
+    {
+      "group": "gateway.networking.k8s.io",
       "kind": "TLSRoute"
     },
     {
@@ -639,6 +679,7 @@
     }
   ],
   "ociCharts": [
+    "cr.agentgateway.dev/charts/agentgateway",
     "spiffe.github.io/helm-charts-hardened/spire"
   ]
 }

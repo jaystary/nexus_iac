@@ -40,6 +40,10 @@ CHART_REPOSITORIES = ("ghcr.io/argoproj/argo-helm/", "go.temporal.io/helm-charts
 CHART_REPOSITORIES += ("spiffe.github.io/helm-charts-hardened/",)
 CHART_RELEASES["spiffe.github.io/helm-charts-hardened/spire:0.31.0@sha256:a3e4ac4762c53200e4aa24d94bf5caf6a6c64aff930578147e3be3b5af3d11e9"] = \
     datetime.datetime(2026, 11, 16, 13, 59, 49, tzinfo=datetime.timezone.utc)
+# The entry controller's chart of the release agentgateway v1.7.0.
+CHART_REPOSITORIES += ("cr.agentgateway.dev/charts/",)
+CHART_RELEASES["cr.agentgateway.dev/charts/agentgateway:v1.7.0@sha256:40340d639e35206317c934e9af3e29575cf7c5377b2940679732baac6e108c15"] = \
+    datetime.datetime(2026, 10, 27, 17, 18, 28, tzinfo=datetime.timezone.utc)
 
 # The images the host's own releases and the host chart start: each exact pin with the creation instant of its arm64 image
 # (crane config --platform linux/arm64, read 2026-11-24), held to the chart rule. A line of these repositories without its
@@ -55,6 +59,8 @@ IMAGE_RELEASES = {
     "ghcr.io/spiffe/spiffe-csi-driver:0.3.0@sha256:53bfb07bdde667f7f20f0d46cadca17043064c48d7603902fd090f03f38a40a1": "2026-10-23T12:05:31Z",
     "ghcr.io/spiffe/spire-controller-manager:0.8.1@sha256:4d2e7d0f46535190a0fb6b276db44b8b3fd9376b9f42e58c643ba407a3e5e15e": "2026-10-31T13:40:18Z",
     "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.0@sha256:b7fefd08651f00ac4df1a196ed4c621c2451fbb899297fe9fad9e36c667af0c0": "2026-09-04T11:30:40Z",
+    "cr.agentgateway.dev/controller:v1.7.0@sha256:87c1363bf0cbc7fdb375866e592294114c8763097d2d0c9fc45fcb1fe00a4ab8": "2026-10-27T16:37:36Z",
+    "cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b": "2026-10-27T17:03:51Z",
 }
 IMAGE_REPOSITORIES = tuple(sorted({pin.split(":", 1)[0] + ":" for pin in IMAGE_RELEASES}))
 

@@ -1,0 +1,70 @@
+{{- /* Without spec.eintritt.domain the installation has no entry. */}}
+{{- if (.Values.spec.eintritt | default dict).domain }}
+# The entry: one Gateway that passes TLS through by server name to each Stream's API server. No load balancer: the
+# parameters make its Service a ClusterIP (the controller's default is LoadBalancer), reached through kubectl port-forward.
+# Their CRDs (agentgateway/crds.yaml, gateway-api/crds.yaml) sync in the same Application and come first.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: entry
+  namespace: agentgateway-system
+spec:
+  image:
+    registry: {{ .Values.installation.registry }}/spiegel/cr.agentgateway.dev
+    repository: agentgateway
+    digest: sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+  service:
+    spec:
+      type: ClusterIP
+  deployment:
+    spec:
+      replicas: 2
+      template:
+        spec:
+          # Pod Security restricted: the controller's pod template sets everything but the seccomp profile; its one sysctl,
+          # net.ipv4.ip_unprivileged_port_start (port 443 without a capability), is on the list restricted admits.
+          securityContext:
+            seccompProfile: {type: RuntimeDefault}
+          # shortcut: ScheduleAnyway (proposal), so that a node group in one zone still runs both; DoNotSchedule once the
+          # node group spans zones.
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: topology.kubernetes.io/zone
+              whenUnsatisfiable: ScheduleAnyway
+              labelSelector:
+                matchLabels:
+                  gateway.networking.k8s.io/gateway-name: entry
+  podDisruptionBudget:
+    spec:
+      maxUnavailable: 1
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: entry
+  namespace: agentgateway-system
+spec:
+  gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: entry
+  listeners:
+    - name: streams
+      protocol: TLS
+      port: 443
+      hostname: "*.{{ .Values.spec.eintritt.domain }}"
+      tls:
+        mode: Passthrough
+      allowedRoutes:
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: TLSRoute
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: {{ .Values.installation.labelPrefix }}/stream
+                operator: Exists
+{{- end }}
