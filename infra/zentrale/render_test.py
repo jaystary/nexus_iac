@@ -4,13 +4,12 @@ passes (what the root reads back from AWS is invented here), and checks what iss
 
     python3 infra/zentrale/render_test.py
 
-Needs helm on PATH. Standard library only.
+Needs helm on PATH (make pre-ci puts the pinned one there). Standard library only.
 """
 import importlib.util
 import json
 import pathlib
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -31,7 +30,7 @@ def values(name):
     check = _check()
     spec = check.parse_yaml((ROOT / "infra" / "installationen" / f"{name}.yaml").read_text(encoding="utf-8"))["spec"]
     eingabe = check.parse_yaml((CHART / "eingabe" / f"{name}.yaml").read_text(encoding="utf-8"))
-    registry = f"{spec['account']}.dkr.ecr.{spec['region']}.amazonaws.com"
+    registry = f"{spec['account']}.dkr.ecr.{spec['region']}.amazonaws.com/{spec.get('registry', {}).get('pfad', '')}".rstrip("/")
     return {
         "phase": "applications",
         "registry": registry,
@@ -52,10 +51,10 @@ def values(name):
     }
 
 
-def render(name):
+def render(name, **override):
     with tempfile.TemporaryDirectory() as tmp:
         path = pathlib.Path(tmp) / "values.json"
-        path.write_text(json.dumps(values(name)), encoding="utf-8")
+        path.write_text(json.dumps(dict(values(name), **override)), encoding="utf-8")
         done = subprocess.run(["helm", "template", "zentrale", str(CHART), "--namespace", "zentrale", "--values", str(path)],
                               capture_output=True, text=True, check=False)
     if done.returncode != 0:
@@ -69,9 +68,6 @@ def kind_name(doc):
     return (kind.group(1) if kind else "", name.group(1) if name else "")
 
 
-# shortcut: without helm the test is skipped, as the runner of main has none yet; issue A0 puts helm into the toolchain of
-# make pre-ci, and from then on a skip here is a missing tool, not a pass.
-@unittest.skipUnless(shutil.which("helm"), "helm is not installed")
 class Render(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -110,6 +106,15 @@ class Render(unittest.TestCase):
         for name, docs in self.docs.items():
             self.assertEqual([kind_name(d) for d in docs if not ours.match(kind_name(d)[1])], [], name)
             self.assertEqual([kind_name(d) for d in docs if kind_name(d)[0] in ("Cluster", "Database", "Pooler")], [], name)
+
+    def test_images_come_from_the_registry_path(self):
+        for name in self.names:
+            registry = values(name)["registry"].split("/")[0] + "/nordwind"
+            docs = render(name, registry=registry, bootstrapImage=values(name)["bootstrapImage"].replace(values(name)["registry"], registry, 1))
+            images = re.findall(r"(?m)^\s*image: \"?([^\"\s]+)", "\n".join(docs))
+            self.assertTrue(images, name)
+            self.assertEqual([i for i in images if not i.startswith(f"{registry}/")], [], name)
+            self.assertIn(f"{registry}/spiegel/quay.io/keycloak/keycloak:", "\n".join(images))
 
     def test_database_is_the_rds_instance(self):
         for name, docs in self.docs.items():

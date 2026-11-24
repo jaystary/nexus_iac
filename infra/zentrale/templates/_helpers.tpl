@@ -14,8 +14,9 @@ tolerations:
 {{- end -}}
 {{- define "zentrale.image" -}}
 {{- $registry := required "registry is required" .root.Values.registry -}}
-{{- if not (regexMatch "^[0-9]{12}\\.dkr\\.ecr\\.eu-central-1\\.amazonaws\\.com$" $registry) -}}
-{{- fail "registry must be an eu-central-1 ECR registry" -}}
+{{- /* The installation's registry base: the ECR host, then its own path (spec.registry.pfad) if it has one. */ -}}
+{{- if not (regexMatch "^[0-9]{12}\\.dkr\\.ecr\\.eu-central-1\\.amazonaws\\.com(/[a-z0-9]+([._-][a-z0-9]+)*)*$" $registry) -}}
+{{- fail "registry must be an eu-central-1 ECR registry, optionally with a path" -}}
 {{- end -}}
 {{- if not (regexMatch "@sha256:[0-9a-f]{64}$" .image) -}}
 {{- fail "image must be pinned by digest" -}}

@@ -22,7 +22,8 @@
     },
     "registry": {
       "type": "string",
-      "pattern": "^[0-9]{12}\\.dkr\\.ecr\\.eu-central-1\\.amazonaws\\.com$"
+      "pattern": "^[0-9]{12}\\.dkr\\.ecr\\.eu-central-1\\.amazonaws\\.com(/[a-z0-9]+([._-][a-z0-9]+)*)*$",
+      "description": "The installation's registry base: the ECR host, then spec.registry.pfad without its trailing slash; images are <registry>/spiegel/<source>."
     },
     "factory": {
       "type": "string",

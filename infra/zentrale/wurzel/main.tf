@@ -49,7 +49,7 @@ locals {
   installation = yamldecode(file("${path.module}/../../installationen/${local.eingabe.installation}.yaml"))
   name         = local.installation.metadata.name
   spec         = local.installation.spec
-  ecr          = "${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com"
+  ecr          = trimsuffix("${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com/${try(local.spec.registry.pfad, yamldecode(file("${path.module}/../../installationen/${local.spec.wiederaufbauVon}.yaml")).spec.registry.pfad, "")}", "/")
 
   chart = "${path.module}/.."
   # cert-manager and gp3 come before Forgejo without Argo CD (infra/installationen/installation.schema.json).
@@ -135,15 +135,8 @@ locals {
   api_ca   = base64decode(data.aws_eks_cluster.cell.certificate_authority[0].data)
 }
 
-# The registry login of the account's ECR: opened for the run, never in state or plan.
-ephemeral "aws_ecr_authorization_token" "ecr" {}
-
+# The chart is local and has no dependencies, so Helm logs in to no registry; the nodes pull the images.
 provider "helm" {
-  registries = [{
-    url      = "oci://${local.ecr}"
-    username = ephemeral.aws_ecr_authorization_token.ecr.user_name
-    password = ephemeral.aws_ecr_authorization_token.ecr.password
-  }]
   kubernetes = {
     host                   = local.api_host
     tls_server_name        = local.api_name
