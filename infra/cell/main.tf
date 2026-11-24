@@ -47,18 +47,18 @@ output "cluster" {
   # shortcut: counts this root's instances only; the account's other instances are bounded by spec.quote of the account file
   # (infra/konto) and Karpenter's pools by their NodePool limits; count them here once a live inventory is wanted at plan time.
   precondition {
-    condition = try(
-      alltrue([for r in local.rechner : alltrue([for t in r.typen : lookup(local.kapazitaet.vcpu, t, local.kapazitaet.vcpuJeInstanz + 1) <= local.kapazitaet.vcpuJeInstanz])]) &&
-      sum(concat([0], [for r in local.rechner : r.anzahl])) <= local.kapazitaet.instanzen &&
-      sum(concat([0], [for r in local.rechner : r.anzahl * max([for t in r.typen : local.kapazitaet.vcpu[t]]...)])) <= local.kapazitaet.vcpuGesamt,
-      false
-    )
+    condition     = module.kapazitaet.passt
     error_message = "The Cell's node groups and NAT instance exceed spec.kapazitaet of the account file: an instance type without vcpu entry or above vcpuJeInstanz, or more than instanzen or vcpuGesamt."
   }
 }
 
-locals {
+module "kapazitaet" {
+  source     = "./kapazitaet"
   kapazitaet = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml")).spec.kapazitaet
+  rechner    = local.rechner
+}
+
+locals {
   rechner = concat(
     [for g in concat([aws_eks_node_group.system], aws_eks_node_group.daten, aws_eks_node_group.m1_pilot) : { typen = g.instance_types, anzahl = g.scaling_config[0].max_size }],
     [{ typen = [aws_instance.nat.instance_type], anzahl = 1 }],
