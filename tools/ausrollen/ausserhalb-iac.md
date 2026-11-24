@@ -157,3 +157,64 @@ What a person does by hand around `infra/cell`, in this order, before the first 
 | Delete the retained volumes of a removed installation | Coordinator | after `make abbauen` of an installation with an end | `aws ec2 describe-volumes --region <region> --filters Name=tag:fabrik.example.org/installation,Values=<installation> Name=status,Values=available --query 'Volumes[].VolumeId' --output text`, then for each id `aws ec2 delete-volume --region <region> --volume-id <id>`. These are the volumes of the class `gp3-retain` (SPIRE, telemetry, control planes); never run it for a permanent installation. |
 
 No longer steps for an installation of this repository: the push of a Factory repository into the installation's Git service before the host is synced, and the read-back file under `infra/installationen/ruecklesung/`.
+
+## A2 (issue 3): Cilium
+
+Two steps stay outside OpenTofu. `<installation>` is the installation and its kubectl context; the tunnel is open.
+
+**1. Restart the pods that started before Cilium**, once per new host, right after the first apply of `infra/cell-addons` and before any unit that follows it. The EKS add-ons of `infra/cell` start their pods before the Cilium release. Cilium enforces no policy on such a pod and no rule selects it by its labels, so a rule that names the CoreDNS pods opens nothing (<https://docs.cilium.io/en/v1.20/installation/cni-chaining-aws-cni/>, "Restart existing pods"). A restart is not a declared object, so no root writes it. The command deletes every running pod without host network that has no `CiliumEndpoint`; their controllers start them again:
+
+```sh
+k() { kubectl --context <installation> "$@"; }
+ohne() { comm -23 \
+  <(k get pods -A --field-selector status.phase=Running --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,HOST:.spec.hostNetwork | awk '$3 != "true" {print $1, $2}' | sort) \
+  <(k get ciliumendpoints -A --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name | awk '{print $1, $2}' | sort); }
+ohne | while read -r ns pod; do k -n "$ns" delete pod "$pod"; done
+ohne   # prints nothing once every pod is under Cilium
+```
+
+**2. The probe of the layer's two rule kinds**, once per mode (`spec.netz.cni`) and Cilium version, on a probe installation, after step 1. The manifests are `infra/cell-addons/probe/`; nothing of it stays. Names carry the final dot: a refused name of the search list stops some resolvers, and that would hide whether the rule itself works. The expected output is the same in both modes unless a line says otherwise.
+
+```sh
+k() { kubectl --context <installation> "$@"; }; p() { k -n cilium-probe exec probe -- "$@"; }
+API='wget -T 5 -qO- --no-check-certificate https://$KUBERNETES_SERVICE_HOST/readyz'
+REGISTRY=$(cd infra/cell && INSTALLATION=<installation> terragrunt output -raw registry)
+sed "s#999988887777.dkr.ecr.eu-central-1.amazonaws.com#$REGISTRY#" infra/cell-addons/probe/pod.yaml | k apply -f -
+k -n cilium-probe wait --for=condition=Ready pod/probe --timeout=120s
+
+# a) default deny alone
+p nslookup example.com.   # ";; connection timed out; no servers could be reached", exit 1
+p sh -c "$API"                       # "wget: download timed out", exit 1
+
+# b) the DNS rule
+k apply -f infra/cell-addons/probe/dns.yaml
+p nslookup example.com.                         # "Name: example.com" with an address, exit 0 (matchName)
+p nslookup kubernetes.default.svc.cluster.local.   # the service address of the API, exit 0 (matchPattern)
+p nslookup example.org.                         # "** server can't find example.org.: REFUSED", exit 1
+p sh -c "$API"                                  # still "wget: download timed out": a DNS rule opens no address
+
+# c) the API rule
+k apply -f infra/cell-addons/probe/api.yaml
+p sh -c "$API"                       # "ok" (an HTTP error line such as 401 also proves reach), exit 0
+p wget -T 5 -qO- http://example.com.   # "wget: download timed out": the entity opens the API server only
+
+# d) who enforces
+AGENT=$(k -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=$(k -n cilium-probe get pod probe -o jsonpath='{.spec.nodeName}') -o name)
+k -n kube-system exec $AGENT -c cilium-agent -- cilium-dbg status          # "CNI Chaining: aws-cni" (eni: "none", and "IPAM: IPv4: ..." counts ENI addresses); "Proxy Status: OK, ... 1 redirects active" or more
+k -n kube-system exec $AGENT -c cilium-agent -- cilium-dbg endpoint list   # the row with k8s:app=probe: "Enabled" for ingress and for egress
+k -n kube-system get cm cilium-config -o jsonpath='{.data.cni-chaining-mode} {.data.ipam}{"\n"}'   # "aws-cni cluster-pool" (eni: " eni")
+k -n kube-system get ds aws-node -o jsonpath='{.spec.template.spec.containers[?(@.name=="aws-eks-nodeagent")].args}{"\n"}'   # holds "--enable-network-policy=false" (eni: NotFound, the VPC CNI is gone)
+k get policyendpoints.networking.k8s.aws -A   # "No resources found" (or the kind is unknown): the VPC CNI's agent holds no policy
+
+# e) away
+k delete ns cilium-probe
+```
+
+Reading a failure, before the mode is blamed:
+
+| Seen | Check | Means |
+|---|---|---|
+| b) the first lookup times out | `k -n cilium-probe get cnp probe-dns -o jsonpath='{.status.conditions}'` says `Valid` `False`, "L7 proxy is not enabled" | a mistake in the release's values (`enable-l7-proxy`), not the mode |
+| b) the first lookup times out | `k -n kube-system exec $AGENT -c cilium-agent -- cilium-dbg monitor --type drop` during the lookup prints `Policy denied` towards port 53 | the CoreDNS pods are not under Cilium: step 1 is missing |
+| b) the first lookup times out, or `example.org.` gets an answer | the policy is `Valid`, the monitor prints no `Policy denied` for port 53, `cilium-dbg fqdn cache list` has no `example.com.` | in mode `chained`: the limit Cilium names for chaining (layer 7 through the proxy). The fallback is `spec.netz.cni: eni`. In mode `eni`: a defect, report it |
+| c) the API call times out | `cilium-dbg ip list` shows the addresses of `k -n default get endpointslices -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[*].endpoints[*].addresses[*]}'` without `reserved:kube-apiserver` | the entity does not cover the EKS endpoint, in either mode: `host.apiServerEgress: cidrs` |

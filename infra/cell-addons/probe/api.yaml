@@ -1,0 +1,14 @@
+# The layer's API rule (boundary rules 11 and 11b): the pod may reach the host's API server, selected as an entity and
+# not by address. It is a layer 3 rule.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: probe-api
+  namespace: cilium-probe
+spec:
+  endpointSelector:
+    matchLabels:
+      app: probe
+  egress:
+    - toEntities:
+        - kube-apiserver

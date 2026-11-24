@@ -1,0 +1,44 @@
+# Probe of the two rule kinds the workspace layer renders for a Stream (docs/SPEC.md 6.9), applied by hand and deleted again:
+# tools/ausrollen/ausserhalb-iac.md, "A2". The registry is the example's; the command there puts the installation's in.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cilium-probe
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+# The layer's rule 0: nothing in, nothing out. Whatever the two policies beside this file do not open stays closed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: cilium-probe
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe
+  namespace: cilium-probe
+  labels:
+    app: probe
+spec:
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 0
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: probe
+      image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/spiegel/mirror.gcr.io/library/alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+      command: [sleep, "7200"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {memory: 64Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
