@@ -212,14 +212,18 @@ def datum(value):
 
 def ende_grund(doc, konto):
     """Why a Cell is no throw-away Cell, or None (spec 11, "Abbau einer Cell"). Decided at birth by its input alone: a real date
-    in lebensdauer, no wiederaufbauVon, not the kontoweiteInstallation of its account file."""
+    in lebensdauer, no wiederaufbauVon, not the kontoweiteInstallation of an account of ours. The same closed rule as endet in
+    infra/root.hcl and infra/cell/identity.tf: whatever it cannot read keeps the installation."""
     name, spec = dig(doc, "metadata", "name"), doc.get("spec", {})
     if "wiederaufbauVon" in spec:
         return f"{name} is a disposable Cell (wiederaufbauVon); infra/cell.sh destroys it by its own rebuild path"
+    objekte = dig(konto, "spec", "kontoObjekte")
+    if objekte not in ("eigen", "vorhanden"):
+        return f"the account file of {name} names no spec.kontoObjekte (eigen or vorhanden)"
     # In an account whose account-wide objects another repository owns (kontoObjekte: vorhanden) no installation here owns them.
-    if not dig(konto, "spec", "kontoweiteInstallation") and dig(konto, "spec", "kontoObjekte") != "vorhanden":
+    if objekte == "eigen" and not dig(konto, "spec", "kontoweiteInstallation"):
         return f"the account file of {name} names no kontoweiteInstallation"
-    if dig(konto, "spec", "kontoweiteInstallation") == name:
+    if objekte == "eigen" and dig(konto, "spec", "kontoweiteInstallation") == name:
         return f"{name} is the kontoweiteInstallation of account {dig(konto, 'metadata', 'name')}; it is never torn down"
     try:
         date = datum(spec.get("lebensdauer"))
@@ -300,11 +304,12 @@ def manifest_findings_of(doc, name, konto=None):
     registry = spec.get("registry")
     if isinstance(registry, dict) and (registry.get("account"), registry.get("region")) != (spec.get("account"), spec.get("region")):
         out.append(f"{name}: a registry in another account or region needs a digest-equal copy step, which is not built (spec 11)")
-    # In an account other installations share, spiegel/* without a path of its own collides with theirs (docs/SPEC.md 4.9).
+    # In an account other installations share, spiegel/* without a path of its own collides with theirs (docs/SPEC.md 4.9);
+    # only an account file that says eigen admits an empty path.
     if isinstance(registry, dict) and registry.get("art") == "eigen" and not registry.get("pfad") and \
-            dig(konto, "spec", "kontoObjekte") == "vorhanden":
-        out.append(f"{name}: spec.registry.pfad is empty with art eigen in account {spec.get('account')}, whose account file says "
-                   "kontoObjekte: vorhanden; name a path of its own, such as <installation>/")
+            dig(konto, "spec", "kontoObjekte") != "eigen":
+        out.append(f"{name}: spec.registry.pfad is empty with art eigen in account {spec.get('account')}, whose account file does "
+                   "not say kontoObjekte: eigen; name a path of its own, such as <installation>/")
     argocd = spec.get("argocd")
     if isinstance(argocd, dict) and isinstance(argocd.get("reconciliationJitter"), str):
         timeout_raw = argocd.get("reconciliationTimeout", "60s")
@@ -331,6 +336,8 @@ def manifest_findings(paths, schema):
         name, port = dig(doc, "metadata", "name"), dig(doc, "spec", "zugang", "tunnelPort")
         account_file = path.parent.parent / "konten" / f"{dig(doc, 'spec', 'account')}.yaml"
         konto = parse_yaml(account_file.read_text(encoding="utf-8")) if account_file.is_file() else None
+        if konto is None:
+            out.append(f"{path.name}: no account file infra/konten/{account_file.name} of spec.account")
         if dig(doc, "spec", "lebensdauer") != "dauerhaft" and dig(konto, "spec", "kontoweiteInstallation") == name:
             out.append(f"{path.name}: the kontoweiteInstallation of account {dig(doc, 'spec', 'account')} keeps lebensdauer dauerhaft; "
                        "throw-away is decided at birth (spec 11)")
@@ -349,7 +356,8 @@ def manifest_findings(paths, schema):
                 if where in owners:
                     out.append(f"{path.name}: registry {where} is already owned by {owners[where]}; set art: vorhanden or another pfad")
                 owners.setdefault(where, path.name)
-            else:
+            elif dig(konto, "spec", "kontoObjekte") != "vorhanden":
+                # In an account of another owner the registry may be one that repository wrote.
                 users.append((path.name, where))
         # Every installation has its own SPIRE root (docs/SPEC.md 4.5): no two share a trust domain.
         trust = dig(doc, "spec", "trustDomain")

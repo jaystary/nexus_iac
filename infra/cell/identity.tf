@@ -11,10 +11,14 @@ locals {
   schlaf  = local.betrieb == "schlaf"
   # The image registry is an input: eigen creates spiegel/* and paket/* under its pfad, vorhanden uses those of another
   # installation of the account and creates none; a disposable installation never creates them.
-  ecr_praefix = try(local.spec.registry.pfad, "")
+  ecr_praefix = try(local.spec.registry.pfad, local.shared_manifest.spec.registry.pfad, "")
   # With kontoObjekte vorhanden another repository owns the account-wide objects, the cost report among them (konto.schema.json).
   konto       = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml"))
-  konto_eigen = lookup(local.konto.spec, "kontoObjekte", "eigen") == "eigen"
+  konto_eigen = local.konto.spec.kontoObjekte == "eigen"
+  # The teardown decision of infra/root.hcl and infra/installationen/check.py (ende_grund), in the same closed form: an end
+  # date, no wiederaufbauVon, not the owner of an account of ours; anything else, a typo in lebensdauer too, is permanent.
+  kontoweit = local.konto_eigen ? local.konto.spec.kontoweiteInstallation == local.name : false
+  endet     = !local.disposable_installation && !local.kontoweit && can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", local.spec.lebensdauer))
 
   disposable_installation = contains(keys(local.spec), "wiederaufbauVon")
   owns_shared_resources   = !local.disposable_installation
@@ -66,6 +70,27 @@ output "cell_identity" {
     error_message = "The account must contain twelve digits, and every admin ARN and the break-glass role must belong to that account."
   }
 
+  # The host keys, the second lock beside infra/installationen/check.py (docs/SPEC.md 4.1 and 4.12).
+  precondition {
+    condition = try(
+      contains(["1.34", "1.35", "1.36"], local.spec.kubernetes.minor) &&
+      startswith(local.spec.kubernetes.nodeRelease, "${local.spec.kubernetes.minor}.") &&
+      try(local.spec.knoten.steuerung.max, 3) >= try(local.spec.knoten.steuerung.min, 1) &&
+      try(local.spec.knoten.podPidsLimit, 4096) >= 1 && try(local.spec.knoten.podPidsLimit, 4096) <= 4096 &&
+      length(local.spec.workspaces.labelPrefix) <= 58 &&
+      alltrue([for r in local.break_glass : can(regex("^arn:aws:iam::${local.spec.account}:role/", r)) && !contains(local.spec.zugang.admins, r)]),
+      false
+    )
+    error_message = "spec.kubernetes.minor is 1.34, 1.35 or 1.36 and nodeRelease a release of it; spec.knoten.steuerung.max is not below min; spec.knoten.podPidsLimit is 1 to 4096; spec.workspaces.labelPrefix has at most 58 characters (EKS allows 63 for the taint key <labelPrefix>/pool); spec.zugang.breakGlassRole is a role of the account and none of the admins."
+  }
+
+  # The VPC CNI is the IP manager and Cilium is chained to it; Cilium in ENI mode would need its own operator, IAM and startup
+  # taint, which nothing here builds, and without them the nodes would join without a CNI.
+  precondition {
+    condition     = try(local.spec.netz.cni, "chained") == "chained"
+    error_message = "spec.netz.cni eni is not built: infra/cell creates the VPC CNI and Cilium is chained to it (docs/SPEC.md 4.2); leave the key out or set chained."
+  }
+
   precondition {
     condition     = try(contains([1, 2, 3], local.system_knoten), false)
     error_message = "spec.systemKnoten must be 1, 2 or 3 (infra/installationen/installation.schema.json)."
@@ -80,6 +105,13 @@ output "cell_identity" {
       false
     )
     error_message = "A permanent Cell names spec.registry with art eigen or vorhanden in its account and region, a disposable one none (infra/installationen/installation.schema.json)."
+  }
+
+  precondition {
+    # docs/SPEC.md 4.9, the second lock beside infra/installationen/check.py: ECR's rules for a repository path, and a path of
+    # its own for an installation that owns its registry in an account other installations share.
+    condition     = can(regex("^([a-z0-9]+([._-][a-z0-9]+)*/)*$", local.ecr_praefix)) && (local.konto_eigen || !local.registry_eigen || local.ecr_praefix != "")
+    error_message = "spec.registry.pfad is empty or segments of lower-case letters and digits joined by single . _ or -, each ending in /; with art eigen in an account whose file does not say kontoObjekte: eigen it is not empty."
   }
 
   precondition {

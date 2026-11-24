@@ -29,7 +29,11 @@ class HostKeys(unittest.TestCase):
         self.assertEqual(findings(lambda spec: None), [])
 
     def test_a_minor_outside_the_supported_hosts(self):
-        one(self, lambda spec: spec["kubernetes"].update(minor="1.37"), "$.spec.kubernetes.minor")
+        one(self, lambda spec: spec["kubernetes"].update(minor="1.37", nodeRelease="1.37.0-20261012"), "$.spec.kubernetes.minor")
+
+    def test_every_version_is_pinned(self):
+        one(self, lambda spec: spec["kubernetes"].pop("nodeRelease"), "$.spec.kubernetes: nodeRelease missing")
+        one(self, lambda spec: spec["kubernetes"]["addons"].pop("ebsCsi"), "$.spec.kubernetes.addons: ebsCsi missing")
 
     def test_a_pid_limit_above_the_layers_bound(self):
         one(self, lambda spec: spec["knoten"].update(podPidsLimit=5000), "$.spec.knoten.podPidsLimit")
@@ -62,7 +66,8 @@ class HostKeys(unittest.TestCase):
     def test_an_own_registry_without_a_path_in_a_shared_account(self):
         shared = {"spec": {"kontoObjekte": "vorhanden"}}
         self.assertEqual(findings(lambda spec: None, shared), [])
-        self.assertEqual(findings(lambda spec: spec["registry"].update(pfad="")), [])
+        self.assertEqual(findings(lambda spec: spec["registry"].update(pfad=""), {"spec": {"kontoObjekte": "eigen"}}), [])
+        self.assertEqual(len(findings(lambda spec: spec["registry"].update(pfad=""))), 1)
         self.assertEqual(findings(lambda spec: spec["registry"].update(pfad="", art="vorhanden"), shared), [])
         found = findings(lambda spec: spec["registry"].update(pfad=""), shared)
         self.assertEqual(len(found), 1, found)

@@ -36,13 +36,12 @@
       "description": "Gewünschter Zustand des Accounts.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["region", "stateBucket", "kapazitaet"],
+      "required": ["kontoObjekte", "region", "stateBucket", "kapazitaet"],
       "x-wirkung": {"kosten": "siehe die Felder", "riskClass": null, "aenderbar": "jederzeit"},
       "properties": {
         "kontoObjekte": {
-          "description": "Who owns the account-wide objects (state bucket, budget, cost allocation tags, cost report). eigen: this repository; the units infra/konto and ledger/aws write them, and the file names kontoweiteInstallation, quote, scad, budgetDeckel and costAllocationTags. vorhanden: another repository wrote them; both units are excluded from every run, and the file carries the state bucket, the region and kapazitaet but none of kontoweiteInstallation, scad, budgetDeckel, costAllocationTags and loeschschutzAufgehoben (infra/konten/check.py). The value is a proposal.",
+          "description": "Who owns the account-wide objects (state bucket, budget, cost allocation tags, cost report). eigen: this repository; the units infra/konto and ledger/aws write them, and the file names kontoweiteInstallation, quote, scad, budgetDeckel and costAllocationTags. vorhanden: another repository wrote them; both units are excluded from every run, and the file carries the state bucket, the region and kapazitaet but none of kontoweiteInstallation, scad, budgetDeckel, costAllocationTags and loeschschutzAufgehoben (infra/konten/check.py). Required, without default: infra/root.hcl, infra/cell, infra/konto and ledger/aws read it and refuse an account file without it. The value is a proposal.",
           "enum": ["eigen", "vorhanden"],
-          "default": "eigen",
           "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "nie", "text": "A change from vorhanden to eigen would let infra/konto plan objects that another repository owns."}
         },
         "region": {

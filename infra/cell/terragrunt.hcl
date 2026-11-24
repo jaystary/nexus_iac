@@ -47,9 +47,10 @@ terraform {
     env_vars = merge(local.umgebung, { TF_WORKSPACE = local.installation })
   }
 
-  # A destroy leaves the KMS keys out (-exclude); a plan or apply of the root never touches them otherwise.
+  # A destroy leaves the KMS keys out (-exclude), also as plan -destroy and apply -destroy; a plan or apply of the root never
+  # touches them otherwise.
   extra_arguments "schluessel_bleiben" {
-    commands  = ["plan", "destroy"]
+    commands  = ["plan", "apply", "destroy"]
     arguments = get_terraform_command() == "destroy" || contains(get_terraform_cli_args(), "-destroy") ? [for k in local.schluessel : "-exclude=${k}"] : []
   }
 
@@ -58,4 +59,18 @@ terraform {
     commands = ["init"]
     execute  = ["aws", "--region", local.region, "--no-cli-pager", "s3api", "head-bucket", "--bucket", local.bucket, "--expected-bucket-owner", include.root.locals.account]
   }
+}
+
+# Lifts prevent_destroy of the installation's ECR repositories (spiegel.tf) only while a throw-away installation is torn down
+# (root.hcl, abbau); every other run writes the literal true again.
+generate "abbau" {
+  path      = "abbau_override.tf"
+  if_exists = "overwrite_terragrunt"
+  contents  = <<-EOF
+    resource "aws_ecr_repository" "spiegel" {
+      lifecycle {
+        prevent_destroy = ${!include.root.locals.abbau}
+      }
+    }
+  EOF
 }

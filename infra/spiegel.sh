@@ -6,7 +6,7 @@ set -euo pipefail
 # The pinned crane of make toolchain, also when the script runs without make.
 PATH="$(python3 "$(dirname "$0")/../tools/toolchain/fetch.py" --dir)/bin:$PATH"
 
-registry=$1
+registry=${1%/}
 region=$2
 list="$(dirname "$0")/spiegel/images.txt"
 

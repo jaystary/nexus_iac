@@ -13,13 +13,19 @@ spec:
   natTyp: t4g.nano
   kubernetes:
     minor: "1.36"
-    # The versions AWS's pages name for 1.36 (docs/verified.md point 3). No page lists the other add-ons and the node
-    # release: read them from AWS (infra/cell/README.md, "Versions") and add podIdentity, ebsCsi, snapshotController,
-    # certManager and nodeRelease before an apply.
+    # The default versions of EKS for 1.36 in eu-central-1, read on 2026-11-24 (infra/cell/README.md, "Versions"). The
+    # node release is the newest whose release notes are at least 7 days old (awslabs/amazon-eks-ami v20261112).
+    nodeRelease: 1.36.5-20261112
     addons:
-      vpcCni: v1.23.2-eksbuild.12
+      vpcCni: v1.22.4-eksbuild.14
       kubeProxy: v1.36.0-eksbuild.65
       coredns: v1.14.7-eksbuild.35
+      podIdentity: v1.4.1-eksbuild.3
+      # shortcut: upstream v1.68.1 was released 2026-11-18, under 7 days on the day it was read; replace it by the eksbuild of
+      # v1.68.0 from describe-addon-versions before a probe applies it earlier than 2026-11-25.
+      ebsCsi: v1.68.1-eksbuild.1
+      snapshotController: v8.7.0-eksbuild.5
+      certManager: v1.21.3-eksbuild.1
   knoten:
     steuerung:
       typ: t4g.medium

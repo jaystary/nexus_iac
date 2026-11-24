@@ -2,7 +2,7 @@
 resource "aws_eks_addon" "cert_manager" {
   cluster_name                = aws_eks_cluster.cell.name
   addon_name                  = "cert-manager"
-  addon_version               = try(local.addons.certManager, null)
+  addon_version               = local.addons.certManager
   resolve_conflicts_on_create = "OVERWRITE"
   # the add-on schema has no global.commonLabels; every component takes podLabels
   configuration_values = jsonencode({

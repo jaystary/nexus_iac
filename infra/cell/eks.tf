@@ -133,11 +133,11 @@ resource "aws_eks_access_policy_association" "admin" {
 }
 
 # The VPC CNI stays the IP manager and Cilium, chained to it by infra/cell-addons, is the only policy enforcer: the add-on's
-# own network policy agent is off. In mode eni (spec.netz.cni) Cilium replaces the VPC CNI, and the add-on is not created.
+# own network policy agent is off from birth (docs/SPEC.md 4.2). Mode eni of spec.netz.cni is not built (identity.tf).
 resource "aws_eks_addon" "vpc_cni" {
   cluster_name                = aws_eks_cluster.cell.name
   addon_name                  = "vpc-cni"
-  addon_version               = try(local.addons.vpcCni, null)
+  addon_version               = local.addons.vpcCni
   resolve_conflicts_on_create = "OVERWRITE"
   configuration_values = jsonencode({
     enableNetworkPolicy = "false"
@@ -145,15 +145,12 @@ resource "aws_eks_addon" "vpc_cni" {
     # aws-node tags the ENIs it creates (Spec 03); ENIs that exist keep their tags until their node goes.
     env = { ADDITIONAL_ENI_TAGS = jsonencode(local.installation_volume_tags) }
   })
-  lifecycle {
-    enabled = try(local.spec.netz.cni, "chained") == "chained"
-  }
 }
 
 resource "aws_eks_addon" "kube_proxy" {
   cluster_name                = aws_eks_cluster.cell.name
   addon_name                  = "kube-proxy"
-  addon_version               = try(local.addons.kubeProxy, null)
+  addon_version               = local.addons.kubeProxy
   resolve_conflicts_on_create = "OVERWRITE"
   configuration_values        = jsonencode({ podLabels = local.bootstrap_pod_labels })
 }
@@ -214,6 +211,7 @@ resource "aws_eks_node_group" "system" {
   node_role_arn   = aws_iam_role.node.arn
   subnet_ids      = [aws_subnet.private[0].id]
   ami_type        = "AL2023_ARM_64_STANDARD"
+  version         = local.kubernetes
   release_version = local.node_release
   capacity_type   = local.groesse.capacity
   instance_types  = [local.groesse.instance_type]
@@ -247,7 +245,7 @@ resource "aws_eks_node_group" "system" {
 resource "aws_eks_addon" "coredns" {
   cluster_name                = aws_eks_cluster.cell.name
   addon_name                  = "coredns"
-  addon_version               = try(local.addons.coredns, null)
+  addon_version               = local.addons.coredns
   resolve_conflicts_on_create = "OVERWRITE"
   configuration_values        = jsonencode({ replicaCount = 1, podLabels = local.bootstrap_pod_labels })
   depends_on                  = [aws_eks_node_group.system]

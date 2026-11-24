@@ -30,9 +30,9 @@ def validate(doc, schema):
     """Account-only date and notification-count checks supplement the shared schema subset."""
     findings = installationen.validate(doc, schema)
     spec = doc.get("spec") if isinstance(doc.get("spec"), dict) else {}
-    if spec.get("kontoObjekte", "eigen") == "vorhanden":
+    if spec.get("kontoObjekte") == "vorhanden":
         findings += [f"$.spec: {k} is not named with kontoObjekte vorhanden" for k in FREMD if k in spec]
-    else:
+    elif spec.get("kontoObjekte") == "eigen":
         findings += [f"$.spec: {k} missing" for k in EIGEN if k not in spec]
     for key in ("kursdatum", "periodeAb"):
         value = installationen.dig(doc, "spec", "budgetDeckel", key)

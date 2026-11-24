@@ -59,6 +59,7 @@ resource "aws_eks_node_group" "steuerung" {
   node_role_arn   = aws_iam_role.node.arn
   subnet_ids      = [aws_subnet.private[0].id]
   ami_type        = "AL2023_ARM_64_STANDARD"
+  version         = local.kubernetes
   release_version = local.node_release
   capacity_type   = "ON_DEMAND"
   instance_types  = [try(local.steuerung.typ, "t4g.medium")]

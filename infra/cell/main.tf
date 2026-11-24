@@ -21,11 +21,11 @@ terraform {
 }
 
 locals {
-  # The cluster's minor and the pins that follow it (spec.kubernetes, installation.schema.json); a version without a key is
-  # the one EKS installs by default for the minor, and later plans keep it.
+  # The cluster's minor and the pins that follow it (spec.kubernetes, installation.schema.json). Every add-on version and
+  # the node release are required: a missing key stops the plan, EKS never picks a version nobody pinned.
   kubernetes   = local.spec.kubernetes.minor
-  addons       = try(local.spec.kubernetes.addons, {})
-  node_release = try(local.spec.kubernetes.nodeRelease, null)
+  addons       = local.spec.kubernetes.addons
+  node_release = local.spec.kubernetes.nodeRelease
 
   # Only XS exists so far; S/M/L bring Karpenter pools (spec 11). The node count is spec.systemKnoten (identity.tf).
   groessen = {

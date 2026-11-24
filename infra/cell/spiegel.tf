@@ -18,10 +18,14 @@ resource "aws_ecr_repository" "spiegel" {
   name                 = "${local.ecr_praefix}${each.key}"
   image_tag_mutability = "IMMUTABLE"
   # The repositories are the installation's own (pfad): a throw-away one deletes them with their images at its teardown, a
-  # permanent one never deletes a repository that still holds images.
+  # permanent one never deletes a repository that still holds images. prevent_destroy stops every plan that would delete one;
+  # the unit lifts it only while a throw-away installation is torn down (terragrunt.hcl, generate abbau).
   force_delete = local.endet
   image_scanning_configuration {
     scan_on_push = true
+  }
+  lifecycle {
+    prevent_destroy = true
   }
 }
 

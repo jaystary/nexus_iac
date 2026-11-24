@@ -15,7 +15,7 @@ locals {
 }
 
 resource "aws_kms_key" "ebs" {
-  description             = local.zellschluessel ? "Encryption for ${local.name}: EBS, EFS, Forgejo backup, AgentCore Memory" : "Persistent EBS volumes for ${local.name}"
+  description             = local.zellschluessel ? "Encryption for ${local.name}: EBS volumes and their snapshots" : "Persistent EBS volumes for ${local.name}"
   enable_key_rotation     = true
   deletion_window_in_days = 7
   policy                  = data.aws_iam_policy_document.ebs_key.json
@@ -218,7 +218,7 @@ resource "aws_iam_role_policy" "ebs_kms" {
 resource "aws_eks_addon" "pod_identity" {
   cluster_name                = aws_eks_cluster.cell.name
   addon_name                  = "eks-pod-identity-agent"
-  addon_version               = try(local.addons.podIdentity, null)
+  addon_version               = local.addons.podIdentity
   resolve_conflicts_on_create = "OVERWRITE"
   configuration_values        = jsonencode({ podLabels = local.bootstrap_pod_labels })
   depends_on                  = [aws_eks_node_group.system]
@@ -227,7 +227,7 @@ resource "aws_eks_addon" "pod_identity" {
 resource "aws_eks_addon" "ebs" {
   cluster_name                = aws_eks_cluster.cell.name
   addon_name                  = "aws-ebs-csi-driver"
-  addon_version               = try(local.addons.ebsCsi, null)
+  addon_version               = local.addons.ebsCsi
   resolve_conflicts_on_create = "OVERWRITE"
   pod_identity_association {
     role_arn        = aws_iam_role.ebs.arn
@@ -250,8 +250,9 @@ resource "aws_eks_addon" "ebs" {
 resource "aws_eks_addon" "snapshot_controller" {
   cluster_name                = aws_eks_cluster.cell.name
   addon_name                  = "snapshot-controller"
-  addon_version               = try(local.addons.snapshotController, null)
+  addon_version               = local.addons.snapshotController
   resolve_conflicts_on_create = "OVERWRITE"
+  configuration_values        = jsonencode({ podLabels = local.bootstrap_pod_labels })
   depends_on                  = [aws_eks_node_group.system]
 }
 

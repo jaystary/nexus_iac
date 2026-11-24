@@ -89,7 +89,9 @@ class Vorhanden(unittest.TestCase):
         doc = {"metadata": {"name": "probe"}, "spec": {"lebensdauer": "2026-12-31"}}
         self.assertIsNone(ende(doc, self.konto))
         self.assertIn("dauerhaft", ende({**doc, "spec": {"lebensdauer": "dauerhaft"}}, self.konto))
-        self.assertIn("kontoweiteInstallation", ende(doc, {"spec": {}}))
+        self.assertIn("kontoweiteInstallation", ende(doc, {"spec": {"kontoObjekte": "eigen"}}))
+        # An account file without the key is no account of another owner: the installation is kept.
+        self.assertIn("spec.kontoObjekte", ende(doc, {"spec": {}}))
 
     def test_no_run_reaches_the_account_units(self):
         for command in ("plan", "apply", "destroy"):

@@ -97,8 +97,10 @@ locals {
   spec     = local.manifest.spec
   # A permanent Cell (the pilot) gets Argo CD Core and the External Secrets Operator (E-119 Punkt 1, E-124 Punkt 2); its SCAD
   # probe and other add-ons have other writers (E14.14h).
-  pilot    = !contains(keys(local.spec), "wiederaufbauVon")
-  ecr      = trimsuffix("${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com/${try(local.spec.registry.pfad, "")}", "/")
+  pilot = !contains(keys(local.spec), "wiederaufbauVon")
+  # The registry path; a disposable installation (wiederaufbauVon) pulls from its owner's registry (docs/SPEC.md 4.9).
+  ecr_pfad = try(local.spec.registry.pfad, yamldecode(file("${path.module}/../installationen/${local.spec.wiederaufbauVon}.yaml")).spec.registry.pfad, "")
+  ecr      = trimsuffix("${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com/${local.ecr_pfad}", "/")
   registry = "${local.ecr}/spiegel"
   # Cell 01's reviewed runtime pins; "<repository>@sha256" plus the bare digest as tag renders a pure digest reference
   # and keeps the chart's version label at its appVersion.
@@ -494,7 +496,7 @@ data "helm_template" "argocd" {
 # there would be a ComparisonError in Argo CD (cert-manager, 09.11.2026), so the plan stops first. make spiegel copies them.
 data "aws_ecr_image" "chart" {
   for_each        = local.pilot ? toset(local.rights.ociCharts) : toset([])
-  repository_name = "${try(local.spec.registry.pfad, "")}spiegel/${each.key}"
+  repository_name = "${local.ecr_pfad}spiegel/${each.key}"
   image_digest    = regex("@(sha256:[0-9a-f]{64})$", one([for l in local.catalog : l if startswith(l, "${each.key}:")]))[0]
 }
 
@@ -531,9 +533,7 @@ locals {
   eso_values = [jsonencode({
     global = {
       repository = "${local.registry}/${local.eso_image_pin[0]}@sha256"
-      # The ARM system node is full (AK-48-19); m1-pilot runs Kueue and the workflow controller the same way.
-      nodeSelector = { "fabrik.example.org/node-pool" = "m1-pilot", "kubernetes.io/arch" = "amd64" }
-      tolerations  = [{ key = "fabrik.example.org/node-pool", operator = "Equal", value = "m1-pilot", effect = "NoSchedule" }]
+      # No pool of its own: the image index has amd64 and arm64, so any untainted node of the host takes it (docs/SPEC.md 4.1).
       # images-aus-ecr admits only pods with these four labels.
       podLabels = local.eso_labels
     }

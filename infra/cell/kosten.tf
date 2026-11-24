@@ -2,9 +2,6 @@
 
 locals {
   cost_prefix = "cur"
-  # A Cell with an end, the date identity.tf stores (spec 11, "Abbau einer Cell"): its costs bucket empties with its
-  # destroy, set at birth like every bucket of such a Cell; Cell 01 and every permanent Cell keep false.
-  endet = !local.disposable_installation && try(local.spec.lebensdauer, "dauerhaft") != "dauerhaft"
   # The cost report is account-wide: only an installation of an account whose objects this repository owns makes one.
   kosten = local.owns_shared_resources && local.konto_eigen
   # This Cell and every disposable Cell whose manifest names it in wiederaufbauVon (they share its account and budget).
