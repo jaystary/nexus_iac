@@ -1,4 +1,4 @@
-# Observability stack of Cell {{ .Values.cell.name }} (Spec 51, Observability der Cell; E14.14i): Mimir, Loki, Tempo, Grafana and
+# Observability stack of Cell {{ .Values.installation.name }} (Spec 51, Observability der Cell; E14.14i): Mimir, Loki, Tempo, Grafana and
 # the stack Collector from the repository's own chart; images by digest from the Cell's ECR mirror (infra/observability/chart/upstream.json).
 # Its Certificate otel-collector-tls is what the node Collector next to this file (metering.yaml) mounts, so every Cell needs it.
 apiVersion: argoproj.io/v1alpha1
@@ -6,7 +6,7 @@ kind: Application
 metadata:
   name: observability
   namespace: argocd
-{{- if .Values.cell.wegwerf }}
+{{- if .Values.installation.wegwerf }}
   # Spec 11 "Abbau einer Cell": deleting this Application deletes what it holds, not only the Application.
   finalizers: [resources-finalizer.argocd.argoproj.io]
 {{- end }}
@@ -19,12 +19,12 @@ spec:
     helm:
       valuesObject:
         enableRuntime: true
-        cell: {{ .Values.cell.name }}
-        registry: {{ .Values.cell.registry }}
-        hookdHostNamespace: fab-{{ .Values.cell.factory }}
+        cell: {{ .Values.installation.name }}
+        registry: {{ .Values.installation.registry }}
+        hookdHostNamespace: fab-{{ .Values.installation.factory }}
         # spec.netz.serviceCidr of the Cell manifest; the chart derives the kube-dns address from it (Spec 04).
-        serviceCidr: {{ .Values.cell.serviceCidr }}
-{{- if .Values.cell.wegwerf }}
+        serviceCidr: {{ .Values.installation.serviceCidr }}
+{{- if .Values.installation.wegwerf }}
         # Spec 11 "Abbau einer Cell": the claims go with the Application.
         wegwerf: true
 {{- end }}

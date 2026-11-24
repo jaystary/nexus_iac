@@ -10,12 +10,12 @@ Das kleine Go-Programm in `bootstrap/` braucht keine externen Dienste außer der
 
 ```sh
 SOURCE_COMMIT=$(git rev-parse HEAD)
-ARTIFACT_KMS_KEY_ARN=$(bash infra/cell.sh output <cell> artifact_key_arn)
+ARTIFACT_KMS_KEY_ARN=$(bash infra/cell.sh output <installation> artifact_key_arn)
 BOOTSTRAP_IMAGE_BY_DIGEST=$(infra/zentrale/build.sh \
   999988887777.dkr.ecr.eu-central-1.amazonaws.com \
   "$SOURCE_COMMIT" "$ARTIFACT_KMS_KEY_ARN")
-# Digest ohne Registry als bootstrapImage in infra/zentrale/eingabe/<cell>.yaml, dann:
-CELL=<cell> terragrunt plan in infra/zentrale/wurzel && CELL=<cell> terragrunt apply in infra/zentrale/wurzel
+# Digest ohne Registry als bootstrapImage in infra/zentrale/eingabe/<installation>.yaml, dann:
+INSTALLATION=<installation> terragrunt plan in infra/zentrale/wurzel && INSTALLATION=<installation> terragrunt apply in infra/zentrale/wurzel
 ```
 
 `BOOTSTRAP_IMAGE_BY_DIGEST` ist die tatsächliche Ausgabe des vorherigen Image-Builds, keine Zugangsinformation. Installiert und übernommen wird die Zentrale nur über ihre OpenTofu-Wurzel ([`wurzel/`](wurzel/README.md), [Spec 51](../../docs/specs/51-revision-1-zustand.md#wurzel-der-zentrale-e1413)): CNPG-Operator aus dem Spiegel per Digest, dann das Release `zentrale`, dessen `pre-install`-Hook die Secrets einmal anlegt (Job und RBAC verschwinden nach Erfolg), dann PostgreSQL, TLS, Keycloak und Forgejo; der Helm-Provider wartet. Der Hook läuft bei keinem Upgrade; bestehende Credentials und Daten bleiben.
@@ -26,7 +26,7 @@ Das optionale vierte Argument wählt ausschließlich feste Build-Ziele: `zentral
 
 Signaturen und Attestations liegen ausschließlich im privaten ECR. `--tlog-upload=false`/`--use-signing-config=false` vermeiden öffentliche Sigstore-Dienste; Verifikation verwendet ausschließlich den öffentlichen KMS-Schlüssel und fordert deshalb keinen Rekor-Eintrag. `--insecure-ignore-tlog` schaltet nur diese nicht verwendete Transparenzlog-Prüfung aus, niemals TLS oder Signaturprüfung. Die Artefaktsignatur ersetzt weder die menschliche Charter-Signatur noch eine unabhängig geprüfte Source-to-Binary-Provenance. Der native Syft-SBOM-Generator ist Apache-2.0, Version 1.54.1 vom 06.10.2026; Ausweg ist ein anderer SPDX-Generator, nicht das Weglassen der SBOM. Vulnerability-Scanner werden dadurch nicht eingeführt.
 
-Die Quellen enthalten keine Secret-Werte. In Cell 01 schreibt ESO die sechs Secrets unten aus Secrets Manager (`ExternalSecret`s in `blaupause/cells/<cell>/addons/external-secrets/namensraeume/zentrale.yaml`, übernommen per `PushSecret`, [Spec 51 E14.14k](../../docs/specs/51-revision-1-zustand.md#übernahme-mit-pushsecret-e1414k)); ihre Eingabe nennt kein `bootstrapImage`, deshalb rendert der Hook dort nicht. Er bleibt der Schreiber einer neuen Zentrale ohne ESO, bis Folgeticket A′ ihn ersetzt. Der Bootstrap-Job hat ausschließlich `create` auf Secrets in `zentrale`, kein `get`, `list`, `update` oder `patch`. Alle sechs Secrets entstehen im Speicher dieses Jobs: `keycloak-db`, `forgejo-db`, `sicherung-db`, `keycloak-bootstrap`, `forgejo-oidc`, `forgejo-security`. Bestehende Namen werden nicht überschrieben. Bereits vorhandene, aber unvollständige Secrets sind ein Betriebsfehler, keine Einladung zur stillen Rotation. Job-Logs enthalten ausschließlich Ergebnis und Task-Labels, nie Fehlerkörper oder Werte. Keycloak bezieht Secret-Referenzen über Kubernetes; Forgejo liest Datenbank- und Server-Schlüssel über seine unterstützten `*_URI`-Dateireferenzen. Nur der vertrauenswürdige Forgejo-Init-Container liest das OIDC-Secret für die offizielle Admin-CLI; dessen Ausgabe wird unterdrückt. Kein Secret wird durch den aufrufenden Agenten gelesen.
+Die Quellen enthalten keine Secret-Werte. In Cell 01 schreibt ESO die sechs Secrets unten aus Secrets Manager (`ExternalSecret`s in `blaupause/installations/<installation>/addons/external-secrets/namensraeume/zentrale.yaml`, übernommen per `PushSecret`, [Spec 51 E14.14k](../../docs/specs/51-revision-1-zustand.md#übernahme-mit-pushsecret-e1414k)); ihre Eingabe nennt kein `bootstrapImage`, deshalb rendert der Hook dort nicht. Er bleibt der Schreiber einer neuen Zentrale ohne ESO, bis Folgeticket A′ ihn ersetzt. Der Bootstrap-Job hat ausschließlich `create` auf Secrets in `zentrale`, kein `get`, `list`, `update` oder `patch`. Alle sechs Secrets entstehen im Speicher dieses Jobs: `keycloak-db`, `forgejo-db`, `sicherung-db`, `keycloak-bootstrap`, `forgejo-oidc`, `forgejo-security`. Bestehende Namen werden nicht überschrieben. Bereits vorhandene, aber unvollständige Secrets sind ein Betriebsfehler, keine Einladung zur stillen Rotation. Job-Logs enthalten ausschließlich Ergebnis und Task-Labels, nie Fehlerkörper oder Werte. Keycloak bezieht Secret-Referenzen über Kubernetes; Forgejo liest Datenbank- und Server-Schlüssel über seine unterstützten `*_URI`-Dateireferenzen. Nur der vertrauenswürdige Forgejo-Init-Container liest das OIDC-Secret für die offizielle Admin-CLI; dessen Ausgabe wird unterdrückt. Kein Secret wird durch den aufrufenden Agenten gelesen.
 
 ## Rollen und Upgrade
 
@@ -40,16 +40,16 @@ Die Wurzel wendet das Chart über den Helm-Provider an. Die Drift des Renders ge
 # Helm setzt beim Apply Label und Annotationen des Release; ohne sie zeigte der Diff deren Entfernen.
 helm template zentrale infra/zentrale -n zentrale --set phase=applications \
   --set-string registry=999988887777.dkr.ecr.eu-central-1.amazonaws.com \
-  --set-string saat.bucket=<cell>-999988887777-saat \
-  --set-string saat.stateBucket=<cell>-999988887777-rebuild-state \
-  --set-string saat.sicherungBucket=<cell>-999988887777-forgejo-sicherung | python3 -c '
+  --set-string saat.bucket=<installation>-999988887777-saat \
+  --set-string saat.stateBucket=<installation>-999988887777-rebuild-state \
+  --set-string saat.sicherungBucket=<installation>-999988887777-forgejo-sicherung | python3 -c '
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
 for d in docs:
     m = d["metadata"]; m.setdefault("labels", {})["app.kubernetes.io/managed-by"] = "Helm"
     m.setdefault("annotations", {}).update({"meta.helm.sh/release-name": "zentrale", "meta.helm.sh/release-namespace": "zentrale"})
 yaml.safe_dump_all(docs, sys.stdout)' > /tmp/zentrale.yaml
-kubectl --context <cell> -n zentrale diff --server-side --field-manager=helm --force-conflicts -f /tmp/zentrale.yaml
+kubectl --context <installation> -n zentrale diff --server-side --field-manager=helm --force-conflicts -f /tmp/zentrale.yaml
 ```
 
 Die Wurzel liefert seit E20.10 den gemeinsamen Login-/Delegation-Provider selbst. Bestehende Keycloak-KSA und Trust-ConfigMaps werden nur referenziert; sie bleiben bis E14.18 außerhalb des Releases. Die Annotation `forgejo-tls-sha256` am Pod-Template von Forgejo bleibt bei ihrem bisherigen Schreiber.
@@ -100,16 +100,16 @@ Die Service-Namen sind zugleich kanonische Browser-Namen *(Vorschlag)*. Damit en
 
 ```sh
 # Nach Start von infra/tunnel.sh (Cell 01 auf 8441, nie 8443 oder 8444), jeweils in einem eigenen Terminal:
-kubectl --context <cell> -n zentrale port-forward --address 127.0.0.1 service/keycloak 8443:8443
-kubectl --context <cell> -n zentrale port-forward --address 127.0.0.1 service/forgejo 8444:8444
+kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/keycloak 8443:8443
+kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/forgejo 8444:8444
 # Management Plane (BFF, Spec 47 „Ausrollen in der Zentrale“), Origin http://127.0.0.1:8445:
-kubectl --context <cell> -n zentrale port-forward --address 127.0.0.1 service/management-plane 8445:8080
+kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/management-plane 8445:8080
 ```
 
 Der Mensch ordnet lokal `keycloak.zentrale.svc.cluster.local` und `forgejo.zentrale.svc.cluster.local` der Adresse `127.0.0.1` zu. Der Agent ändert weder `/etc/hosts` noch einen globalen Vertrauensspeicher. Nur das **öffentliche CA-Zertifikat** darf für Prüfung/Browser-Vertrauen exportiert werden, nie `tls.key`:
 
 ```sh
-kubectl --context <cell> -n zentrale get secret keycloak-tls \
+kubectl --context <installation> -n zentrale get secret keycloak-tls \
   -o 'jsonpath={.data.ca\.crt}' | base64 --decode > /tmp/fabrik-zentrale-ca.crt
 curl --fail --cacert /tmp/fabrik-zentrale-ca.crt \
   --resolve keycloak.zentrale.svc.cluster.local:8443:127.0.0.1 \
@@ -142,23 +142,23 @@ Hält eine andere Cell 8443 und 8444 unter denselben Namen, erreicht der Browser
 
 ```sh
 # Operator, ein Terminal, offen halten: die zwei Forwards laufen als seine Jobs, K und F sind ihre Ports.
-mkdir -p .artifacts/ausrollen/<cell>
-kubectl --context <cell> -n zentrale port-forward --address 127.0.0.1 service/keycloak :8443 >.artifacts/ausrollen/<cell>/forward-keycloak.log &
-kubectl --context <cell> -n zentrale port-forward --address 127.0.0.1 service/forgejo :8444 >.artifacts/ausrollen/<cell>/forward-forgejo.log &
+mkdir -p .artifacts/ausrollen/<installation>
+kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/keycloak :8443 >.artifacts/ausrollen/<installation>/forward-keycloak.log &
+kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/forgejo :8444 >.artifacts/ausrollen/<installation>/forward-forgejo.log &
 sleep 5
-K=$(sed -n 's/^Forwarding from 127[.]0[.]0[.]1:\([0-9]*\) -> 8443$/\1/p' .artifacts/ausrollen/<cell>/forward-keycloak.log)
-F=$(sed -n 's/^Forwarding from 127[.]0[.]0[.]1:\([0-9]*\) -> 8444$/\1/p' .artifacts/ausrollen/<cell>/forward-forgejo.log)
+K=$(sed -n 's/^Forwarding from 127[.]0[.]0[.]1:\([0-9]*\) -> 8443$/\1/p' .artifacts/ausrollen/<installation>/forward-keycloak.log)
+F=$(sed -n 's/^Forwarding from 127[.]0[.]0[.]1:\([0-9]*\) -> 8444$/\1/p' .artifacts/ausrollen/<installation>/forward-forgejo.log)
 # SPKI-Pin des Zertifikats, das der Service über den eigenen Forward zeigt; kein Befehl liest ein Secret (tls.key bliebe sonst
 # auf dem Laptop). Der Forward geht über die API der Cell, die Gegenstelle ist also der Service dieser Cell.
 spki() { openssl s_client -connect "127.0.0.1:$1" -servername "$2.zentrale.svc.cluster.local" </dev/null 2>/dev/null | openssl x509 -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64 -A; }
-open -na 'Google Chrome' --args --user-data-dir="$HOME/.local/share/factory/chrome-<cell>" \
+open -na 'Google Chrome' --args --user-data-dir="$HOME/.local/share/factory/chrome-<installation>" \
   --host-resolver-rules="MAP keycloak.zentrale.svc.cluster.local:8443 127.0.0.1:$K, MAP forgejo.zentrale.svc.cluster.local:8444 127.0.0.1:$F" \
   --ignore-certificate-errors-spki-list="$(spki "$K" keycloak),$(spki "$F" forgejo)"
 ```
 
 Die Zeile in `fehlt` des Wartepunkts schreibt dieselben Aufrufe aus (`openssl s_client -connect 127.0.0.1:$K -servername keycloak.zentrale.svc.cluster.local …`).
 
-Der Inhaber liest die Bootstrap-Identität in seinem eigenen Terminal (`kubectl --context <cell> -n zentrale get secret keycloak-bootstrap -o 'jsonpath={.data.username}' | base64 -d`, das Passwort ebenso mit `| pbcopy`, die Zwischenablage danach leeren), nie im Chat, und arbeitet in diesem Fenster in dieser Reihenfolge: (1) `https://keycloak.zentrale.svc.cluster.local:8443/admin/master/console/` mit der Bootstrap-Identität; (2) Realm `fabrik`, Users, Create user: pseudonymer Name, Adresse unter `fabrik.invalid`, E-Mail bestätigt, Passwort ohne Temporary, Gruppen `/engineer`, `/platform-engineer` und `/forgejo`, die ID des Kontos für `factory-leitung` notieren, abmelden; (3) `https://forgejo.zentrale.svc.cluster.local:8444/user/login`, Sign in with keycloak, danach muss `https://forgejo.zentrale.svc.cluster.local:8444/-/admin` öffnen; (4) nach E-19 Punkt 4 ein zweites synthetisches Konto ohne diese Gruppen, das Forgejo abweisen muss. Den Bootstrap-Admin behält er (oben). Der Wartepunkt schließt, sobald `blaupause/factories/<factory>.yaml` die Subjekte dieses Realms nennt: Der Koordinator trägt die ID aus (2) ein, wie der Schritt `factory-leitung` in `tools/ausrollen/ausserhalb-iac.md` es sagt, und committet. Die Anmeldung selbst hinterlässt kein Objekt, das die feste Menge der Prüfungen lesen kann, das Konto des Inhabers schon. Ungeprüft: die Port-Angabe in `MAP` und der SPKI-Pin im eigenen Profil wurden noch in keiner zweiten Cell gezeigt.
+Der Inhaber liest die Bootstrap-Identität in seinem eigenen Terminal (`kubectl --context <installation> -n zentrale get secret keycloak-bootstrap -o 'jsonpath={.data.username}' | base64 -d`, das Passwort ebenso mit `| pbcopy`, die Zwischenablage danach leeren), nie im Chat, und arbeitet in diesem Fenster in dieser Reihenfolge: (1) `https://keycloak.zentrale.svc.cluster.local:8443/admin/master/console/` mit der Bootstrap-Identität; (2) Realm `fabrik`, Users, Create user: pseudonymer Name, Adresse unter `fabrik.invalid`, E-Mail bestätigt, Passwort ohne Temporary, Gruppen `/engineer`, `/platform-engineer` und `/forgejo`, die ID des Kontos für `factory-leitung` notieren, abmelden; (3) `https://forgejo.zentrale.svc.cluster.local:8444/user/login`, Sign in with keycloak, danach muss `https://forgejo.zentrale.svc.cluster.local:8444/-/admin` öffnen; (4) nach E-19 Punkt 4 ein zweites synthetisches Konto ohne diese Gruppen, das Forgejo abweisen muss. Den Bootstrap-Admin behält er (oben). Der Wartepunkt schließt, sobald `blaupause/factories/<factory>.yaml` die Subjekte dieses Realms nennt: Der Koordinator trägt die ID aus (2) ein, wie der Schritt `factory-leitung` in `tools/ausrollen/ausserhalb-iac.md` es sagt, und committet. Die Anmeldung selbst hinterlässt kein Objekt, das die feste Menge der Prüfungen lesen kann, das Konto des Inhabers schon. Ungeprüft: die Port-Angabe in `MAP` und der SPKI-Pin im eigenen Profil wurden noch in keiner zweiten Cell gezeigt.
 
 Keycloaks [Startup-Import](https://www.keycloak.org/server/importExport) überspringt bestehende Realms. Eine Änderung der JSON-Datei allein aktiviert keinen vorhandenen Client und rotiert kein Secret. Änderungen erfolgen bewusst über die Keycloak-Admin-Schnittstelle; für spätere vollautomatische Anpassungen ist ein eigener idempotenter Abgleich erforderlich, kein Realm-Löschen/Neuimport.
 
@@ -166,13 +166,13 @@ Keycloaks [Startup-Import](https://www.keycloak.org/server/importExport) übersp
 
 Root allein, nach einem grünen AWS-Lauf desselben Commits ([Spec 24](../../docs/specs/24-identitaet-token-broker.md#login-theme-fabrik)). Schritt 2 startet Keycloak neu (`Recreate`) und unterbricht neue Anmeldungen kurz; keinen Device-Flow-Versuch parallel laufen lassen. Kein Schritt braucht ein Modell.
 
-1. **Image-Lauf und Eingabe.** Der normale Image-Job aus `infra/build` baut am Commit das gemeinsame JAR samt Theme und Delegation-Mapper. Root bestätigt `result.json` mit Job `image`, Architektur `aarch64`, Exit-Code 0 sowie Commit und JAR-Digest unabhängig. Danach `keycloakProvider` in `eingabe/<cell>.yaml` setzen: `ergebnis` ist die S3-Adresse dieser Ergebnisdatei, `commit` die Git-Revision, `sha256` der JAR-Digest. Das [Schema](eingabe/zentrale.schema.json) erklärt Form und Wirkung. Keine Produktionswerte oder Platzhalter-Digests aus diesem README übernehmen.
+1. **Image-Lauf und Eingabe.** Der normale Image-Job aus `infra/build` baut am Commit das gemeinsame JAR samt Theme und Delegation-Mapper. Root bestätigt `result.json` mit Job `image`, Architektur `aarch64`, Exit-Code 0 sowie Commit und JAR-Digest unabhängig. Danach `keycloakProvider` in `eingabe/<installation>.yaml` setzen: `ergebnis` ist die S3-Adresse dieser Ergebnisdatei, `commit` die Git-Revision, `sha256` der JAR-Digest. Das [Schema](eingabe/zentrale.schema.json) erklärt Form und Wirkung. Keine Produktionswerte oder Platzhalter-Digests aus diesem README übernehmen.
 
 2. **Plan und Apply der Wurzel.** Der [Wrapper](wurzel/README.md) liest die drei öffentlichen Build-Artefakte und die vorhandenen öffentlichen Issuer-/Resolver-ConfigMaps. Er verwendet dieselbe Paketprüfung wie `extensions/keycloak/package.sh`; kein gehaltener Worker und kein eigener Render-/Schreibaufruf. Plan und Guard müssen genau die neue ConfigMap `keycloak-provider-<sha256>` sowie den JAR-Verweis des Keycloak-Pod-Templates zeigen. KSA, Trust-Mounts und Mapper-Bindung bleiben unverändert; bestehende KSA und Trust-ConfigMaps werden weder gerendert noch übernommen. Erst den geprüften Plan anwenden:
 
    ```sh
-   CELL=<cell> terragrunt plan in infra/zentrale/wurzel
-   CELL=<cell> terragrunt apply in infra/zentrale/wurzel
+   INSTALLATION=<installation> terragrunt plan in infra/zentrale/wurzel
+   INSTALLATION=<installation> terragrunt apply in infra/zentrale/wurzel
    ```
 
    Das Realm-Attribut `login_theme = "fabrik"` und die deutsche Locale hält bereits das Keycloak-Modul dieser Wurzel; kein zusätzlicher Bootstrap-Job. Rücknahme durch den früheren bestätigten Provider-Pin in der Eingabe und erneuten Plan/Apply. Die Namen der alten Provider-ConfigMap sowie vorhandenen KSA/Trust-ConfigMaps gibt der Wrapper als `resteE14_18` aus; Root trägt sie als unveränderte Reste in den Prüfbericht ein.
@@ -201,7 +201,7 @@ Root allein, nach einem grünen AWS-Lauf desselben Commits ([Spec 24](../../docs
    python3 infra/zentrale/keycloak/anmeldeseite.py /tmp/fabrik-login.html
    ```
 
-   Erwartet: alle Prüfungen mit Exit 0, Zähler `0`, `AK-47-46: passed`; öffentliche Factory-Auswahl wie vor dem Rollout. Danach erneut `CELL=<cell> terragrunt plan`: keine Änderung. Ergebnisse und konkrete Restnamen in den Prüfbericht, dann Portweiterleitung schließen. Anmeldung, Device-Code-Eingabe und Consent prüft der Owner bei seiner nächsten Anmeldung.
+   Erwartet: alle Prüfungen mit Exit 0, Zähler `0`, `AK-47-46: passed`; öffentliche Factory-Auswahl wie vor dem Rollout. Danach erneut `INSTALLATION=<installation> terragrunt plan`: keine Änderung. Ergebnisse und konkrete Restnamen in den Prüfbericht, dann Portweiterleitung schließen. Anmeldung, Device-Code-Eingabe und Consent prüft der Owner bei seiner nächsten Anmeldung.
 
 ## Betrieb in Mode C und Abnahme
 

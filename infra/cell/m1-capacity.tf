@@ -1,7 +1,7 @@
 # E35 adds isolated x86 nodes to a permanent Cell whose manifest names spec.factoryKnoten; Cell 01 has two since 08.11.2026
 # (owner, E-107). The pool also gates Karpenter, EFS and the context table key grant (spec 11, "Cell als Eingabe").
 locals {
-  m1_capacity = local.factory_knoten > 0 && !local.disposable_cell
+  m1_capacity = local.factory_knoten > 0 && !local.disposable_installation
 }
 
 resource "aws_launch_template" "m1_pilot" {
@@ -20,7 +20,7 @@ resource "aws_launch_template" "m1_pilot" {
       volume_size           = 20
       volume_type           = "gp3"
       encrypted             = true
-      kms_key_id            = local.cell_ebs_key.arn
+      kms_key_id            = local.installation_ebs_key.arn
       delete_on_termination = true
     }
   }
@@ -35,7 +35,7 @@ resource "aws_launch_template" "m1_pilot" {
     for_each = toset(["instance", "volume", "network-interface"])
     content {
       resource_type = tag_specifications.value
-      tags          = local.cell_volume_tags
+      tags          = local.installation_volume_tags
     }
   }
 }

@@ -7,7 +7,7 @@ terraform {
   }
   # State in its own bucket; bucket and region come from the account file through -backend-config (README).
   backend "s3" {
-    key          = "konto.tfstate"
+    key          = "installations/konto.tfstate"
     encrypt      = true
     use_lockfile = true
   }

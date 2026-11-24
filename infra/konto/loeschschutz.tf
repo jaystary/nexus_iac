@@ -3,16 +3,16 @@
 # prevent_destroy guards one root's plan only; this deny holds against every root, wrapper, script and console call of those
 # identities. Lifting it for one Cell is spec.loeschschutzAufgehoben in the account file and a deliberate apply (README).
 locals {
-  # The Cell manifests beside infra/konten, the same place infra/konten/check.py reads the kontoweiteCell from.
-  zellen_pfad  = "${dirname(var.konto_datei)}/../zellen"
-  zellen       = [for datei in sort(fileset(local.zellen_pfad, "*.yaml")) : yamldecode(file("${local.zellen_pfad}/${datei}"))]
-  konto_zellen = [for zelle in local.zellen : zelle if try(zelle.spec.account, null) == local.konto.metadata.name]
-  dauerhaft    = [for zelle in local.konto_zellen : zelle.metadata.name if try(zelle.spec.lebensdauer, null) == "dauerhaft"]
-  aufgehoben   = try(local.konto.spec.loeschschutzAufgehoben, [])
-  geschuetzt   = sort(setsubtract(local.dauerhaft, local.aufgehoben))
+  # The Cell manifests beside infra/konten, the same place infra/konten/check.py reads the kontoweiteInstallation from.
+  zellen_pfad    = "${dirname(var.konto_datei)}/../installationen"
+  installationen = [for datei in sort(fileset(local.zellen_pfad, "*.yaml")) : yamldecode(file("${local.zellen_pfad}/${datei}"))]
+  konto_zellen   = [for installation in local.installationen : installation if try(installation.spec.account, null) == local.konto.metadata.name]
+  dauerhaft      = [for installation in local.konto_zellen : installation.metadata.name if try(installation.spec.lebensdauer, null) == "dauerhaft"]
+  aufgehoben     = try(local.konto.spec.loeschschutzAufgehoben, [])
+  geschuetzt     = sort(setsubtract(local.dauerhaft, local.aufgehoben))
 
   # Every identity that rolls out or tears down a Cell of this account; tofu, the wrappers and the runner run as one of them.
-  admins      = distinct(flatten([for zelle in local.konto_zellen : try(zelle.spec.zugang.admins, [])]))
+  admins      = distinct(flatten([for installation in local.konto_zellen : try(installation.spec.zugang.admins, [])]))
   admin_user  = toset([for arn in local.admins : reverse(split("/", arn))[0] if startswith(arn, "arn:aws:iam::${local.konto.metadata.name}:user/")])
   admin_rolle = toset([for arn in local.admins : reverse(split("/", arn))[0] if startswith(arn, "arn:aws:iam::${local.konto.metadata.name}:role/")])
 
@@ -46,7 +46,7 @@ resource "aws_iam_policy" "loeschschutz" {
       Action   = local.loeschaktionen
       Resource = "*"
       Condition = {
-        StringEquals = { "aws:ResourceTag/fabrik.example.org/cell" = local.geschuetzt }
+        StringEquals = { "aws:ResourceTag/fabrik.example.org/installation" = local.geschuetzt }
         # Objects their own root removes as routine stay removable: the build workers of every round (infra/build tags
         # them build-run), probe roots torn down after their drill (agent *-probe) and the session roles of one model
         # window (infra/gateways/aws).
@@ -66,12 +66,12 @@ resource "aws_iam_policy" "loeschschutz" {
     prevent_destroy = true
     precondition {
       condition     = alltrue([for name in local.aufgehoben : contains(local.dauerhaft, name)])
-      error_message = "spec.loeschschutzAufgehoben may name only permanent Cells (lebensdauer dauerhaft) of this account in infra/zellen."
+      error_message = "spec.loeschschutzAufgehoben may name only permanent Cells (lebensdauer dauerhaft) of this account in infra/installationen."
     }
   }
 }
 
-# Never the root user: it is no admin of a manifest (cell.schema.json) and an identity policy does not bind it.
+# Never the root user: it is no admin of a manifest (installation.schema.json) and an identity policy does not bind it.
 resource "aws_iam_user_policy_attachment" "loeschschutz" {
   for_each   = local.admin_user
   user       = each.key

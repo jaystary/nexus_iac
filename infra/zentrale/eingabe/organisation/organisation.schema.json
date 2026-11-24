@@ -29,7 +29,7 @@
       }
     },
     "konten": {
-      "description": "Die Konten der Organisation, je Konto der Quelle eines in deren Reihenfolge und zuletzt der synthetische Stream Lead. Die Wurzel schreibt je Eintrag dieselben vier Objekte wie für keycloak.abnahme: Benutzer im Realm fabrik, genau seine Mitgliedschaften (exhaustive), Container fabrik/<factory>/<zelle>/abnahme/<name> und dessen Passwort-Version aus keycloak.organisation.version. Die Datei nennt keine Factory: Die Rollen und Gruppen eines Kontos (<factory> unten) liegen in jeder Factory aus keycloak.organisation.factories der Eingabe der Cell (Spec 11, Keine gebundenen Namen). Kein Mensch nutzt diese Konten. Kein Default.",
+      "description": "Die Konten der Organisation, je Konto der Quelle eines in deren Reihenfolge und zuletzt der synthetische Stream Lead. Die Wurzel schreibt je Eintrag dieselben vier Objekte wie für keycloak.abnahme: Benutzer im Realm fabrik, genau seine Mitgliedschaften (exhaustive), Container fabrik/<factory>/<installation>/abnahme/<name> und dessen Passwort-Version aus keycloak.organisation.version. Die Datei nennt keine Factory: Die Rollen und Gruppen eines Kontos (<factory> unten) liegen in jeder Factory aus keycloak.organisation.factories der Eingabe der Cell (Spec 11, Keine gebundenen Namen). Kein Mensch nutzt diese Konten. Kein Default.",
       "type": "array",
       "uniqueItems": true,
       "minItems": 1,

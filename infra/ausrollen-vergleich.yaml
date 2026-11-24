@@ -3,8 +3,8 @@
 # or a step of tools/ausrollen/ausserhalb-iac.md; each has a check or stands under ausnahmen. Commands are argv lists, run
 # without a shell, read-only by the allow-list at the head of vergleich.py (vergleich.py --check); a Secret is never read,
 # not even its name. A tofu check lists the state of a unit through Terragrunt, which sets the Cell's workspace and data
-# directory (infra/root.hcl), so make ausrollen-plan CELL=<cell> must have initialised the units first. kubectl reads
-# through infra/tunnel.sh <cell>.
+# directory (infra/root.hcl), so make ausrollen-plan INSTALLATION=<installation> must have initialised the units first. kubectl reads
+# through infra/tunnel.sh <installation>.
 # A line only one Cell has is a deviation unless an entry of erklaert names it: a feature of the Cell's inputs (merkmal,
 # written into manifest.json by lesen) has the value in that Cell and not in the other, and the pattern matches the line.
 # So exit 0 means: every difference is one the two Cells' inputs declare; any other line still fails its check.
@@ -39,21 +39,21 @@ pruefungen:
         grund: "spec.grundlageVorForgejo makes cert-manager the EKS add-on of infra/cell (cert-manager.tf); otherwise Argo CD writes it."
   - id: eks-cluster
     schritt: cell
-    befehl: [aws, eks, describe-cluster, --name, <cell>, --region, <region>, --query, 'cluster.[version,kubernetesNetworkConfig.ipFamily,accessConfig.authenticationMode]', --output, text]
+    befehl: [aws, eks, describe-cluster, --name, <installation>, --region, <region>, --query, 'cluster.[version,kubernetesNetworkConfig.ipFamily,accessConfig.authenticationMode]', --output, text]
     beziehung: gleich
     weglassen: []
-  # The context <cell> reaches a cluster of its own: one kube-system uid in both Cells means both contexts read one cluster,
+  # The context <installation> reaches a cluster of its own: one kube-system uid in both Cells means both contexts read one cluster,
   # and every kubectl row would compare that cluster with itself.
   - id: kontext-cluster
     schritt: cell
-    befehl: [kubectl, --context, <cell>, get, namespaces, kube-system, -o, 'jsonpath={.metadata.uid}']
+    befehl: [kubectl, --context, <installation>, get, namespaces, kube-system, -o, 'jsonpath={.metadata.uid}']
     beziehung: erwartet-verschieden
     weglassen: []
   # Node groups and Karpenter pools by label with the instance family; the size after the dot is dropped. Only pools with
   # a node show up, so compare two awake Cells.
   - id: knotenpools
     schritt: cell
-    befehl: [kubectl, --context, <cell>, get, nodes, -o, 'jsonpath={range .items[*]}{.metadata.labels.eks\.amazonaws\.com/nodegroup}{.metadata.labels.karpenter\.sh/nodepool} {.metadata.labels.node\.kubernetes\.io/instance-type}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, nodes, -o, 'jsonpath={range .items[*]}{.metadata.labels.eks\.amazonaws\.com/nodegroup}{.metadata.labels.karpenter\.sh/nodepool} {.metadata.labels.node\.kubernetes\.io/instance-type}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: ['\.[a-z0-9]+$']
   - id: zustand-spire-aws
@@ -63,7 +63,7 @@ pruefungen:
     weglassen: []
   - id: spire-wurzel-job
     schritt: spire-seed
-    befehl: [kubectl, --context, <cell>, get, jobs, spire-root-bootstrap, -n, spire, -o, 'jsonpath={.metadata.name} {.status.succeeded}']
+    befehl: [kubectl, --context, <installation>, get, jobs, spire-root-bootstrap, -n, spire, -o, 'jsonpath={.metadata.name} {.status.succeeded}']
     beziehung: gleich
     weglassen: []
   - id: zustand-external-secrets
@@ -98,7 +98,7 @@ pruefungen:
     weglassen: []
   - id: bootstrap-quelle
     schritt: forgejo-main
-    befehl: [kubectl, --context, <cell>, get, applications.argoproj.io, bootstrap, -n, argocd, -o, 'jsonpath={.spec.source.repoURL} {.spec.source.path} {.spec.source.targetRevision}']
+    befehl: [kubectl, --context, <installation>, get, applications.argoproj.io, bootstrap, -n, argocd, -o, 'jsonpath={.spec.source.repoURL} {.spec.source.path} {.spec.source.targetRevision}']
     beziehung: gleich-nach-namen
     weglassen: []
   - id: zustand-forgejo-sicherung
@@ -145,7 +145,7 @@ pruefungen:
   # role (open in spec 11), a role of the other Cell shows only through a name in namespace or service account.
   - id: pod-identitaet
     schritt: context-memory
-    befehl: [aws, eks, list-pod-identity-associations, --cluster-name, <cell>, --region, <region>, --query, 'associations[].[namespace,serviceAccount]', --output, text]
+    befehl: [aws, eks, list-pod-identity-associations, --cluster-name, <installation>, --region, <region>, --query, 'associations[].[namespace,serviceAccount]', --output, text]
     beziehung: gleich-nach-namen
     weglassen: []
   - id: zustand-gateway-endpoints
@@ -153,21 +153,21 @@ pruefungen:
     befehl: [tofu, -chdir=infra/gateways/endpoints, state, list]
     beziehung: gleich-nach-namen
     weglassen: []
-  # What Argo CD syncs from blaupause/cells/<cell>/ once bootstrap is Synced and Healthy.
+  # What Argo CD syncs from blaupause/installations/<installation>/ once bootstrap is Synced and Healthy.
   - id: namensraeume
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, namespaces, -o, 'jsonpath={range .items[*]}{.metadata.name} {.metadata.labels.pod-security\.kubernetes\.io/enforce}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, namespaces, -o, 'jsonpath={range .items[*]}{.metadata.name} {.metadata.labels.pod-security\.kubernetes\.io/enforce}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
   - id: crds
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, customresourcedefinitions, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.versions[*].name}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, customresourcedefinitions, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.versions[*].name}{"\n"}{end}']
     beziehung: gleich
     weglassen: []
   # Parameters without the key and the file system, which differ by design and are compared in speicherklassen-schluessel.
   - id: speicherklassen
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, storageclasses, -o, 'jsonpath={range .items[*]}{.metadata.name} {.provisioner} {.reclaimPolicy} {.volumeBindingMode} {.allowVolumeExpansion} {.parameters.type} {.parameters.encrypted} {.parameters.provisioningMode} {.parameters.basePath}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, storageclasses, -o, 'jsonpath={range .items[*]}{.metadata.name} {.provisioner} {.reclaimPolicy} {.volumeBindingMode} {.allowVolumeExpansion} {.parameters.type} {.parameters.encrypted} {.parameters.provisioningMode} {.parameters.basePath}{"\n"}{end}']
     beziehung: gleich
     weglassen: []
     # gp3's reclaimPolicy follows the end the Cell declares at birth (wegwerf: Delete, else Retain), whichever writer has it.
@@ -183,12 +183,12 @@ pruefungen:
   # Two Cells sharing an EBS key or an EFS file system is a defect; a class without either drops out (name= is removed).
   - id: speicherklassen-schluessel
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, storageclasses, -o, 'jsonpath={range .items[*]}{.metadata.name}={.parameters.kmsKeyId}{.parameters.fileSystemId}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, storageclasses, -o, 'jsonpath={range .items[*]}{.metadata.name}={.parameters.kmsKeyId}{.parameters.fileSystemId}{"\n"}{end}']
     beziehung: erwartet-verschieden
     weglassen: ['^[^=]*=']
   - id: applications
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, applications.argoproj.io, -n, argocd, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.project} {.spec.source.repoURL} {.spec.source.path} {.spec.source.targetRevision} {.spec.destination.server} {.spec.destination.namespace} {.status.sync.status} {.status.health.status}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, applications.argoproj.io, -n, argocd, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.project} {.spec.source.repoURL} {.spec.source.path} {.spec.source.targetRevision} {.spec.destination.server} {.spec.destination.namespace} {.status.sync.status} {.status.health.status}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
     erklaert:
@@ -198,20 +198,20 @@ pruefungen:
         grund: "A Cell with spec.grundlageVorForgejo has cert-manager as the EKS add-on of infra/cell, not as an Application (E23.342)."
   - id: appprojects
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, appprojects.argoproj.io, -n, argocd, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.sourceRepos[*]} {.spec.destinations[*].server} {.spec.destinations[*].namespace}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, appprojects.argoproj.io, -n, argocd, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.sourceRepos[*]} {.spec.destinations[*].server} {.spec.destinations[*].namespace}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
   # The images of cert-manager's Deployments come from the EKS add-on in a Cell with spec.grundlageVorForgejo (E23.342); their
   # names stay compared.
   - id: workloads
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, 'deployments,statefulsets,daemonsets', -A, -o, 'jsonpath={range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name} {.spec.template.spec.initContainers[*].image} {.spec.template.spec.containers[*].image}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, 'deployments,statefulsets,daemonsets', -A, -o, 'jsonpath={range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name} {.spec.template.spec.initContainers[*].image} {.spec.template.spec.containers[*].image}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: ['(?<=^Deployment cert-manager/cert-manager) .*', '(?<=^Deployment cert-manager/cert-manager-cainjector) .*', '(?<=^Deployment cert-manager/cert-manager-webhook) .*']
   # Store and remote key names, never a value: a Cell that reads another Cell's secret paths shows here (and under fremd).
   - id: externalsecrets
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, externalsecrets, -A, -o, 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.secretStoreRef.name} {.spec.data[*].remoteRef.key} {.spec.dataFrom[*].extract.key} {.status.conditions[?(@.type=="Ready")].reason}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, externalsecrets, -A, -o, 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.secretStoreRef.name} {.spec.data[*].remoteRef.key} {.spec.dataFrom[*].extract.key} {.status.conditions[?(@.type=="Ready")].reason}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
     erklaert:
@@ -225,7 +225,7 @@ pruefungen:
         grund: "The ExternalSecrets of werkstatt-runner, which only the input of infra/external-secrets of the account's own Cell names."
   - id: secretstores
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, secretstores, -A, -o, 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.provider.aws.service} {.spec.provider.aws.region} {.spec.provider.aws.role} {.spec.provider.aws.auth.jwt.serviceAccountRef.name}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, secretstores, -A, -o, 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.provider.aws.service} {.spec.provider.aws.region} {.spec.provider.aws.role} {.spec.provider.aws.auth.jwt.serviceAccountRef.name}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
     erklaert:
@@ -239,7 +239,7 @@ pruefungen:
         grund: "The SecretStore of werkstatt-runner, which only the input of infra/external-secrets of the account's own Cell names."
   - id: rollen-dienstkonten
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, serviceaccounts, -A, -o, 'jsonpath={range .items[?(@.metadata.annotations.eks\.amazonaws\.com/role-arn)]}{.metadata.namespace}/{.metadata.name} {.metadata.annotations.eks\.amazonaws\.com/role-arn}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, serviceaccounts, -A, -o, 'jsonpath={range .items[?(@.metadata.annotations.eks\.amazonaws\.com/role-arn)]}{.metadata.namespace}/{.metadata.name} {.metadata.annotations.eks\.amazonaws\.com/role-arn}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
     erklaert:
@@ -253,7 +253,7 @@ pruefungen:
         grund: "The reader's ServiceAccount of werkstatt-runner, which only the input of infra/external-secrets of the account's own Cell names."
   - id: netzregeln
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, networkpolicies, -A, -o, 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.podSelector.matchLabels} {.spec.policyTypes[*]}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, networkpolicies, -A, -o, 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.podSelector.matchLabels} {.spec.policyTypes[*]}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
   # Names, role references and each subject as kind:namespace/name; the rules themselves are not read. EKS manages the
@@ -263,38 +263,38 @@ pruefungen:
   # binding to any other subject stays.
   - id: rbac-cluster
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, 'clusterroles,clusterrolebindings', -o, 'jsonpath={range .items[*]}{.kind} {.metadata.name} {.roleRef.name}{range .subjects[*]} {.kind}:{.namespace}/{.name}{end}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, 'clusterroles,clusterrolebindings', -o, 'jsonpath={range .items[*]}{.kind} {.metadata.name} {.roleRef.name}{range .subjects[*]} {.kind}:{.namespace}/{.name}{end}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: ['^(ClusterRole eks:\S*|ClusterRoleBinding eks:\S* \S+( (User|Group):/(eks|system):\S*)+)$']
   - id: rbac-namensraeume
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, 'roles,rolebindings', -A, -o, 'jsonpath={range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name} {.roleRef.name} {.subjects[*].kind} {.subjects[*].namespace} {.subjects[*].name}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, 'roles,rolebindings', -A, -o, 'jsonpath={range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name} {.roleRef.name} {.subjects[*].kind} {.subjects[*].namespace} {.subjects[*].name}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
   - id: webhooks
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, 'validatingwebhookconfigurations,mutatingwebhookconfigurations', -o, 'jsonpath={range .items[*]}{.kind} {.metadata.name} {.webhooks[*].name} {.webhooks[*].failurePolicy}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, 'validatingwebhookconfigurations,mutatingwebhookconfigurations', -o, 'jsonpath={range .items[*]}{.kind} {.metadata.name} {.webhooks[*].name} {.webhooks[*].failurePolicy}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
   - id: karpenter-pools
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, nodepools.karpenter.sh, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.limits}{range .spec.template.spec.requirements[*]} {.key}{.operator}{.values[*]}{end}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, nodepools.karpenter.sh, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.limits}{range .spec.template.spec.requirements[*]} {.key}{.operator}{.values[*]}{end}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
   - id: zulassung
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <cell>, get, 'validatingadmissionpolicies,validatingadmissionpolicybindings', -o, 'jsonpath={range .items[*]}{.kind} {.metadata.name} {.spec.policyName} {.spec.failurePolicy} {.spec.validationActions[*]}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, 'validatingadmissionpolicies,validatingadmissionpolicybindings', -o, 'jsonpath={range .items[*]}{.kind} {.metadata.name} {.spec.policyName} {.spec.failurePolicy} {.spec.validationActions[*]}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
   - id: factory
     schritt: factory-ready
-    befehl: [kubectl, --context, <cell>, get, factories.fabrik.example.org, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.mode} {.spec.runtime} {.spec.datenklasse} {.spec.streams[*].name}{"\n"}{end}{range .items[*].status.conditions[*]}{.type}={.status}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, factories.fabrik.example.org, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.mode} {.spec.runtime} {.spec.datenklasse} {.spec.streams[*].name}{"\n"}{end}{range .items[*].status.conditions[*]}{.type}={.status}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
   # Quota and limit ranges of bau and bau-jobs (infra/basis) and of each Stream namespace (Factory Operator).
   - id: kontingente
     schritt: factory-ready
-    befehl: [kubectl, --context, <cell>, get, 'resourcequotas,limitranges', -A, -o, 'jsonpath={range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name} {.spec.hard} {.spec.limits}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, 'resourcequotas,limitranges', -A, -o, 'jsonpath={range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name} {.spec.hard} {.spec.limits}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
   - id: zustand-zentrale-laufzeit
@@ -304,18 +304,18 @@ pruefungen:
     weglassen: []
   - id: charter-unternehmen
     schritt: charters
-    befehl: [kubectl, --context, <cell>, get, applications.argoproj.io, 'fab-<factory>-charter-unternehmen', -n, argocd, -o, 'jsonpath={.spec.source.path} {.spec.source.directory.include} {.status.sync.status} {.status.health.status}']
+    befehl: [kubectl, --context, <installation>, get, applications.argoproj.io, 'fab-<factory>-charter-unternehmen', -n, argocd, -o, 'jsonpath={.spec.source.path} {.spec.source.directory.include} {.status.sync.status} {.status.health.status}']
     beziehung: gleich-nach-namen
     weglassen: []
   - id: capabilities-application
     schritt: capabilities
-    befehl: [kubectl, --context, <cell>, get, applications.argoproj.io, 'fab-<factory>-kontext-unternehmen', -n, argocd, -o, 'jsonpath={.spec.source.repoURL} {.spec.source.path} {.status.sync.status} {.status.health.status}']
+    befehl: [kubectl, --context, <installation>, get, applications.argoproj.io, 'fab-<factory>-kontext-unternehmen', -n, argocd, -o, 'jsonpath={.spec.source.repoURL} {.spec.source.path} {.status.sync.status} {.status.health.status}']
     beziehung: gleich-nach-namen
     weglassen: []
   # The capability containers live in the Factory's vCluster; the host sees their synced Pods with the operator's labels.
   - id: capability-container
     schritt: capabilities
-    befehl: [kubectl, --context, <cell>, get, pods, -n, 'fab-<factory>', -l, fabrik.example.org/capability, -o, 'jsonpath={range .items[*]}{.metadata.labels.fabrik\.example\.org/capability} {.metadata.labels.fabrik\.example\.org/capability-version} {.spec.containers[*].image}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, pods, -n, 'fab-<factory>', -l, fabrik.example.org/capability, -o, 'jsonpath={range .items[*]}{.metadata.labels.fabrik\.example\.org/capability} {.metadata.labels.fabrik\.example\.org/capability-version} {.spec.containers[*].image}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
 ausnahmen:
@@ -351,7 +351,7 @@ ausnahmen:
   - schritt: digest-plattform-da
     grund: "Reads a file of the repository, nothing in the Cell."
   - schritt: cell-ruecklesung
-    grund: "Writes the read-back file infra/zellen/ruecklesung/<cell>.yaml in git only, nothing in the Cell."
+    grund: "Writes the read-back file infra/installationen/ruecklesung/<installation>.yaml in git only, nothing in the Cell."
   - schritt: cell-ruecklesung-da
     grund: "Reads a file of the repository, nothing in the Cell."
   - schritt: cell-verzeichnis

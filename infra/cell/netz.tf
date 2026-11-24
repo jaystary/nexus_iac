@@ -135,7 +135,7 @@ resource "aws_instance" "nat" {
     service iptables save
   EOT
   tags        = { Name = "${local.name}-nat" }
-  volume_tags = merge(local.cell_volume_tags, { Name = "${local.name}-nat" })
+  volume_tags = merge(local.installation_volume_tags, { Name = "${local.name}-nat" })
   # Package installation needs the public subnet's internet route on first creation.
   depends_on = [aws_route_table_association.nat]
   lifecycle {
@@ -147,7 +147,7 @@ resource "aws_instance" "nat" {
 # The run state of the NAT instance (spec 11, "Schlaf der Cell 01"): stop and start in place; destroying it leaves the instance as it is.
 # shortcut: disposable Cells skip it, since the rebuild guard infra/cell_rebuild.py admits no aws_ec2_instance_state in their plan; add it there when a probe sleeps.
 resource "aws_ec2_instance_state" "nat" {
-  count       = local.disposable_cell ? 0 : 1
+  count       = local.disposable_installation ? 0 : 1
   instance_id = aws_instance.nat.id
   state       = local.schlaf ? "stopped" : "running"
 }
@@ -156,13 +156,13 @@ resource "aws_ec2_instance_state" "nat" {
 # per tag and leaves both objects unchanged.
 # shortcut: disposable Cells skip it, since the rebuild guard infra/cell_rebuild.py admits no aws_ec2_tag in their plan; add the addresses there.
 resource "aws_ec2_tag" "owner" {
-  for_each = local.disposable_cell ? {} : {
-    for pair in setproduct(["cluster_sg", "nat_eni"], keys(local.cell_volume_tags)) : join("/", pair) => pair
+  for_each = local.disposable_installation ? {} : {
+    for pair in setproduct(["cluster_sg", "nat_eni"], keys(local.installation_volume_tags)) : join("/", pair) => pair
   }
   resource_id = {
     cluster_sg = aws_eks_cluster.cell.vpc_config[0].cluster_security_group_id
     nat_eni    = aws_instance.nat.primary_network_interface_id
   }[each.value[0]]
   key   = each.value[1]
-  value = local.cell_volume_tags[each.value[1]]
+  value = local.installation_volume_tags[each.value[1]]
 }

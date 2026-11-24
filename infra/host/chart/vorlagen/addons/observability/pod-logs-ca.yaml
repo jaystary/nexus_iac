@@ -8,8 +8,8 @@ kind: Namespace
 metadata:
   name: observability-knoten
   labels:
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -23,8 +23,8 @@ metadata:
   namespace: observability-knoten
   labels:
     app.kubernetes.io/name: otel-knoten
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -36,8 +36,8 @@ metadata:
   name: observability-otel-knoten
   labels:
     app.kubernetes.io/name: otel-knoten
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -52,8 +52,8 @@ metadata:
   name: observability-otel-knoten
   labels:
     app.kubernetes.io/name: otel-knoten
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -73,8 +73,8 @@ metadata:
   namespace: observability-knoten
   labels:
     app.kubernetes.io/name: otel-knoten
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -90,15 +90,15 @@ spec:
       ports: [{protocol: TCP, port: 4318}]
     # shortcut: whole VPC and Service CIDR for the API, as otel-node in metering.yaml; narrow when the CNI can select it.
     - to:
-        - ipBlock: {cidr: {{ .Values.cell.vpcCidr }}}
-        - ipBlock: {cidr: {{ .Values.cell.serviceCidr }}}
+        - ipBlock: {cidr: {{ .Values.installation.vpcCidr }}}
+        - ipBlock: {cidr: {{ .Values.installation.serviceCidr }}}
       ports: [{protocol: TCP, port: 443}]
     - to:
         - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: kube-system}
           podSelector:
             matchLabels: {k8s-app: kube-dns}
-        - ipBlock: {cidr: {{ .Values.cell.kubeDns }}/32}
+        - ipBlock: {cidr: {{ .Values.installation.kubeDns }}/32}
       ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
@@ -110,8 +110,8 @@ metadata:
   namespace: observability-knoten
   labels:
     app.kubernetes.io/name: otel-knoten
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -125,8 +125,8 @@ metadata:
   namespace: observability-knoten
   labels:
     app.kubernetes.io/name: otel-knoten
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -146,8 +146,8 @@ metadata:
   namespace: observability-knoten
   labels:
     app.kubernetes.io/name: otel-knoten
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -160,8 +160,8 @@ metadata:
   namespace: observability-knoten
   labels:
     app.kubernetes.io/name: otel-knoten
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -181,8 +181,8 @@ metadata:
   namespace: observability
   labels:
     app.kubernetes.io/name: otel-logs
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -202,8 +202,8 @@ metadata:
   namespace: observability
   labels:
     app.kubernetes.io/name: otel-logs
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -230,8 +230,8 @@ metadata:
   namespace: observability
   labels:
     app.kubernetes.io/name: otel-logs
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -251,8 +251,8 @@ metadata:
   namespace: kube-system
   labels:
     app.kubernetes.io/name: otel-knoten
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap

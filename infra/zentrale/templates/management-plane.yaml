@@ -7,7 +7,7 @@
 {{- fail "managementPlane.publicURL must be an origin without path; plain http only on loopback" }}
 {{- end }}
 {{- if not (regexMatch (printf "^fabrik/[a-z0-9-]+/[a-z0-9-]+/%s/management-plane$" (regexQuoteMeta .Release.Namespace)) $mp.secretName) }}
-{{- fail "managementPlane.secretName must lie under fabrik/<factory>/<cell>/<this namespace>/, the prefix its ESO role reads" }}
+{{- fail "managementPlane.secretName must lie under fabrik/<factory>/<installation>/<this namespace>/, the prefix its ESO role reads" }}
 {{- end }}
 {{- $ca := $mp.agentAPI.caPEM }}
 {{- if or (not $ca) (ne (sha256sum $ca) $mp.agentAPI.sha256) (contains "PRIVATE KEY" $ca) (not (contains "-----BEGIN CERTIFICATE-----" $ca)) }}

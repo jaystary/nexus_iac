@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Check every Cell manifest in infra/zellen against cell.schema.json (Spec 55 P1, AK-55 Schema-Konvention).
+"""Check every installation manifest in infra/installationen against installation.schema.json (Spec 55 P1, AK-55 Schema-Konvention).
 
-    check.py [MANIFEST...]     default: every infra/zellen/*.yaml; exit 1 on a finding
-    check.py --ende CELL [IDENTITY_JSON]
+    check.py [MANIFEST...]     default: every infra/installationen/*.yaml; exit 1 on a finding
+    check.py --ende INSTALLATION [IDENTITY_JSON]
                                print the end date of a throw-away Cell (spec 11, "Abbau einer Cell"), exit 2 for every other
                                Cell; IDENTITY_JSON (tofu output -json cell_identity of infra/cell) must carry the same date
 
@@ -18,7 +18,7 @@ import re
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-SCHEMA = HERE / "cell.schema.json"
+SCHEMA = HERE / "installation.schema.json"
 NAMEN = HERE / "namen.json"
 AENDERBAR = ("jederzeit", "mit-neuaufbau", "nie")
 # shortcut: a throw-away Cell is rolled out at most 14 days before its end (Vorschlag), until the owner sets the longest proof run.
@@ -61,7 +61,7 @@ def scalar(text, n):
     return text
 
 
-# shortcut: reads only what infra/zellen manifests and the account files use (nested maps, lists of scalars or maps, plain and double-quoted
+# shortcut: reads only what infra/installationen manifests and the account files use (nested maps, lists of scalars or maps, plain and double-quoted
 # scalars, whole-line and trailing comments); anything else is a YamlError, never skipped. Replace with PyYAML if a
 # manifest needs more.
 def parse_yaml(text):
@@ -125,7 +125,7 @@ TYPES = {
 
 
 def validate(value, schema, path="$"):
-    """Violations of the JSON Schema keywords cell.schema.json uses; the path names the field."""
+    """Violations of the JSON Schema keywords installation.schema.json uses; the path names the field."""
     if "type" in schema and not TYPES[schema["type"]](value):
         return [f"{path}: not {schema['type']}"]
     out = []
@@ -200,11 +200,9 @@ def namen(doc):
     return {k: v.replace("<praefix>", praefix) for k, v in json.loads(NAMEN.read_text(encoding="utf-8")).items()}
 
 
-def eingabe(modul, cell, root=HERE.parents[1]):
-    """The input file of root modul (relative to the repository) for a Cell (spec 11, "Eingabe je Cell"): <modul>/eingabe/<cell>.json,
-    and <modul>/eingabe.json for the Cell with namen.eingabeOhneCell, whose inputs were made so before E23.321."""
-    doc = parse_yaml((root / "infra" / "zellen" / f"{cell}.yaml").read_text(encoding="utf-8"))
-    return f"{modul}/eingabe.json" if dig(doc, "spec", "namen", "eingabeOhneCell") is True else f"{modul}/eingabe/{cell}.json"
+def eingabe(modul, installation):
+    """The input file of root modul (relative to the repository) for an installation: <modul>/eingabe/<installation>.json."""
+    return f"{modul}/eingabe/{installation}.json"
 
 
 def datum(value):
@@ -220,23 +218,16 @@ def datum(value):
         raise ValueError(f"lebensdauer {value} is no calendar date YYYY-MM-DD") from None
 
 
-def erste(spec):
-    """Cell 01: its states and inputs predate E23.321 (namen.stateOhneWorkspace, namen.eingabeOhneCell)."""
-    return dig(spec, "namen", "stateOhneWorkspace") is True or dig(spec, "namen", "eingabeOhneCell") is True
-
-
 def ende_grund(doc, konto):
     """Why a Cell is no throw-away Cell, or None (spec 11, "Abbau einer Cell"). Decided at birth by its input alone: a real date
-    in lebensdauer, no wiederaufbauVon, not Cell 01's markers, not the kontoweiteCell of its account file."""
+    in lebensdauer, no wiederaufbauVon, not the kontoweiteInstallation of its account file."""
     name, spec = dig(doc, "metadata", "name"), doc.get("spec", {})
     if "wiederaufbauVon" in spec:
         return f"{name} is a disposable Cell (wiederaufbauVon); infra/cell.sh destroys it by its own rebuild path"
-    if erste(spec):
-        return f"{name} carries namen.stateOhneWorkspace or namen.eingabeOhneCell (its states and inputs predate E23.321); it is never torn down"
-    if not dig(konto, "spec", "kontoweiteCell"):
-        return f"the account file of {name} names no kontoweiteCell"
-    if dig(konto, "spec", "kontoweiteCell") == name:
-        return f"{name} is the kontoweiteCell of account {dig(konto, 'metadata', 'name')}; it is never torn down"
+    if not dig(konto, "spec", "kontoweiteInstallation"):
+        return f"the account file of {name} names no kontoweiteInstallation"
+    if dig(konto, "spec", "kontoweiteInstallation") == name:
+        return f"{name} is the kontoweiteInstallation of account {dig(konto, 'metadata', 'name')}; it is never torn down"
     try:
         date = datum(spec.get("lebensdauer"))
     except ValueError as error:
@@ -247,7 +238,7 @@ def ende_grund(doc, konto):
 def ende_von(root, cell, identitaet=None):
     """The end date of Cell cell of the repository at root; ValueError with the reason when it is no throw-away Cell. With the
     identity infra/cell stored at its first apply (cell_identity), the stored lebensdauer must equal the input's."""
-    doc = parse_yaml((root / "infra" / "zellen" / f"{cell}.yaml").read_text(encoding="utf-8"))
+    doc = parse_yaml((root / "infra" / "installationen" / f"{cell}.yaml").read_text(encoding="utf-8"))
     konto = parse_yaml((root / "infra" / "konten" / f"{dig(doc, 'spec', 'account')}.yaml").read_text(encoding="utf-8"))
     reason = ende_grund(doc, konto)
     if reason:
@@ -299,9 +290,6 @@ def manifest_findings_of(doc, name):
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) declares no spec.vclusterSicherung")
     if isinstance(spec.get("twins"), list) and spec.get("factory") in spec["twins"]:
         out.append(f"{name}: spec.twins names spec.factory {spec['factory']}; a Twin is a further Factory of the Cell")
-    trust = spec.get("trustDomain")
-    if isinstance(trust, str) and not (trust == f"{spec.get('typ')}.fabrik" or trust.endswith(f".{spec.get('typ')}.fabrik")):
-        out.append(f"{name}: spec.trustDomain {trust} does not end in {spec.get('typ')}.fabrik, the type of the Cell")
     for field in ("namen", "registry", "trustDomain"):
         if not disposable and field not in spec:
             out.append(f"{name}: a permanent Cell names spec.{field}")
@@ -311,9 +299,6 @@ def manifest_findings_of(doc, name):
         date = None
         if isinstance(spec.get("lebensdauer"), str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", spec["lebensdauer"]):
             out.append(f"{name}: {error}")
-    if date and erste(spec):
-        out.append(f"{name}: a Cell with namen.stateOhneWorkspace or namen.eingabeOhneCell keeps lebensdauer dauerhaft; "
-                   "throw-away is decided at birth (spec 11)")
     registry = spec.get("registry")
     if isinstance(registry, dict) and (registry.get("account"), registry.get("region")) != (spec.get("account"), spec.get("region")):
         out.append(f"{name}: a registry in another account or region needs a digest-equal copy step, which is not built (spec 11)")
@@ -344,7 +329,7 @@ def manifest_findings_of(doc, name):
 
 
 def manifest_findings(paths, schema):
-    out, ports, owners, users, prefixes, stateless, cellless, trusts, kept, borrowed = [], {}, {}, [], {}, {}, [], {}, set(), []
+    out, ports, owners, users, prefixes, trusts, kept, borrowed = [], {}, {}, [], {}, {}, set(), []
     for path in paths:
         try:
             doc = parse_yaml(path.read_text(encoding="utf-8"))
@@ -359,8 +344,8 @@ def manifest_findings(paths, schema):
         name, port = dig(doc, "metadata", "name"), dig(doc, "spec", "zugang", "tunnelPort")
         account_file = path.parent.parent / "konten" / f"{dig(doc, 'spec', 'account')}.yaml"
         if dig(doc, "spec", "lebensdauer") != "dauerhaft" and account_file.is_file() and \
-                dig(parse_yaml(account_file.read_text(encoding="utf-8")), "spec", "kontoweiteCell") == name:
-            out.append(f"{path.name}: the kontoweiteCell of account {dig(doc, 'spec', 'account')} keeps lebensdauer dauerhaft; "
+                dig(parse_yaml(account_file.read_text(encoding="utf-8")), "spec", "kontoweiteInstallation") == name:
+            out.append(f"{path.name}: the kontoweiteInstallation of account {dig(doc, 'spec', 'account')} keeps lebensdauer dauerhaft; "
                        "throw-away is decided at birth (spec 11)")
         if name != path.stem:
             out.append(f"{path.name}: metadata.name {name!r} must equal the file name")
@@ -407,15 +392,6 @@ def manifest_findings(paths, schema):
             if (account, praefix) in prefixes:
                 out.append(f"{path.name}: namen.praefix {praefix} is also used by {prefixes[account, praefix]} in account {account}")
             prefixes.setdefault((account, praefix), path.name)
-        if dig(doc, "spec", "namen", "stateOhneWorkspace") is True:
-            if account in stateless:
-                out.append(f"{path.name}: namen.stateOhneWorkspace: account {account} has it already ({stateless[account]}); "
-                           "a further Cell keeps its states in its own workspace")
-            stateless.setdefault(account, path.name)
-        if dig(doc, "spec", "namen", "eingabeOhneCell") is True:
-            if cellless:
-                out.append(f"{path.name}: namen.eingabeOhneCell: {cellless[0]} has it already; a further Cell reads <root>/eingabe/<cell>.json")
-            cellless.append(path.name)
     out += [f"{n}: registry {where} is vorhanden, but no Cell owns it (art: eigen)" for n, where in users if where not in owners]
     out += [f"{n}: spec.trustDomain {trust} of a throw-away Cell is that of no permanent Cell in account {account}; it keeps that of one (spec 10)"
             for n, account, trust in borrowed if (account, trust) not in kept]
@@ -423,7 +399,7 @@ def manifest_findings(paths, schema):
 
 
 def further_factories(path, spec):
-    """The further Factories of a Cell: the keys of keycloak.factories in infra/zentrale/eingabe/<cell>.yaml but spec.factory,
+    """The further Factories of a Cell: the keys of keycloak.factories in infra/zentrale/eingabe/<installation>.yaml but spec.factory,
     read line by line (the input has flow lists, which parse_yaml does not read) at the indentation their first key sets, comments
     dropped, and None when keycloak or its factories stand in flow style or in a form this scan does not read (review 18.11.,
     L8, N2 c); an empty "factories: {}" is no Factory."""
@@ -493,7 +469,7 @@ def further_factory_findings(paths):
 def main(argv):
     if argv[:1] == ["--ende"]:
         if len(argv) not in (2, 3):
-            print("usage: check.py --ende CELL [IDENTITY_JSON]", file=sys.stderr)
+            print("usage: check.py --ende INSTALLATION [IDENTITY_JSON]", file=sys.stderr)
             return 2
         try:
             identitaet = json.loads(pathlib.Path(argv[2]).read_text(encoding="utf-8")) if len(argv) == 3 else None
@@ -507,7 +483,7 @@ def main(argv):
     findings = schema_findings(schema) + manifest_findings(paths, schema)
     for line in findings:
         print(line, file=sys.stderr)
-    print(f"zellen: {len(paths)} manifest(s), {len(findings)} finding(s)")
+    print(f"installationen: {len(paths)} manifest(s), {len(findings)} finding(s)")
     return 1 if findings else 0
 
 

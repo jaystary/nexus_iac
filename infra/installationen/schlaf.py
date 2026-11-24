@@ -2,8 +2,8 @@
 """Sleep and wake of a permanent Cell (Spec 11, "Schlaf der Cell 01 außerhalb von Sitzungen", E23.298).
 
 usage:
-  schlaf.py vorher CELL STAND_JSON        before sleep: exit 1 with named reasons, else writes the stand to STAND_JSON
-  schlaf.py wach CELL STAND_JSON START    after wake: waits until all of the stand is back (exit 0) or the deadline (exit 1);
+  schlaf.py vorher INSTALLATION STAND_JSON        before sleep: exit 1 with named reasons, else writes the stand to STAND_JSON
+  schlaf.py wach INSTALLATION STAND_JSON START    after wake: waits until all of the stand is back (exit 0) or the deadline (exit 1);
                                           START is the UTC epoch second taken before the apply
 Reads only: `aws ... describe-*`, `kubectl get`, `pgrep` (Invariant 9); no model (Invariant 8). Standard library only.
 """
@@ -208,7 +208,7 @@ def region_of(cell):
 
 def main(argv):
     if (len(argv) == 3 and argv[0] == "vorher" or len(argv) == 4 and argv[0] == "wach" and argv[3].isdigit()) and \
-            re.fullmatch(r"(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}", argv[1]):
+            re.fullmatch(r"[a-z][a-z0-9-]{0,19}[a-z0-9]", argv[1]):
         cell, path = argv[1], pathlib.Path(argv[2])
         read = reader(cell, region_of(cell))
         if argv[0] == "wach":

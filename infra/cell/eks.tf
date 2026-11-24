@@ -10,13 +10,13 @@ variable "eks_secrets_encryption_override" {
   default = null
   validation {
     condition     = var.eks_secrets_encryption_override == null ? true : var.eks_secrets_encryption_override.aktiv != null
-    error_message = "eks_secrets_encryption_override.aktiv must be a non-null boolean matching infra/zellen/cell.schema.json."
+    error_message = "eks_secrets_encryption_override.aktiv must be a non-null boolean matching infra/installationen/installation.schema.json."
   }
 }
 
 locals {
   eks_secrets_encryption_spec  = var.eks_secrets_encryption_override != null ? var.eks_secrets_encryption_override : try(local.spec.eksSecretsEncryption, null)
-  eks_secrets_encryption_aktiv = !local.disposable_cell && try(local.eks_secrets_encryption_spec.aktiv, false) == true
+  eks_secrets_encryption_aktiv = !local.disposable_installation && try(local.eks_secrets_encryption_spec.aktiv, false) == true
   eks_policy_snapshot          = jsondecode(file("${path.module}/eks-policy-snapshot.json"))
   eks_node_policies            = toset(["AmazonEKSWorkerNodePolicy", "AmazonEKS_CNI_Policy", "AmazonEC2ContainerRegistryPullOnly", "AmazonSSMManagedInstanceCore"])
   eks_regional_deny = {
@@ -107,7 +107,7 @@ resource "aws_eks_cluster" "cell" {
     content {
       resources = ["secrets"]
       provider {
-        key_arn = local.cell_ebs_key.arn
+        key_arn = local.installation_ebs_key.arn
       }
     }
   }
@@ -142,7 +142,7 @@ resource "aws_eks_addon" "vpc_cni" {
     enableNetworkPolicy = "true"
     podLabels           = local.bootstrap_pod_labels
     # aws-node tags the ENIs it creates (Spec 03); ENIs that exist keep their tags until their node goes.
-    env = merge({ ADDITIONAL_ENI_TAGS = jsonencode(local.cell_volume_tags) }, local.disposable_cell ? { NETWORK_POLICY_ENFORCING_MODE = "standard" } : {})
+    env = merge({ ADDITIONAL_ENI_TAGS = jsonencode(local.installation_volume_tags) }, local.disposable_installation ? { NETWORK_POLICY_ENFORCING_MODE = "standard" } : {})
   })
 }
 
@@ -186,7 +186,7 @@ resource "aws_launch_template" "system" {
       volume_size           = 20
       volume_type           = "gp3"
       encrypted             = true
-      kms_key_id            = local.cell_ebs_key.arn
+      kms_key_id            = local.installation_ebs_key.arn
       delete_on_termination = true
     }
   }
@@ -199,7 +199,7 @@ resource "aws_launch_template" "system" {
     for_each = toset(["instance", "volume", "network-interface"])
     content {
       resource_type = tag_specifications.value
-      tags          = local.cell_volume_tags
+      tags          = local.installation_volume_tags
     }
   }
 }

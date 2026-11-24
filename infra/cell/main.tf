@@ -13,7 +13,7 @@ terraform {
   # number lives here.
   backend "s3" {
     key                  = "cell.tfstate"
-    workspace_key_prefix = "cells"
+    workspace_key_prefix = "installations"
     region               = "eu-central-1"
     encrypt              = true
     use_lockfile         = true
@@ -74,7 +74,7 @@ output "nat_instance" {
   value = aws_instance.nat.id
 }
 
-# infra/zellen/schlaf.py reads it before and after a plan: a change to schlaf, or from it, is a sleep or wake plan (spec 11).
+# infra/installationen/schlaf.py reads it before and after a plan: a change to schlaf, or from it, is a sleep or wake plan (spec 11).
 output "betrieb" {
   value = local.betrieb
 }

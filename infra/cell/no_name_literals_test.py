@@ -9,8 +9,9 @@ import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOTS = (HERE, HERE.parent / "cell-module")
-# The form of a Cell name (infra/zellen/cell.schema.json); a regex for it inside a .tf file is no literal name and does not match.
-CELL = re.compile(r"(?<![a-z0-9-])(?:bau|exp|prod)-[a-z]{2}(?:-[a-z]+)+-[0-9]+-[0-9]{2}(?![0-9])")
+# The form of a Cell name of the Cell model, the names the starting material carried; a regex for it inside a .tf file is
+# no literal name and does not match.
+CELL_NAME = re.compile(r"(?<![a-z0-9-])(?:bau|exp|prod)-[a-z]{2}(?:-[a-z]+)+-[0-9]+-[0-9]{2}(?![0-9])")
 ACCOUNT = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
 FACTORIES = HERE.parents[1] / "blaupause" / "factories"
 
@@ -60,7 +61,7 @@ class NoNameLiterals(unittest.TestCase):
 
     def test_no_cell_name_is_a_literal(self):
         # Neither compared with local.name nor written into a value: what a Cell does comes from its manifest.
-        self.assertEqual(findings(CELL), [])
+        self.assertEqual(findings(CELL_NAME), [])
 
     def test_no_account_number_is_a_literal(self):
         # The account comes from spec.account of the manifest.

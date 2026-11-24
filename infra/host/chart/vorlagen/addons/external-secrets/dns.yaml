@@ -6,7 +6,7 @@ metadata:
   name: external-secrets-dns
   namespace: kube-system
   labels:
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1109-external-secrets
     fabrik.example.org/agent: external-secrets

@@ -11,8 +11,8 @@ metadata:
   namespace: observability
   labels:
     app.kubernetes.io/name: otel-logs
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -30,8 +30,8 @@ metadata:
   namespace: observability-knoten
   labels:
     app.kubernetes.io/name: otel-knoten
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -47,8 +47,8 @@ metadata:
   namespace: observability-knoten
   labels:
     app.kubernetes.io/name: otel-knoten
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -63,8 +63,8 @@ metadata:
   namespace: observability-knoten
   labels:
     app.kubernetes.io/name: otel-knoten
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -75,8 +75,8 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: otel-knoten
-        fabrik.example.org/factory: {{ .Values.cell.factory }}
-        fabrik.example.org/cell: {{ .Values.cell.name }}
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/installation: {{ .Values.installation.name }}
         fabrik.example.org/stream: plattform
         fabrik.example.org/task: t-1110-e7-5e
         fabrik.example.org/agent: bootstrap
@@ -101,7 +101,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: collector
-          image: {{ .Values.cell.registry }}/spiegel/docker.io/otel/opentelemetry-collector-contrib@sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
+          image: {{ .Values.installation.registry }}/spiegel/docker.io/otel/opentelemetry-collector-contrib@sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
           imagePullPolicy: IfNotPresent
           args: [--config=/etc/otel-knoten/knoten.yaml]
           env:
@@ -143,8 +143,8 @@ metadata:
   namespace: observability
   labels:
     app.kubernetes.io/name: otel-logs
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -220,8 +220,8 @@ metadata:
   namespace: observability
   labels:
     app.kubernetes.io/name: otel-logs
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap
@@ -233,8 +233,8 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: otel-logs
-        fabrik.example.org/factory: {{ .Values.cell.factory }}
-        fabrik.example.org/cell: {{ .Values.cell.name }}
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/installation: {{ .Values.installation.name }}
         fabrik.example.org/stream: plattform
         fabrik.example.org/task: t-1110-e7-5e
         fabrik.example.org/agent: bootstrap
@@ -253,7 +253,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: collector
-          image: {{ .Values.cell.registry }}/spiegel/docker.io/otel/opentelemetry-collector-contrib@sha256:ac0bb9cdc844b55d2fd2655d03e596243787d6a8c52dd408b1dc96dd1bd372ee
+          image: {{ .Values.installation.registry }}/spiegel/docker.io/otel/opentelemetry-collector-contrib@sha256:ac0bb9cdc844b55d2fd2655d03e596243787d6a8c52dd408b1dc96dd1bd372ee
           imagePullPolicy: IfNotPresent
           args: [--config=/etc/otel-logs/logs.yaml]
           ports:
@@ -286,8 +286,8 @@ metadata:
   namespace: observability
   labels:
     app.kubernetes.io/name: otel-logs
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1110-e7-5e
     fabrik.example.org/agent: bootstrap

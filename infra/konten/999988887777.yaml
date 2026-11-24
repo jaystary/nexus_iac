@@ -4,15 +4,15 @@ metadata:
   name: "999988887777"
 spec:
   region: eu-central-1
-  kontoweiteCell: bau-eu-central-1-21
+  kontoweiteInstallation: nordwind
   stateBucket:
-    name: bau-eu-central-1-21-999988887777-rebuild-state
+    name: nordwind-999988887777-state
   quote:
     vcpuOnDemand: 16
     vcpuSpot: 8
   scad: resource-requests
   budgetDeckel:
-    cellDatei: ../zellen/bau-eu-central-1-21.yaml
+    installationDatei: ../installationen/nordwind.yaml
     euroProUtcTag: 20
     usdProEuro: 1.1172
     kursdatum: "2026-10-30"
@@ -21,14 +21,14 @@ spec:
       - 50
       - 80
       - 100
-    empfaengerSecret: fabrik/pilot/budget-empfaenger
-    cells:
-      - bau-eu-central-1-21
+    empfaengerSecret: fabrik/werk/budget-empfaenger
+    installationen:
+      - nordwind
   costAllocationTags:
     factory:
       schluessel: fabrik.example.org/factory
-    cell:
-      schluessel: fabrik.example.org/cell
+    installation:
+      schluessel: fabrik.example.org/installation
     stream:
       schluessel: fabrik.example.org/stream
     task:

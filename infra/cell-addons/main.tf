@@ -10,21 +10,21 @@ terraform {
     kubernetes = { source = "hashicorp/kubernetes", version = "3.4.0" }
   }
   # Only the bucket comes from `tofu init -backend-config=bucket=…`; the workspace is the Cell, so the state lands
-  # at rebuild/<cell>/addons.tfstate next to the Cell's own rebuild/<cell>/cell.tfstate.
+  # at installations/<installation>/addons.tfstate next to the Cell's own installations/<installation>/cell.tfstate.
   backend "s3" {
     key                  = "addons.tfstate"
-    workspace_key_prefix = "rebuild"
+    workspace_key_prefix = "installations"
     region               = "eu-central-1"
     encrypt              = true
     use_lockfile         = true
   }
 }
 
-variable "cell" {
+variable "installation" {
   type        = string
   description = "A disposable Cell (its manifest names wiederaufbauVon) or a permanent one (the pilot); must equal the workspace."
   validation {
-    condition     = can(regex("^(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$", var.cell))
+    condition     = can(regex("^[a-z][a-z0-9-]{0,19}[a-z0-9]$", var.installation))
     error_message = "The Cell must be a Cell name <typ>-<region>-<nn>."
   }
 }
@@ -93,8 +93,8 @@ variable "argocd_reconciliation_jitter" {
 }
 
 locals {
-  cell = yamldecode(file("${path.module}/../zellen/${var.cell}.yaml"))
-  spec = local.cell.spec
+  manifest = yamldecode(file("${path.module}/../installationen/${var.installation}.yaml"))
+  spec     = local.manifest.spec
   # A permanent Cell (the pilot) gets Argo CD Core and the External Secrets Operator (E-119 Punkt 1, E-124 Punkt 2); its SCAD
   # probe and other add-ons have other writers (E14.14h).
   pilot    = !contains(keys(local.spec), "wiederaufbauVon")
@@ -128,12 +128,12 @@ locals {
   # Cell 01's bootstrap (Spec 51 L2, E14.14c). The URL is the one the Forgejo bootstrap writes into the repository secret
   # argocd/fabrik-sfa-repo (host and port as in its bootstrap.py); Argo CD finds the credentials by it.
   forgejo_host = "forgejo.zentrale.svc.cluster.local"
-  # The Forgejo input by the rule of infra/zellen/check.py (spec 11, "Eingabe je Cell"); a rebuild probe takes its owner's.
-  forgejo_zelle = try(local.spec.wiederaufbauVon, var.cell)
-  forgejo_datei = try(yamldecode(file("${path.module}/../zellen/${local.forgejo_zelle}.yaml")).spec.namen.eingabeOhneCell, false) ? "eingabe.json" : "eingabe/${local.forgejo_zelle}.json"
-  forgejo       = jsondecode(file("${path.module}/../forgejo-bau/${local.forgejo_datei}"))
-  repo_url      = "https://${local.forgejo_host}:8444/${local.forgejo.organisation}/${local.forgejo.repository}.git"
-  in_cluster    = "https://kubernetes.default.svc"
+  # The Forgejo input by the rule of infra/installationen/check.py (spec 11, "Eingabe je Cell"); a rebuild probe takes its owner's.
+  forgejo_installation = try(local.spec.wiederaufbauVon, var.installation)
+  forgejo_datei        = "eingabe/${local.forgejo_installation}.json"
+  forgejo              = jsondecode(file("${path.module}/../forgejo-bau/${local.forgejo_datei}"))
+  repo_url             = "https://${local.forgejo_host}:8444/${local.forgejo.organisation}/${local.forgejo.repository}.git"
+  in_cluster           = "https://kubernetes.default.svc"
   # What the Factory Operator's ApplicationSet of a Factory names: the blueprint chart from the Cell's ECR and the Factory's
   # vCluster (Spec 20 "Was die Cell dafür braucht", Spec 51 E14.14w).
   blueprint = "oci://${local.ecr}/eigenbau/blaupause"
@@ -178,7 +178,7 @@ locals {
         source = {
           repoURL        = local.repo_url
           targetRevision = local.revision
-          path           = "blaupause/cells/${var.cell}"
+          path           = "blaupause/cells/${var.installation}"
           # Every file syncs with the rights of rechte.json (E14.14l); ESO's operator and CRDs come from this root (E14.14e).
           directory = { recurse = true }
         }
@@ -189,7 +189,7 @@ locals {
     {
       # The one writer of each Factory's host objects (E23.316, Invariant 9): one Application factory-host-<factory> per
       # Factory of local.host_factories renders the chart blaupause/factory-host/ of the same repository and revision as
-      # bootstrap, with the Cell's file zellen/<cell>.yaml and the Factory's values.
+      # bootstrap, with the Cell's file zellen/<installation>.yaml and the Factory's values.
       apiVersion = "argoproj.io/v1alpha1"
       kind       = "ApplicationSet"
       metadata   = { name = "factory-host", namespace = "argocd", labels = local.labels }
@@ -210,8 +210,8 @@ locals {
               repoURL        = local.repo_url
               targetRevision = local.revision
               path           = "blaupause/factory-host"
-              # A cellHost-chart Cell has no file zellen/<cell>.yaml: its Cell values come with each element (cell_host.tf).
-              helm = merge({ values = local.appset.values }, { for k, v in { valueFiles = ["zellen/${var.cell}.yaml"] } : k => v if !local.cell_host })
+              # A cellHost-chart Cell has no file zellen/<installation>.yaml: its Cell values come with each element (cell_host.tf).
+              helm = merge({ values = local.appset.values }, { for k, v in { valueFiles = ["zellen/${var.installation}.yaml"] } : k => v if !local.cell_host })
             }
             destination = { server = local.in_cluster }
             syncPolicy  = local.sync
@@ -225,14 +225,14 @@ locals {
 # The declared Factories of the Cell (E23.316): each is a vCluster the project admits, and each with hostAusChart gets its
 # host objects from the chart through the ApplicationSet factory-host.
 module "fabriken" {
-  source = "../fabriken"
-  zelle  = var.cell
+  source       = "../fabriken"
+  installation = var.installation
 }
 
 locals {
   # Switches per Cell and Factory from factory-host.json (schema beside it); a Factory it does not name takes the defaults.
   factory_host_input = jsondecode(file("${path.module}/factory-host.json"))
-  factory_host       = { for f in module.fabriken.namen : f => merge({ hostAusChart = true, bestand = false }, lookup(lookup(local.factory_host_input, var.cell, {}), f, {})) }
+  factory_host       = { for f in module.fabriken.namen : f => merge({ hostAusChart = true, bestand = false }, lookup(lookup(local.factory_host_input, var.installation, {}), f, {})) }
   host_factories     = [for f in module.fabriken.namen : f if local.factory_host[f].hostAusChart]
   # The argo-cd chart passes extraObjects through tpl, so each Go template of the ApplicationSet is escaped once for Helm;
   # a cellHost-chart Cell hands it to the chart cell-host as a value, which no tpl reads.
@@ -247,7 +247,7 @@ locals {
   controller_rules = [for r in concat(local.rights.clusterRules, local.cell_host ? [{ apiGroups = ["argoproj.io"], resources = ["applicationsets"], verbs = ["get", "list", "watch", "create", "update", "patch"] }] : []) :
   merge(r, { verbs = distinct(concat(r.verbs, local.ende && contains(r.verbs, "create") ? ["delete"] : [])) })]
   # The chart's values per Factory, in this one place (blaupause/factory-host/values.schema.json); the Cell's values come
-  # from the chart's own zellen/<cell>.yaml.
+  # from the chart's own zellen/<installation>.yaml.
   host_values = { for f in local.host_factories : f => merge({
     factory  = f
     streams  = module.fabriken.streams[f]
@@ -268,16 +268,15 @@ data "kubernetes_resources" "tenant_ca" {
 
 # The AgentCore memory of each Factory (infra/context/memory, applied before this root); read only while a Factory takes its
 # host objects from the chart, so a Cell without one reads no foreign state. Its state lies where tools/ausrollen runs it (E23.342):
-# the account's state bucket, the Cell's own workspace; the state without workspace for the Cell made so before E23.321
-# (namen.stateOhneWorkspace) and for a rebuild probe, which reads its owner's.
+# the account's state bucket, the Cell's own workspace; the state without workspace for a rebuild probe, which reads its owner's.
 data "terraform_remote_state" "memory" {
   count     = length(local.host_factories) > 0 ? 1 : 0
   backend   = "s3"
-  workspace = local.pilot && !try(local.spec.namen.stateOhneWorkspace, false) ? var.cell : "default"
+  workspace = local.pilot ? var.installation : "default"
   config = {
     bucket               = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml")).spec.stateBucket.name
     key                  = "context-memory.tfstate"
-    workspace_key_prefix = "rebuild"
+    workspace_key_prefix = "installations"
     region               = local.spec.region
   }
 }
@@ -285,18 +284,18 @@ data "terraform_remote_state" "memory" {
 provider "aws" {
   region              = local.spec.region
   allowed_account_ids = [local.spec.account]
-  default_tags { tags = yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "cell.${var.cell}" })) }
+  default_tags { tags = yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "installation.${var.installation}" })) }
 }
 
 data "aws_eks_cluster" "cell" {
-  name = var.cell
+  name = var.installation
   lifecycle {
     precondition {
-      condition     = terraform.workspace == var.cell && local.cell.metadata.name == var.cell
+      condition     = terraform.workspace == var.installation && local.manifest.metadata.name == var.installation
       error_message = "The workspace must be this Cell; the state key binds the add-ons to it."
     }
     precondition {
-      condition = alltrue([for f, v in lookup(local.factory_host_input, var.cell, {}) :
+      condition = alltrue([for f, v in lookup(local.factory_host_input, var.installation, {}) :
       contains(module.fabriken.namen, f) && length(setsubtract(keys(v), ["hostAusChart", "bestand"])) == 0 && alltrue([for x in values(v) : x == true || x == false]) && (lookup(v, "bestand", false) == false || f == local.spec.factory)])
       error_message = "factory-host.json names only declared Factories of this Cell, each with the booleans hostAusChart and bestand; bestand, the names from before the chart, only for the Cell's own Factory (spec.factory)."
     }
@@ -320,7 +319,7 @@ locals {
   api_host = "https://127.0.0.1:${local.spec.zugang.tunnelPort}"
   api_name = trimprefix(data.aws_eks_cluster.cell.endpoint, "https://")
   api_ca   = base64decode(data.aws_eks_cluster.cell.certificate_authority[0].data)
-  token    = ["eks", "get-token", "--cluster-name", var.cell, "--region", local.spec.region]
+  token    = ["eks", "get-token", "--cluster-name", var.installation, "--region", local.spec.region]
 }
 
 provider "kubernetes" {
@@ -337,7 +336,7 @@ provider "kubernetes" {
 
 provider "helm" {
   # The unit terragrunt.hcl writes this file: the Cell's ECR host to the credential helper ecr-login, no secret on disk.
-  registry_config_path = "${path.module}/.terraform/cells/${var.cell}/registry.json"
+  registry_config_path = "${path.module}/.terraform/installations/${var.installation}/registry.json"
   kubernetes = {
     host                   = local.api_host
     tls_server_name        = local.api_name
@@ -531,7 +530,7 @@ resource "helm_release" "argocd" {
 }
 
 # External Secrets Operator of the pilot (Spec 51, E14.14e): the second release of this root after E-124 Punkt 2, so it needs
-# no repo-creds from Argo CD; its stores, generator and ExternalSecrets come from blaupause/cells/<cell>/ through bootstrap.
+# no repo-creds from Argo CD; its stores, generator and ExternalSecrets come from blaupause/installations/<installation>/ through bootstrap.
 locals {
   catalog       = [for l in split("\n", file("${path.module}/../spiegel/images.txt")) : trimspace(l)]
   eso_chart_pin = regex("^([^@]+):[^:/@]+@(sha256:[0-9a-f]{64})$", one([for l in local.catalog : l if startswith(l, "ghcr.io/external-secrets/charts/external-secrets:")]))

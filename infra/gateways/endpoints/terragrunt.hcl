@@ -8,5 +8,5 @@ dependencies {
 }
 
 inputs = {
-  cell = include.root.locals.cell
+  installation = include.root.locals.installation
 }

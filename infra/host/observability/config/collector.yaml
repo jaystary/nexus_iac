@@ -85,7 +85,7 @@ processors:
     error_mode: propagate
     trace_conditions: &binding
       - 'not IsMatch(resource.attributes["factory"], "^[a-z][a-z0-9-]{0,29}$")'
-      - 'resource.attributes["cell"] != "{{ .Values.cell | default "bau-eu-central-1-01" }}"'
+      - 'resource.attributes["cell"] != "{{ .Values.installation | required "installation is the name of the installation" }}"'
       - 'not IsMatch(resource.attributes["stream"], "^[a-z][a-z0-9-]{0,62}$")'
       - 'not IsMatch(resource.attributes["task.id"], "^(t-[0-9]{4}-[a-z0-9][a-z0-9-]{0,32}|betrieb)$")'
       - 'not IsMatch(resource.attributes["agent"], "^[a-z][a-z0-9-]{0,62}$") and not (resource.attributes["agent"] == "" and resource.attributes["task.id"] == "betrieb")'
@@ -123,7 +123,7 @@ processors:
   resource/operations:
     attributes:
       - {key: factory, value: pilot, action: upsert}
-      - {key: cell, value: {{ .Values.cell | default "bau-eu-central-1-01" }}, action: upsert}
+      - {key: cell, value: {{ .Values.installation | required "installation is the name of the installation" }}, action: upsert}
       - {key: stream, value: plattform, action: upsert}
       - {key: task.id, value: {{ .Values.task | quote }}, action: upsert}
       - {key: agent, value: bootstrap, action: upsert}
@@ -161,7 +161,7 @@ processors:
       - 'set(log.attributes["event.name"], log.body) where not IsMatch(log.attributes["event.name"], "^(claude_code|codex)\\.api_request$") and IsMatch(log.body, "^(claude_code|codex)\\.api_request$")'
       - 'delete_key(log.attributes, "event.name") where not IsMatch(log.attributes["event.name"], "^(claude_code|codex)\\.api_request$")'
       - 'set(resource.attributes["factory"], "bau")'
-      - 'set(resource.attributes["cell"], "{{ .Values.cell | default "bau-eu-central-1-01" }}")'
+      - 'set(resource.attributes["cell"], "{{ .Values.installation | required "installation is the name of the installation" }}")'
       - 'set(resource.attributes["stream"], "bau-lanes")'
       - 'keep_keys(resource.attributes, ["factory", "cell", "stream", "task.id", "service.name"])'
       - 'delete_key(resource.attributes, "service.name") where resource.attributes["service.name"] != nil and not IsMatch(resource.attributes["service.name"], "^(claude[-_]code|codex|bau-lanes)$")'
@@ -187,7 +187,7 @@ processors:
       - 'delete_key(resource.attributes, "task.id")'
       - 'delete_key(resource.attributes, "service.name") where resource.attributes["service.name"] != nil and not IsMatch(resource.attributes["service.name"], "^(claude[-_]code|codex|bau-lanes)$")'
       - 'set(resource.attributes["factory"], "bau")'
-      - 'set(resource.attributes["cell"], "{{ .Values.cell | default "bau-eu-central-1-01" }}")'
+      - 'set(resource.attributes["cell"], "{{ .Values.installation | required "installation is the name of the installation" }}")'
       - 'set(resource.attributes["stream"], "bau-lanes")'
       - 'keep_keys(resource.attributes, ["factory", "cell", "stream"])'
       - 'set(scope.name, "bau-lanes")'

@@ -1,4 +1,4 @@
-{{- /* Every file under vorlagen/ once for the Cell. Each file is the template of the same path under blaupause/cells/<cell>/. */ -}}
+{{- /* Every file under vorlagen/ once for the Cell. Each file is the template of the same path under blaupause/installations/<installation>/. */ -}}
 {{- if not .Values.golden }}
 {{- /* Objects only: a file with another suffix (gate-evidence.pem) is an input of a generator and no manifest. */ -}}
 {{- range $path, $_ := .Files.Glob "vorlagen/**.yaml" }}
@@ -7,7 +7,7 @@
      later apply; Argo CD syncs the others (Spec 11, Cell als Terragrunt-Unit). */ -}}
 {{- if not (or (contains "<<rueck:" $text) (contains "<<eingabe:" $text)) }}
 ---
-{{ include "welle.dokumente" (dict "text" $text "an" $.Values.cell.wegwerf) }}
+{{ include "welle.dokumente" (dict "text" $text "an" $.Values.installation.wegwerf) }}
 {{- end }}
 {{- end }}
 {{- end }}

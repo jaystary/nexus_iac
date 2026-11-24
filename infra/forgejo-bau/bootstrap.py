@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Idempotent bootstrap of the Forgejo of a Cell's Zentrale (Spec 48 section 2, task E7.3).
 
-    bootstrap.py [--eingabe FILE] [--dry-run] [--connect 127.0.0.1:PORT] [CELL]
+    bootstrap.py [--eingabe FILE] [--dry-run] [--connect 127.0.0.1:PORT] [INSTALLATION]
 
-Without --eingabe the input is the Cell's file by the rule of infra/zellen/check.py (spec 11, "Eingabe je Cell"):
-eingabe/<CELL>.json, eingabe.json for the Cell with namen.eingabeOhneCell; without a Cell, eingabe.json.
+Without --eingabe the input is the Cell's file by the rule of infra/installationen/check.py (spec 11, "Eingabe je Cell"):
+eingabe/<INSTALLATION>.json; without an installation, eingabe.json.
 
 Brings organisation, repository, protection of main (required checks from pflicht-checks.json), teams, technical accounts, the Saat
 post-receive hook, the pre-receive hook that refuses every push of bau-status and one ci-bridge webhook per repository of ci_bridge.repositories to the state of the input file
@@ -19,8 +19,8 @@ task/angelegt where they are missing (E23.206), and given to
 the teams of another seeder its fremde_teams name, each holding exactly the declared units (E23.141). lead_teams on a
 repository of another seeder writes only the two team lists of its main rule (Spec 29). The accounts of entfernt it deletes
 (never with purge; one that owns a repository or belongs to an organisation fails the run), other technical accounts the input does not name it reports open. --dry-run reads, then prints only the writes it would make
-(method and path, never a body). With a CELL it reaches that Cell's Forgejo through its own
-`kubectl --context CELL -n zentrale port-forward service/forgejo :8444` on a free local port, closed at the end; without a CELL
+(method and path, never a body). With a INSTALLATION it reaches that Cell's Forgejo through its own
+`kubectl --context INSTALLATION -n zentrale port-forward service/forgejo :8444` on a free local port, closed at the end; without a INSTALLATION
 (the Cell of eingabe.json) through 127.0.0.1:8444; --connect names another loopback forward.
 The admin token and the CA come from Kubernetes Secrets at run time, never from a file or an argument (Invariant 3);
 no secret value is ever printed. Exit 0 done, 1 Forgejo or cluster failed, 2 input refused.
@@ -45,9 +45,9 @@ import time
 import urllib.parse
 
 HERE = pathlib.Path(__file__).resolve().parent
-_spec = importlib.util.spec_from_file_location("zellen_check", HERE.parent / "zellen" / "check.py")
-zellen = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(zellen)
+_spec = importlib.util.spec_from_file_location("installationen_check", HERE.parent / "installationen" / "check.py")
+installationen = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(installationen)
 HOST, PORT = "forgejo.zentrale.svc.cluster.local", 8444
 ADMIN = ("zentrale", "forgejo-bau-admin", "token")  # standing admin token; the Job forgejo-admin of infra/zentrale creates it
 CA = ("zentrale", "forgejo-tls", "ca.crt")
@@ -103,20 +103,20 @@ class Eingabefehler(Fehler):
     pass
 
 
-def zelle(name):
-    """The spec of a permanent Cell of infra/zellen, or None: only such a Cell runs a Zentrale with this Forgejo."""
-    pfad = HERE.parent / "zellen" / f"{name}.yaml"
+def installation(name):
+    """The spec of a permanent Cell of infra/installationen, or None: only such a Cell runs a Zentrale with this Forgejo."""
+    pfad = HERE.parent / "installationen" / f"{name}.yaml"
     if not isinstance(name, str) or not NAME.fullmatch(name) or not pfad.is_file():
         return None
-    spec = zellen.parse_yaml(pfad.read_text(encoding="utf-8"))["spec"]
+    spec = installationen.parse_yaml(pfad.read_text(encoding="utf-8"))["spec"]
     return None if "wiederaufbauVon" in spec else spec
 
 
 def factory_von(name):
     """spec.factory of a permanent Cell (E23.342); an unknown Cell or one without a Factory is refused by name."""
-    spec = zelle(name) or {}
+    spec = installation(name) or {}
     if not isinstance(spec.get("factory"), str) or not NAME.fullmatch(spec["factory"]):
-        raise Eingabefehler(f"{name} is no permanent Cell of infra/zellen with a Factory")
+        raise Eingabefehler(f"{name} is no permanent Cell of infra/installationen with a Factory")
     return spec["factory"]
 
 
@@ -130,8 +130,8 @@ def pruefe(e, cell=None):
     def name(wert, was):
         if not isinstance(wert, str) or not NAME.fullmatch(wert):
             raise Eingabefehler(f"{was} is not a plain lowercase name")
-    if not isinstance(e, dict) or zelle(e.get("zelle")) is None or cell not in (None, e["zelle"]):
-        raise Eingabefehler("zelle is not a permanent Cell of infra/zellen" + (f" or not {cell}, the Cell of the run" if cell else ""))
+    if not isinstance(e, dict) or installation(e.get("installation")) is None or cell not in (None, e["installation"]):
+        raise Eingabefehler("installation is not a permanent Cell of infra/installationen" + (f" or not {cell}, the Cell of the run" if cell else ""))
     name(e.get("organisation"), "organisation")
     name(e.get("repository"), "repository")
     teams = e.get("teams")
@@ -209,26 +209,24 @@ def pruefe(e, cell=None):
         a = k.get("ablage") or {}
         secret = a.get("art") == "secret" and NAME.fullmatch(a.get("namespace", "")) and NAME.fullmatch(a.get("name", ""))
         kette = a.get("art") == "schluesselbund" and DIENST.fullmatch(a.get("dienst", ""))
-        # fabrik/<factory>/<cell>/<namespace>/<name>: a container of infra/external-secrets for this cell (Spec 51, E14.14m)
-        sm = a.get("art") == "secretsmanager" and re.fullmatch(rf"fabrik/[a-z0-9-]+/{re.escape(e['zelle'])}/[a-z0-9-]+/[a-z0-9-]+", str(a.get("name", "")))
+        # fabrik/<factory>/<installation>/<namespace>/<name>: a container of infra/external-secrets for this cell (Spec 51, E14.14m)
+        sm = a.get("art") == "secretsmanager" and re.fullmatch(rf"fabrik/[a-z0-9-]+/{re.escape(e['installation'])}/[a-z0-9-]+/[a-z0-9-]+", str(a.get("name", "")))
         if not (secret or kette or sm):
             raise Eingabefehler(f"konto {konto}: ablage invalid")
         fmt = a.get("format", "token")
         if fmt not in ("token", "argocd-repository") or (fmt != "token" and not (secret and k["recht"] == "read" and a["namespace"] == "argocd")):
             raise Eingabefehler(f"konto {konto}: ablage format invalid (argocd-repository needs a secret in namespace argocd and recht read)")
     # The laptop key chain is one for every Cell (Spec 11, Geteilt mit Absicht): a further Cell names its entries
-    # forgejo-<praefix>-<konto>, Cell 01 (namen.eingabeOhneCell, its input predates the rule) keeps the names it declares,
-    # and no entry may stand in another Cell's input, or the bootstrap finds it and issues no token, or -U overwrites it.
+    # forgejo-<praefix>-<konto>, and no entry may stand in another Cell's input, or the bootstrap finds it and issues no token, or -U overwrites it.
     dienste = {k["ablage"]["dienst"] for k in (e.get("konten") or {}).values() if k["ablage"]["art"] == "schluesselbund"}
-    namen = zelle(e["zelle"]).get("namen") or {}
-    if namen.get("eingabeOhneCell") is not True:
-        for d in sorted(d for d in dienste if not d.startswith(f"forgejo-{namen.get('praefix')}-")):
-            raise Eingabefehler(f"ablage dienst {d}: the key chain entry of a further Cell is forgejo-{namen.get('praefix')}-<konto>")
+    namen = installation(e["installation"]).get("namen") or {}
+    for d in sorted(d for d in dienste if not d.startswith(f"forgejo-{namen.get('praefix')}-")):
+        raise Eingabefehler(f"ablage dienst {d}: the key chain entry of a further Cell is forgejo-{namen.get('praefix')}-<konto>")
     for pfad in andere_eingaben():
         andere = json.loads(pfad.read_text(encoding="utf-8"))
         geteilt = sorted(dienste & {k.get("ablage", {}).get("dienst") for k in (andere.get("konten") or {}).values()})
-        if andere.get("zelle") != e["zelle"] and geteilt:
-            raise Eingabefehler(f"ablage dienst {', '.join(geteilt)}: the key chain entry of {andere.get('zelle')} ({pfad.name})")
+        if andere.get("installation") != e["installation"] and geteilt:
+            raise Eingabefehler(f"ablage dienst {', '.join(geteilt)}: the key chain entry of {andere.get('installation')} ({pfad.name})")
     w = e.get("ci_bridge")
     if not isinstance(w, dict) or set(w) != {"url", "namespace", "konto", "repositories"} or not HOOK_URL.fullmatch(str(w.get("url"))) \
             or not NAME.fullmatch(str(w.get("namespace"))):
@@ -425,12 +423,12 @@ class Forgejo:
 class Kube:
     """Cluster and key chain access of the machine Root runs this on; secrets only cross stdin and return values."""
 
-    def __init__(self, zelle, repo_url, factory):
-        self.zelle, self.repo_url = zelle, repo_url
+    def __init__(self, installation, repo_url, factory):
+        self.installation, self.repo_url = installation, repo_url
         self.labels = {"fabrik.example.org/factory": factory, **LABELS}
 
     def kubectl(self, *args, eingabe=None):
-        r = subprocess.run(["kubectl", "--context", self.zelle, *args], input=eingabe, capture_output=True, text=True)
+        r = subprocess.run(["kubectl", "--context", self.installation, *args], input=eingabe, capture_output=True, text=True)
         if r.returncode:
             raise Fehler(f"kubectl {args[0]} failed")
         return r.stdout
@@ -442,7 +440,7 @@ class Kube:
     def sm(self, verb, name, eingabe=None):
         """One Secrets Manager call with the caller's AWS profile; the answer is returned, never printed."""
         tail = ["--secret-string", "file:///dev/stdin"] if eingabe is not None else []
-        return subprocess.run(["aws", "secretsmanager", verb, "--region", zelle(self.zelle)["region"], "--secret-id", name, *tail], input=eingabe, capture_output=True, text=True)
+        return subprocess.run(["aws", "secretsmanager", verb, "--region", installation(self.installation)["region"], "--secret-id", name, *tail], input=eingabe, capture_output=True, text=True)
 
     def sm_stufen(self, name):
         """Version stages of a container from describe-secret (metadata only); None while infra/external-secrets has not made it."""
@@ -500,7 +498,7 @@ class Bootstrap:
     def __init__(self, e, api, umgebung, dry):
         self.e, self.api, self.umg, self.dry = e, api, umgebung, dry
         self.org, self.repo = e["organisation"], e["repository"]
-        self.factory = factory_von(e["zelle"])
+        self.factory = factory_von(e["installation"])
         self.offen = []
         self.da = {}  # other repositories: there or not, read once per run
 
@@ -1131,8 +1129,8 @@ def verbindung(text):
 
 
 @contextlib.contextmanager
-def weiterleitung(zelle):
-    """Own port-forward to the Forgejo of zelle on a free local port (review 18.11., B1): never the fixed port a person may
+def weiterleitung(installation):
+    """Own port-forward to the Forgejo of installation on a free local port (review 18.11., B1): never the fixed port a person may
     hold open for another Cell."""
     starte = subprocess.Popen  # a process, no file: the source test refuses any file read of this script (Invariant 3)
     # On SIGTERM or SIGHUP without a handler Python ends without finally and the forward stays.
@@ -1140,7 +1138,7 @@ def weiterleitung(zelle):
     prozess = None
     try:
         # stderr joins stdout, so a refusing kubectl names its cause in the first line; it ends with EOF if kubectl exits.
-        prozess = starte(["kubectl", "--context", zelle, "-n", "zentrale", "port-forward", "service/forgejo", f":{PORT}"],
+        prozess = starte(["kubectl", "--context", installation, "-n", "zentrale", "port-forward", "service/forgejo", f":{PORT}"],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         zeile = prozess.stdout.readline().strip()
         m = re.match(rf"Forwarding from 127\.0\.0\.1:([0-9]+) -> {PORT}$", zeile)
@@ -1164,17 +1162,17 @@ def main(argv=None, umgebung=None, api=None):
     p.add_argument("cell", nargs="?")
     a = p.parse_args(argv)
     try:
-        if a.cell is not None and zelle(a.cell) is None:
-            raise Eingabefehler(f"{a.cell} is not a permanent Cell of infra/zellen")
+        if a.cell is not None and installation(a.cell) is None:
+            raise Eingabefehler(f"{a.cell} is not a permanent Cell of infra/installationen")
         try:
-            pfad = a.eingabe or (HERE.parents[1] / zellen.eingabe("infra/forgejo-bau", a.cell) if a.cell else HERE / "eingabe.json")
+            pfad = a.eingabe or (HERE.parents[1] / installationen.eingabe("infra/forgejo-bau", a.cell) if a.cell else HERE / "eingabe.json")
             e = pruefe(json.loads(pathlib.Path(pfad).read_text()), a.cell)
         except (OSError, ValueError) as err:
             raise Eingabefehler(f"input unreadable: {type(err).__name__}")
         eigene = a.cell and not a.connect and api is None
         connect = None if eigene else verbindung(a.connect or f"127.0.0.1:{PORT}")
-        with weiterleitung(e["zelle"]) if eigene else contextlib.nullcontext(connect) as connect:
-            umgebung = umgebung or Kube(e["zelle"], f"https://{HOST}:{PORT}/{e['organisation']}/{e['repository']}.git", factory_von(e["zelle"]))
+        with weiterleitung(e["installation"]) if eigene else contextlib.nullcontext(connect) as connect:
+            umgebung = umgebung or Kube(e["installation"], f"https://{HOST}:{PORT}/{e['organisation']}/{e['repository']}.git", factory_von(e["installation"]))
             api = api or Forgejo(umgebung.secret(*ADMIN), umgebung.secret(*CA), connect)
             b = Bootstrap(e, api, umgebung, a.dry_run)
             b.lauf()

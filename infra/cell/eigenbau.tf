@@ -184,7 +184,7 @@ variable "extra_service_repositories_override" {
   default     = null
   validation {
     condition     = var.extra_service_repositories_override == null || can([for r in var.extra_service_repositories_override : regex("^[a-z0-9]+([._-][a-z0-9]+)*$", r)])
-    error_message = "Every extra service repository name must match spec.registry.extraServiceRepositories in infra/zellen/cell.schema.json."
+    error_message = "Every extra service repository name must match spec.registry.extraServiceRepositories in infra/installationen/installation.schema.json."
   }
 }
 

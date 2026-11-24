@@ -47,14 +47,14 @@
           "default": "",
           "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/zentrale/event-log-leser)?$",
           "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
-          "description": "Eintrag im Secrets Manager mit dem Schlüssel password: fabrik/<factory>/<cell>/zentrale/event-log-leser, unter dem Präfix, das die IRSA-Rolle von zentrale lesen darf. CNPG setzt daraus das Passwort der Rolle. Leer schaltet den Leser ab; die Rolle bleibt dann in PostgreSQL, bis ein Eintrag mit ensure absent sie entfernt."
+          "description": "Eintrag im Secrets Manager mit dem Schlüssel password: fabrik/<factory>/<installation>/zentrale/event-log-leser, unter dem Präfix, das die IRSA-Rolle von zentrale lesen darf. CNPG setzt daraus das Passwort der Rolle. Leer schaltet den Leser ab; die Rolle bleibt dann in PostgreSQL, bis ein Eintrag mit ensure absent sie entfernt."
         },
         "agentAPISecretName": {
           "type": "string",
           "default": "",
           "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/[a-z0-9-]+/event-log-leser)?$",
           "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
-          "description": "Eintrag im Secrets Manager mit demselben Passwort für die Factory API: fabrik/<factory>/<cell>/<managementPlane.agentAPI.namespace>/event-log-leser, mit demselben Präfix wie secretName; sonst bricht der Render ab. ESO schreibt daraus die Datei pgpass ins Secret agent-api-event-log."
+          "description": "Eintrag im Secrets Manager mit demselben Passwort für die Factory API: fabrik/<factory>/<installation>/<managementPlane.agentAPI.namespace>/event-log-leser, mit demselben Präfix wie secretName; sonst bricht der Render ab. ESO schreibt daraus die Datei pgpass ins Secret agent-api-event-log."
         }
       }
     },
@@ -70,28 +70,28 @@
           "default": "",
           "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/zentrale/event-log-schreiber)?$",
           "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
-          "description": "Eintrag im Secrets Manager mit dem Schlüssel password für die Rolle factory_api_schreiber: fabrik/<factory>/<cell>/zentrale/event-log-schreiber, mit dem Präfix von eventLogReader.secretName; sonst bricht der Render ab."
+          "description": "Eintrag im Secrets Manager mit dem Schlüssel password für die Rolle factory_api_schreiber: fabrik/<factory>/<installation>/zentrale/event-log-schreiber, mit dem Präfix von eventLogReader.secretName; sonst bricht der Render ab."
         },
         "agentAPIWriterSecretName": {
           "type": "string",
           "default": "",
           "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/[a-z0-9-]+/event-log-schreiber)?$",
           "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
-          "description": "Eintrag im Secrets Manager mit demselben Passwort für die Factory API: fabrik/<factory>/<cell>/<managementPlane.agentAPI.namespace>/event-log-schreiber. ESO schreibt daraus die Datei pgpass ins Secret agent-api-event-log-schreiber."
+          "description": "Eintrag im Secrets Manager mit demselben Passwort für die Factory API: fabrik/<factory>/<installation>/<managementPlane.agentAPI.namespace>/event-log-schreiber. ESO schreibt daraus die Datei pgpass ins Secret agent-api-event-log-schreiber."
         },
         "schemaSecretName": {
           "type": "string",
           "default": "",
           "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/zentrale/event-log-schema)?$",
           "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
-          "description": "Eintrag im Secrets Manager mit dem Passwort der Rolle event_log_schema, mit der der Job event-log-schema sich anmeldet: fabrik/<factory>/<cell>/zentrale/event-log-schema."
+          "description": "Eintrag im Secrets Manager mit dem Passwort der Rolle event_log_schema, mit der der Job event-log-schema sich anmeldet: fabrik/<factory>/<installation>/zentrale/event-log-schema."
         },
         "agentControllerWriterSecretName": {
           "type": "string",
           "default": "",
           "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/fab-[a-z0-9-]+/event-log-schreiber)?$",
           "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
-          "description": "Eintrag im Secrets Manager mit demselben Passwort der Rolle factory_api_schreiber für den Agent Controller der Factory (Spec 51, E5.2k): fabrik/<factory>/<cell>/fab-<factory>/event-log-schreiber, mit dem Präfix von eventLogReader.secretName; sonst bricht der Render ab. Gesetzt rendert das Chart im Namespace fab-<factory> das ExternalSecret agent-controller-event-log (pgpass) und die ConfigMap agent-controller-postgres-ca; der vCluster der Factory kopiert beide nach stellwerk. Leer rendert nichts davon. Die Wurzel setzt es mit temporal.server."
+          "description": "Eintrag im Secrets Manager mit demselben Passwort der Rolle factory_api_schreiber für den Agent Controller der Factory (Spec 51, E5.2k): fabrik/<factory>/<installation>/fab-<factory>/event-log-schreiber, mit dem Präfix von eventLogReader.secretName; sonst bricht der Render ab. Gesetzt rendert das Chart im Namespace fab-<factory> das ExternalSecret agent-controller-event-log (pgpass) und die ConfigMap agent-controller-postgres-ca; der vCluster der Factory kopiert beide nach stellwerk. Leer rendert nichts davon. Die Wurzel setzt es mit temporal.server."
         },
         "factories": {
           "type": "array",
@@ -137,21 +137,21 @@
           "default": "",
           "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/zentrale/systeme-schema)?$",
           "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
-          "description": "Eintrag im Secrets Manager mit dem Schlüssel password für die Rolle systeme_schema: fabrik/<factory>/<cell>/zentrale/systeme-schema, unter dem Präfix, das die IRSA-Rolle von zentrale lesen darf. Nur der Schema-Job meldet sich damit an."
+          "description": "Eintrag im Secrets Manager mit dem Schlüssel password für die Rolle systeme_schema: fabrik/<factory>/<installation>/zentrale/systeme-schema, unter dem Präfix, das die IRSA-Rolle von zentrale lesen darf. Nur der Schema-Job meldet sich damit an."
         },
         "apiSecretName": {
           "type": "string",
           "default": "",
           "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/zentrale/systeme-api)?$",
           "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
-          "description": "Eintrag im Secrets Manager mit dem Schlüssel password für die Rolle systeme_api: fabrik/<factory>/<cell>/zentrale/systeme-api, mit dem Präfix von schemaSecretName; sonst bricht der Render ab. CNPG setzt daraus das Passwort der Rolle."
+          "description": "Eintrag im Secrets Manager mit dem Schlüssel password für die Rolle systeme_api: fabrik/<factory>/<installation>/zentrale/systeme-api, mit dem Präfix von schemaSecretName; sonst bricht der Render ab. CNPG setzt daraus das Passwort der Rolle."
         },
         "agentAPISecretName": {
           "type": "string",
           "default": "",
           "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/[a-z0-9-]+/systeme-api)?$",
           "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
-          "description": "Eintrag im Secrets Manager mit demselben Passwort für die Factory API: fabrik/<factory>/<cell>/<managementPlane.agentAPI.namespace>/systeme-api, mit dem Präfix von schemaSecretName; sonst bricht der Render ab. ESO schreibt daraus die Datei pgpass ins Secret agent-api-systeme."
+          "description": "Eintrag im Secrets Manager mit demselben Passwort für die Factory API: fabrik/<factory>/<installation>/<managementPlane.agentAPI.namespace>/systeme-api, mit dem Präfix von schemaSecretName; sonst bricht der Render ab. ESO schreibt daraus die Datei pgpass ins Secret agent-api-systeme."
         },
         "sql": {
           "type": "object",
@@ -170,7 +170,7 @@
           "description": "Zurücksetzen von factory_pilot_systeme aus factory_pilot_systeme_vorlage (Spec 59 Abschnitt 6.1, E23.322). Die Wurzel setzt es aus systemeRuecksetzen der Eingabe und der datenklasse des Cell-Manifests; das Chart rendert dann den Job systeme-ruecksetzen-<revision>-<hash>. Löscht alle Zeilen, die seit dem Schema-Job geschrieben wurden; nur mit allen drei Namen von systeme.",
           "properties": {
             "revision": {"type": "integer", "minimum": 1, "description": "Revision des Zurücksetzens; eine schon angewandte ist ein Lauf ohne Wirkung.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
-            "datenklasse": {"const": "synthetisch", "description": "datenklasse der Cell aus infra/zellen/<cell>.yaml; nur synthetische Zeilen dürfen gelöscht werden.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}}
+            "datenklasse": {"const": "synthetisch", "description": "datenklasse der Cell aus infra/installationen/<installation>.yaml; nur synthetische Zeilen dürfen gelöscht werden.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}}
           }
         },
         "factories": {
@@ -199,12 +199,12 @@
       "type": "object",
       "additionalProperties": false,
       "x-optional": true,
-      "description": "Job forgejo-bootstrap (Spec 51, E23.321): technische Konten, Rechte und je leerem Container in Secrets Manager ein Token. Die Wurzel der Zentrale setzt die Felder aus forgejoBootstrap der Eingabe und infra/forgejo-bau/eingabe/<zelle>.json.",
+      "description": "Job forgejo-bootstrap (Spec 51, E23.321): technische Konten, Rechte und je leerem Container in Secrets Manager ein Token. Die Wurzel der Zentrale setzt die Felder aus forgejoBootstrap der Eingabe und infra/forgejo-bau/eingabe/<installation>.json.",
       "x-wirkung": {"kosten": "ein Job je Install und Update", "riskClass": 2, "aenderbar": "jederzeit"},
       "properties": {
         "modus": {"type": "string", "default": "", "enum": ["", "pruefen", "schreiben"], "description": "Leer rendert nichts; pruefen zählt, schreiben schreibt.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
-        "zelle": {"type": "string", "default": "", "pattern": "^([a-z0-9]+(-[a-z0-9]+)+)?$", "description": "Name der Cell, gleich zelle der Eingabe.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
-        "eingabe": {"type": "string", "default": "", "pattern": "^(\\{[\\s\\S]*\\})?$", "description": "Inhalt von infra/forgejo-bau/eingabe/<zelle>.json; der Job prüft jedes Feld.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}}
+        "installation": {"type": "string", "default": "", "pattern": "^([a-z][a-z0-9-]{0,19}[a-z0-9])?$", "description": "Name der Installation, gleich installation der Eingabe.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "eingabe": {"type": "string", "default": "", "pattern": "^(\\{[\\s\\S]*\\})?$", "description": "Inhalt von infra/forgejo-bau/eingabe/<installation>.json; der Job prüft jedes Feld.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}}
       }
     },
     "forgejoAdmin": {
@@ -250,20 +250,20 @@
           "type": "string",
           "default": "",
           "pattern": "^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])?$",
-          "description": "State-Bucket der Cell (<cell>-<konto>-rebuild-state); stand-writer hält je State-Objekt die S3-Version fest. Pflicht, wenn bucket gesetzt ist."
+          "description": "State-Bucket der Cell (<installation>-<konto>-rebuild-state); stand-writer hält je State-Objekt die S3-Version fest. Pflicht, wenn bucket gesetzt ist."
         },
         "statePrefixe": {
           "type": "array",
           "default": [],
           "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9/._-]*/$"},
           "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
-          "description": "Präfixe des State-Buckets, die stand-writer allein auflistet. Leer (kontoweite Cell) listet er den ganzen Bucket; eine weitere Cell darf nur ihre eigenen Präfixe rebuild/<cell>/ und cells/<cell>/ lesen (infra/saat, E23.342)."
+          "description": "Präfixe des State-Buckets, die stand-writer allein auflistet. Leer (kontoweite Cell) listet er den ganzen Bucket; eine weitere Cell darf nur ihre eigenen Präfixe installations/<installation>/ und installations/<installation>/ lesen (infra/saat, E23.342)."
         },
         "sicherungBucket": {
           "type": "string",
           "default": "",
           "pattern": "^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])?$",
-          "description": "Sicherungs-Bucket aus infra/forgejo-sicherung (<cell>-<konto>-forgejo-sicherung); stand-writer hält die S3-Versionen der Sicherungen fest. Pflicht, wenn bucket gesetzt ist."
+          "description": "Sicherungs-Bucket aus infra/forgejo-sicherung (<installation>-<konto>-forgejo-sicherung); stand-writer hält die S3-Versionen der Sicherungen fest. Pflicht, wenn bucket gesetzt ist."
         }
       }
     },
@@ -952,7 +952,7 @@
         "image": {"type": "string", "default": "", "pattern": "^(.+/eigenbau/management-plane@sha256:[0-9a-f]{64})?$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}, "description": "Image des BFF mit Registry und Digest aus dem Image-Lauf (kodata = web/dist unter /var/run/ko); das Chart verlangt die Registry aus registry. Leer schaltet den BFF ab und entfernt seine Objekte beim nächsten Apply."},
         "publicURL": {"type": "string", "default": "", "pattern": "^((https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?|http://(127\\.0\\.0\\.1|localhost))(:[0-9]{1,5})?)?$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}, "description": "Origin, unter der der Browser den BFF sieht: die erste Origin aus keycloak.managementPlane.origins der Eingabe, über den Tunnel der Port-Forward http://127.0.0.1:8445 (Vorschlag). Keycloak nimmt nur <publicURL>/auth/callback als Rücksprung an."},
         "factoryLogins": {"type": "array", "maxItems": 100, "uniqueItems": true, "default": [], "items": {"type": "object", "additionalProperties": false, "required": ["name", "loginTarget"], "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]+$", "description": "Öffentlicher Auswahlname; keine Mitglieder, Rollen oder Betriebsdaten."}, "loginTarget": {"type": "string", "maxLength": 2048, "pattern": "^(https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?|http://(127\\.0\\.0\\.1|localhost))(:[0-9]{1,5})?/auth/login$", "description": "Festes /auth/login eines bereitgestellten BFF; Origin muss in keycloak.managementPlane.origins stehen. Kein Default, keine Query oder Fragmente."}}, "description": "Öffentliche Auswahl vor der Anmeldung (E-162). Fehlt das Feld, wird diese Factory nicht veröffentlicht. Genau Name und festes Anmeldeziel; Admin bestätigt den bereitgestellten BFF. Default: nicht gesetzt.", "x-wirkung": "Veröffentlicht Name und Ziel im Login-Panel und in GET /public/factories; erteilt keine Rechte und erstellt keinen BFF."}, "description": "Exakte öffentliche Projektion der deklarativen keycloak.factories.*.login, sortiert nach Factory-ID. Leer: keine Auswahl. Ausschließlich Name und festes Login-Ziel; keine Rollen oder Betriebsdaten.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
-        "secretName": {"type": "string", "default": "", "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/[a-z0-9-]+/management-plane)?$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}, "description": "Eintrag im Secrets Manager mit den Schlüsseln client-secret und session-key: fabrik/<factory>/<cell>/<namespace>/management-plane, unter dem Präfix, das die IRSA-Rolle des Namespace lesen darf (Spec 51). ESO bringt beide als Dateien in den Pod; das Chart nimmt nur den eigenen Namespace an."},
+        "secretName": {"type": "string", "default": "", "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/[a-z0-9-]+/management-plane)?$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}, "description": "Eintrag im Secrets Manager mit den Schlüsseln client-secret und session-key: fabrik/<factory>/<installation>/<namespace>/management-plane, unter dem Präfix, das die IRSA-Rolle des Namespace lesen darf (Spec 51). ESO bringt beide als Dateien in den Pod; das Chart nimmt nur den eigenen Namespace an."},
         "agentAPI": {
           "type": "object",
           "additionalProperties": false,

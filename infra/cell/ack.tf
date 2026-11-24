@@ -11,7 +11,7 @@ resource "aws_iam_role" "ack" {
     }]
   })
   lifecycle {
-    enabled = local.disposable_cell
+    enabled = local.disposable_installation
   }
 }
 
@@ -24,6 +24,6 @@ resource "aws_eks_capability" "ack" {
   delete_propagation_policy = "RETAIN"
   lifecycle {
     # shortcut: Spec 46 Paket A runs only on the rebuild Cell; the pilot gets ACK with its rebuild from the repository.
-    enabled = local.disposable_cell
+    enabled = local.disposable_installation
   }
 }

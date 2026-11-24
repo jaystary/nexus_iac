@@ -1,11 +1,11 @@
 # Evidence prerequisites for the single-account test profile (specs 05 and 27).
 
 locals {
-  cell_evidence_key        = local.disposable_cell ? aws_kms_key.evidence_disposable : aws_kms_key.evidence
-  cell_evidence_bucket     = local.disposable_cell ? aws_s3_bucket.evidence_disposable : aws_s3_bucket.evidence
-  evidence_prefix          = "evidenz/${local.spec.factory}/"
-  evidence_namespace       = "stellwerk"
-  evidence_service_account = "gate-service"
+  installation_evidence_key    = local.disposable_installation ? aws_kms_key.evidence_disposable : aws_kms_key.evidence
+  installation_evidence_bucket = local.disposable_installation ? aws_s3_bucket.evidence_disposable : aws_s3_bucket.evidence
+  evidence_prefix              = "evidenz/${local.spec.factory}/"
+  evidence_namespace           = "stellwerk"
+  evidence_service_account     = "gate-service"
   # The Factory API files every Antrag here for the Agent Controller (statement Antraege of infra/ledger, spec 56 section
   # 11.7); the gate only lists and reads one key (spec 27, E21.172).
   antraege_prefix = "antraege/${local.spec.factory}/"
@@ -49,7 +49,7 @@ resource "aws_kms_key" "evidence" {
   policy                   = data.aws_iam_policy_document.evidence_key.json
 
   lifecycle {
-    enabled         = !local.disposable_cell
+    enabled         = !local.disposable_installation
     prevent_destroy = true
   }
 }
@@ -62,7 +62,7 @@ resource "aws_kms_key" "evidence_disposable" {
   policy                   = data.aws_iam_policy_document.evidence_key.json
 
   lifecycle {
-    enabled = local.disposable_cell
+    enabled = local.disposable_installation
   }
 }
 
@@ -74,7 +74,7 @@ resource "aws_s3_bucket" "evidence" {
   force_destroy       = local.endet
 
   lifecycle {
-    enabled         = !local.disposable_cell
+    enabled         = !local.disposable_installation
     prevent_destroy = true
   }
 }
@@ -85,7 +85,7 @@ resource "aws_s3_bucket" "evidence_disposable" {
   force_destroy       = local.endet
 
   lifecycle {
-    enabled = local.disposable_cell
+    enabled = local.disposable_installation
   }
 
   # Keep the disposable signing key until empty-bucket deletion has succeeded.
@@ -93,14 +93,14 @@ resource "aws_s3_bucket" "evidence_disposable" {
 }
 
 resource "aws_s3_bucket_versioning" "evidence" {
-  bucket = local.cell_evidence_bucket.id
+  bucket = local.installation_evidence_bucket.id
   versioning_configuration {
     status = "Enabled"
   }
 }
 
 resource "aws_s3_bucket_object_lock_configuration" "evidence" {
-  bucket = local.cell_evidence_bucket.id
+  bucket = local.installation_evidence_bucket.id
   rule {
     default_retention {
       mode = "GOVERNANCE"
@@ -111,14 +111,14 @@ resource "aws_s3_bucket_object_lock_configuration" "evidence" {
 }
 
 resource "aws_s3_bucket_ownership_controls" "evidence" {
-  bucket = local.cell_evidence_bucket.id
+  bucket = local.installation_evidence_bucket.id
   rule {
     object_ownership = "BucketOwnerEnforced"
   }
 }
 
 resource "aws_s3_bucket_public_access_block" "evidence" {
-  bucket                  = local.cell_evidence_bucket.id
+  bucket                  = local.installation_evidence_bucket.id
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
@@ -126,7 +126,7 @@ resource "aws_s3_bucket_public_access_block" "evidence" {
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "evidence" {
-  bucket = local.cell_evidence_bucket.id
+  bucket = local.installation_evidence_bucket.id
   rule {
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
@@ -139,7 +139,7 @@ data "aws_iam_policy_document" "evidence_bucket" {
     sid       = "DenyInsecureTransport"
     effect    = "Deny"
     actions   = ["s3:*"]
-    resources = [local.cell_evidence_bucket.arn, "${local.cell_evidence_bucket.arn}/*"]
+    resources = [local.installation_evidence_bucket.arn, "${local.installation_evidence_bucket.arn}/*"]
     principals {
       type        = "*"
       identifiers = ["*"]
@@ -160,7 +160,7 @@ data "aws_iam_policy_document" "evidence_bucket" {
     sid       = "RequireCreateOnlyWrites"
     effect    = "Deny"
     actions   = ["s3:PutObject"]
-    resources = ["${local.cell_evidence_bucket.arn}/*"]
+    resources = ["${local.installation_evidence_bucket.arn}/*"]
     principals {
       type        = "*"
       identifiers = ["*"]
@@ -174,7 +174,7 @@ data "aws_iam_policy_document" "evidence_bucket" {
 }
 
 resource "aws_s3_bucket_policy" "evidence" {
-  bucket = local.cell_evidence_bucket.id
+  bucket = local.installation_evidence_bucket.id
   policy = data.aws_iam_policy_document.evidence_bucket.json
 }
 
@@ -182,7 +182,7 @@ data "aws_iam_policy_document" "evidence_writer_permissions" {
   statement {
     sid       = "ListFactoryEvidence"
     actions   = ["s3:ListBucket"]
-    resources = [local.cell_evidence_bucket.arn]
+    resources = [local.installation_evidence_bucket.arn]
     condition {
       test     = "StringEquals"
       variable = "s3:prefix"
@@ -193,13 +193,13 @@ data "aws_iam_policy_document" "evidence_writer_permissions" {
   statement {
     sid       = "ReadFactoryEvidence"
     actions   = ["s3:GetObject"]
-    resources = ["${local.cell_evidence_bucket.arn}/${local.evidence_prefix}*"]
+    resources = ["${local.installation_evidence_bucket.arn}/${local.evidence_prefix}*"]
   }
 
   statement {
     sid       = "CreateFactoryEvidence"
     actions   = ["s3:PutObject"]
-    resources = ["${local.cell_evidence_bucket.arn}/${local.evidence_prefix}*"]
+    resources = ["${local.installation_evidence_bucket.arn}/${local.evidence_prefix}*"]
     condition {
       test     = "StringEquals"
       variable = "s3:if-none-match"
@@ -210,7 +210,7 @@ data "aws_iam_policy_document" "evidence_writer_permissions" {
   statement {
     sid       = "ListAntraege"
     actions   = ["s3:ListBucket"]
-    resources = [local.cell_evidence_bucket.arn]
+    resources = [local.installation_evidence_bucket.arn]
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
@@ -221,7 +221,7 @@ data "aws_iam_policy_document" "evidence_writer_permissions" {
   statement {
     sid       = "ReadAntraege"
     actions   = ["s3:GetObject"]
-    resources = ["${local.cell_evidence_bucket.arn}/${local.antraege_prefix}*"]
+    resources = ["${local.installation_evidence_bucket.arn}/${local.antraege_prefix}*"]
   }
 
   statement {
@@ -244,7 +244,7 @@ data "aws_iam_policy_document" "evidence_writer_permissions" {
   statement {
     sid       = "SignEvidence"
     actions   = ["kms:Sign"]
-    resources = [local.cell_evidence_key.arn]
+    resources = [local.installation_evidence_key.arn]
     condition {
       test     = "StringEquals"
       variable = "kms:SigningAlgorithm"
@@ -255,7 +255,7 @@ data "aws_iam_policy_document" "evidence_writer_permissions" {
   statement {
     sid       = "ReadSigningPublicKey"
     actions   = ["kms:GetPublicKey", "kms:DescribeKey"]
-    resources = [local.cell_evidence_key.arn]
+    resources = [local.installation_evidence_key.arn]
   }
 }
 
@@ -314,15 +314,15 @@ resource "aws_eks_pod_identity_association" "evidence_writer" {
 # Public half of the evidence key for the trust file of the Cell's directory (tools/cell_host/render.py, SOURCES). The
 # disposable Cell reads none: its key ends scheduled for deletion, where the read fails.
 data "aws_kms_public_key" "evidence" {
-  count  = local.disposable_cell ? 0 : 1
-  key_id = local.cell_evidence_key.key_id
+  count  = local.disposable_installation ? 0 : 1
+  key_id = local.installation_evidence_key.key_id
 }
 
 output "evidence" {
   value = {
-    bucket          = local.cell_evidence_bucket.id
+    bucket          = local.installation_evidence_bucket.id
     prefix          = local.evidence_prefix
-    key_arn         = local.cell_evidence_key.arn
+    key_arn         = local.installation_evidence_key.arn
     writer_role_arn = aws_iam_role.evidence_writer.arn
     namespace       = local.evidence_namespace
     service_account = local.evidence_service_account

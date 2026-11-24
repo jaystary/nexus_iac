@@ -1,13 +1,13 @@
 # Budget alarms and cost tags belong to the account, not to a Cell lifecycle (Spec 55 P3, E17.4b).
 locals {
-  budget         = local.konto.spec.budgetDeckel
-  budget_cell    = yamldecode(file("${dirname(var.konto_datei)}/${local.budget.cellDatei}"))
-  budget_name    = "${local.budget_cell.metadata.name}-vor-steuern"
-  monthly_euro   = local.budget_cell.spec.budgetDeckel.euroProMonat
-  monthly_usd    = floor(local.monthly_euro * local.budget.usdProEuro * 100) / 100
-  budget_imports = try(local.budget.uebernehmen, false) ? toset(["${local.konto.metadata.name}:${local.budget_name}"]) : toset([])
-  cost_tags      = { for tag in values(local.konto.spec.costAllocationTags) : tag.schluessel => tag }
-  tag_imports    = { for key, tag in local.cost_tags : key => key if try(tag.uebernehmen, false) }
+  budget              = local.konto.spec.budgetDeckel
+  budget_installation = yamldecode(file("${dirname(var.konto_datei)}/${local.budget.installationDatei}"))
+  budget_name         = "${local.budget_installation.metadata.name}-vor-steuern"
+  monthly_euro        = local.budget_installation.spec.budgetDeckel.euroProMonat
+  monthly_usd         = floor(local.monthly_euro * local.budget.usdProEuro * 100) / 100
+  budget_imports      = try(local.budget.uebernehmen, false) ? toset(["${local.konto.metadata.name}:${local.budget_name}"]) : toset([])
+  cost_tags           = { for tag in values(local.konto.spec.costAllocationTags) : tag.schluessel => tag }
+  tag_imports         = { for key, tag in local.cost_tags : key => key if try(tag.uebernehmen, false) }
 }
 
 provider "aws" {
@@ -16,7 +16,7 @@ provider "aws" {
   allowed_account_ids = [local.konto.metadata.name]
   default_tags {
     # Retain the existing budget's ownership tag during adoption.
-    tags = yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "cell.${local.budget_cell.metadata.name}" }))
+    tags = yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "installation.${local.budget_installation.metadata.name}" }))
   }
 }
 
@@ -40,14 +40,14 @@ resource "aws_budgets_budget" "account" {
     and {
       or {
         tags {
-          key    = "fabrik.example.org/cell"
-          values = local.budget.cells
+          key    = "fabrik.example.org/installation"
+          values = local.budget.installationen
         }
       }
       or {
         tags {
           key    = "aws:eks:cluster-name"
-          values = local.budget.cells
+          values = local.budget.installationen
         }
       }
     }
@@ -73,8 +73,8 @@ resource "aws_budgets_budget" "account" {
   }
 
   tags = {
-    "fabrik.example.org/cell"               = local.budget_cell.metadata.name
-    "fabrik.example.org/factory"            = local.budget_cell.spec.factory
+    "fabrik.example.org/installation"       = local.budget_installation.metadata.name
+    "fabrik.example.org/factory"            = local.budget_installation.spec.factory
     "fabrik.example.org/exchange-rate-date" = local.budget.kursdatum
   }
 
@@ -82,7 +82,7 @@ resource "aws_budgets_budget" "account" {
     prevent_destroy = true
     precondition {
       condition = (
-        local.budget_cell.spec.account == local.konto.metadata.name &&
+        local.budget_installation.spec.account == local.konto.metadata.name &&
         local.monthly_euro > 0 && local.budget.euroProUtcTag > 0 && local.budget.usdProEuro > 0 &&
         can(formatdate("YYYY-MM-DD", "${local.budget.kursdatum}T00:00:00Z")) &&
         can(formatdate("YYYY-MM-DD", "${local.budget.periodeAb}T00:00:00Z")) &&
@@ -124,7 +124,7 @@ import {
 output "budget_before_tax" {
   description = "Account budget limits and exchange-rate provenance; never includes the recipient."
   value = {
-    cell               = local.budget_cell.metadata.name
+    cell               = local.budget_installation.metadata.name
     eur                = local.monthly_euro
     usd                = local.monthly_usd
     usd_per_euro       = local.budget.usdProEuro

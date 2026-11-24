@@ -6,8 +6,8 @@ metadata:
   namespace: observability
   labels:
     app.kubernetes.io/name: otel-node
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1102-observability
     fabrik.example.org/agent: bootstrap
@@ -18,8 +18,8 @@ metadata:
   name: observability-otel-node
   labels:
     app.kubernetes.io/name: otel-node
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1102-observability
     fabrik.example.org/agent: bootstrap
@@ -37,8 +37,8 @@ metadata:
   name: observability-otel-node
   labels:
     app.kubernetes.io/name: otel-node
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1102-observability
     fabrik.example.org/agent: bootstrap
@@ -58,8 +58,8 @@ metadata:
   namespace: observability
   labels:
     app.kubernetes.io/name: otel-node
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1102-observability
     fabrik.example.org/agent: bootstrap
@@ -131,8 +131,8 @@ metadata:
   namespace: observability
   labels:
     app.kubernetes.io/name: otel-node
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1102-observability
     fabrik.example.org/agent: bootstrap
@@ -146,8 +146,8 @@ spec:
         fabrik.example.org/konfiguration-sha256: b7d6c5ae5ba778cea3e0e09e5003440ffd7f538df589340cdf725b248aa90b4b
       labels:
         app.kubernetes.io/name: otel-node
-        fabrik.example.org/factory: {{ .Values.cell.factory }}
-        fabrik.example.org/cell: {{ .Values.cell.name }}
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/installation: {{ .Values.installation.name }}
         fabrik.example.org/stream: plattform
         fabrik.example.org/task: t-1102-observability
         fabrik.example.org/agent: bootstrap
@@ -171,7 +171,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: collector
-          image: {{ .Values.cell.registry }}/spiegel/docker.io/otel/opentelemetry-collector-contrib@sha256:ac0bb9cdc844b55d2fd2655d03e596243787d6a8c52dd408b1dc96dd1bd372ee
+          image: {{ .Values.installation.registry }}/spiegel/docker.io/otel/opentelemetry-collector-contrib@sha256:ac0bb9cdc844b55d2fd2655d03e596243787d6a8c52dd408b1dc96dd1bd372ee
           imagePullPolicy: IfNotPresent
           args: [--config=/etc/observability/metering.yaml]
           env:
@@ -205,8 +205,8 @@ metadata:
   namespace: observability
   labels:
     app.kubernetes.io/name: otel-node
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1102-observability
     fabrik.example.org/agent: bootstrap
@@ -220,9 +220,9 @@ spec:
       ports: [{protocol: TCP, port: 9009}]
     # shortcut: whole VPC for kubelet and API because Karpenter nodes change IPs, narrow when the CNI can select nodes.
     - to:
-        - ipBlock: {cidr: {{ .Values.cell.vpcCidr }}}
+        - ipBlock: {cidr: {{ .Values.installation.vpcCidr }}}
         # shortcut: whole Service CIDR for default/kubernetes because Argo CD renders without a readback (Spec 51, E14.14i); ranges bound to the Cell manifest by test, read them from it with the second Cell.
-        - ipBlock: {cidr: {{ .Values.cell.serviceCidr }}}
+        - ipBlock: {cidr: {{ .Values.installation.serviceCidr }}}
       ports:
         - {protocol: TCP, port: 443}
         - {protocol: TCP, port: 10250}
@@ -234,8 +234,8 @@ metadata:
   namespace: observability
   labels:
     app.kubernetes.io/name: otel-node
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1102-observability
     fabrik.example.org/agent: bootstrap
@@ -255,8 +255,8 @@ metadata:
   namespace: kube-system
   labels:
     app.kubernetes.io/name: otel-node
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1102-observability
     fabrik.example.org/agent: bootstrap

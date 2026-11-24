@@ -10,7 +10,7 @@ metadata:
     fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     pod-security.kubernetes.io/enforce: restricted
@@ -31,7 +31,7 @@ metadata:
     app.kubernetes.io/name: karpenter
     app.kubernetes.io/version: 1.15.0
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     helm.sh/chart: karpenter-1.15.0
@@ -59,7 +59,7 @@ metadata:
     app.kubernetes.io/name: karpenter
     app.kubernetes.io/version: 1.15.0
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     helm.sh/chart: karpenter-1.15.0
@@ -87,7 +87,7 @@ metadata:
     app.kubernetes.io/name: karpenter
     app.kubernetes.io/version: 1.15.0
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     helm.sh/chart: karpenter-1.15.0
@@ -124,7 +124,7 @@ metadata:
     app.kubernetes.io/name: karpenter
     app.kubernetes.io/version: 1.15.0
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     helm.sh/chart: karpenter-1.15.0
@@ -171,7 +171,7 @@ metadata:
     app.kubernetes.io/name: karpenter
     app.kubernetes.io/version: 1.15.0
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     helm.sh/chart: karpenter-1.15.0
@@ -334,7 +334,7 @@ automountServiceAccountToken: false
 kind: ServiceAccount
 metadata:
   annotations:
-    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.cell.konto }}:role/{{ .Values.cell.name }}-karpenter
+    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.installation.konto }}:role/{{ .Values.installation.name }}-karpenter
     fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
     fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
     fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
@@ -345,7 +345,7 @@ metadata:
     app.kubernetes.io/name: karpenter
     app.kubernetes.io/version: 1.15.0
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     helm.sh/chart: karpenter-1.15.0
@@ -366,7 +366,7 @@ metadata:
     app.kubernetes.io/name: karpenter
     app.kubernetes.io/version: 1.15.0
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     helm.sh/chart: karpenter-1.15.0
@@ -387,7 +387,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   annotations:
-{{- if .Values.cell.wegwerf }}
+{{- if .Values.installation.wegwerf }}
     # The one operator of the chart that acts on its objects' finalizers (NodePool, NodeClaim, EC2NodeClass): it goes after
     # them and before its means (templates/_welle.tpl, Spec 11 "Abbau einer Cell").
     argocd.argoproj.io/sync-wave: "-1"
@@ -402,7 +402,7 @@ metadata:
     app.kubernetes.io/name: karpenter
     app.kubernetes.io/version: 1.15.0
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     helm.sh/chart: karpenter-1.15.0
@@ -429,7 +429,7 @@ spec:
         app.kubernetes.io/instance: karpenter
         app.kubernetes.io/name: karpenter
         fabrik.example.org/agent: karpenter
-        fabrik.example.org/factory: {{ .Values.cell.factory }}
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
         fabrik.example.org/stream: plattform
         fabrik.example.org/task: t-1104-ci
     spec:
@@ -494,7 +494,7 @@ spec:
         - name: MIN_VALUES_POLICY
           value: Strict
         - name: CLUSTER_NAME
-          value: {{ .Values.cell.name }}
+          value: {{ .Values.installation.name }}
         - name: VM_MEMORY_OVERHEAD_PERCENT
           value: '0.075'
         - name: RESERVED_ENIS
@@ -508,8 +508,8 @@ spec:
         - name: SECURITY_GROUP_REFRESH_INTERVAL
           value: 1m
         - name: AWS_REGION
-          value: {{ .Values.cell.region }}
-        image: {{ .Values.cell.registry }}/spiegel/public.ecr.aws/karpenter/controller@sha256:6c9d94382514d96466b8174cbf53a623ed8168970981709e76ad1f5350e3862b
+          value: {{ .Values.installation.region }}
+        image: {{ .Values.installation.registry }}/spiegel/public.ecr.aws/karpenter/controller@sha256:6c9d94382514d96466b8174cbf53a623ed8168970981709e76ad1f5350e3862b
         imagePullPolicy: IfNotPresent
         livenessProbe:
           httpGet:
@@ -574,7 +574,7 @@ metadata:
     fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
   name: default-deny-ingress
@@ -598,7 +598,7 @@ metadata:
     app.kubernetes.io/name: karpenter
     app.kubernetes.io/version: 1.15.0
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     helm.sh/chart: karpenter-1.15.0
@@ -625,7 +625,7 @@ metadata:
     app.kubernetes.io/name: karpenter
     app.kubernetes.io/version: 1.15.0
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     helm.sh/chart: karpenter-1.15.0
@@ -654,7 +654,7 @@ metadata:
     app.kubernetes.io/name: karpenter
     app.kubernetes.io/version: 1.15.0
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     helm.sh/chart: karpenter-1.15.0
@@ -698,7 +698,7 @@ metadata:
     app.kubernetes.io/name: karpenter
     app.kubernetes.io/version: 1.15.0
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     helm.sh/chart: karpenter-1.15.0
@@ -728,7 +728,7 @@ metadata:
     app.kubernetes.io/name: karpenter
     app.kubernetes.io/version: 1.15.0
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
     helm.sh/chart: karpenter-1.15.0

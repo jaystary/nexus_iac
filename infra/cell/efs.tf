@@ -2,14 +2,14 @@
 resource "aws_efs_file_system" "bau" {
   count      = local.m1_capacity ? 1 : 0
   encrypted  = true
-  kms_key_id = local.cell_ebs_key.arn
+  kms_key_id = local.installation_ebs_key.arn
   # shortcut: bursting has no transfer fee but only 50 KiB/s per stored GiB plus credits; switch to elastic when builds wait on I/O.
   throughput_mode = "bursting"
   # shortcut: files stay in IA after access (paid reads); add transition_to_primary_storage_class when cold caches slow builds.
   lifecycle_policy {
     transition_to_ia = "AFTER_30_DAYS"
   }
-  tags = merge(local.cell_volume_tags, { Name = "${local.name}-bau" })
+  tags = merge(local.installation_volume_tags, { Name = "${local.name}-bau" })
 }
 
 # Every node pool (system, m1-pilot, Karpenter ci) carries the cluster security group.
@@ -74,7 +74,7 @@ resource "aws_iam_role_policy" "efs_cell" {
         Effect    = "Deny"
         Action    = "elasticfilesystem:CreateAccessPoint"
         Resource  = "*"
-        Condition = { StringNotEquals = { "aws:ResourceTag/fabrik.example.org/cell" = local.name } }
+        Condition = { StringNotEquals = { "aws:ResourceTag/fabrik.example.org/installation" = local.name } }
       },
       {
         Effect   = "Deny"

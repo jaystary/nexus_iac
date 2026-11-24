@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fabrik.example.org/schemas/cell.schema.json",
-  "title": "Cell-Manifest (Spec 04, Spec 55 P1)",
-  "description": "Eingabedatei einer Cell: infra/zellen/<cell>.yaml. Der Dateiname ist der Name der Cell und der Tofu-Workspace.",
+  "$id": "https://fabrik.example.org/schemas/installation.schema.json",
+  "title": "Installation manifest",
+  "description": "Eingabedatei einer Installation: infra/installationen/<installation>.yaml. Der Dateiname ist der Name der Installation und der Tofu-Workspace.",
   "type": "object",
   "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec"],
@@ -14,7 +14,7 @@
     },
     "kind": {
       "description": "Art des Manifests.",
-      "const": "Cell",
+      "const": "Installation",
       "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
     },
     "metadata": {
@@ -25,10 +25,10 @@
       "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"},
       "properties": {
         "name": {
-          "description": "Name der Cell als <typ>-<region>-<nn>, höchstens 63 Zeichen; gleich dem Dateinamen und dem Tofu-Workspace.",
+          "description": "Name der Installation: 2 bis 21 Kleinbuchstaben, Ziffern und Bindestriche, beginnt mit einem Buchstaben, endet nicht mit einem Bindestrich (Vorschlag: so lang wie der längste Name der alten Form, damit jeder abgeleitete Name in die Grenzen von AWS passt); gleich dem Dateinamen und dem Tofu-Workspace.",
           "type": "string",
-          "pattern": "^(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$",
-          "maxLength": 63,
+          "pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$",
+          "maxLength": 21,
           "x-wirkung": {"kosten": "keine; Teil von Cluster-, Bucket-, Rollen- und State-Namen", "riskClass": null, "aenderbar": "nie"}
         }
       }
@@ -41,14 +41,14 @@
       "x-wirkung": {"kosten": "siehe die Felder", "riskClass": null, "aenderbar": "mit-neuaufbau"},
       "properties": {
         "typ": {
-          "description": "Art der Cell; der Name beginnt mit demselben Wert.",
+          "description": "Art der Installation.",
           "enum": ["bau", "exp", "prod"],
           "x-wirkung": {"kosten": "keine; Tag fabrik.example.org/typ, die Wiederaufbauprobe verlangt bau", "riskClass": null, "aenderbar": "nie"}
         },
         "trustDomain": {
-          "description": "Trust Domain der SPIRE-Wurzel dieser Cell (Spec 10, Root-Bindung je Cell): <typ>.fabrik oder <name>.<typ>.fabrik mit dem Typ der Cell. infra/spire/aws bildet Secret-Namen, Tags und Generation daraus, jeder SPIRE-Seeder bindet sich daran. Pflicht für jede Cell ohne wiederaufbauVon, verboten für eine Wegwerfprobe (sie behält die ihres Eigentümers); infra/zellen/check.py verlangt verschiedene Trust Domains der dauerhaften Cells im Repository, eine Wegwerf-Cell (E-479 Punkt 1) trägt die einer dauerhaften Cell ihres Kontos mit eigener Wurzel. Cell 01 trägt bau.fabrik.",
+          "description": "Trust Domain der SPIRE-Wurzel dieser Installation, ein DNS-Name. infra/spire/aws bildet Secret-Namen, Tags und Generation daraus, jeder SPIRE-Seeder bindet sich daran. Pflicht für jede Cell ohne wiederaufbauVon, verboten für eine Wegwerfprobe (sie behält die ihres Eigentümers); infra/installationen/check.py verlangt verschiedene Trust Domains der dauerhaften Cells im Repository, eine Wegwerf-Cell (E-479 Punkt 1) trägt die einer dauerhaften Cell ihres Kontos mit eigener Wurzel.",
           "type": "string",
-          "pattern": "^([a-z][a-z0-9]{1,15}\\.)?(bau|exp|prod)\\.fabrik$",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$",
           "x-optional": true,
           "x-wirkung": {"kosten": "keine; ein Wechsel verlangt eine neue SPIRE-Wurzel und neue SVIDs jeder Workload der Cell", "riskClass": 3, "aenderbar": "nie"}
         },
@@ -101,7 +101,7 @@
           "x-wirkung": {"kosten": "zellschluessel: 1 USD im Monat für den einen Schlüssel; je-dienst: 1 USD im Monat je Schlüssel, ein Schlüssel für den Forgejo-Bucket und einer je Factory für AgentCore Memory dazu (Vorschlag: Listenpreis KMS, nicht aus der AWS Pricing API erhoben)", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "Ein Wechsel ersetzt jede AgentCore Memory der Cell und lässt die Kopien im Forgejo-Bucket unter dem alten Schlüssel; der Plan von infra/forgejo-sicherung und infra/spire/aws bricht an prevent_destroy des alten Schlüssels ab, der von infra/context/memory plante dessen Löschung; eine Cell mit alten Schlüsseln im State wird darum neu aufgebaut, nie umgestellt."}
         },
         "cellHost": {
-          "description": "Woher Argo CD die Objekte der Cell nimmt, die keiner Factory gehören: verzeichnis synct das committete Verzeichnis blaupause/cells/<cell>/, das tools/cell_host/render.py aus der Rücklesedatei schreibt (Cell 01); chart lässt Argo CD das Chart blaupause/cell-host selbst rendern, mit den Werten, die infra/cell-addons aus den Ausgaben der Wurzeln und den öffentlichen Objekten der laufenden Cell in die Application bootstrap schreibt (GitOps Bridge; Spec 11, Cell als Terragrunt-Unit). Mit chart gibt es weder Rücklesedatei noch Verzeichnis der Cell; jede neue Cell nimmt es, nur Cell 01 setzt verzeichnis.",
+          "description": "Woher Argo CD die Objekte der Cell nimmt, die keiner Factory gehören: verzeichnis synct das committete Verzeichnis blaupause/installations/<installation>/, das tools/cell_host/render.py aus der Rücklesedatei schreibt (Cell 01); chart lässt Argo CD das Chart blaupause/cell-host selbst rendern, mit den Werten, die infra/cell-addons aus den Ausgaben der Wurzeln und den öffentlichen Objekten der laufenden Cell in die Application bootstrap schreibt (GitOps Bridge; Spec 11, Cell als Terragrunt-Unit). Mit chart gibt es weder Rücklesedatei noch Verzeichnis der Cell; jede neue Cell nimmt es, nur Cell 01 setzt verzeichnis.",
           "type": "string",
           "enum": ["verzeichnis", "chart"],
           "default": "chart",
@@ -116,7 +116,7 @@
           "x-wirkung": {"kosten": "je Knoten ein m7i.xlarge On-Demand mit 4 vCPU und 16 GiB, Preis nicht erhoben (Vorschlag: aus der AWS Pricing API vor der ersten Erhöhung); Cell 01 hat zwei Knoten; jeder Knoten zählt in der Kapazitätsregel stellwerk/kapazitaet.yaml; dazu EFS nach Belegung", "riskClass": 2, "aenderbar": "jederzeit"}
         },
         "namen": {
-          "description": "Kontoweite Namen der Cell (Spec 11, Kontoweite Namen): Jede Wurzel bildet die Namen, die im Account oder in der Region eindeutig sein müssen und den Cell-Namen nicht tragen, aus praefix nach der Vorlage in infra/zellen/namen.json. Pflicht für eine dauerhafte Cell, verboten für eine Wegwerfprobe (sie nutzt die Namen der Cell aus wiederaufbauVon); infra/zellen/check.py verlangt verschiedene Präfixe je Account.",
+          "description": "Kontoweite Namen der Cell (Spec 11, Kontoweite Namen): Jede Wurzel bildet die Namen, die im Account oder in der Region eindeutig sein müssen und den Cell-Namen nicht tragen, aus praefix nach der Vorlage in infra/installationen/namen.json. Pflicht für eine dauerhafte Cell, verboten für eine Wegwerfprobe (sie nutzt die Namen der Cell aus wiederaufbauVon); infra/installationen/check.py verlangt verschiedene Präfixe je Account.",
           "type": "object",
           "additionalProperties": false,
           "required": ["praefix"],
@@ -128,18 +128,6 @@
               "type": "string",
               "pattern": "^[a-z][a-z0-9]{1,15}$",
               "x-wirkung": {"kosten": "keine; ein Wechsel ersetzt jede Ressource mit einem solchen Namen und verliert ihre Daten", "riskClass": 3, "aenderbar": "nie"}
-            },
-            "stateOhneWorkspace": {
-              "description": "true: die Wurzeln, denen infra/root.hcl keinen eigenen Workspace gibt, halten den State dieser Cell ohne Workspace (Schlüssel <wurzel>.tfstate), wie vor E23.321 angelegt; sonst im Workspace der Cell (rebuild/<cell>/<wurzel>.tfstate). Nur die Cell, deren States so schon bestehen; infra/zellen/check.py lässt es je Account einmal zu.",
-              "type": "boolean",
-              "default": false,
-              "x-wirkung": {"kosten": "keine; ein Wechsel lässt jede solche Wurzel neu anlegen", "riskClass": 3, "aenderbar": "nie"}
-            },
-            "eingabeOhneCell": {
-              "description": "true: die Wurzeln mit einer Eingabe je Cell (forgejo-bau, hold, fragen, ledger) lesen für diese Cell <wurzel>/eingabe.json, wie vor E23.321 angelegt; sonst <wurzel>/eingabe/<cell>.json (Spec 11, Eingabe je Cell). Nur die Cell, deren Eingaben so schon bestehen; infra/zellen/check.py lässt es im Repository einmal zu.",
-              "type": "boolean",
-              "default": false,
-              "x-wirkung": {"kosten": "keine; ein Wechsel lässt die Wurzeln eine andere Datei lesen", "riskClass": 3, "aenderbar": "nie"}
             }
           }
         },
@@ -164,7 +152,7 @@
               "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "mit-neuaufbau"}
             },
             "pfad": {
-              "description": "Pfadpräfix vor eigenbau/, spiegel/ und mocks/: leer oder Segmente mit abschließendem Schrägstrich (etwa <cell>/ für eine zweite eigene Registry im selben Account).",
+              "description": "Pfadpräfix vor eigenbau/, spiegel/ und mocks/: leer oder Segmente mit abschließendem Schrägstrich (etwa <installation>/ für eine zweite eigene Registry im selben Account).",
               "type": "string",
               "pattern": "^([a-z0-9][a-z0-9._-]*/)*$",
               "x-wirkung": {"kosten": "keine; ein Wechsel ersetzt jedes Repository und löscht seine Images", "riskClass": 3, "aenderbar": "mit-neuaufbau"}
@@ -194,7 +182,7 @@
           }
         },
         "betrieb": {
-          "description": "Betrieb der Cell: wach, oder schlaf außerhalb der Arbeitssitzungen. schlaf setzt desired_size und min_size jeder Node Group von infra/cell auf 0 (max_size bleibt) und stoppt die NAT-Instanz; Control Plane, Volumes, EFS, S3, KMS, ECR und State bleiben, nichts wird gelöscht. Zurück ist wach. Plan und Apply brauchen keinen Tunnel; vorher und nachher laufen die Prüfungen von infra/zellen/schlaf.py. Eine Wegwerfprobe bleibt wach (Spec 11, Schlaf der Cell 01 außerhalb von Sitzungen).",
+          "description": "Betrieb der Cell: wach, oder schlaf außerhalb der Arbeitssitzungen. schlaf setzt desired_size und min_size jeder Node Group von infra/cell auf 0 (max_size bleibt) und stoppt die NAT-Instanz; Control Plane, Volumes, EFS, S3, KMS, ECR und State bleiben, nichts wird gelöscht. Zurück ist wach. Plan und Apply brauchen keinen Tunnel; vorher und nachher laufen die Prüfungen von infra/installationen/schlaf.py. Eine Wegwerfprobe bleibt wach (Spec 11, Schlaf der Cell 01 außerhalb von Sitzungen).",
           "enum": ["wach", "schlaf"],
           "default": "wach",
           "x-wirkung": {"kosten": "schlaf spart in Cell 01 rund 24 USD je Tag (zwei m7i.xlarge, zwei t4g.large, NAT t4g.large); es bleiben die Control Plane mit 0,10 USD je Stunde und der Speicher. Schlaf- und Wach-Plan brauchen den Go-Eintrag ihres Fußabdrucks in stellwerk/kapazitaet.yaml", "riskClass": null, "aenderbar": "jederzeit"}
@@ -424,7 +412,7 @@
         "wiederaufbauVon": {
           "description": "Name des dauerhaften Build-Cell-Manifests, dessen gemeinsame Ressourcen diese Wegwerfprobe nur nutzt; fehlt das Feld, ist die Cell dauerhaft (Spec 04, Spec 11).",
           "type": "string",
-          "pattern": "^bau-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$",
+          "pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$",
           "maxLength": 63,
           "x-optional": true,
           "x-wirkung": {"kosten": "ein zweites Netz und EKS, aber kein zweites Budget; die Probe läuft nur kurz", "riskClass": null, "aenderbar": "nie"}

@@ -6,7 +6,7 @@
 server {
   bind_address = "0.0.0.0"
   bind_port = "8081"
-  trust_domain = "{{ .Values.cell.trustDomain }}"
+  trust_domain = "{{ .Values.installation.trustDomain }}"
   data_dir = "/opt/spire/data/server"
   socket_path = "/run/spire/server/api.sock"
   log_format = "json"
@@ -28,7 +28,7 @@ plugins {
   NodeAttestor "k8s_psat" {
     plugin_data {
       clusters = {
-        "{{ .Values.cell.name }}" = {
+        "{{ .Values.installation.name }}" = {
           service_account_allow_list = ["spire:spire-agent"]
           audience = ["spire-server"]
         }

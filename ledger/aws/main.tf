@@ -9,29 +9,29 @@ terraform {
   # State in the cell state bucket; only the bucket comes from `tofu init -backend-config=bucket=…`, so no account number lives here.
   backend "s3" {
     key                  = "ledger-aws.tfstate"
-    workspace_key_prefix = "rebuild"
+    workspace_key_prefix = "installations"
     region               = "eu-central-1"
     encrypt              = true
     use_lockfile         = true
   }
 }
 
-variable "cell" {
+variable "installation" {
   type = string
   validation {
-    condition     = can(regex("^[a-z0-9-]+$", var.cell))
+    condition     = can(regex("^[a-z0-9-]+$", var.installation))
     error_message = "cell must be a repository Cell manifest name."
   }
 }
 
 locals {
-  manifest = yamldecode(file("${path.module}/../../infra/zellen/${var.cell}.yaml"))
+  manifest = yamldecode(file("${path.module}/../../infra/installationen/${var.installation}.yaml"))
   spec     = local.manifest.spec
-  bucket   = "${var.cell}-${local.spec.account}-kosten"
+  bucket   = "${var.installation}-${local.spec.account}-kosten"
   results  = "s3://${local.bucket}/athena-results/"
   raw_tables = {
     cur_rows = {
-      location = "s3://${local.bucket}/cur/${var.cell}-kosten/data/"
+      location = "s3://${local.bucket}/cur/${var.installation}-kosten/data/"
       format   = "parquet"
       input    = "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"
       output   = "org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat"
@@ -119,9 +119,9 @@ provider "aws" {
   region              = local.spec.region
   allowed_account_ids = [local.spec.account]
   default_tags {
-    tags = merge(yamldecode(templatefile("${path.module}/../../infra/tags.yaml", { eigner = "cell.${var.cell}" })), {
-      "fabrik.example.org/cell"    = var.cell
-      "fabrik.example.org/factory" = local.spec.factory
+    tags = merge(yamldecode(templatefile("${path.module}/../../infra/tags.yaml", { eigner = "installation.${var.installation}" })), {
+      "fabrik.example.org/installation" = var.installation
+      "fabrik.example.org/factory"      = local.spec.factory
     })
   }
 }
@@ -150,8 +150,8 @@ resource "aws_athena_workgroup" "ledger" {
   lifecycle {
     precondition {
       # Review 17.11.: a hand run in another Cell's workspace would plan against that Cell's state (spec 11).
-      condition     = terraform.workspace == (try(local.spec.namen.stateOhneWorkspace, false) ? "default" : var.cell)
-      error_message = "The workspace is default for the Cell with namen.stateOhneWorkspace, else the Cell (spec 11)."
+      condition     = terraform.workspace == var.installation
+      error_message = "The workspace is the installation itself."
     }
   }
 }

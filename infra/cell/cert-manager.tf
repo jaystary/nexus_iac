@@ -15,6 +15,6 @@ resource "aws_eks_addon" "cert_manager" {
   lifecycle {
     # A Cell whose Zentrale comes before Forgejo (spec.grundlageVorForgejo, E23.342) and the rebuild probe own the add-on;
     # shortcut: Cell01 keeps its Application from blaupause/cells/; move it here when the pilot is rebuilt from the repository.
-    enabled = local.disposable_cell || local.grundlage_vor_forgejo
+    enabled = local.disposable_installation || local.grundlage_vor_forgejo
   }
 }

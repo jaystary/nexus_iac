@@ -64,6 +64,49 @@ Kept although section 4.0 replaces them, as the pattern for what replaces them: 
 - Names of people, e-mail addresses: none.
 - Secrets: none. Every `BEGIN CERTIFICATE` and `PRIVATE KEY` hit is a pattern in a check or the public RDS trust bundle.
 
+## The rename of `cell` to `installation`
+
+Decision 8 of `docs/SPEC.md`, done by A0 in one commit. Old name on the left, new name on the right; every file outside
+`docs/` follows it.
+
+| Old | New |
+|---|---|
+| `infra/zellen/` | `infra/installationen/` |
+| `infra/zellen/cell.schema.json` | `infra/installationen/installation.schema.json` (`$id`, title, `kind` const `Installation`) |
+| example `bau-eu-central-1-21` (manifest and the inputs `infra/{external-secrets,zentrale}/eingabe/<name>.yaml`, `infra/forgejo-bau/eingabe/<name>.json`) | `nordwind`; Factory `pilot` becomes `werk`, prefix `beispiel` becomes `nordwind`, trust domain `beispiel.bau.fabrik` becomes `nordwind.example.org`, state bucket `nordwind-999988887777-state` |
+| name form `<typ>-<region>-<nn>` (schema, roots, input schemas, `vergleich.py`, `schlaf.py`) | `^[a-z][a-z0-9-]{0,19}[a-z0-9]$`, 2 to 21 characters *(proposal: as long as the longest name of the old form, so every derived name stays within AWS limits)* |
+| trust domain `<name>.<typ>.fabrik` | any DNS name; the suffix rule in `check.py` is gone |
+| environment and make variable `CELL`, `ZELLE` (job env of `forgejo-bootstrap`) | `INSTALLATION` |
+| placeholder `<cell>`, `<zelle>` | `<installation>` |
+| `var.cell`, `var.zelle` (`infra/zentrale/rds`), `-var cell=` | `var.installation`, `-var installation=` |
+| input key `zelle` of `infra/{external-secrets,zentrale}/eingabe/*.yaml`, `infra/forgejo-bau/eingabe/*.json`, chart value `forgejoBootstrap.zelle` | `installation` |
+| `root.hcl` locals `cell` (the name), `zelle` (the manifest) | `installation`, `manifest`; unit locals `cell` become `installation` |
+| locals in roots: `local.cell` (the manifest in `infra/cell`, `infra/cell-addons`, `infra/spire/aws`; the name in `infra/gateways/endpoints`) | `local.manifest`, `local.installation` |
+| locals `disposable_cell`, `shared_cell`, `budget_cell`, `forgejo_zelle`, `cell_{evidence_bucket,evidence_key,ebs_key,volume_tags,out}` | `disposable_installation`, `shared_manifest`, `budget_installation`, `forgejo_installation`, `installation_{…}` |
+| tag key `fabrik.example.org/cell`, CUR column `resource_tags.user_fabrik_example_org_cell` | `fabrik.example.org/installation`, `…_installation` |
+| owner tag value `cell.<name>` (`tags.yaml` placeholder `eigner`) | `installation.<name>` |
+| account file `kontoweiteCell`, `budgetDeckel.cellDatei`, `budgetDeckel.cells`, `costAllocationTags.cell` | `kontoweiteInstallation`, `installationDatei`, `installationen`, `costAllocationTags.installation` |
+| `workspace_key_prefix` `cells` (`infra/cell`) and `rebuild` (every other root, the remote-state reads, the Zentrale's `statePrefixe`) | `installations` |
+| `infra/konto` state key `konto.tfstate` | `installations/konto.tfstate`, so no key of this repository equals one of the Cell model |
+| data directory `.terraform/cells/<name>` | `.terraform/installations/<name>` |
+| host chart values key `cell` (`.Values.cell.*`, `values.schema.json`), observability chart value `cell` | `installation`; the observability default `bau-eu-central-1-01` became `required` |
+| `vergleich.py` `--cell`, placeholder and reading key `cell` | `--installation`, `installation` |
+| Cell 01 markers `spec.namen.stateOhneWorkspace`, `spec.namen.eingabeOhneCell` | removed: they existed only for Cell 01, which this repository never runs |
+
+Left as they are, on purpose:
+
+- root directories (`infra/cell`, `infra/cell-addons`), resource and data addresses (`aws_eks_cluster.cell`, …), output
+  names (`cell_identity`), state keys inside a prefix (`cell.tfstate`), and descriptions of AWS objects: the
+  specification uses them, and a change would replace objects;
+- German compounds of the starting material: `zellschluessel`, `zell_push.sh`, `zellweite`, `local.zellen` in
+  `infra/konto`;
+- names of the Factory model that their package removes: `cellHost`, `cellRds` and `local.cell_host*`, `local.cell_rds*`,
+  `local.cell_values`, the values key `cell` of the Factory's `factory-host` chart, the file `zellen/<name>.yaml` inside
+  that chart, `blaupause/cells/`, the telemetry attribute `cell` of the OpenTelemetry pipelines, the Cost Ledger column
+  `cell` of `ledger/aws`;
+- the guard rule `cell-name` and the test `infra/cell/no_name_literals_test.py`: they catch names of the Cell model;
+- prose that says "Cell" in comments and READMEs: B7 finishes decision 8 there.
+
 ## What still depends on a Factory checkout
 
 The package's README (`docs/release-1/README.md`, "What the package reads from the Factory repository") lists every read.
@@ -75,13 +118,13 @@ This repository must end with none.
 | `go.mod`, `go.sum` (`go tool crane`) | `infra/spiegel.sh` | A0 |
 | `Makefile` of the Factory repository (`ausrollen`, `ausrollen-plan`, `abbauen`, `abbauen-plan`, `spiegel`) | not in the package; `tools/ausrollen/ausserhalb-iac.md` calls the targets | A0 |
 | `infra/context/memory`, `infra/fabriken` and the comparison checks of roots that were not copied | `infra/cell-addons/terragrunt.hcl` (dependency), `infra/cell-addons/main.tf` (module `fabriken`), `infra/ausrollen-vergleich.yaml`, `infra/root.hcl` (`exclude_from_copy`) | A0 |
-| `infra/spire/bootstrap/` (seeder image) | `infra/cell/eigenbau.tf`, `infra/zellen/check.py`, `infra/zellen/cell.schema.json`, `infra/spire/aws/main.tf`, `infra/host/chart/values.yaml`, `infra/host/chart/vorlagen/addons/spire/grundlage.yaml` | A1 (`infra/cell`, schema), A3 (chart), B2 (`infra/spire/aws`) |
+| `infra/spire/bootstrap/` (seeder image) | `infra/cell/eigenbau.tf`, `infra/installationen/check.py`, `infra/installationen/installation.schema.json`, `infra/spire/aws/main.tf`, `infra/host/chart/values.yaml`, `infra/host/chart/vorlagen/addons/spire/grundlage.yaml` | A1 (`infra/cell`, schema), A3 (chart), B2 (`infra/spire/aws`) |
 | `infra/build/` (image round: digests of `eigenbau/*` images and the Keycloak provider) | `infra/cell/eigenbau.tf`, `infra/zentrale/eingabe/*.yaml`, `infra/zentrale/wurzel/lesen.tf` (provider jar from the build result), `infra/zentrale/templates/{management-plane,native-*,fleet-client,forgejo-kontext}.yaml`, `infra/external-secrets/` | A1 (repositories), A5 (Zentrale) |
-| `tools/cell_host/`, `tools/factory_host/`, `blaupause/cell-host/`, `infra/cell-addons/kontext.py`, `bau_passage.py`, `ontologie/aktionen/`, `blaupause/factories/` (render of the Cell directory) | `infra/cell-addons/cell_host.tf`, `infra/cell-addons/factory-host.json`, `infra/zellen/ruecklesung/`, `infra/host/chart/values.yaml`, `infra/host/chart/values.schema.json`, `tools/ausrollen/ausserhalb-iac.md` | A3 |
+| `tools/cell_host/`, `tools/factory_host/`, `blaupause/cell-host/`, `infra/cell-addons/kontext.py`, `bau_passage.py`, `ontologie/aktionen/`, `blaupause/factories/` (render of the Cell directory) | `infra/cell-addons/cell_host.tf`, `infra/cell-addons/factory-host.json`, `infra/installationen/ruecklesung/`, `infra/host/chart/values.yaml`, `infra/host/chart/values.schema.json`, `tools/ausrollen/ausserhalb-iac.md` | A3 |
 | `blaupause/cells/<cell>` and `blaupause/factory-host` on `main` in the Cell's Forgejo | `infra/cell-addons/main.tf` (Application `bootstrap`, ApplicationSet `factory-host`), `infra/forgejo-bau/zell_push.sh` | A3 |
 | `tools/organisation/`, `infra/build/eingabe.py` (generated organisation file) | `infra/zentrale/eingabe/organisation/`, `infra/zentrale/wurzel/main.tf` | A5 |
 | `extensions/keycloak/package.py` (Keycloak provider) | `infra/zentrale/wurzel/lesen.tf`, `infra/zentrale/templates/keycloak.yaml` | A5 |
 | `streams/<stream>/systeme/`, `internal/events/schema.sql`, `tools/stand/*` | `infra/zentrale/wurzel/systeme.tf`, `infra/zentrale/templates/{database,saat,further-factory}.yaml`, `infra/zentrale/sql/` | A5 |
 | `infra/temporal/` (role, values) | `infra/zentrale/wurzel/main.tf` lines 393 and 965, `infra/zentrale/templates/temporal-rolle.yaml`, `infra/zentrale/rds/` | A5 |
-| `blaupause/factories/<factory>.yaml`, `blaupause/factories/<factory>/charters/`, `cmd/gate-service/` | `infra/zentrale/wurzel/charter.tf`, `infra/zellen/check.py`, `tools/ausrollen/ausserhalb-iac.md` | A5 (root), B7 (order of hand steps) |
+| `blaupause/factories/<factory>.yaml`, `blaupause/factories/<factory>/charters/`, `cmd/gate-service/` | `infra/zentrale/wurzel/charter.tf`, `infra/installationen/check.py`, `tools/ausrollen/ausserhalb-iac.md` | A5 (root), B7 (order of hand steps) |
 | `stellwerk/*.cel.yaml`, `infra/context/lakehouse/` | none: their roots were not copied | – |

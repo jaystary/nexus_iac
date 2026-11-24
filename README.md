@@ -11,8 +11,8 @@ separation is a second installation.
 
 Starting material from release 1 of the Cell model (`factory-iac`) and the host chart of the Factory repository.
 **Nothing in this repository has been planned or applied from here yet.** The roots still read files of a Factory
-checkout and still say `cell`; `docs/origin.md` lists every such place and the issue that removes it. `make pre-ci`
-runs Python checks only.
+checkout; `docs/origin.md` lists every such place and the issue that removes it, and the mapping of the rename from
+`cell` to `installation`. `make pre-ci` runs Python checks only.
 
 ## The picture, in words
 
@@ -40,7 +40,7 @@ docs/gap.md                  the comparison the specification started from
 docs/origin.md               where the starting material comes from, what was left out, what still depends on a Factory checkout
 docs/release-1/              README and walkthrough of release 1, as reference for the copied roots
 infra/root.hcl               what every Terragrunt unit shares
-infra/zellen/, infra/konten/ installation manifests and account files, their schemas and lints (renamed by issue A0)
+infra/installationen/, infra/konten/ installation manifests and account files, their schemas and lints
 infra/konto/                 account: state bucket, budget, cost tags
 infra/cell/                  network, EKS, node pools, keys, registry, storage
 infra/cell-addons/           Argo CD, External Secrets, the Application of the host chart
@@ -52,7 +52,7 @@ tools/ausrollen/             the hand steps in order, and the read-only comparis
 tools/guard/                 the guard of make pre-ci
 ```
 
-German names in paths and inputs come from the starting material (`zellen` Cells, `konten` accounts, `eingabe` input,
+German names in paths and inputs come from the starting material (`installationen` installations, `konten` accounts, `eingabe` input,
 `wurzel` root, `ausrollen` roll out, `abbauen` tear down, `spiegel` mirror). They stay as they are.
 
 ## How work happens

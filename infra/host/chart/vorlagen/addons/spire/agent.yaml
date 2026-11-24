@@ -1,7 +1,7 @@
 {{- /* Second SPIRE pass (E23.342): the seeder refuses a Cell whose agent or CSI driver exists, so this file waits until the read-back
    holds spiffeBundle, which only the server of the seeded root publishes; the line renders the marker of render.py while it is missing.
    With spireSchluessel disk there is no seeder: the agent comes with the server and starts once it publishes spire-bundle. */ -}}
-{{- if and (ne (toString .Values.cell.spireSchluessel) "disk") (hasPrefix "<<rueck:" (toString .Values.rueck.spiffeBundle)) }}{{ .Values.rueck.spiffeBundle }}{{ end -}}
+{{- if and (ne (toString .Values.installation.spireSchluessel) "disk") (hasPrefix "<<rueck:" (toString .Values.rueck.spiffeBundle)) }}{{ .Values.rueck.spiffeBundle }}{{ end -}}
 # SPIRE agent of Cell 01, phase agent of infra/spire/render.sh (Spec 51, E14.14h).
 apiVersion: apps/v1
 kind: DaemonSet
@@ -17,7 +17,7 @@ spec:
       labels:
         app.kubernetes.io/name: spire-agent
         fabrik.example.org/agent: bootstrap
-        fabrik.example.org/factory: {{ .Values.cell.factory }}
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
         fabrik.example.org/stream: plattform
         fabrik.example.org/task: t-1101-spire
     spec:
@@ -47,7 +47,7 @@ spec:
           value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
         - name: SSL_CERT_DIR
           value: /run/spire/empty-ca
-        image: {{ .Values.cell.registry }}/spiegel/ghcr.io/spiffe/spire-agent@sha256:adc9e89e171af5764b29f9ffc9d3296b8033ba8c6ca11bcadbb56099170d526e
+        image: {{ .Values.installation.registry }}/spiegel/ghcr.io/spiffe/spire-agent@sha256:adc9e89e171af5764b29f9ffc9d3296b8033ba8c6ca11bcadbb56099170d526e
         livenessProbe:
           exec:
             command:
@@ -113,7 +113,7 @@ spec:
         - chmod
         - '0700'
         - /opt/spire/data/agent
-        image: {{ .Values.cell.registry }}/spiegel/mirror.gcr.io/library/alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+        image: {{ .Values.installation.registry }}/spiegel/mirror.gcr.io/library/alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
         name: data-permissions
         resources:
           limits:

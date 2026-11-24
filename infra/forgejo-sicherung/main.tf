@@ -9,17 +9,17 @@ terraform {
   # State in the cell state bucket; only the bucket comes from `tofu init -backend-config=bucket=…`, so no account number lives here.
   backend "s3" {
     key                  = "forgejo-sicherung.tfstate"
-    workspace_key_prefix = "rebuild"
+    workspace_key_prefix = "installations"
     region               = "eu-central-1"
     encrypt              = true
     use_lockfile         = true
   }
 }
 
-variable "cell" {
+variable "installation" {
   type = string
   validation {
-    condition     = can(regex("^[a-z0-9-]+$", var.cell))
+    condition     = can(regex("^[a-z0-9-]+$", var.installation))
     error_message = "cell must be a repository Cell manifest name."
   }
 }
@@ -27,12 +27,12 @@ variable "cell" {
 variable "endet" {
   type        = bool
   nullable    = false
-  description = "true for a throw-away Cell (spec 11, \"Abbau einer Cell\"): the roll-out runner passes the one decision of infra/zellen/check.py (ende_grund). It sets the protection AWS keeps beside prevent_destroy at birth, so the teardown can delete; Cell 01 passes false and keeps it."
+  description = "true for a throw-away Cell (spec 11, \"Abbau einer Cell\"): the roll-out runner passes the one decision of infra/installationen/check.py (ende_grund). It sets the protection AWS keeps beside prevent_destroy at birth, so the teardown can delete; Cell 01 passes false and keeps it."
 }
 
 locals {
-  spec       = yamldecode(file("${path.module}/../zellen/${var.cell}.yaml")).spec
-  bucket     = "${var.cell}-${local.spec.account}-forgejo-sicherung"
+  spec       = yamldecode(file("${path.module}/../installationen/${var.installation}.yaml")).spec
+  bucket     = "${var.installation}-${local.spec.account}-forgejo-sicherung"
   bucket_arn = "arn:aws:s3:::${local.bucket}"
   volume     = data.aws_ebs_volume.forgejo
   snapshots  = "arn:aws:ec2:${local.spec.region}::snapshot/*"
@@ -45,13 +45,13 @@ locals {
   pg_tags       = merge(local.tags, { "fabrik.example.org/task" = "t-1107-postgres-sicherung", "fabrik.example.org/agent" = "postgres-sicherung" })
   # Opt-in vCluster S3 snapshot readiness from the Cell manifest (E13.147, E14.36); off by default for zero drift.
   vcluster_sicherung_aktiv = var.vcluster_sicherung_aktiv_override != null ? var.vcluster_sicherung_aktiv_override : try(local.spec.vclusterSicherung.aktiv, false) == true
-  tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "zentrale.${var.cell}" })), {
-    "fabrik.example.org/cell"    = var.cell
-    "fabrik.example.org/typ"     = local.spec.typ
-    "fabrik.example.org/factory" = local.spec.factory
-    "fabrik.example.org/stream"  = "plattform"
-    "fabrik.example.org/task"    = "t-1106-forgejo-sicherung"
-    "fabrik.example.org/agent"   = "forgejo-sicherung"
+  tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "zentrale.${var.installation}" })), {
+    "fabrik.example.org/installation" = var.installation
+    "fabrik.example.org/typ"          = local.spec.typ
+    "fabrik.example.org/factory"      = local.spec.factory
+    "fabrik.example.org/stream"       = "plattform"
+    "fabrik.example.org/task"         = "t-1106-forgejo-sicherung"
+    "fabrik.example.org/agent"        = "forgejo-sicherung"
   })
   # One statement set per snapshotted volume, each narrowed to that volume and its key.
   dlm_create = { for name, volume in { forgejo = local.volume, postgres = local.pg_volume } : name => [
@@ -63,10 +63,10 @@ locals {
     { Sid = "VolumeKeyGrant", Effect = "Allow", Action = ["kms:CreateGrant"], Resource = volume.kms_key_id, Condition = { Bool = { "kms:GrantIsForAWSResource" = "true" }, StringEquals = { "kms:ViaService" = "ec2.${local.spec.region}.amazonaws.com" } } }
   ] }
   writer = ["kms:GenerateDataKey", "kms:Decrypt"]
-  # spec.verschluesselung (infra/zellen/cell.schema.json, default zellschluessel): the bucket takes the Cell's one key from
+  # spec.verschluesselung (infra/installationen/installation.schema.json, default zellschluessel): the bucket takes the Cell's one key from
   # infra/cell; je-dienst (Cell 01) keeps aws_kms_key.sicherung (spec 11, Schlüssel der Cell).
   # A rebuild probe without the field takes its owner's, as for spireSchluessel.
-  zellschluessel = "zellschluessel" == try(local.spec.verschluesselung, try(yamldecode(file("${path.module}/../zellen/${local.spec.wiederaufbauVon}.yaml")).spec.verschluesselung, "zellschluessel"))
+  zellschluessel = "zellschluessel" == try(local.spec.verschluesselung, try(yamldecode(file("${path.module}/../installationen/${local.spec.wiederaufbauVon}.yaml")).spec.verschluesselung, "zellschluessel"))
   schluessel     = local.zellschluessel ? one(data.terraform_remote_state.cell[*].outputs.ebs_key_arn) : aws_kms_key.sicherung.arn
   # Role and policy names are the ServiceAccount names, so each role says which pod holds it.
   pods = merge({
@@ -87,12 +87,12 @@ provider "aws" {
 }
 
 data "aws_eks_cluster" "cell" {
-  name = var.cell
+  name = var.installation
   lifecycle {
     precondition {
       # Review 17.11.: a hand run in another Cell's workspace would plan against that Cell's state (spec 11).
-      condition     = terraform.workspace == (try(local.spec.namen.stateOhneWorkspace, false) ? "default" : var.cell)
-      error_message = "The workspace is default for the Cell with namen.stateOhneWorkspace, else the Cell (spec 11)."
+      condition     = terraform.workspace == var.installation
+      error_message = "The workspace is the installation itself."
     }
     # A hand-typed -var endet=true never lowers a permanent Cell or a rebuild probe (review 18.11., L1, N2 a); the runner passes ende_grund.
     precondition {
@@ -113,7 +113,7 @@ data "aws_ebs_volume" "forgejo" {
     values = ["forgejo-data"]
   }
   filter {
-    name   = "tag:kubernetes.io/cluster/${var.cell}"
+    name   = "tag:kubernetes.io/cluster/${var.installation}"
     values = ["owned"]
   }
   lifecycle {
@@ -131,7 +131,7 @@ resource "aws_ec2_tag" "ziel" {
 }
 
 resource "aws_iam_role" "dlm" {
-  name                 = "${var.cell}-forgejo-dlm"
+  name                 = "${var.installation}-forgejo-dlm"
   permissions_boundary = aws_iam_policy.dlm_boundary.arn
   assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
     Effect = "Allow", Principal = { Service = "dlm.amazonaws.com" }, Action = "sts:AssumeRole"
@@ -147,7 +147,7 @@ resource "aws_iam_role_policy" "dlm_create" {
 
 # Boundary only, never attached (spec 05): with it the retention grant below cannot widen beyond this volume.
 resource "aws_iam_policy" "dlm_boundary" {
-  name = "${var.cell}-forgejo-dlm-boundary"
+  name = "${var.installation}-forgejo-dlm-boundary"
   policy = jsonencode({ Version = "2012-10-17", Statement = concat(local.dlm_create.forgejo, [
     { Sid = "DeleteOnlySnapshotsOfThisVolume", Effect = "Allow", Action = ["ec2:DeleteSnapshot"], Resource = local.snapshots, Condition = { StringEquals = { "ec2:ResourceTag/${local.source_key}" = local.volume.id } } }
   ]) })
@@ -204,7 +204,7 @@ data "aws_ebs_volume" "postgres" {
     values = ["postgres-*"]
   }
   filter {
-    name   = "tag:kubernetes.io/cluster/${var.cell}"
+    name   = "tag:kubernetes.io/cluster/${var.installation}"
     values = ["owned"]
   }
   lifecycle {
@@ -222,7 +222,7 @@ resource "aws_ec2_tag" "postgres" {
 }
 
 resource "aws_iam_role" "dlm_postgres" {
-  name                 = "${var.cell}-postgres-dlm"
+  name                 = "${var.installation}-postgres-dlm"
   permissions_boundary = aws_iam_policy.dlm_postgres_boundary.arn
   tags                 = local.pg_tags
   assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
@@ -237,7 +237,7 @@ resource "aws_iam_role_policy" "dlm_postgres_create" {
 }
 
 resource "aws_iam_policy" "dlm_postgres_boundary" {
-  name = "${var.cell}-postgres-dlm-boundary"
+  name = "${var.installation}-postgres-dlm-boundary"
   tags = local.pg_tags
   policy = jsonencode({ Version = "2012-10-17", Statement = concat(local.dlm_create.postgres, [
     { Sid = "DeleteOnlySnapshotsOfThisVolume", Effect = "Allow", Action = ["ec2:DeleteSnapshot"], Resource = local.snapshots, Condition = { StringEquals = { "ec2:ResourceTag/${local.pg_source_key}" = local.pg_volume.id } } }
@@ -282,7 +282,7 @@ resource "aws_iam_role_policy" "dlm_postgres_delete" {
 }
 
 resource "aws_kms_key" "sicherung" {
-  description             = "Forgejo backup bucket ${var.cell}"
+  description             = "Forgejo backup bucket ${var.installation}"
   enable_key_rotation     = true
   deletion_window_in_days = 30
   lifecycle {
@@ -294,11 +294,11 @@ resource "aws_kms_key" "sicherung" {
 data "terraform_remote_state" "cell" {
   count     = local.zellschluessel ? 1 : 0
   backend   = "s3"
-  workspace = var.cell
+  workspace = var.installation
   config = {
     bucket               = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml")).spec.stateBucket.name
     key                  = "cell.tfstate"
-    workspace_key_prefix = "cells"
+    workspace_key_prefix = "installations"
     region               = local.spec.region
   }
 }
@@ -392,7 +392,7 @@ resource "aws_s3_bucket_policy" "sicherung" {
 
 resource "aws_iam_role" "pod" {
   for_each             = local.pods
-  name                 = "${var.cell}-${each.value.service_account}"
+  name                 = "${var.installation}-${each.value.service_account}"
   permissions_boundary = aws_iam_policy.pod[each.key].arn
   assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
     Effect = "Allow", Action = ["sts:AssumeRole", "sts:TagSession"], Principal = { Service = "pods.eks.amazonaws.com" },
@@ -407,7 +407,7 @@ resource "aws_iam_role" "pod" {
 # Permissions and boundary in one document, as for the other Pod Identity roles.
 resource "aws_iam_policy" "pod" {
   for_each = local.pods
-  name     = "${var.cell}-${each.value.service_account}"
+  name     = "${var.installation}-${each.value.service_account}"
   policy = jsonencode({ Version = "2012-10-17", Statement = concat([
     { Sid = "OwnKeys", Effect = "Allow", Action = each.value.actions, Resource = [for key in each.value.keys : "${local.bucket_arn}/${key}"] },
     { Sid = "BucketKeyThroughS3", Effect = "Allow", Action = each.value.kms, Resource = local.schluessel, Condition = { StringEquals = { "kms:ViaService" = "s3.${local.spec.region}.amazonaws.com" } } }

@@ -4,7 +4,7 @@
      Zentrale), so the PushSecret never deletes it first. Same file in blaupause/factory-host. */ -}}
 {{- define "eintrag.loeschen" -}}
 {{- $root := index . 0 -}}
-{{- if and $root.Values.cell.wegwerf (not (has (printf "%s/%s" (index . 1) (index . 2)) ($root.Values.cell.wurzelEintraege | default list))) -}}
+{{- if and $root.Values.installation.wegwerf (not (has (printf "%s/%s" (index . 1) (index . 2)) ($root.Values.installation.wurzelEintraege | default list))) -}}
 Delete
 {{- else -}}
 None

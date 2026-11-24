@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Host-Objekte je Factory aus dem Chart factory-host (E23.316)",
-  "description": "Eingabe der Wurzel infra/cell-addons: je Cell und erklärter Factory (keycloak.factories in infra/zentrale/eingabe/<cell>.yaml, soweit unter blaupause/cells/<cell>/factories/ vorhanden) die Schalter für das ApplicationSet factory-host. Eine Factory, die hier fehlt, nimmt die Defaults: ihre Host-Objekte rendert das Chart blaupause/factory-host/ mit neuen Namen.",
+  "description": "Eingabe der Wurzel infra/cell-addons: je Cell und erklärter Factory (keycloak.factories in infra/zentrale/eingabe/<installation>.yaml, soweit unter blaupause/installations/<installation>/factories/ vorhanden) die Schalter für das ApplicationSet factory-host. Eine Factory, die hier fehlt, nimmt die Defaults: ihre Host-Objekte rendert das Chart blaupause/factory-host/ mit neuen Namen.",
   "type": "object",
-  "propertyNames": {"pattern": "^(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$"},
+  "propertyNames": {"pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$"},
   "additionalProperties": {
     "type": "object",
     "propertyNames": {"pattern": "^[a-z][a-z0-9-]{0,29}$"},
@@ -12,13 +12,13 @@
       "additionalProperties": false,
       "properties": {
         "hostAusChart": {
-          "description": "Vorübergehend, nur für die Übergabe einer laufenden Factory: false lässt ihre Host-Objekte bei der Application bootstrap und ihren Dateien unter blaupause/cells/<cell>/; true gibt sie dem ApplicationSet factory-host. pilot wechselt im Übergabeschritt auf true (infra/cell-addons/README.md, Abschnitt „Übergabe von pilot an das Chart“); danach entfällt das Feld.",
+          "description": "Vorübergehend, nur für die Übergabe einer laufenden Factory: false lässt ihre Host-Objekte bei der Application bootstrap und ihren Dateien unter blaupause/installations/<installation>/; true gibt sie dem ApplicationSet factory-host. pilot wechselt im Übergabeschritt auf true (infra/cell-addons/README.md, Abschnitt „Übergabe von pilot an das Chart“); danach entfällt das Feld.",
           "type": "boolean",
           "default": true,
           "x-wirkung": {"kosten": "keine zusätzlichen", "riskClass": 2, "aenderbar": "nur in der Übergabe"}
         },
         "bestand": {
-          "description": "Die Factory von vor dem Chart: ihre Objekte in geteilten Namespaces behalten die alten Namen ohne -<factory> (Value bestand des Charts). Nur die eigene Factory der Cell (spec.factory in infra/zellen/<cell>.yaml, heute pilot); das Schema kennt das Manifest nicht, darum verweigern es die Precondition in main.tf, plan_guard.py und das Chart.",
+          "description": "Die Factory von vor dem Chart: ihre Objekte in geteilten Namespaces behalten die alten Namen ohne -<factory> (Value bestand des Charts). Nur die eigene Factory der Cell (spec.factory in infra/installationen/<installation>.yaml, heute pilot); das Schema kennt das Manifest nicht, darum verweigern es die Precondition in main.tf, plan_guard.py und das Chart.",
           "type": "boolean",
           "default": false,
           "x-wirkung": {"kosten": "keine zusätzlichen", "riskClass": 2, "aenderbar": "mit-neuaufbau"}

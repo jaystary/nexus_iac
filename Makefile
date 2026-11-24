@@ -12,5 +12,5 @@ pre-ci:
 	$(PYTHON) -m unittest discover -s tools/guard
 	$(PYTHON) infra/cell/no_name_literals_test.py
 	$(PYTHON) infra/zentrale/wurzel/keycloak_proxy_test.py
-	$(PYTHON) infra/zellen/check.py
+	$(PYTHON) infra/installationen/check.py
 	$(PYTHON) infra/konten/check.py

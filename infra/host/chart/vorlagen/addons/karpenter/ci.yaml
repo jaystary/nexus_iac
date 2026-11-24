@@ -13,7 +13,7 @@ metadata:
     fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
   name: ci
@@ -26,11 +26,11 @@ spec:
     ebs:
       deleteOnTermination: true
       encrypted: true
-      kmsKeyID: arn:aws:kms:{{ .Values.cell.region }}:{{ .Values.cell.konto }}:key/{{ .Values.rueck.ebsSchluessel }}
+      kmsKeyID: arn:aws:kms:{{ .Values.installation.region }}:{{ .Values.installation.konto }}:key/{{ .Values.rueck.ebsSchluessel }}
       volumeSize: 100Gi
       volumeType: gp3
     rootVolume: true
-  instanceProfile: {{ .Values.cell.name }}-karpenter-node
+  instanceProfile: {{ .Values.installation.name }}-karpenter-node
   metadataOptions:
     httpEndpoint: enabled
     httpProtocolIPv6: disabled
@@ -41,9 +41,9 @@ spec:
   subnetSelectorTerms:
   - id: {{ .Values.rueck.karpenterSubnetz }}
   tags:
-    fabrik.example.org/cell: {{ .Values.cell.name }}
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/typ: {{ .Values.cell.typ }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/typ: {{ .Values.installation.typ }}
 ---
 apiVersion: karpenter.sh/v1
 kind: NodePool
@@ -55,7 +55,7 @@ metadata:
     fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
   name: ci

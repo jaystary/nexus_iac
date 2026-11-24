@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Rücklesungen einer Cell",
-  "description": "Werte einer Cell, die erst nach einem Schritt des Ausrollens bestehen und noch von Hand in Git stehen (Spec 11, Verzeichnis der Cell als Render, E23.321). Eine Datei je Cell, infra/zellen/ruecklesung/<cell>.yaml; tools/cell_host/render.py liest sie und verweigert jede Datei, deren Schlüssel fehlt, außer einem optionalen. Kein Secret: nur öffentliche Kennungen und Zertifikate.",
+  "description": "Werte einer Cell, die erst nach einem Schritt des Ausrollens bestehen und noch von Hand in Git stehen (Spec 11, Verzeichnis der Cell als Render, E23.321). Eine Datei je Cell, infra/installationen/ruecklesung/<installation>.yaml; tools/cell_host/render.py liest sie und verweigert jede Datei, deren Schlüssel fehlt, außer einem optionalen. Kein Secret: nur öffentliche Kennungen und Zertifikate.",
   "type": "object",
   "required": [
     "apiVersion",

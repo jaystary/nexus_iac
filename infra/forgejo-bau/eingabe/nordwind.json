@@ -1,5 +1,5 @@
 {
-  "zelle": "bau-eu-central-1-21",
+  "installation": "nordwind",
   "organisation": "fabrik",
   "repository": "sfa",
   "eigentuemer_gruppe": "/platform-engineer",
@@ -10,11 +10,11 @@
     "konto": "bau-status",
     "repositories": {
       "fabrik/sfa": "ci-bridge-webhook",
-      "pilot/unternehmen": "ci-bridge-webhook-pilot-unternehmen"
+      "werk/unternehmen": "ci-bridge-webhook-werk-unternehmen"
     }
   },
   "weitere_repositories": {
-    "pilot/kontext": {
+    "werk/kontext": {
       "ungeschuetzte_dateien": [
         "streams/*/shared/**"
       ],
@@ -22,10 +22,10 @@
         "unternehmen-kontext-merge"
       ]
     },
-    "pilot/abnahme-graph": {
+    "werk/abnahme-graph": {
       "anlegen": true
     },
-    "pilot/unternehmen": {
+    "werk/unternehmen": {
       "anlegen": true,
       "lead_teams": [
         "unternehmen-lead"
@@ -53,27 +53,27 @@
       "recht": "admin"
     },
     "unternehmen-engineer": {
-      "gruppe": "/fabrik/pilot/stream/unternehmen/engineer",
+      "gruppe": "/fabrik/werk/stream/unternehmen/engineer",
       "recht": "read",
-      "repository": "pilot/unternehmen",
+      "repository": "werk/unternehmen",
       "einheiten": [
         "repo.code",
         "repo.pulls"
       ]
     },
     "unternehmen-daten": {
-      "gruppe": "/fabrik/pilot/stream/unternehmen/engineer",
+      "gruppe": "/fabrik/werk/stream/unternehmen/engineer",
       "recht": "read",
-      "repository": "pilot/kontext",
+      "repository": "werk/kontext",
       "einheiten": [
         "repo.code",
         "repo.pulls"
       ]
     },
     "unternehmen-lead": {
-      "gruppe": "/fabrik/pilot/stream/unternehmen/lead",
+      "gruppe": "/fabrik/werk/stream/unternehmen/lead",
       "recht": "write",
-      "repository": "pilot/unternehmen",
+      "repository": "werk/unternehmen",
       "einheiten": [
         "repo.code",
         "repo.issues",
@@ -81,17 +81,17 @@
       ]
     },
     "unternehmen-kontext-merge": {
-      "gruppe": "/fabrik/pilot/stream/unternehmen/lead",
+      "gruppe": "/fabrik/werk/stream/unternehmen/lead",
       "recht": "write",
-      "repository": "pilot/kontext",
+      "repository": "werk/kontext",
       "einheiten": [
         "repo.code"
       ]
     },
     "unternehmen-kontext-pulls": {
-      "gruppe": "/fabrik/pilot/stream/unternehmen/lead",
+      "gruppe": "/fabrik/werk/stream/unternehmen/lead",
       "recht": "read",
-      "repository": "pilot/kontext",
+      "repository": "werk/kontext",
       "einheiten": [
         "repo.pulls"
       ]
@@ -166,36 +166,36 @@
       ],
       "ablage": {
         "art": "secretsmanager",
-        "name": "fabrik/pilot/bau-eu-central-1-21/stellwerk/forgejo-token"
+        "name": "fabrik/werk/nordwind/stellwerk/forgejo-token"
       }
     },
     "agent-api-kontext-leser": {
-      "zweck": "Factory API der Cell: veröffentlichte Digests auf main von pilot/kontext lesen, nur dort (Spec 32 E22.35)",
-      "repository": "pilot/kontext",
+      "zweck": "Factory API der Cell: veröffentlichte Digests auf main von werk/kontext lesen, nur dort (Spec 32 E22.35)",
+      "repository": "werk/kontext",
       "recht": "read",
       "scopes": [
         "read:repository"
       ],
       "ablage": {
         "art": "secretsmanager",
-        "name": "fabrik/pilot/bau-eu-central-1-21/stellwerk/kontext-forgejo-token"
+        "name": "fabrik/werk/nordwind/stellwerk/kontext-forgejo-token"
       }
     },
     "kontext-gateway-leser": {
-      "zweck": "Route kontext-repo der Cell: Register und Digests auf main von pilot/kontext für den Kontext-Router lesen, nur dort (Spec 46 3.3 E5.6d)",
-      "repository": "pilot/kontext",
+      "zweck": "Route kontext-repo der Cell: Register und Digests auf main von werk/kontext für den Kontext-Router lesen, nur dort (Spec 46 3.3 E5.6d)",
+      "repository": "werk/kontext",
       "recht": "read",
       "scopes": [
         "read:repository"
       ],
       "ablage": {
         "art": "secretsmanager",
-        "name": "fabrik/pilot/bau-eu-central-1-21/stellwerk/kontext-gateway-token"
+        "name": "fabrik/werk/nordwind/stellwerk/kontext-gateway-token"
       }
     },
-    "hold-writer-pilot": {
-      "zweck": "Hold Queue der Cell: Issue, Branch und PR des Decision Records in pilot/kontext (Spec 51 E14.29)",
-      "repository": "pilot/kontext",
+    "hold-writer-werk": {
+      "zweck": "Hold Queue der Cell: Issue, Branch und PR des Decision Records in werk/kontext (Spec 51 E14.29)",
+      "repository": "werk/kontext",
       "recht": "write",
       "scopes": [
         "write:repository",
@@ -203,22 +203,22 @@
       ],
       "ablage": {
         "art": "secretsmanager",
-        "name": "fabrik/pilot/bau-eu-central-1-21/stellwerk/hold-forgejo-token"
+        "name": "fabrik/werk/nordwind/stellwerk/hold-forgejo-token"
       }
     },
-    "teilen-pilot": {
-      "zweck": "Agent Controller der Cell: geteilte Ergebnisse eines Tasks unter streams/*/shared/ in pilot/kontext schreiben (Spec 46 3.3 E22.61)",
-      "repository": "pilot/kontext",
+    "teilen-werk": {
+      "zweck": "Agent Controller der Cell: geteilte Ergebnisse eines Tasks unter streams/*/shared/ in werk/kontext schreiben (Spec 46 3.3 E22.61)",
+      "repository": "werk/kontext",
       "recht": "write",
       "scopes": [
         "write:repository"
       ],
       "ablage": {
         "art": "secretsmanager",
-        "name": "fabrik/pilot/bau-eu-central-1-21/fab-pilot/teilen-forgejo-token"
+        "name": "fabrik/werk/nordwind/fab-werk/teilen-forgejo-token"
       }
     },
-    "stream-vorschlag-pilot": {
+    "stream-vorschlag-werk": {
       "zweck": "Factory API der Cell: Branch und Pull Request eines vorgeschlagenen Streams am Factory-Manifest in fabrik/sfa, nie main (Spec 46 3.4 E22.47)",
       "recht": "write",
       "scopes": [
@@ -226,12 +226,12 @@
       ],
       "ablage": {
         "art": "secretsmanager",
-        "name": "fabrik/pilot/bau-eu-central-1-21/stellwerk/vorschlag-forgejo-token"
+        "name": "fabrik/werk/nordwind/stellwerk/vorschlag-forgejo-token"
       }
     },
     "abnahme-graph-saat": {
-      "zweck": "Laptop: die synthetischen Tickets aus infra/zentrale/abnahme/graph nach pilot/abnahme-graph übernehmen, nur dort (Spec 12 E19.65)",
-      "repository": "pilot/abnahme-graph",
+      "zweck": "Laptop: die synthetischen Tickets aus infra/zentrale/abnahme/graph nach werk/abnahme-graph übernehmen, nur dort (Spec 12 E19.65)",
+      "repository": "werk/abnahme-graph",
       "recht": "write",
       "scopes": [
         "write:issue"
@@ -242,44 +242,44 @@
       }
     },
     "gate-status-unternehmen": {
-      "zweck": "Gate Service der Cell: Schutz von main lesen und stellwerk/gate setzen, nur in pilot/unternehmen (Spec 48 Abschnitt 2, E23.22)",
-      "repository": "pilot/unternehmen",
+      "zweck": "Gate Service der Cell: Schutz von main lesen und stellwerk/gate setzen, nur in werk/unternehmen (Spec 48 Abschnitt 2, E23.22)",
+      "repository": "werk/unternehmen",
       "recht": "write",
       "scopes": [
         "write:repository"
       ],
       "ablage": {
         "art": "secretsmanager",
-        "name": "fabrik/pilot/bau-eu-central-1-21/stellwerk/gate-unternehmen-forgejo-token"
+        "name": "fabrik/werk/nordwind/stellwerk/gate-unternehmen-forgejo-token"
       }
     },
     "gate-revision-unternehmen": {
-      "zweck": "Snapshot-Job der Gate-Runde: Repository, PR und Commits von pilot/unternehmen lesen (Spec 48 Abschnitt 2, E23.22)",
-      "repository": "pilot/unternehmen",
+      "zweck": "Snapshot-Job der Gate-Runde: Repository, PR und Commits von werk/unternehmen lesen (Spec 48 Abschnitt 2, E23.22)",
+      "repository": "werk/unternehmen",
       "recht": "read",
       "scopes": [
         "read:repository"
       ],
       "ablage": {
         "art": "secretsmanager",
-        "name": "fabrik/pilot/bau-eu-central-1-21/stellwerk/gate-revision-unternehmen-forgejo-token"
+        "name": "fabrik/werk/nordwind/stellwerk/gate-revision-unternehmen-forgejo-token"
       }
     },
     "agent-api-leser-unternehmen": {
-      "zweck": "Factory API der Cell: Arbeitsgraph des Streams unternehmen aus den Issues von pilot/unternehmen lesen, nur dort (Spec 52 Abschnitt 2.4, E23.320)",
-      "repository": "pilot/unternehmen",
+      "zweck": "Factory API der Cell: Arbeitsgraph des Streams unternehmen aus den Issues von werk/unternehmen lesen, nur dort (Spec 52 Abschnitt 2.4, E23.320)",
+      "repository": "werk/unternehmen",
       "recht": "read",
       "scopes": [
         "read:issue"
       ],
       "ablage": {
         "art": "secretsmanager",
-        "name": "fabrik/pilot/bau-eu-central-1-21/stellwerk/graph-unternehmen-forgejo-token"
+        "name": "fabrik/werk/nordwind/stellwerk/graph-unternehmen-forgejo-token"
       }
     },
     "ergebnis-leser-unternehmen": {
-      "zweck": "Laptop: Status, PR und Kopf von pilot/unternehmen für Ergebnisdatei und Bindung lesen (Spec 48 Abschnitt 2, E23.22)",
-      "repository": "pilot/unternehmen",
+      "zweck": "Laptop: Status, PR und Kopf von werk/unternehmen für Ergebnisdatei und Bindung lesen (Spec 48 Abschnitt 2, E23.22)",
+      "repository": "werk/unternehmen",
       "recht": "read",
       "scopes": [
         "read:repository"
@@ -290,8 +290,8 @@
       }
     },
     "kontext-leser-unternehmen": {
-      "zweck": "Laptop: Lesekonto des Koordinators nach E-311, liest jeden Merge auf main von pilot/kontext zurück, nur dort (Spec 29, E23.22)",
-      "repository": "pilot/kontext",
+      "zweck": "Laptop: Lesekonto des Koordinators nach E-311, liest jeden Merge auf main von werk/kontext zurück, nur dort (Spec 29, E23.22)",
+      "repository": "werk/kontext",
       "recht": "read",
       "scopes": [
         "read:repository"
@@ -302,20 +302,20 @@
       }
     },
     "gate-register-unternehmen": {
-      "zweck": "Gate Service der Cell, zweite Bindung: Schutz von main und Register der Präzedenzfälle in pilot/kontext lesen, nur dort (Spec 27 E21.198, Spec 48 Abschnitt 2, E23.154)",
-      "repository": "pilot/kontext",
+      "zweck": "Gate Service der Cell, zweite Bindung: Schutz von main und Register der Präzedenzfälle in werk/kontext lesen, nur dort (Spec 27 E21.198, Spec 48 Abschnitt 2, E23.154)",
+      "repository": "werk/kontext",
       "recht": "read",
       "scopes": [
         "read:repository"
       ],
       "ablage": {
         "art": "secretsmanager",
-        "name": "fabrik/pilot/bau-eu-central-1-21/stellwerk/gate-register-unternehmen-forgejo-token"
+        "name": "fabrik/werk/nordwind/stellwerk/gate-register-unternehmen-forgejo-token"
       }
     },
     "bau-pin-unternehmen": {
-      "zweck": "ci-bridge: Pin-PR einer Template-Version in pilot/unternehmen, schiebt nur auf Zweige task/*-pin-* (Spec 48 Abschnitt 5.4, Pin-Token je Repository, E23.26b)",
-      "repository": "pilot/unternehmen",
+      "zweck": "ci-bridge: Pin-PR einer Template-Version in werk/unternehmen, schiebt nur auf Zweige task/*-pin-* (Spec 48 Abschnitt 5.4, Pin-Token je Repository, E23.26b)",
+      "repository": "werk/unternehmen",
       "recht": "write",
       "zweige": "task/*-pin-*",
       "scopes": [
@@ -323,12 +323,12 @@
       ],
       "ablage": {
         "art": "secretsmanager",
-        "name": "fabrik/pilot/bau-eu-central-1-21/bau-ci/bau-pin-unternehmen"
+        "name": "fabrik/werk/nordwind/bau-ci/bau-pin-unternehmen"
       }
     },
     "task-ci-unternehmen": {
-      "zweck": "Laptop: Autor der Quell- und Freigabe-PRs in pilot/unternehmen, schiebt nur auf Zweige task/* und gibt nichts frei; die eine Freigabe auf main bleibt bei unternehmen-lead (Spec 48 Abschnitt 2, E-436, E23.149)",
-      "repository": "pilot/unternehmen",
+      "zweck": "Laptop: Autor der Quell- und Freigabe-PRs in werk/unternehmen, schiebt nur auf Zweige task/* und gibt nichts frei; die eine Freigabe auf main bleibt bei unternehmen-lead (Spec 48 Abschnitt 2, E-436, E23.149)",
+      "repository": "werk/unternehmen",
       "recht": "write",
       "zweige": "task/*",
       "scopes": [
@@ -340,8 +340,8 @@
       }
     },
     "argocd-leser-unternehmen": {
-      "zweck": "Argo CD der Cell: Capabilities und Versionen von pilot/unternehmen lesen, die die Application fab-pilot-kontext-unternehmen in den vCluster synct (Spec 56 Abschnitt 13.3, E21.167)",
-      "repository": "pilot/unternehmen",
+      "zweck": "Argo CD der Cell: Capabilities und Versionen von werk/unternehmen lesen, die die Application fab-werk-kontext-unternehmen in den vCluster synct (Spec 56 Abschnitt 13.3, E21.167)",
+      "repository": "werk/unternehmen",
       "recht": "read",
       "scopes": [
         "read:repository"
@@ -349,7 +349,7 @@
       "ablage": {
         "art": "secret",
         "namespace": "argocd",
-        "name": "pilot-unternehmen-repo",
+        "name": "werk-unternehmen-repo",
         "format": "argocd-repository"
       }
     }

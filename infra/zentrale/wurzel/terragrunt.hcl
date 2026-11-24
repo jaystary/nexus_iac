@@ -1,4 +1,4 @@
-# Unit of the Zentrale root (spec 51 "Wurzel der Zentrale", E23.321). The Cell comes from CELL through root.hcl; backend, workspace,
+# Unit of the Zentrale root (spec 51 "Wurzel der Zentrale", E23.321). The Cell comes from INSTALLATION through root.hcl; backend, workspace,
 # data directory and variables are those the root always had, so the state of a running Cell is found unchanged.
 include "root" {
   path   = find_in_parent_folders("root.hcl")
@@ -6,8 +6,8 @@ include "root" {
 }
 
 locals {
-  cell  = include.root.locals.cell
-  endet = include.root.locals.endet
+  installation = include.root.locals.installation
+  endet        = include.root.locals.endet
   # Keycloak data of a Cell without an end is never deleted (AGENTS.md, operating rules): every resource of the module keycloak,
   # every keycloak_* resource of the root, both read from the .tf files so a new one is covered, and what the root writes only with
   # keycloakBereit (the passwords of the acceptance accounts and the client secrets).
@@ -50,22 +50,22 @@ generate "keycloak_modul_bleibt" {
 }
 
 terraform {
-  # Every command runs in the Cell's workspace (state rebuild/<cell>/zentrale.tfstate) and its own data directory. init keeps the
+  # Every command runs in the Cell's workspace (state installations/<installation>/zentrale.tfstate) and its own data directory. init keeps the
   # default workspace of root.hcl: it refuses a workspace that does not exist yet as soon as another Cell's exists (first run of
   # Cell 04, 19.11.2026); the first apply creates the Cell's.
   extra_arguments "zelle_init" {
     commands = ["init"]
     env_vars = {
-      TF_DATA_DIR                         = "${get_terragrunt_dir()}/.terraform/zentralen/${local.cell}"
+      TF_DATA_DIR                         = "${get_terragrunt_dir()}/.terraform/zentralen/${local.installation}"
       AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = "true"
     }
   }
-  extra_arguments "zelle" {
+  extra_arguments "installation" {
     commands = ["plan", "apply", "destroy", "refresh", "import", "output", "show", "state", "validate", "console",
     "force-unlock", "providers", "workspace", "taint", "untaint"]
     env_vars = {
-      TF_WORKSPACE                        = local.cell
-      TF_DATA_DIR                         = "${get_terragrunt_dir()}/.terraform/zentralen/${local.cell}"
+      TF_WORKSPACE                        = local.installation
+      TF_DATA_DIR                         = "${get_terragrunt_dir()}/.terraform/zentralen/${local.installation}"
       TF_IN_AUTOMATION                    = "1"
       AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = "true"
     }
@@ -89,6 +89,6 @@ terraform {
 }
 
 inputs = {
-  eingabe = "${get_terragrunt_dir()}/../eingabe/${local.cell}.yaml"
+  eingabe = "${get_terragrunt_dir()}/../eingabe/${local.installation}.yaml"
   endet   = local.endet
 }

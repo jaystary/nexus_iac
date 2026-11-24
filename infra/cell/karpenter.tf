@@ -177,13 +177,13 @@ resource "aws_iam_role_policy" "karpenter" {
         Sid      = "AllowCellVolumeKey"
         Effect   = "Allow"
         Action   = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey"]
-        Resource = local.cell_ebs_key.arn
+        Resource = local.installation_ebs_key.arn
       },
       {
         Sid       = "AllowCellVolumeKeyGrants"
         Effect    = "Allow"
         Action    = "kms:CreateGrant"
-        Resource  = local.cell_ebs_key.arn
+        Resource  = local.installation_ebs_key.arn
         Condition = { Bool = { "kms:GrantIsForAWSResource" = "true" } }
       },
     ]
@@ -201,7 +201,7 @@ resource "aws_iam_instance_profile" "karpenter_node" {
 resource "aws_kms_grant" "spot_volumes" {
   count             = local.m1_capacity ? 1 : 0
   name              = "${local.name}-ec2-spot"
-  key_id            = local.cell_ebs_key.arn
+  key_id            = local.installation_ebs_key.arn
   grantee_principal = "arn:aws:iam::${local.spec.account}:role/aws-service-role/spot.amazonaws.com/AWSServiceRoleForEC2Spot"
   operations        = ["Decrypt", "Encrypt", "GenerateDataKey", "GenerateDataKeyWithoutPlaintext", "CreateGrant", "DescribeKey", "ReEncryptFrom", "ReEncryptTo"]
 }

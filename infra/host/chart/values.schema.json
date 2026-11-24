@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Values des Charts cell-host",
-  "description": "Werte einer Cell (Spec 11, Verzeichnis der Cell als Render): tools/cell_host/render.py rechnet sie aus infra/zellen/<cell>.yaml, infra/konten/<account>.yaml und infra/zellen/ruecklesung/<cell>.yaml; die Werte der zwei Eingaben der Factory API dazu aus infra/zentrale/eingabe/<cell>.yaml und der Eingabe der Cell in infra/digest.",
+  "description": "Werte einer Cell (Spec 11, Verzeichnis der Cell als Render): tools/cell_host/render.py rechnet sie aus infra/installationen/<installation>.yaml, infra/konten/<account>.yaml und infra/installationen/ruecklesung/<installation>.yaml; die Werte der zwei Eingaben der Factory API dazu aus infra/zentrale/eingabe/<installation>.yaml und der Eingabe der Cell in infra/digest.",
   "type": "object",
   "required": [
-    "cell",
+    "installation",
     "rueck",
     "agentApi",
     "gruppen",
@@ -63,7 +63,7 @@
       },
       "x-optional": true
     },
-    "cell": {
+    "installation": {
       "type": "object",
       "description": "Abgeleitet aus der Cell-Eingabe und einer Namensregel.",
       "required": [
@@ -163,7 +163,7 @@
         },
         "secretPraefix": {
           "type": "string",
-          "description": "fabrik/<factory>/<cell>, Präfix der Namespaces ohne Factory.",
+          "description": "fabrik/<factory>/<installation>, Präfix der Namespaces ohne Factory.",
           "x-wirkung": {
             "kosten": "keine",
             "riskClass": 2,
@@ -213,7 +213,7 @@
         },
         "trustDomain": {
           "type": "string",
-          "pattern": "^([a-z][a-z0-9]{1,15}\\.)?(bau|exp|prod)\\.fabrik$",
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$",
           "description": "Trust Domain der SPIRE-Wurzel der Cell: spec.trustDomain der Cell-Eingabe, für eine Wegwerfprobe (wiederaufbauVon) die ihres Eigentümers (infra/spire/aws).",
           "x-wirkung": {
             "kosten": "keine",
@@ -234,7 +234,7 @@
         "spireSchluessel": {
           "type": "string",
           "enum": ["seeder", "disk"],
-          "description": "Ausgabe spire_server.schluessel von infra/spire/aws: spec.spireSchluessel der Cell-Eingabe mit Default und Eigentümer aufgelöst (infra/zellen/cell.schema.json). disk: der Chart rendert den SPIRE-Server mit dem KeyManager disk (Ende von addons/spire/grundlage.yaml) und Agent und CSI-Treiber ohne zweiten Durchgang, ohne Root-Secrets und Seeder. Fehlt es, gilt seeder: Cell 01 mit ihrem von Hand gerenderten Server, solange tools/cell_host/render.py den Wert nicht übergibt.",
+          "description": "Ausgabe spire_server.schluessel von infra/spire/aws: spec.spireSchluessel der Cell-Eingabe mit Default und Eigentümer aufgelöst (infra/installationen/installation.schema.json). disk: der Chart rendert den SPIRE-Server mit dem KeyManager disk (Ende von addons/spire/grundlage.yaml) und Agent und CSI-Treiber ohne zweiten Durchgang, ohne Root-Secrets und Seeder. Fehlt es, gilt seeder: Cell 01 mit ihrem von Hand gerenderten Server, solange tools/cell_host/render.py den Wert nicht übergibt.",
           "x-wirkung": {
             "kosten": "siehe spec.spireSchluessel der Cell-Eingabe",
             "riskClass": 2,
@@ -264,7 +264,7 @@
         },
         "wegwerf": {
           "type": "boolean",
-          "description": "Wegwerf-Cell nach E-479 Punkt 1: spec.lebensdauer trägt ein Datum, und die Cell ist nicht die kontoweiteCell ihres Kontos. Nur dann gibt die StorageClass gp3 ihre Volumes mit dem Claim auf (reclaimPolicy Delete).",
+          "description": "Wegwerf-Cell nach E-479 Punkt 1: spec.lebensdauer trägt ein Datum, und die Cell ist nicht die kontoweiteInstallation ihres Kontos. Nur dann gibt die StorageClass gp3 ihre Volumes mit dem Claim auf (reclaimPolicy Delete).",
           "x-wirkung": {
             "kosten": "keine",
             "riskClass": 2,
@@ -274,7 +274,7 @@
         "grundlageVorForgejo": {
           "type": "boolean",
           "x-optional": true,
-          "description": "spec.grundlageVorForgejo der Cell (infra/zellen/cell.schema.json): cert-manager kommt als EKS-Add-on aus infra/cell und gp3 aus dem Release zentrale, das Verzeichnis rendert weder die Application cert-manager mit ihrem Namespace noch gp3. Fehlt ohne das Feld (E23.342).",
+          "description": "spec.grundlageVorForgejo der Cell (infra/installationen/installation.schema.json): cert-manager kommt als EKS-Add-on aus infra/cell und gp3 aus dem Release zentrale, das Verzeichnis rendert weder die Application cert-manager mit ihrem Namespace noch gp3. Fehlt ohne das Feld (E23.342).",
           "x-wirkung": {
             "kosten": "keine",
             "riskClass": 2,
@@ -286,7 +286,7 @@
         "werkstattRunner": {
           "type": "boolean",
           "x-optional": true,
-          "description": "Ob infra/werkstatt-runner/eingabe/<cell>.yaml besteht: nur dann rendert das Verzeichnis die Runner der Werkstatt (Spec 60) mit ihren zwei Namespaces und Applications. Fehlt: keine.",
+          "description": "Ob infra/werkstatt-runner/eingabe/<installation>.yaml besteht: nur dann rendert das Verzeichnis die Runner der Werkstatt (Spec 60) mit ihren zwei Namespaces und Applications. Fehlt: keine.",
           "x-wirkung": {
             "kosten": "keine",
             "riskClass": 2,
@@ -298,7 +298,7 @@
           "type": "array",
           "items": { "type": "string" },
           "x-optional": true,
-          "description": "Die Namespaces aus namensraeume von infra/external-secrets/eingabe/<cell>.yaml: nur für sie rendert das Verzeichnis die Dateien unter addons/external-secrets/namensraeume/, deren Namespace nicht jede Cell hat (bau-ci, werkstatt-runner). Fehlt ohne Eingabe.",
+          "description": "Die Namespaces aus namensraeume von infra/external-secrets/eingabe/<installation>.yaml: nur für sie rendert das Verzeichnis die Dateien unter addons/external-secrets/namensraeume/, deren Namespace nicht jede Cell hat (bau-ci, werkstatt-runner). Fehlt ohne Eingabe.",
           "x-wirkung": {
             "kosten": "keine",
             "riskClass": 2,
@@ -315,7 +315,7 @@
     },
     "rueck": {
       "type": "object",
-      "description": "Rücklesungen der Cell nach Schlüssel (infra/zellen/ruecklesung/<cell>.yaml).",
+      "description": "Rücklesungen der Cell nach Schlüssel (infra/installationen/ruecklesung/<installation>.yaml).",
       "additionalProperties": {
         "type": "string"
       },
@@ -377,7 +377,7 @@
       "items": {
         "type": "string"
       },
-      "description": "Blattgruppen der Factory der Cell im Realm, sortiert: Output leaves von infra/zentrale/keycloak für infra/zentrale/eingabe/<cell>.yaml (Rollen der Factory, freie Gruppen, Rollen je Stream).",
+      "description": "Blattgruppen der Factory der Cell im Realm, sortiert: Output leaves von infra/zentrale/keycloak für infra/zentrale/eingabe/<installation>.yaml (Rollen der Factory, freie Gruppen, Rollen je Stream).",
       "x-wirkung": {
         "kosten": "keine",
         "riskClass": 2,
