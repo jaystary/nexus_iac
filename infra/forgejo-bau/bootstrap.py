@@ -22,6 +22,10 @@ repository of another seeder writes only the two team lists of its main rule (Sp
 (method and path, never a body). With a INSTALLATION it reaches that Cell's Forgejo through its own
 `kubectl --context INSTALLATION -n zentrale port-forward service/forgejo :8444` on a free local port, closed at the end; without a INSTALLATION
 (the Cell of eingabe.json) through 127.0.0.1:8444; --connect names another loopback forward.
+For an installation whose manifest has spec.git (the workspace layer, docs/SPEC.md 4.8) and without --eingabe it writes only
+the layer's part: the organisation and the private repository of spec.git.declarationRepo with a first commit, the protection
+of main that requires the status <spec.git.statusContext>/check, and the webhook for push, pull request and review to
+spec.git.webhookUrl, signed with the key infra/external-secrets generated in Secrets Manager.
 The admin token and the CA come from Kubernetes Secrets at run time, never from a file or an argument (Invariant 3);
 no secret value is ever printed. Exit 0 done, 1 Forgejo or cluster failed, 2 input refused.
 """
@@ -118,6 +122,15 @@ def factory_von(name):
     if not isinstance(spec.get("factory"), str) or not NAME.fullmatch(spec["factory"]):
         raise Eingabefehler(f"{name} is no permanent Cell of infra/installationen with a Factory")
     return spec["factory"]
+
+
+def schicht_eingabe(name, spec):
+    """The layer's declaration repository from the manifest (docs/SPEC.md 4.8); its fields are linted by installation.schema.json."""
+    git, controller = spec["git"], spec["workspaces"]["controller"]
+    org, _, repo = git["declarationRepo"].partition("/")
+    return {"installation": name, "organisation": org, "repository": repo, "status": f"{git['statusContext']}/check",
+            "webhook": git["webhookUrl"],
+            "hmac": f"fabrik/{spec['factory']}/{name}/{controller['namespace']}/{controller['webhookSecretName']}"}
 
 
 def andere_eingaben():
@@ -573,8 +586,8 @@ class Bootstrap:
                 continue  # vorhanden reports it open
             self.da[repo] = True  # in a dry run too, so the plan shows the accounts that follow
 
-    def schutz(self):
-        want, path = schutzregel(self.e), f"/repos/{self.org}/{self.repo}/branch_protections"
+    def schutz(self, want=None):
+        want, path = want or schutzregel(self.e), f"/repos/{self.org}/{self.repo}/branch_protections"
         cur = self.lies(f"{path}/{BRANCH}")
         if cur is None:
             self.schreibe("POST", path, want)
@@ -1100,6 +1113,36 @@ class Bootstrap:
                 if not self.dry and not gleich(self.lies(f"{path}/{BRANCH}") or {}, want_rule):
                     raise Fehler(f"protection of {full} {BRANCH} not as requested")
 
+    def schicht(self):
+        """The declaration repository of the workspace layer (docs/SPEC.md 4.8). A second run changes nothing."""
+        e, repo = self.e, f"{self.org}/{self.repo}"
+        self.organisation()
+        if self.lies(f"/repos/{repo}") is None:
+            # With a first commit: main exists, so a pull request has a base and the rule below has a branch.
+            self.schreibe("POST", f"/orgs/{self.org}/repos", {"name": self.repo, "private": True, "default_branch": BRANCH,
+                                                              "auto_init": True, "description": "Declarations of the installation"})
+        # Nobody pushes to main, admins included: a change merges only after the controller wrote its status on the pull request.
+        self.schutz({"rule_name": BRANCH, "enable_push": False, "enable_push_whitelist": False, "apply_to_admins": True,
+                     "enable_status_check": True, "status_check_contexts": [e["status"]]})
+        path = f"/repos/{repo}/hooks"
+        want = {"type": "forgejo", "active": True, "branch_filter": "*"}
+        cur = next((h for h in self.liste(path) if (h.get("config") or {}).get("url") == e["webhook"]), None)
+        if cur is not None and all(cur.get(k) == v for k, v in want.items()):
+            return
+        methode, ziel = ("POST", path) if cur is None else ("PATCH", f"{path}/{cur['id']}")
+        if self.dry:
+            self.schreibe(methode, ziel)
+            return
+        r = self.umg.sm("get-secret-value", e["hmac"])
+        if r.returncode:
+            self.offen.append(e["hmac"])
+            print(f"open: {e['hmac']}: no value in Secrets Manager, no webhook; apply infra/external-secrets, then run again")
+            return
+        geheim = json.loads(json.loads(r.stdout)["SecretString"])["current"]
+        # The events of the layer's own harness; Forgejo answers them as the families pull_request_* on a read.
+        self.schreibe(methode, ziel, dict(want, events=["pull_request", "pull_request_review", "push"],
+                                          config={"url": e["webhook"], "content_type": "json", "secret": geheim}))
+
     def lauf(self):
         self.organisation()
         self.repository()
@@ -1165,10 +1208,15 @@ def main(argv=None, umgebung=None, api=None):
     try:
         if a.cell is not None and installation(a.cell) is None:
             raise Eingabefehler(f"{a.cell} is not a permanent Cell of infra/installationen")
+        spec = installation(a.cell) if a.cell else None
+        schicht = bool(spec and "git" in spec and not a.eingabe)
         try:
-            pfad = a.eingabe or (HERE.parents[1] / installationen.eingabe("infra/forgejo-bau", a.cell) if a.cell else HERE / "eingabe.json")
-            e = pruefe(json.loads(pathlib.Path(pfad).read_text()), a.cell)
-        except (OSError, ValueError) as err:
+            if schicht:
+                e = schicht_eingabe(a.cell, spec)
+            else:
+                pfad = a.eingabe or (HERE.parents[1] / installationen.eingabe("infra/forgejo-bau", a.cell) if a.cell else HERE / "eingabe.json")
+                e = pruefe(json.loads(pathlib.Path(pfad).read_text()), a.cell)
+        except (OSError, ValueError, KeyError) as err:
             raise Eingabefehler(f"input unreadable: {type(err).__name__}")
         eigene = a.cell and not a.connect and api is None
         connect = None if eigene else verbindung(a.connect or f"127.0.0.1:{PORT}")
@@ -1176,7 +1224,7 @@ def main(argv=None, umgebung=None, api=None):
             umgebung = umgebung or Kube(e["installation"], f"https://{HOST}:{PORT}/{e['organisation']}/{e['repository']}.git", factory_von(e["installation"]))
             api = api or Forgejo(umgebung.secret(*ADMIN), umgebung.secret(*CA), connect)
             b = Bootstrap(e, api, umgebung, a.dry_run)
-            b.lauf()
+            b.schicht() if schicht else b.lauf()
     except Eingabefehler as err:
         print(f"refused: {err}", file=sys.stderr)
         return 2

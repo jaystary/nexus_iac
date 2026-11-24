@@ -219,7 +219,7 @@ Application `spire` of the hardened chart: trust domain from `spec.trustDomain`,
 ### 4.8 Git (`infra/zentrale/wurzel`; hand step `forgejo-bootstrap`)
 
 - Forgejo 15.0.11 (2.2 item 14: the newest release of the LTS line that is 7 days old; 15.0.12 follows by a new digest from 2026-11-25 19:28 UTC); `forgejoWebhookHosts` is the host of `spec.git.webhookUrl`, `<controller service>.<controller namespace>.svc.cluster.local` (Z6); database on RDS. Its login source reads Keycloak's discovery under the identity host, so the release needs the CoreDNS rewrite of 4.2.
-- The listed bootstrap step (P `infra/forgejo-bau/bootstrap.py`, extended by inputs) creates the organisation, the repository named by `spec.git.declarationRepo`, branch protection on `main` requiring `<statusContext>/check`, and the push, pull-request and review webhook to the controller with the HMAC secret read from Secrets Manager (6.8).
+- The listed bootstrap step (P `infra/forgejo-bau/bootstrap.py`; for a manifest with `spec.git` it writes only this) creates the organisation and the repository named by `spec.git.declarationRepo` (`<owner>/<repository>`) with a first commit, branch protection on `main` requiring `<statusContext>/check` with no direct push, admins included, and the push, pull-request and review webhook to `spec.git.webhookUrl` with the HMAC key read from Secrets Manager (6.8), where `infra/external-secrets` generated it under `fabrik/<factory>/<installation>/<controller namespace>/<webhookSecretName>` (key `current`).
 - Outputs: `api_url`, `declaration_repo_url`.
 
 ### 4.9 Registry and mirror list (`infra/spiegel/images.txt`, `infra/cell`)
