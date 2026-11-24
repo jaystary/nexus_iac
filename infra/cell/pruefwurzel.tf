@@ -51,7 +51,7 @@ resource "aws_kms_key" "pruefwurzel" {
 
   lifecycle {
     # Never deleted (E-311): a lost test root orphans every Twin signature of the Cell.
-    enabled         = !local.disposable_cell
+    enabled         = !local.disposable_installation
     prevent_destroy = true
   }
 }
@@ -62,12 +62,12 @@ resource "aws_kms_alias" "pruefwurzel" {
   target_key_id = aws_kms_key.pruefwurzel.key_id
 
   lifecycle {
-    enabled = !local.disposable_cell
+    enabled = !local.disposable_installation
   }
 }
 
 data "aws_kms_public_key" "pruefwurzel" {
-  count  = local.disposable_cell ? 0 : 1
+  count  = local.disposable_installation ? 0 : 1
   key_id = aws_kms_key.pruefwurzel.arn
 }
 

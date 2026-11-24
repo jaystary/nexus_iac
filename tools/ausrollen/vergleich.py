@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Compare two Cells by the written check list infra/ausrollen-vergleich.yaml (spec 11, "Vergleich zweier Cells").
 
-    vergleich.py lesen --cell CELL --out DIR               one reading per check of one Cell plus manifest.json
+    vergleich.py lesen --installation INSTALLATION --out DIR               one reading per check of one Cell plus manifest.json
     vergleich.py vergleichen --a DIR --b DIR --out FILE    one row per check; exit 0 only if every check holds
     vergleich.py --check                                   schema and every command read-only
 
 Reads only. Before anything runs, every command of the list must have one of the read-only forms below; a Secret is never
 read, not even its name. Never writes to a cluster or to AWS and needs no model (Invariants 8 and 9). Standard library plus
-PyYAML. The Cell's values come from its manifest and account file (infra/zellen, infra/konten); a tofu check runs through
+PyYAML. The Cell's values come from its manifest and account file (infra/installationen, infra/konten); a tofu check runs through
 Terragrunt in the unit infra/<root>, which sets the root's workspace and data directory for the Cell (infra/root.hcl).
 """
 import argparse
@@ -36,14 +36,14 @@ def _load(name, rel):
     return mod
 
 
-zellen = _load("zellen_check", "infra/zellen/check.py")
+installationen = _load("installationen_check", "infra/installationen/check.py")
 
 
 class Refused(Exception):
     pass
 
 
-CELL_NAME = re.compile(r"(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}")
+NAME = re.compile(r"[a-z][a-z0-9-]{0,19}[a-z0-9]")
 # Refused before a reading: they change what tofu, aws, kubectl and helm talk to, or which provider binaries tofu loads
 # (TF_CLI_CONFIG_FILE carries dev_overrides). TF_REATTACH_PROVIDERS swaps the provider process, TF_LOG* writes requests
 # with credentials, AWS_CA_BUNDLE trusts another CA, TF_WORKSPACE and TF_DATA_DIR choose another state (review 17.11.).
@@ -117,7 +117,7 @@ AWS_FLAGS = {"--region", "--query", "--output"}
 # Never, in any position: they write, run code in a Pod, copy files, stream logs or read a secret value.
 FORBIDDEN = {"exec", "logs", "port-forward", "cp", "apply", "delete", "patch", "create", "edit", "scale", "rollout",
              "get-secret-value"}
-PLACEHOLDERS = ("cell", "account", "region", "factory", "praefix", "registry")
+PLACEHOLDERS = ("installation", "account", "region", "factory", "praefix", "registry")
 # Values two Cells may share without a defect: one account holds several Cells, a Cell with registry art vorhanden pulls
 # from another Cell's registry, a Factory name may repeat in each Cell. Every other name is the Cell's own.
 SHARED = {"<account>", "<region>", "<factory>", "<registry>"}
@@ -125,7 +125,7 @@ SHARED = {"<account>", "<region>", "<factory>", "<registry>"}
 MUST_EXIST = {"namespaces", "customresourcedefinitions", "deployments", "statefulsets", "daemonsets", "pods", "nodes"}
 # What lesen and vergleichen run with, the settings every unit shares and the inputs a Cell's names and features come
 # from: a proof names a commit only if these files are as committed there.
-TOOL = (LISTE, "infra/ausrollen-vergleich.schema.json", "tools/ausrollen/vergleich.py", "infra/root.hcl", "infra/zellen",
+TOOL = (LISTE, "infra/ausrollen-vergleich.schema.json", "tools/ausrollen/vergleich.py", "infra/root.hcl", "infra/installationen",
         "infra/konten", "infra/external-secrets/eingabe")
 TIMEOUT = 120
 BOUND = 20  # items per side of a deviation in the result
@@ -188,7 +188,7 @@ def _jsonpath(template, kinds):
 
 def _kubectl(args, context):
     if args[:2] != ["--context", context] or len(args) < 3 or args[2] != "get":
-        return "kubectl reads only as kubectl --context <cell> get"
+        return "kubectl reads only as kubectl --context <installation> get"
     positional, outputs, i = [], [], 3
     while i < len(args):
         name, eq, value = args[i].partition("=")
@@ -253,9 +253,9 @@ def _tofu(args, root):
     return None
 
 
-def refusal(argv, root=ROOT, context="<cell>"):
+def refusal(argv, root=ROOT, context="<installation>"):
     """Why the command is not one of the read-only forms, or None. Decided from the argv alone before anything runs, once
-    for the list and once more filled with the Cell's values (context: the filled <cell>)."""
+    for the list and once more filled with the Cell's values (context: the filled <installation>)."""
     bad = [a for a in argv if a.lower() in FORBIDDEN]
     if bad:
         return f"{bad[0]} is never run"
@@ -275,7 +275,7 @@ def refusal(argv, root=ROOT, context="<cell>"):
 
 def findings(doc, root=ROOT):
     """Everything --check reports: the schema, the read-only forms, patterns and placeholders."""
-    out = zellen.validate(doc, json.loads(SCHEMA.read_text(encoding="utf-8")))
+    out = installationen.validate(doc, json.loads(SCHEMA.read_text(encoding="utf-8")))
     if out:
         return out
     checked = {c["schritt"] for c in doc["pruefungen"]}
@@ -332,24 +332,24 @@ def load(root=ROOT):
 
 def cell_values(root, cell):
     """The Cell's values from its manifest and its account file; names maps each placeholder to the Cell's own value."""
-    manifest = root / "infra" / "zellen" / f"{cell}.yaml"
+    manifest = root / "infra" / "installationen" / f"{cell}.yaml"
     if not manifest.is_file():
         raise Refused(f"no Cell input {manifest.relative_to(root)}")
-    schema = json.loads((root / "infra" / "zellen" / "cell.schema.json").read_text(encoding="utf-8"))
-    found = zellen.manifest_findings(sorted((root / "infra" / "zellen").glob("*.yaml")), schema)
+    schema = json.loads((root / "infra" / "installationen" / "installation.schema.json").read_text(encoding="utf-8"))
+    found = installationen.manifest_findings(sorted((root / "infra" / "installationen").glob("*.yaml")), schema)
     if found:
         raise Refused("; ".join(found))
-    doc = zellen.parse_yaml(manifest.read_text(encoding="utf-8"))
+    doc = installationen.parse_yaml(manifest.read_text(encoding="utf-8"))
     spec = doc["spec"]
     account_file = root / "infra" / "konten" / f"{spec['account']}.yaml"
     if not account_file.is_file():
         raise Refused(f"no account file {account_file.relative_to(root)} of account {spec['account']}")
-    konto = zellen.parse_yaml(account_file.read_text(encoding="utf-8"))
+    konto = installationen.parse_yaml(account_file.read_text(encoding="utf-8"))
     registry = spec.get("registry", {})
-    values = {"cell": cell, "account": spec["account"], "region": spec["region"], "factory": spec["factory"],
+    values = {"installation": cell, "account": spec["account"], "region": spec["region"], "factory": spec["factory"],
               "registry": f"{spec['account']}.dkr.ecr.{spec['region']}.amazonaws.com", "registry_art": registry.get("art"),
-              "registry_pfad": registry.get("pfad", ""), "namen": zellen.namen({"spec": spec}) if "namen" in spec else {},
-              "endet": "true" if zellen.ende_grund(doc, konto) is None else "false"}
+              "registry_pfad": registry.get("pfad", ""), "namen": installationen.namen({"spec": spec}) if "namen" in spec else {},
+              "endet": "true" if installationen.ende_grund(doc, konto) is None else "false"}
     values["praefix"] = spec.get("namen", {}).get("praefix")
     # With its path: a Cell with a registry path of its own pulls the same digests from <account>...amazonaws.com/<pfad>.
     values["registry"] = f"{values['registry']}/{values['registry_pfad']}"
@@ -373,7 +373,7 @@ def features(root, cell, values, spec):
 
 
 def names(values):
-    """Placeholder to value: the account-wide names of infra/zellen/namen.json, then the Cell's own values. replace_names
+    """Placeholder to value: the account-wide names of infra/installationen/namen.json, then the Cell's own values. replace_names
     takes the Factory first, so where Cell 01's prefix equals its Factory's name a Factory form wins."""
     out = {f"<{k}>": v for k, v in values.get("namen", {}).items()}
     out.update({f"<{k}>": values[k] for k in PLACEHOLDERS if values.get(k)})
@@ -412,20 +412,20 @@ def read(doc, values, out, root=ROOT, run=None):
     run = run or subprocess.run
     todo = [(check, [fill(a, values) for a in check["befehl"]]) for check in doc["pruefungen"]]  # refuse before running
     # A value of the Cell can turn an allowed form into a forbidden one (a Factory named secrets): check the filled argv.
-    refused = [f"{c['id']}: {why}" for c, argv in todo if (why := refusal(argv, root, context=values["cell"]))]
+    refused = [f"{c['id']}: {why}" for c, argv in todo if (why := refusal(argv, root, context=values["installation"]))]
     if refused:
         raise Refused("; ".join(refused))
     # A second run into a used directory would leave readings of two runs side by side if it is cut off.
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise Refused(f"--out {out} is not empty: each run reads into a new directory")
     out.mkdir(parents=True, exist_ok=True)
-    bound = {"cell": values["cell"], "lauf": uuid.uuid4().hex, "listeSha256": digest(root)}
+    bound = {"installation": values["installation"], "lauf": uuid.uuid4().hex, "listeSha256": digest(root)}
     head, clean = commit(root, TOOL)
     status = {}
     for check, argv in todo:
         env = {**os.environ, "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "true", "AWS_PAGER": ""}
         if argv[0] == "tofu":
-            env["CELL"] = values["cell"]
+            env["INSTALLATION"] = values["installation"]
         reading = {"pruefung": check["id"], "schritt": check["schritt"], "befehl": argv, **bound}
         try:
             result = run(through_terragrunt(argv) if argv[0] == "tofu" else argv, cwd=root, env=env, capture_output=True, text=True, errors="replace", timeout=TIMEOUT, check=False)
@@ -534,8 +534,8 @@ def reading_of(directory, check, manifest):
             raise TypeError(type(lines))
     except (OSError, ValueError, TypeError, KeyError):
         return "broken reading"
-    if reading.get("cell") != manifest["cell"]:
-        raise Refused(f"{path.name} is a reading of {reading.get('cell')}, its manifest of {manifest['cell']}")
+    if reading.get("installation") != manifest["installation"]:
+        raise Refused(f"{path.name} is a reading of {reading.get('installation')}, its manifest of {manifest['installation']}")
     if reading.get("lauf") != manifest["lauf"]:
         raise Refused(f"{path.name} is of run {reading.get('lauf')}, its manifest of run {manifest['lauf']}")
     return lines
@@ -587,20 +587,20 @@ def compare(doc, a, b, sha):
             manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
             raise Refused(f"{directory}: no manifest.json of vergleich.py lesen ({error})") from error
-        if not isinstance(manifest, dict) or not {"cell", "lauf", "namen", "merkmale"} <= manifest.keys() or not all(
+        if not isinstance(manifest, dict) or not {"installation", "lauf", "namen", "merkmale"} <= manifest.keys() or not all(
                 isinstance(v, list) and all(isinstance(x, str) for x in v) for v in manifest["merkmale"].values()):
             raise Refused(f"{directory}: manifest.json has no cell, lauf, namen and merkmale as lists; read the Cell again")
         if manifest.get("listeSha256") != sha:
             raise Refused(f"{directory}: read with another check list than {LISTE} now; read both Cells again")
         manifests.append(manifest)
-    if manifests[0]["cell"] == manifests[1]["cell"]:
-        raise Refused(f"both sides are readings of {manifests[0]['cell']}")
+    if manifests[0]["installation"] == manifests[1]["installation"]:
+        raise Refused(f"both sides are readings of {manifests[0]['installation']}")
     forms = doc["factoryNamen"]
     rows = []
     for check in doc["pruefungen"]:
         row = {"schritt": check["schritt"], "pruefung": check["id"], "beziehung": check["beziehung"]}
         found = [(m, reading_of(d, check, m)) for m, d in zip(manifests, (a, b))]
-        missing = [f"{m['cell']}: {r}" for m, r in found if isinstance(r, str)]
+        missing = [f"{m['installation']}: {r}" for m, r in found if isinstance(r, str)]
         if missing:
             rows.append({**row, "ergebnis": "nicht-gelesen", "grund": missing})
             continue
@@ -608,8 +608,8 @@ def compare(doc, a, b, sha):
         # A wrong label or namespace prints nothing with exit 0: empty is unread unless the Cell's inputs expect it.
         allowed = check.get("leerErlaubt")
         empty = [m for m, s in zip(manifests, (x, y)) if not s]
-        unexpected = [f"{m['cell']}: leer" for m in empty if not (allowed and allowed["wert"] in m["merkmale"].get(allowed["merkmal"], []))]
-        fremd = {m["cell"]: bounded(hits) for (m, r), other in zip(found, manifests[::-1])
+        unexpected = [f"{m['installation']}: leer" for m in empty if not (allowed and allowed["wert"] in m["merkmale"].get(allowed["merkmal"], []))]
+        fremd = {m["installation"]: bounded(hits) for (m, r), other in zip(found, manifests[::-1])
                  if (hits := foreign(r, m["namen"], other["namen"]))}
         if unexpected:
             rows.append({**row, "ergebnis": "nicht-gelesen", "grund": unexpected})
@@ -637,10 +637,10 @@ def compare(doc, a, b, sha):
                             and _has(other, e) and not _has(own, e)]
                     # The counterpart must be the same object (first field, gp3 for gp3), not any line of the pair.
                     if entry and (not pair or any(h in pair and l.split()[:1] == line.split()[:1] for l, h in theirs)):
-                        used.setdefault((own["cell"], entry["merkmal"], entry["wert"], entry["grund"]), []).append(line)
+                        used.setdefault((own["installation"], entry["merkmal"], entry["wert"], entry["grund"]), []).append(line)
                     else:
                         left.setdefault(side, []).append(line)
-            erklaert = [{"cell": c, "merkmal": mk, "wert": w, "grund": g, "zeilen": bounded(z)} for (c, mk, w, g), z in used.items()]
+            erklaert = [{"installation": c, "merkmal": mk, "wert": w, "grund": g, "zeilen": bounded(z)} for (c, mk, w, g), z in used.items()]
             if left:
                 rows.append({**row, "ergebnis": "abweichung", **{k: bounded(v) for k, v in left.items()},
                              **({"erklaert": erklaert} if erklaert else {})})
@@ -654,7 +654,7 @@ def main(argv=None, root=ROOT):
     ap.add_argument("--check", action="store_true", help="lint the check list; runs nothing")
     sub = ap.add_subparsers(dest="befehl")
     lesen = sub.add_parser("lesen", help="read one Cell")
-    lesen.add_argument("--cell", required=True)
+    lesen.add_argument("--installation", required=True)
     lesen.add_argument("--out", required=True, type=pathlib.Path)
     vergleichen = sub.add_parser("vergleichen", help="compare two readings")
     for name in ("--a", "--b", "--out"):
@@ -678,15 +678,15 @@ def main(argv=None, root=ROOT):
             found = inherited(os.environ)
             if found:
                 raise Refused(f"inherited {', '.join(found)} is not allowed")
-            if not CELL_NAME.fullmatch(args.cell) or len(args.cell) > 63:
-                raise Refused(f"--cell {args.cell!r} is no Cell name")
-            return read(doc, cell_values(root, args.cell), args.out, root)
+            if not NAME.fullmatch(args.installation) or len(args.installation) > 63:
+                raise Refused(f"--installation {args.installation!r} is no Cell name")
+            return read(doc, cell_values(root, args.installation), args.out, root)
         beginn, sha = utc(), digest(root)
         manifests, rows = compare(doc, args.a, args.b, sha)
     except Refused as error:
         print(f"refused: {error}", file=sys.stderr)
         return 2
-    cells = [m["cell"] for m in manifests]
+    cells = [m["installation"] for m in manifests]
     counts = {e: sum(r["ergebnis"] == e for r in rows) for e in VERDICTS}
     holds = all(r["ergebnis"] in VERDICTS[:4] for r in rows)
     head, clean = commit(root, TOOL)
@@ -700,9 +700,9 @@ def main(argv=None, root=ROOT):
                 else "gleich" if counts["erklaert"] + counts["ohne-vergleich"] == 0 else "erklaert")
     # A proof row: which commit and list judged which two readings, when, and every declared difference it relied on.
     result = {"a": cells[0], "b": cells[1], "ergebnis": ergebnis, "ok": ok, "commit": head, "sauber": clean, "listeSha256": sha,
-              "lesungen": [{k: m.get(k) for k in ("cell", "lauf", "gelesen", "commit", "sauber", "merkmale")} for m in manifests],
+              "lesungen": [{k: m.get(k) for k in ("installation", "lauf", "gelesen", "commit", "sauber", "merkmale")} for m in manifests],
               "beginn": beginn, "ende": utc(), "zaehlung": counts,
-              "erklaert": [{"pruefung": r["pruefung"], **{k: e[k] for k in ("cell", "merkmal", "wert", "grund")}}
+              "erklaert": [{"pruefung": r["pruefung"], **{k: e[k] for k in ("installation", "merkmal", "wert", "grund")}}
                            for r in rows for e in r.get("erklaert", [])],
               "zeilen": rows}
     args.out.parent.mkdir(parents=True, exist_ok=True)

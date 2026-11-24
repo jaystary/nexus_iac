@@ -1,4 +1,4 @@
-# Unit of the Cell root (spec 11, "Ausrollen einer Cell"): env CELL names the Cell; root.hcl reads its manifest and account file.
+# Unit of the Cell root (spec 11, "Ausrollen einer Cell"): env INSTALLATION names the Cell; root.hcl reads its manifest and account file.
 # Backend, workspace and data directory are those the former wrapper used, so the state of every Cell is found where it lies.
 include "root" {
   path   = find_in_parent_folders("root.hcl")
@@ -6,9 +6,9 @@ include "root" {
 }
 
 locals {
-  cell   = include.root.locals.cell
-  bucket = include.root.locals.konto.spec.stateBucket.name
-  region = include.root.locals.konto.spec.region
+  installation = include.root.locals.installation
+  bucket       = include.root.locals.konto.spec.stateBucket.name
+  region       = include.root.locals.konto.spec.region
   # Every KMS key of the root stays with its state entry when a Cell ends (decision of the owner, spec 11 "Abbau einer Cell");
   # prevent_destroy holds them in every other plan.
   schluessel = ["aws_kms_key.evidence", "aws_kms_key.evidence_disposable", "aws_kms_key.ebs", "aws_kms_key.ebs_disposable",
@@ -16,7 +16,7 @@ locals {
   # Endpoint overrides and inherited CLI arguments are emptied, not trusted: the S3 backend reads its own aliases past the
   # SDK's ignore flag, and TF_CLI_CONFIG_FILE could load provider dev_overrides instead of the locked providers.
   umgebung = {
-    TF_DATA_DIR                         = "${get_terragrunt_dir()}/.terraform/cells/${local.cell}"
+    TF_DATA_DIR                         = "${get_terragrunt_dir()}/.terraform/installations/${local.installation}"
     TF_IN_AUTOMATION                    = "1"
     TF_CLI_ARGS                         = ""
     TF_CLI_CONFIG_FILE                  = ""
@@ -35,7 +35,7 @@ locals {
 
 terraform {
   # The first init of a new Cell runs in workspace default: OpenTofu refuses to select a workspace the backend does not list
-  # yet; the first plan in workspace <cell> creates its state.
+  # yet; the first plan in workspace <installation> creates its state.
   extra_arguments "init" {
     commands = ["init"]
     # The committed .terraform.lock.hcl decides the provider builds; init never rewrites it.
@@ -43,9 +43,9 @@ terraform {
     env_vars  = merge(local.umgebung, { TF_WORKSPACE = "default" })
   }
 
-  extra_arguments "cell" {
+  extra_arguments "installation" {
     commands = ["plan", "apply", "destroy", "refresh", "import", "output", "show", "state", "validate", "console", "force-unlock", "providers", "taint", "untaint"]
-    env_vars = merge(local.umgebung, { TF_WORKSPACE = local.cell })
+    env_vars = merge(local.umgebung, { TF_WORKSPACE = local.installation })
   }
 
   # A destroy leaves the KMS keys out (-exclude); a plan or apply of the root never touches them otherwise.

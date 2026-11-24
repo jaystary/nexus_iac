@@ -1,6 +1,6 @@
-# infra/zellen: Cell-Manifeste
+# infra/installationen: Cell-Manifeste
 
-Eine Datei je Cell, `<cell>.yaml`; der Dateiname ist der Name der Cell und der Tofu-Workspace von `infra/cell`. Das Manifest ist die einzige Stelle mit account-spezifischen Werten ([Spec 04](../../docs/specs/04-ressourcen.md#cell-manifest-kein-controller)); ein anderer Account ist ein neues Manifest, kein geänderter Code. Das Schema daneben, [`cell.schema.json`](cell.schema.json) (JSON Schema 2020-12), beschreibt jedes Feld: `description`, erlaubte Werte, `default` oder `required` (optionale Felder ohne Default tragen `x-optional`) und `x-wirkung` mit `kosten`, `riskClass` (0–3 oder `null`) und `aenderbar` (`jederzeit`, `mit-neuaufbau`, `nie`) nach [Spec 55](../../docs/specs/55-bootstrap-admin.md) §4 Punkt 2. Ein Agent liest Optionen und Wirkung dort, nicht im Code.
+Eine Datei je Cell, `<installation>.yaml`; der Dateiname ist der Name der Cell und der Tofu-Workspace von `infra/cell`. Das Manifest ist die einzige Stelle mit account-spezifischen Werten ([Spec 04](../../docs/specs/04-ressourcen.md#cell-manifest-kein-controller)); ein anderer Account ist ein neues Manifest, kein geänderter Code. Das Schema daneben, [`installation.schema.json`](installation.schema.json) (JSON Schema 2020-12), beschreibt jedes Feld: `description`, erlaubte Werte, `default` oder `required` (optionale Felder ohne Default tragen `x-optional`) und `x-wirkung` mit `kosten`, `riskClass` (0–3 oder `null`) und `aenderbar` (`jederzeit`, `mit-neuaufbau`, `nie`) nach [Spec 55](../../docs/specs/55-bootstrap-admin.md) §4 Punkt 2. Ein Agent liest Optionen und Wirkung dort, nicht im Code.
 
 ## Felder
 
@@ -16,7 +16,7 @@ Eine Datei je Cell, `<cell>.yaml`; der Dateiname ist der Name der Cell und der T
 | `spec.factoryKnoten` | Knoten des Factory-Pools `m1-pilot` (Karpenter, EFS); 0 heißt kein Pool und kein Owner-Memory-Volume ([Spec 11](../../docs/specs/11-cell-template.md#cell-als-eingabe-e23321)) | optional, 0–2; Default 0; eine Wegwerfprobe verlangt 0 | jederzeit, ohne Neuaufbau |
 | `spec.namen.praefix` | Präfix der kontoweiten Namen dieser Cell nach `namen.json` (Lease-Tabelle, Memory, Owner-Memory); Cell 01 trägt `pilot`, ihre Namen bleiben | Pflicht für eine dauerhafte Cell, 2–16 Kleinbuchstaben und Ziffern, je Account verschieden; eine Wegwerfprobe hat kein `namen` | nie |
 | `spec.namen.stateOhneWorkspace` | die States der Wurzeln mit `workspace: default` liegen ohne Workspace (vor E23.321 so angelegt) | optional, `true` höchstens einmal je Account (Cell 01) | nie |
-| `spec.namen.eingabeOhneCell` | die Wurzeln lesen für diese Cell `<wurzel>/eingabe.json` statt `<wurzel>/eingabe/<cell>.json` | optional, `true` höchstens einmal im Repository (Cell 01) | nie |
+| `spec.namen.eingabeOhneCell` | die Wurzeln lesen für diese Cell `<wurzel>/eingabe.json` statt `<wurzel>/eingabe/<installation>.json` | optional, `true` höchstens einmal im Repository (Cell 01) | nie |
 | `spec.trustDomain` | Trust Domain der SPIRE-Wurzel dieser Cell; Secret-Namen, Tags und Generation in `infra/spire/aws` und jeder SPIRE-Seeder nehmen sie von hier ([Spec 10](../../docs/specs/10-zentrale.md#root-bindung-je-cell-e23321)); Cell 01 trägt `bau.fabrik` | Pflicht für jede Cell ohne `wiederaufbauVon`, `[<name>.]<typ>.fabrik`, unter dauerhaften Cells im Repository verschieden; eine Wegwerf-Cell (Datum in `lebensdauer`, E-479) trägt die einer dauerhaften Cell ihres Kontos mit eigener Wurzel; eine Wegwerfprobe hat keine und nutzt die ihres Eigentümers | nie |
 | `spec.registry` | Image-Registry: `account`, `region`, `pfad`, `art` (`eigen` legt `eigenbau/*`, `spiegel/*`, `mocks/*` an, `vorhanden` nutzt die der Cell mit `eigen`) ([Spec 11](../../docs/specs/11-cell-template.md#kontoweite-namen-e23321)) | Pflicht für eine dauerhafte Cell; Account und Region der Cell; `pfad` heute nur leer; je Account und Region genau eine Cell mit `eigen`; eine Wegwerfprobe hat keine | mit Neuaufbau |
 | `spec.registry.bauRepositories` | Repositories der Bauumgebung unter `<pfad>eigenbau/`, je ein Name ohne Schrägstrich ([Spec 11](../../docs/specs/11-cell-template.md#kontoweite-namen-e23321), E23.340) | Pflicht für `art: eigen`, ohne Default; bei `vorhanden` ohne Wirkung | jederzeit (ein Name, der wegfällt, löscht sein Repository) |
@@ -36,7 +36,7 @@ Eine Datei je Cell, `<cell>.yaml`; der Dateiname ist der Name der Cell und der T
 | `spec.budgetDeckel.euroProMonat` | Monatsdeckel vor Steuern | Zahl > 0 | jederzeit |
 | `spec.lebensdauer` | `dauerhaft` oder Datum, ab dem nur noch der Abbau gilt | `dauerhaft` oder `YYYY-MM-DD` | jederzeit |
 | `spec.factory` | Factory der Cell | DNS-Label | nie |
-| `spec.twins` | Twin-Factories der Cell; `infra/cell` legt je Name die Rolle `<cell>-twin-<t>` an, die nur `stellwerk/gate-service-<t>` und `fab-<t>/twin-erzeugen` annehmen und die genau die Tabelle aus [Spec 46](../../docs/specs/46-universelle-factory-blaupause.md) 3.8.2 darf: mit der Prüfwurzel signieren, unter `evidenz/<t>/` schreiben, die eigenen Anträge, die Belege von `spec.factory` und die CI-Nachweise lesen ([Spec 11](../../docs/specs/11-cell-template.md#prüfwurzel-der-cell-vorschlag-e23324)) | optional, Blockliste von Namen nach `^[a-z][a-z0-9]{0,17}$`, je einmal, nie `spec.factory`; steht `blaupause/factories/<t>.yaml`, nennt sein `spec.pruefung.twinVon` `spec.factory`; Default leer; eine Wegwerfprobe hat keine; erst erklären, wenn Cluster und Prüfwurzel bestehen | jederzeit |
+| `spec.twins` | Twin-Factories der Cell; `infra/cell` legt je Name die Rolle `<installation>-twin-<t>` an, die nur `stellwerk/gate-service-<t>` und `fab-<t>/twin-erzeugen` annehmen und die genau die Tabelle aus [Spec 46](../../docs/specs/46-universelle-factory-blaupause.md) 3.8.2 darf: mit der Prüfwurzel signieren, unter `evidenz/<t>/` schreiben, die eigenen Anträge, die Belege von `spec.factory` und die CI-Nachweise lesen ([Spec 11](../../docs/specs/11-cell-template.md#prüfwurzel-der-cell-vorschlag-e23324)) | optional, Blockliste von Namen nach `^[a-z][a-z0-9]{0,17}$`, je einmal, nie `spec.factory`; steht `blaupause/factories/<t>.yaml`, nennt sein `spec.pruefung.twinVon` `spec.factory`; Default leer; eine Wegwerfprobe hat keine; erst erklären, wenn Cluster und Prüfwurzel bestehen | jederzeit |
 | `spec.argocd` | Deklarative Abgleichszeiten für Argo CD (`infra/cell-addons`, `argocd-cm`, E13.161): `reconciliationTimeout` und optional `reconciliationJitter` | optional; `reconciliationTimeout` `10s`–`300s` (oder `1m`–`5m`, Default `60s`), `reconciliationJitter` `0s`–`120s` (oder `1m`–`2m`, höchstens `reconciliationTimeout`, weggelassen ohne Schlüssel) | jederzeit |
 | `spec.wiederaufbauVon` | macht die Cell zur Wegwerfprobe dieser dauerhaften Build Cell | optional, Name einer Build Cell | nie |
 | `spec.template` | Pin des Cell Template ([Spec 53](../../docs/specs/53-versionen-und-entwicklung.md), E16.2) | optional, nur die Form Objekt ist geprüft | jederzeit |
@@ -46,32 +46,32 @@ Kosten und Risk Class je Feld stehen im Schema. Nicht im Manifest, weil Pins und
 ## Reihenfolge
 
 1. Ein vorhandenes Manifest kopieren und anpassen; die Admin-Identität aus dem Account-Bootstrap muss vorher bestehen.
-2. `make lint` (oder `python3 infra/zellen/check.py`) prüft jedes Manifest gegen das Schema, den Dateinamen gegen `metadata.name` und die `tunnelPort`-Werte auf Eindeutigkeit.
-3. `make preflight`, `make plan`, `make apply` mit `CELL=<cell>` (über `infra/cell.sh`); die Preconditions in `infra/cell/identity.tf` sind die zweite Sperre und prüfen zusätzlich, was ein Schema nicht kann: Admin-ARNs im eigenen Account, Name gleich `<typ>-<region>`, Netz der Probe disjunkt zur Quelle, Quelle dauerhaft.
+2. `make lint` (oder `python3 infra/installationen/check.py`) prüft jedes Manifest gegen das Schema, den Dateinamen gegen `metadata.name` und die `tunnelPort`-Werte auf Eindeutigkeit.
+3. `make preflight`, `make plan`, `make apply` mit `INSTALLATION=<installation>` (über `infra/cell.sh`); die Preconditions in `infra/cell/identity.tf` sind die zweite Sperre und prüfen zusätzlich, was ein Schema nicht kann: Admin-ARNs im eigenen Account, Name gleich `<typ>-<region>`, Netz der Probe disjunkt zur Quelle, Quelle dauerhaft.
 4. Weiter mit Tunnel, Spiegel und Basis wie im [README der Wurzel](../../README.md).
 
 ### Eine weitere Factory in einer laufenden Cell (E23.316)
 
-Die Liste der Factories einer Cell hat genau eine Quelle: `keycloak.factories` in `infra/zentrale/eingabe/<cell>.yaml`, soweit `blaupause/cells/<cell>/factories/<factory>.yaml` besteht ([`infra/fabriken`](../fabriken/main.tf)). Jede Wurzel unten folgt ihr; keine nennt eine Factory von Hand. Mit Tunnel (`infra/tunnel.sh <cell>`) und `AWS_PROFILE=fabrik-admin`, im Hauptcheckout nach dem Merge, jeder Schritt Plan, Prüfung, Apply des geprüften Plans:
+Die Liste der Factories einer Cell hat genau eine Quelle: `keycloak.factories` in `infra/zentrale/eingabe/<installation>.yaml`, soweit `blaupause/installations/<installation>/factories/<factory>.yaml` besteht ([`infra/fabriken`](../fabriken/main.tf)). Jede Wurzel unten folgt ihr; keine nennt eine Factory von Hand. Mit Tunnel (`infra/tunnel.sh <installation>`) und `AWS_PROFILE=fabrik-admin`, im Hauptcheckout nach dem Merge, jeder Schritt Plan, Prüfung, Apply des geprüften Plans:
 
-1. **Eingabe.** Die Factory in `keycloak.factories` der Eingabe der Zentrale (Streams, Gruppen) und ihr Manifest unter `blaupause/cells/<cell>/factories/`; Merge und Root-Push. `bootstrap` synct das Manifest, der Factory Operator legt ihren vCluster `fab-<factory>` an.
-2. **Zentrale.** `CELL=<cell> terragrunt plan` in `infra/zentrale/wurzel`, dann `apply <cell>`: Gruppen und Clients in Keycloak, Temporal-Namespaces, Secrets-Container der Factory. Wartet auf 1.
+1. **Eingabe.** Die Factory in `keycloak.factories` der Eingabe der Zentrale (Streams, Gruppen) und ihr Manifest unter `blaupause/installations/<installation>/factories/`; Merge und Root-Push. `bootstrap` synct das Manifest, der Factory Operator legt ihren vCluster `fab-<factory>` an.
+2. **Zentrale.** `INSTALLATION=<installation> terragrunt plan` in `infra/zentrale/wurzel`, dann `apply <installation>`: Gruppen und Clients in Keycloak, Temporal-Namespaces, Secrets-Container der Factory. Wartet auf 1.
 3. **Secrets-Rollen.** `infra/external-secrets` wie in [seinem README](../external-secrets/README.md) (`tofu plan -var eingabe=… -out`, `tofu apply`): die Rollen der Namespaces der Factory. Wartet auf 2, denn die Rollen nennen die Container.
-4. **Lease und Memory**, unabhängig voneinander: `infra/lease` und `infra/context/memory`, je `tofu -chdir=<wurzel> init -backend-config=bucket=<cell>-<account>-rebuild-state`, `plan -out`, `apply` ([Memory](../context/memory/README.md#start)); legen `leases-<factory>` mit Rolle und Pod Identity für `stellwerk/lease-service-<factory>` und `mem_<factory>` mit Key und Rolle für `kontext-<factory>/context-memory` an. Wartet auf 1.
-5. **Host-Objekte.** `infra/cell-addons/addons.sh plan <cell>`, dann `apply <cell>`: das AppProject nimmt `fab-<factory>` auf, das ApplicationSet `factory-host` bekommt das Element der Factory mit ihrer Memory-ID aus dem State von 4, die Application `factory-host-<factory>` synct ihre Host-Objekte ([README](../cell-addons/README.md#host-objekte-je-factory-applicationset-factory-host-e23316)). Wartet auf 2 bis 4, denn ihre Pods brauchen Clients, Secrets und Pod Identity.
+4. **Lease und Memory**, unabhängig voneinander: `infra/lease` und `infra/context/memory`, je `tofu -chdir=<wurzel> init -backend-config=bucket=<installation>-<account>-rebuild-state`, `plan -out`, `apply` ([Memory](../context/memory/README.md#start)); legen `leases-<factory>` mit Rolle und Pod Identity für `stellwerk/lease-service-<factory>` und `mem_<factory>` mit Key und Rolle für `kontext-<factory>/context-memory` an. Wartet auf 1.
+5. **Host-Objekte.** `infra/cell-addons/addons.sh plan <installation>`, dann `apply <installation>`: das AppProject nimmt `fab-<factory>` auf, das ApplicationSet `factory-host` bekommt das Element der Factory mit ihrer Memory-ID aus dem State von 4, die Application `factory-host-<factory>` synct ihre Host-Objekte ([README](../cell-addons/README.md#host-objekte-je-factory-applicationset-factory-host-e23316)). Wartet auf 2 bis 4, denn ihre Pods brauchen Clients, Secrets und Pod Identity.
 
 Fünf Applies in vier Wurzeln und der Zentrale, weil jede einen eigenen State, Guard und Schreiber hat; eine Wurzel für alle hätte einen State über Keycloak-, Tabellen- und Argo-CD-Objekte. Einen Wrapper, der sie in dieser Reihenfolge plant und anwendet, gibt es nicht *(Lücke)*: `infra/cell.sh` treibt nur die Cell-Wurzel, Lease und Memory laufen ohne Wrapper und ohne Plan-Guard. Die Lauf-Wurzeln `infra/tasks/gate`, `infra/tasks/aktion`, `infra/openshell-gateway/workspace` und `infra/gateways/aws` gehören nicht zum Aufbau; sie nehmen die Factory aus der Eingabe ihres Laufs. Noch an `pilot` gebunden und deshalb Handarbeit für eine weitere Factory: `infra/tasks/fenster.py` wählt für `infra/gateways/aws` keinen Workspace der Factory, `infra/gateways/e42-aws-input.py` und `infra/openshell-gateway/workspace_bootstrap.py` rendern nur `pilot`, und `infra/tasks/gate/eingabe.json` bindet nur die Gates von `pilot`.
 
 ## Systemknoten ändern
 
-`spec.systemKnoten` ändert nur die Zahl der Knoten des Systempools ([Spec 11](../../docs/specs/11-cell-template.md#systemknoten-je-cell-e1118)); der vorhandene Knoten und seine Pods bleiben stehen. Die Schritte für Cell 01, im Hauptcheckout nach dem Merge, mit laufendem Tunnel (`infra/tunnel.sh <cell>`):
+`spec.systemKnoten` ändert nur die Zahl der Knoten des Systempools ([Spec 11](../../docs/specs/11-cell-template.md#systemknoten-je-cell-e1118)); der vorhandene Knoten und seine Pods bleiben stehen. Die Schritte für Cell 01, im Hauptcheckout nach dem Merge, mit laufendem Tunnel (`infra/tunnel.sh <installation>`):
 
 1. **Vorher.** Keine Wegwerfprobe hält State: Plan und Abbau einer Probe sind an den Hash des Manifests ihrer Quelle gebunden, sie wird also vorher abgebaut. Den Stand der laufenden Pods festhalten:
 
    ```sh
-   export AWS_PROFILE=fabrik-admin CELL=<cell>
+   export AWS_PROFILE=fabrik-admin INSTALLATION=<installation>
    stand=$(mktemp -d)
-   pods() { kubectl --context "$CELL" get pods -A --field-selector status.phase=Running \
+   pods() { kubectl --context "$INSTALLATION" get pods -A --field-selector status.phase=Running \
      -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.metadata.uid} {.spec.nodeName}{"\n"}{end}' | sort; }
    pods >"$stand/vorher"
    ```
@@ -79,9 +79,9 @@ Fünf Applies in vier Wurzeln und der Zentrale, weil jede einen eigenen State, G
 2. **Plan.** `make plan` prüft Manifest und Identität, speichert den Plan und lässt die Kapazitätsregel aus E-89 über Plan und frische Inventur laufen; der zweite Befehl nennt jede Ressource und jeden Output, die der gespeicherte Plan ändert:
 
    ```sh
-   python3 infra/zellen/check.py
+   python3 infra/installationen/check.py
    make plan
-   TF_WORKSPACE="$CELL" TF_DATA_DIR="$PWD/infra/cell/.terraform/cells/$CELL" tofu -chdir=infra/cell show -json "$CELL.tfplan" |
+   TF_WORKSPACE="$INSTALLATION" TF_DATA_DIR="$PWD/infra/cell/.terraform/installations/$INSTALLATION" tofu -chdir=infra/cell show -json "$INSTALLATION.tfplan" |
      jq -c '[.resource_changes[] | select(.change.actions != ["no-op"]) | [.address, .change.actions[]]], [.output_changes | to_entries[] | select(.value.actions != ["no-op"]) | .key]'
    ```
 
@@ -96,11 +96,11 @@ Fünf Applies in vier Wurzeln und der Zentrale, weil jede einen eigenen State, G
 4. **Readback**, nur lesend:
 
    ```sh
-   aws eks describe-nodegroup --region eu-central-1 --cluster-name "$CELL" --nodegroup-name system-ondemand \
+   aws eks describe-nodegroup --region eu-central-1 --cluster-name "$INSTALLATION" --nodegroup-name system-ondemand \
      --query 'nodegroup.[status,scalingConfig,health.issues]'
-   kubectl --context "$CELL" get nodes -l eks.amazonaws.com/nodegroup=system-ondemand \
+   kubectl --context "$INSTALLATION" get nodes -l eks.amazonaws.com/nodegroup=system-ondemand \
      -L topology.kubernetes.io/zone,node.kubernetes.io/instance-type
-   kubectl --context "$CELL" get daemonsets -A
+   kubectl --context "$INSTALLATION" get daemonsets -A
    pods >"$stand/nachher"; comm -23 "$stand/vorher" "$stand/nachher"
    make plan
    rm -r "$stand"
@@ -114,12 +114,12 @@ Ein kleinerer Wert leert einen Knoten, den EKS wählt, und verlegt dessen Pods; 
 
 `spec.natTyp` ändert nur den Instanztyp der NAT-Instanz ([Spec 11](../../docs/specs/11-cell-template.md#nat-instanz-je-cell-e14123)); Preise und Basis-Bandbreite je Typ stehen dort. Die Instanz wird nicht ersetzt, aber gestoppt und mit dem neuen Typ wieder gestartet: einige Minuten ohne Egress aus der Cell, die öffentliche IP wechselt. Darum nicht während einer Image-Runde oder eines Worker-Laufs. Die Schritte für Cell 01, im Hauptcheckout nach dem Merge, mit laufendem Tunnel; Plan, Prüfung und Apply wie in „Systemknoten ändern“, Schritt 2 und 3:
 
-1. **Plan.** `make plan` mit `python3 infra/zellen/check.py` davor und dem `tofu show -json`-Befehl aus Schritt 2 von „Systemknoten ändern“. Erwartet: `Plan: 0 to add, 1 to change, 0 to destroy.`, darin nur `aws_instance.nat` mit `instance_type` von `t4g.nano` auf den neuen Typ (`update`, kein `replace`, `user_data` unverändert), als einzige Output-Änderung `cell_identity`; der zweite Befehl gibt genau `[["aws_instance.nat","update"]]` und `["cell_identity"]` aus. `Capacity accepted` meldet dieselbe Zahl von Instanzen und vCPU wie zuvor. Alles andere, besonders `delete` oder `replace` der Instanz, heißt: nicht anwenden.
+1. **Plan.** `make plan` mit `python3 infra/installationen/check.py` davor und dem `tofu show -json`-Befehl aus Schritt 2 von „Systemknoten ändern“. Erwartet: `Plan: 0 to add, 1 to change, 0 to destroy.`, darin nur `aws_instance.nat` mit `instance_type` von `t4g.nano` auf den neuen Typ (`update`, kein `replace`, `user_data` unverändert), als einzige Output-Änderung `cell_identity`; der zweite Befehl gibt genau `[["aws_instance.nat","update"]]` und `["cell_identity"]` aus. `Capacity accepted` meldet dieselbe Zahl von Instanzen und vCPU wie zuvor. Alles andere, besonders `delete` oder `replace` der Instanz, heißt: nicht anwenden.
 2. **Apply.** `make apply`. Der Apply endet erst, wenn die Instanz wieder läuft.
 3. **Readback**, nur lesend, und danach der Messwert:
 
    ```sh
-   aws ec2 describe-instances --region eu-central-1 --filters "Name=tag:Name,Values=$CELL-nat" "Name=instance-state-name,Values=running" \
+   aws ec2 describe-instances --region eu-central-1 --filters "Name=tag:Name,Values=$INSTALLATION-nat" "Name=instance-state-name,Values=running" \
      --query 'Reservations[].Instances[].[InstanceType,State.Name,PublicIpAddress]'
    make plan
    ```
@@ -128,17 +128,17 @@ Ein kleinerer Wert leert einen Knoten, den EKS wählt, und verlegt dessen Pods; 
 
 ## Datenknoten der Zentrale
 
-`spec.datenKnoten: 1` legt einen eigenen Knoten für Forgejo und seine Datenbank an ([Spec 11](../../docs/specs/11-cell-template.md#datenknoten-der-zentrale-e72e)); `datenknoten: true` in `infra/zentrale/eingabe/<cell>.yaml` verlegt danach Forgejo, `postgres-1` und `saat-upload` dorthin ([Spec 10](../../docs/specs/10-zentrale.md#forgejo-und-postgresql-auf-dem-datenknoten-e72e)). Zwei Applies in dieser Reihenfolge, im Hauptcheckout nach dem Merge, mit laufendem Tunnel. Der erste ändert an laufenden Pods nichts. Der zweite nimmt Forgejo 5 bis 10 Minuten weg und PostgreSQL 4 bis 6 Minuten, die Anmeldung an Keycloak scheitert 1 bis 3 Minuten *(Vorschlag, nicht gemessen)*.
+`spec.datenKnoten: 1` legt einen eigenen Knoten für Forgejo und seine Datenbank an ([Spec 11](../../docs/specs/11-cell-template.md#datenknoten-der-zentrale-e72e)); `datenknoten: true` in `infra/zentrale/eingabe/<installation>.yaml` verlegt danach Forgejo, `postgres-1` und `saat-upload` dorthin ([Spec 10](../../docs/specs/10-zentrale.md#forgejo-und-postgresql-auf-dem-datenknoten-e72e)). Zwei Applies in dieser Reihenfolge, im Hauptcheckout nach dem Merge, mit laufendem Tunnel. Der erste ändert an laufenden Pods nichts. Der zweite nimmt Forgejo 5 bis 10 Minuten weg und PostgreSQL 4 bis 6 Minuten, die Anmeldung an Keycloak scheitert 1 bis 3 Minuten *(Vorschlag, nicht gemessen)*.
 
 1. **Vorher, alles lesend.** Der Root-Push dieser Runde ist durch und Argo CD hat ihn angewandt: Die Jobs neben Forgejo und `otel-knoten` dulden den Pool, und die Volumes liegen in der Zone des Systempools.
 
    ```sh
-   export AWS_PROFILE=fabrik-admin CELL=<cell>
-   kubectl --context "$CELL" -n zentrale get cronjob forgejo-dump forgejo-sicherung \
+   export AWS_PROFILE=fabrik-admin INSTALLATION=<installation>
+   kubectl --context "$INSTALLATION" -n zentrale get cronjob forgejo-dump forgejo-sicherung \
      -o jsonpath='{range .items[*]}{.metadata.name} {.spec.jobTemplate.spec.template.spec.tolerations[*].value}{"\n"}{end}'
-   kubectl --context "$CELL" -n observability-knoten get daemonset otel-knoten -o jsonpath='{.spec.template.spec.tolerations[*].value}{"\n"}'
-   kubectl --context "$CELL" get pv -o custom-columns='PVC:.spec.claimRef.name,ZONE:.spec.nodeAffinity.required.nodeSelectorTerms[*].matchExpressions[*].values[*]' | grep -E 'postgres-1|forgejo-data'
-   kubectl --context "$CELL" get nodes -l eks.amazonaws.com/nodegroup=system-ondemand -L topology.kubernetes.io/zone
+   kubectl --context "$INSTALLATION" -n observability-knoten get daemonset otel-knoten -o jsonpath='{.spec.template.spec.tolerations[*].value}{"\n"}'
+   kubectl --context "$INSTALLATION" get pv -o custom-columns='PVC:.spec.claimRef.name,ZONE:.spec.nodeAffinity.required.nodeSelectorTerms[*].matchExpressions[*].values[*]' | grep -E 'postgres-1|forgejo-data'
+   kubectl --context "$INSTALLATION" get nodes -l eks.amazonaws.com/nodegroup=system-ondemand -L topology.kubernetes.io/zone
    ```
 
    Erwartet: beide CronJobs und das DaemonSet nennen `zentrale-daten`; beide Volumes und beide Systemknoten liegen in derselben Zone (11.11.2026: `eu-central-1a`). Sonst nicht beginnen.
@@ -146,11 +146,11 @@ Ein kleinerer Wert leert einen Knoten, den EKS wählt, und verlegt dessen Pods; 
    Nichts ist unterwegs: kein Worker-Lauf, kein Prüflauf über Forgejo, kein Task-Lauf, kein Sync von Argo CD, keine Wegwerfprobe mit State (ihr Plan hängt am Hash dieses Manifests), und im Fenster kein Root-Push.
 
    ```sh
-   aws ec2 describe-instances --region eu-central-1 --filters "Name=tag:Name,Values=$CELL-build-verify,$CELL-build-image" \
+   aws ec2 describe-instances --region eu-central-1 --filters "Name=tag:Name,Values=$INSTALLATION-build-verify,$INSTALLATION-build-image" \
      Name=instance-state-name,Values=pending,running --query 'Reservations[].Instances[].InstanceId' --output text
-   kubectl --context "$CELL" -n bau-ci get workflows.argoproj.io --no-headers | grep -Ev ' (Succeeded|Failed|Error) '
-   kubectl --context "$CELL" -n fab-pilot get pods --no-headers | grep -e '-x-stream-'
-   kubectl --context "$CELL" -n argocd get applications --no-headers \
+   kubectl --context "$INSTALLATION" -n bau-ci get workflows.argoproj.io --no-headers | grep -Ev ' (Succeeded|Failed|Error) '
+   kubectl --context "$INSTALLATION" -n fab-pilot get pods --no-headers | grep -e '-x-stream-'
+   kubectl --context "$INSTALLATION" -n argocd get applications --no-headers \
      -o custom-columns='NAME:.metadata.name,SYNC:.status.sync.status,OP:.status.operationState.phase' | grep -Ev ' Synced +(Succeeded|<none>)$'
    ```
 
@@ -159,9 +159,9 @@ Ein kleinerer Wert leert einen Knoten, den EKS wählt, und verlegt dessen Pods; 
 2. **Knoten: Plan.**
 
    ```sh
-   python3 infra/zellen/check.py
+   python3 infra/installationen/check.py
    make plan
-   TF_WORKSPACE="$CELL" TF_DATA_DIR="$PWD/infra/cell/.terraform/cells/$CELL" tofu -chdir=infra/cell show -json "$CELL.tfplan" |
+   TF_WORKSPACE="$INSTALLATION" TF_DATA_DIR="$PWD/infra/cell/.terraform/installations/$INSTALLATION" tofu -chdir=infra/cell show -json "$INSTALLATION.tfplan" |
      jq -c '[.resource_changes[] | select(.change.actions != ["no-op"]) | [.address, .change.actions[]]], [.output_changes | to_entries[] | select(.value.actions != ["no-op"]) | .key]'
    ```
 
@@ -171,22 +171,22 @@ Ein kleinerer Wert leert einen Knoten, den EKS wählt, und verlegt dessen Pods; 
 
    ```sh
    make apply
-   aws eks describe-nodegroup --region eu-central-1 --cluster-name "$CELL" --nodegroup-name zentrale-daten-ondemand \
+   aws eks describe-nodegroup --region eu-central-1 --cluster-name "$INSTALLATION" --nodegroup-name zentrale-daten-ondemand \
      --query 'nodegroup.[status,scalingConfig,instanceTypes,subnets,health.issues]'
-   kubectl --context "$CELL" get nodes -l fabrik.example.org/node-pool=zentrale-daten -L topology.kubernetes.io/zone,node.kubernetes.io/instance-type
-   kubectl --context "$CELL" get nodes -l fabrik.example.org/node-pool=zentrale-daten -o jsonpath='{.items[*].spec.taints}{"\n"}{.items[*].status.allocatable.cpu}{"\n"}'
-   knoten=$(kubectl --context "$CELL" get nodes -l fabrik.example.org/node-pool=zentrale-daten -o jsonpath='{.items[0].metadata.name}')
-   kubectl --context "$CELL" get pods -A --field-selector "spec.nodeName=$knoten" -o custom-columns='NS:.metadata.namespace,POD:.metadata.name,PHASE:.status.phase'
+   kubectl --context "$INSTALLATION" get nodes -l fabrik.example.org/node-pool=zentrale-daten -L topology.kubernetes.io/zone,node.kubernetes.io/instance-type
+   kubectl --context "$INSTALLATION" get nodes -l fabrik.example.org/node-pool=zentrale-daten -o jsonpath='{.items[*].spec.taints}{"\n"}{.items[*].status.allocatable.cpu}{"\n"}'
+   knoten=$(kubectl --context "$INSTALLATION" get nodes -l fabrik.example.org/node-pool=zentrale-daten -o jsonpath='{.items[0].metadata.name}')
+   kubectl --context "$INSTALLATION" get pods -A --field-selector "spec.nodeName=$knoten" -o custom-columns='NS:.metadata.namespace,POD:.metadata.name,PHASE:.status.phase'
    make plan
    ```
 
    Erwartet: `ACTIVE`, 1/1/1, `m7g.xlarge`, das Subnetz des Systempools, keine Health-Issues; ein Knoten `Ready` in der Zone der Volumes; Taint `fabrik.example.org/node-pool=zentrale-daten:NoSchedule`, verfügbar 3920m; auf dem Knoten laufen `aws-node`, `kube-proxy`, `ebs-csi-node`, `efs-csi-node`, `eks-pod-identity-agent` und `otel-knoten`, sonst nichts; der zweite Plan meldet `No changes`. Fehlt etwas davon, hier anhalten: Die Zentrale ist unberührt, zurück ist `datenKnoten: 0` mit denselben Befehlen.
 
-4. **Umzug: Plan.** `datenknoten: true` steht in `infra/zentrale/eingabe/$CELL.yaml`. Kurz nach einem Lauf von `forgejo-dump` beginnen (Läufe um :05, :20, :35 und :50; nicht um 02:00 UTC, wenn `forgejo-sicherung` läuft), sonst hält der Job das Volume am alten Knoten:
+4. **Umzug: Plan.** `datenknoten: true` steht in `infra/zentrale/eingabe/$INSTALLATION.yaml`. Kurz nach einem Lauf von `forgejo-dump` beginnen (Läufe um :05, :20, :35 und :50; nicht um 02:00 UTC, wenn `forgejo-sicherung` läuft), sonst hält der Job das Volume am alten Knoten:
 
    ```sh
-   kubectl --context "$CELL" -n zentrale get jobs --no-headers | grep -E '^forgejo-(dump|sicherung)' | grep -v Complete
-   kubectl --context "$CELL" -n zentrale get pods -o wide --no-headers | grep -E '^(forgejo-[0-9a-f]+-|postgres-1 |saat-upload-)'
+   kubectl --context "$INSTALLATION" -n zentrale get jobs --no-headers | grep -E '^forgejo-(dump|sicherung)' | grep -v Complete
+   kubectl --context "$INSTALLATION" -n zentrale get pods -o wide --no-headers | grep -E '^(forgejo-[0-9a-f]+-|postgres-1 |saat-upload-)'
    (cd infra/zentrale/wurzel && terragrunt plan)
    ```
 
@@ -196,12 +196,12 @@ Ein kleinerer Wert leert einen Knoten, den EKS wählt, und verlegt dessen Pods; 
 
    ```sh
    date -u +%H:%M:%S; (cd infra/zentrale/wurzel && terragrunt apply); date -u +%H:%M:%S
-   kubectl --context "$CELL" -n zentrale get pods -o wide --no-headers | grep -E '^(forgejo-[0-9a-f]+-|postgres-1 |saat-upload-)'
-   kubectl --context "$CELL" -n zentrale get cluster postgres -o jsonpath='{.status.phase}{"\n"}'
-   kubectl --context "$CELL" -n zentrale get deployment forgejo saat-upload keycloak \
+   kubectl --context "$INSTALLATION" -n zentrale get pods -o wide --no-headers | grep -E '^(forgejo-[0-9a-f]+-|postgres-1 |saat-upload-)'
+   kubectl --context "$INSTALLATION" -n zentrale get cluster postgres -o jsonpath='{.status.phase}{"\n"}'
+   kubectl --context "$INSTALLATION" -n zentrale get deployment forgejo saat-upload keycloak \
      -o custom-columns='NAME:.metadata.name,READY:.status.readyReplicas,CPU:.spec.template.spec.containers[0].resources.requests.cpu,LIMIT:.spec.template.spec.containers[0].resources.limits.cpu'
-   kubectl --context "$CELL" -n zentrale get pod postgres-1 -o jsonpath='{.spec.containers[0].resources}{"\n"}'
-   kubectl --context "$CELL" describe node -l fabrik.example.org/node-pool=zentrale-daten | grep -A6 'Allocated resources'
+   kubectl --context "$INSTALLATION" -n zentrale get pod postgres-1 -o jsonpath='{.spec.containers[0].resources}{"\n"}'
+   kubectl --context "$INSTALLATION" describe node -l fabrik.example.org/node-pool=zentrale-daten | grep -A6 'Allocated resources'
    (cd infra/zentrale/wurzel && terragrunt plan)
    ```
 
@@ -210,13 +210,13 @@ Ein kleinerer Wert leert einen Knoten, den EKS wählt, und verlegt dessen Pods; 
    Forgejo antwortet, und ein Timeline-Request wird gemessen. `CA` ist die Datei mit dem öffentlichen `ca.crt` von Forgejo wie für den Browser; `HEADER_DATEI` enthält die Zeile `Authorization: token …` eines lesenden Kontos und wird nie ausgegeben; `REPO` und `NR` nennen ein Issue des Arbeitsgraphen:
 
    ```sh
-   kubectl --context "$CELL" -n zentrale port-forward service/forgejo 8444:8444 &
+   kubectl --context "$INSTALLATION" -n zentrale port-forward service/forgejo 8444:8444 &
    host=forgejo.zentrale.svc.cluster.local
    curl -sS --cacert "$CA" --resolve "$host:8444:127.0.0.1" -o /dev/null -w 'healthz %{http_code} %{time_total}s\n' "https://$host:8444/api/healthz"
    curl -sS --cacert "$CA" --resolve "$host:8444:127.0.0.1" -H @"$HEADER_DATEI" -o /dev/null -w 'timeline %{http_code} %{time_total}s\n' \
      "https://$host:8444/api/v1/repos/$REPO/issues/$NR/timeline"
    kill %1
-   kubectl --context "$CELL" -n stellwerk logs deployment/agent-api --since=30m | grep arbeitsgraph.sync.cold | tail -3
+   kubectl --context "$INSTALLATION" -n stellwerk logs deployment/agent-api --since=30m | grep arbeitsgraph.sync.cold | tail -3
    ```
 
    Erwartet: zweimal 200. Die Zeit des Timeline-Requests und die Zeilen `arbeitsgraph.sync.cold` des nächsten ersten Lesedurchgangs gehören in den Prüfbericht, als Vergleich zur Messung vom 11.11.2026. Der nächste Lauf von `forgejo-dump` endet `Complete` auf dem neuen Knoten.
@@ -235,20 +235,20 @@ Solange die Cell schläft, scheitern `infra/tunnel.sh` („no running system nod
 
 **Einschlafen**, rund 10 bis 20 Minuten:
 
-1. Wartungsfenster der Datenbank öffnen, sonst hält die PodDisruptionBudget von `postgres-1` den Drain auf: `postgresWartung: true` in `infra/zentrale/eingabe/<cell>.yaml`, dann Plan und Apply der Zentrale wie im [README der Wurzel](../zentrale/wurzel/README.md), Schritt 13, mit laufendem Tunnel:
+1. Wartungsfenster der Datenbank öffnen, sonst hält die PodDisruptionBudget von `postgres-1` den Drain auf: `postgresWartung: true` in `infra/zentrale/eingabe/<installation>.yaml`, dann Plan und Apply der Zentrale wie im [README der Wurzel](../zentrale/wurzel/README.md), Schritt 13, mit laufendem Tunnel:
 
    ```sh
-   export AWS_PROFILE=fabrik-admin CELL=<cell>
+   export AWS_PROFILE=fabrik-admin INSTALLATION=<installation>
    (cd infra/zentrale/wurzel && terragrunt plan)
    (cd infra/zentrale/wurzel && terragrunt apply)
    ```
 
-2. **Plan.** `betrieb: schlaf` unter `spec:` in `infra/zellen/$CELL.yaml`, dann:
+2. **Plan.** `betrieb: schlaf` unter `spec:` in `infra/installationen/$INSTALLATION.yaml`, dann:
 
    ```sh
-   python3 infra/zellen/check.py
+   python3 infra/installationen/check.py
    make plan
-   TF_WORKSPACE="$CELL" TF_DATA_DIR="$PWD/infra/cell/.terraform/cells/$CELL" tofu -chdir=infra/cell show -json "$CELL.tfplan" |
+   TF_WORKSPACE="$INSTALLATION" TF_DATA_DIR="$PWD/infra/cell/.terraform/installations/$INSTALLATION" tofu -chdir=infra/cell show -json "$INSTALLATION.tfplan" |
      jq -c '[.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | [.address, .change.actions[]]], [.output_changes | to_entries[] | select(.value.actions != ["no-op"]) | .key]'
    ```
 
@@ -257,8 +257,8 @@ Solange die Cell schläft, scheitern `infra/tunnel.sh` („no running system nod
 3. **Vorher prüfen und Apply** in einem Befehl, mit laufendem Tunnel, damit zwischen Prüfung und Apply nichts Neues startet. Die Prüfung liest nur; der Stand liegt außerhalb von `/tmp`, weil ein Neustart des Laptops `/tmp` leert. Erst stoppt die NAT-Instanz, dann leert EKS die Knoten; der Tunnel bricht dabei ab.
 
    ```sh
-   stand="$HOME/.local/share/sfa/schlaf/$CELL.json"
-   date -u +%H:%M:%S; python3 infra/zellen/schlaf.py vorher "$CELL" "$stand" && make apply; date -u +%H:%M:%S
+   stand="$HOME/.local/share/sfa/schlaf/$INSTALLATION.json"
+   date -u +%H:%M:%S; python3 infra/installationen/schlaf.py vorher "$INSTALLATION" "$stand" && make apply; date -u +%H:%M:%S
    ```
 
    Erwartet: `Schlaf frei: Stand mit … Volumes, … Workloads, … Applications`, danach der Apply. Sonst nennt `Schlaf verweigert:` jeden Grund (`instanz`, `bau-ci`, `task`, `rollentest`, `argocd`, `pdb`, `lesen`; Tabelle in Spec 11), und nichts wird angewandt. Abwarten, bis Runde, Task-Lauf, Sync oder Rollentest fertig sind und Karpenter den Pool `ci` geleert hat, dann denselben Befehl erneut; der gespeicherte Plan bleibt gültig, solange `make plan` nicht neu lief. Nie etwas löschen oder skalieren. Wird der Schlaf aufgegeben, schließt `postgresWartung: false` das Wartungsfenster aus Schritt 1 wieder (wie in Schritt 5 des Aufwachens), und `betrieb` kommt zurück auf `wach`.
@@ -267,12 +267,12 @@ Solange die Cell schläft, scheitern `infra/tunnel.sh` („no running system nod
 
    ```sh
    for group in system-ondemand m1-pilot-ondemand; do
-     aws eks describe-nodegroup --region eu-central-1 --cluster-name "$CELL" --nodegroup-name "$group" \
+     aws eks describe-nodegroup --region eu-central-1 --cluster-name "$INSTALLATION" --nodegroup-name "$group" \
        --query 'nodegroup.[nodegroupName,status,scalingConfig]' --output text
    done
-   aws ec2 describe-instances --region eu-central-1 --filters "Name=tag:Name,Values=$CELL-nat" \
+   aws ec2 describe-instances --region eu-central-1 --filters "Name=tag:Name,Values=$INSTALLATION-nat" \
      --query 'Reservations[].Instances[].State.Name' --output text
-   vpc=$(aws ec2 describe-vpcs --region eu-central-1 --filters "Name=tag:Name,Values=$CELL" --query 'Vpcs[0].VpcId' --output text)
+   vpc=$(aws ec2 describe-vpcs --region eu-central-1 --filters "Name=tag:Name,Values=$INSTALLATION" --query 'Vpcs[0].VpcId' --output text)
    aws ec2 describe-instances --region eu-central-1 --filters "Name=vpc-id,Values=$vpc" Name=instance-state-name,Values=pending,running \
      --query 'Reservations[].Instances[].InstanceId' --output text
    make plan
@@ -282,14 +282,14 @@ Solange die Cell schläft, scheitern `infra/tunnel.sh` („no running system nod
 
 **Aufwachen**, rund 15 bis 30 Minuten bis alles zurück ist, auch in einer neuen Shell:
 
-1. **Plan.** `betrieb: wach` in `infra/zellen/$CELL.yaml` (oder die Zeile entfernen), dann:
+1. **Plan.** `betrieb: wach` in `infra/installationen/$INSTALLATION.yaml` (oder die Zeile entfernen), dann:
 
    ```sh
-   export AWS_PROFILE=fabrik-admin CELL=<cell>
-   stand="$HOME/.local/share/sfa/schlaf/$CELL.json"
-   python3 infra/zellen/check.py
+   export AWS_PROFILE=fabrik-admin INSTALLATION=<installation>
+   stand="$HOME/.local/share/sfa/schlaf/$INSTALLATION.json"
+   python3 infra/installationen/check.py
    make plan
-   TF_WORKSPACE="$CELL" TF_DATA_DIR="$PWD/infra/cell/.terraform/cells/$CELL" tofu -chdir=infra/cell show -json "$CELL.tfplan" |
+   TF_WORKSPACE="$INSTALLATION" TF_DATA_DIR="$PWD/infra/cell/.terraform/installations/$INSTALLATION" tofu -chdir=infra/cell show -json "$INSTALLATION.tfplan" |
      jq -c '[.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | [.address, .change.actions[]]], [.output_changes | to_entries[] | select(.value.actions != ["no-op"]) | .key]'
    ```
 
@@ -304,13 +304,13 @@ Solange die Cell schläft, scheitern `infra/tunnel.sh` („no running system nod
 3. **Tunnel**, in einem zweiten Terminal, sobald ein Systemknoten läuft; vorher endet er mit `no running system node`:
 
    ```sh
-   infra/tunnel.sh "$CELL"
+   infra/tunnel.sh "$INSTALLATION"
    ```
 
 4. **Nach dem Aufwachen prüfen**, nur lesend. Die Prüfung fragt alle 20 Sekunden und endet, wenn alles aus dem Stand zurück ist, spätestens 45 Minuten nach `start`:
 
    ```sh
-   python3 infra/zellen/schlaf.py wach "$CELL" "$stand" "$start"
+   python3 infra/installationen/schlaf.py wach "$INSTALLATION" "$stand" "$start"
    ```
 
    Erwartet: `wach: alles zurück, N min M s nach dem Start des Apply`; die Dauer gehört in den Prüfbericht. Bis dahin nennt sie, was noch fehlt (`nat`, `knoten`, `kubectl`, `volume`, `workload`, `postgres`, `argocd`).
@@ -320,10 +320,10 @@ Solange die Cell schläft, scheitern `infra/tunnel.sh` („no running system nod
 **Wenn das Aufwachen halb hängen bleibt.** Nichts davon löscht etwas; die Volumes bleiben, was auch passiert.
 
 - `make apply` scheitert: in einer neuen Shell erst die zwei Zeilen `export …` und `stand=…` aus Schritt 1, dann `make plan` und `make apply` erneut. Der Plan enthält nur, was noch fehlt; der Guard prüft beim Aufwachen nur die Richtung von Node Groups und NAT-Instanz, und trägt der State schon `wach`, ist es ein gewöhnlicher Plan der wachen Cell, der die Größen zurückholt. Skalieren innerhalb von `max_size` braucht in beiden Fällen kein Go. Ohne Tunnel meldet `cell.sh` nach einem gescheiterten Node-Group-Update `Could not read unschedulable nodes`; die Ursache nennt `aws eks describe-nodegroup … --query 'nodegroup.health.issues'`.
-- Die Knoten laufen, aber `schlaf.py wach` endet nach der Frist mit offenen Punkten: nur lesend nachsehen (`kubectl --context "$CELL" -n <namespace> describe pod …`, `get events`). `volume: … hat … statt …` heißt, ein PVC hängt an einem anderen PV: anhalten, nie ein PVC löschen; der Koordinator entscheidet. `argocd: …` mit anderer Revision heißt, Forgejo antwortet nicht mit dem Stand von vorher. `postgres: …` heißt, CNPG hat `postgres-1` noch nicht auf seinem Volume gestartet.
+- Die Knoten laufen, aber `schlaf.py wach` endet nach der Frist mit offenen Punkten: nur lesend nachsehen (`kubectl --context "$INSTALLATION" -n <namespace> describe pod …`, `get events`). `volume: … hat … statt …` heißt, ein PVC hängt an einem anderen PV: anhalten, nie ein PVC löschen; der Koordinator entscheidet. `argocd: …` mit anderer Revision heißt, Forgejo antwortet nicht mit dem Stand von vorher. `postgres: …` heißt, CNPG hat `postgres-1` noch nicht auf seinem Volume gestartet.
 - Zurück in den Schlaf geht jederzeit über denselben Weg mit `betrieb: schlaf`; die Volumes bleiben, wo sie sind.
 - Nie im Pfad: `kubectl delete`, `scale` oder `annotate`, `tofu state rm`, `-target`, eine gelöschte oder neu angelegte NAT-Instanz.
 
 ## Prüfung
 
-`python3 infra/zellen/check.py [Manifest…]` (Standardbibliothek, Exit 1 bei einem Befund) prüft auch das Schema selbst: jedes Feld braucht die Teile oben. `python3 infra/zellen/check_test.py` belegt Positiv- und Negativbeispiele und vergleicht die Urteile mit `jsonschema` und PyYAML, wenn beide installiert sind. `python3 -B infra/zellen/schlaf_test.py` belegt Plan-Guard und Prüfungen von Schlaf und Aufwachen mit synthetischen Plänen und Rücklesungen, ohne AWS und Cluster.
+`python3 infra/installationen/check.py [Manifest…]` (Standardbibliothek, Exit 1 bei einem Befund) prüft auch das Schema selbst: jedes Feld braucht die Teile oben. `python3 infra/installationen/check_test.py` belegt Positiv- und Negativbeispiele und vergleicht die Urteile mit `jsonschema` und PyYAML, wenn beide installiert sind. `python3 -B infra/installationen/schlaf_test.py` belegt Plan-Guard und Prüfungen von Schlaf und Aufwachen mit synthetischen Plänen und Rücklesungen, ohne AWS und Cluster.

@@ -9,7 +9,7 @@ provisioner: ebs.csi.aws.com
 parameters:
   type: gp3
   encrypted: "true"
-  kmsKeyId: arn:aws:kms:{{ .Values.cell.region }}:{{ .Values.cell.konto }}:key/{{ .Values.rueck.ebsSchluessel }}
+  kmsKeyId: arn:aws:kms:{{ .Values.installation.region }}:{{ .Values.installation.konto }}:key/{{ .Values.rueck.ebsSchluessel }}
 reclaimPolicy: Delete
 volumeBindingMode: WaitForFirstConsumer
 allowVolumeExpansion: true

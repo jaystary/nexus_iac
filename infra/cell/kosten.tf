@@ -4,11 +4,11 @@ locals {
   cost_prefix = "cur"
   # A Cell with an end, the date identity.tf stores (spec 11, "Abbau einer Cell"): its costs bucket empties with its
   # destroy, set at birth like every bucket of such a Cell; Cell 01 and every permanent Cell keep false.
-  endet = !local.disposable_cell && try(local.spec.lebensdauer, "dauerhaft") != "dauerhaft"
+  endet = !local.disposable_installation && try(local.spec.lebensdauer, "dauerhaft") != "dauerhaft"
   # This Cell and every disposable Cell whose manifest names it in wiederaufbauVon (they share its account and budget).
   cost_cells = concat([local.name], sort([
-    for f in fileset("${path.module}/../zellen", "*.yaml") : trimsuffix(f, ".yaml")
-    if try(yamldecode(file("${path.module}/../zellen/${f}")).spec.wiederaufbauVon, "") == local.name
+    for f in fileset("${path.module}/../installationen", "*.yaml") : trimsuffix(f, ".yaml")
+    if try(yamldecode(file("${path.module}/../installationen/${f}")).spec.wiederaufbauVon, "") == local.name
   ]))
   cost_query = <<-SQL
     SELECT
@@ -41,14 +41,14 @@ locals {
       split_line_item_net_split_cost,
       split_line_item_net_unused_cost,
       resource_tags.user_fabrik_example_org_factory AS factory,
-      resource_tags.user_fabrik_example_org_cell AS cell,
+      resource_tags.user_fabrik_example_org_installation AS cell,
       resource_tags.user_fabrik_example_org_stream AS stream,
       resource_tags.user_fabrik_example_org_task AS task,
       resource_tags.user_fabrik_example_org_agent AS agent,
       resource_tags.aws_eks_cluster_name AS eks_cluster,
       resource_tags.aws_eks_namespace AS eks_namespace
     FROM COST_AND_USAGE_REPORT
-    WHERE resource_tags.user_fabrik_example_org_cell IN (${join(", ", formatlist("'%s'", local.cost_cells))})
+    WHERE resource_tags.user_fabrik_example_org_installation IN (${join(", ", formatlist("'%s'", local.cost_cells))})
        OR resource_tags.aws_eks_cluster_name IN (${join(", ", formatlist("'%s'", local.cost_cells))})
   SQL
 }

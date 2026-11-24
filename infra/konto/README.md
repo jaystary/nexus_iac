@@ -8,28 +8,28 @@ Einzige Eingabe ist die Account-Datei [`infra/konten/<account>.yaml`](../konten/
 
 | Feld | Bedeutung | Erlaubt | Änderbar | Wert für 999988887777, Herkunft |
 |---|---|---|---|---|
-| `metadata.name` | Account-ID, gleich Dateiname | zwölf Ziffern | nie | aus `infra/zellen/<cell>.yaml` |
+| `metadata.name` | Account-ID, gleich Dateiname | zwölf Ziffern | nie | aus `infra/installationen/<installation>.yaml` |
 | `spec.region` | Heimatregion von State-Bucket und Backend | Regionsname | nie | `eu-central-1`, Backend aller Wurzeln |
-| `spec.stateBucket.name` | Name des State-Buckets | S3-Bucketname | nie | `<cell>-999988887777-rebuild-state`, bisher in der Cell-Wurzel (`rebuild-state.tf`, gelöscht) und `infra/cell.sh` |
+| `spec.stateBucket.name` | Name des State-Buckets | S3-Bucketname | nie | `<installation>-999988887777-rebuild-state`, bisher in der Cell-Wurzel (`rebuild-state.tf`, gelöscht) und `infra/cell.sh` |
 | `spec.stateBucket.uebernehmen` | Bucket besteht schon und wird per `import` übernommen | `true`, `false` (Default) | jederzeit | `true`: Cell 01 hat ihn angelegt |
 | `spec.quote.vcpuOnDemand` | Mindestquote On-Demand in vCPU | ganze Zahl ≥ 0 | jederzeit | 8, bisher `MIN_VCPU` in `infra/preflight.sh` (Spec 05, AK-05-05) |
 | `spec.quote.vcpuSpot` | Mindestquote Spot in vCPU | ganze Zahl ≥ 0 | jederzeit | 8, ebenso |
 | `spec.scad` | Sollwert Split Cost Allocation Data | `aus`, `resource-requests` | jederzeit | `resource-requests`, eingeschaltet laut Spec 05 (AK-05-04) |
 
-| `spec.budgetDeckel.cellDatei` | Cell-Manifest relativ zur Account-Datei: Name, Factory und Monatsdeckel | relativer YAML-Pfad | nie | `../zellen/<cell>.yaml`; Deckel bleibt dort 350 EUR |
+| `spec.budgetDeckel.installationDatei` | Cell-Manifest relativ zur Account-Datei: Name, Factory und Monatsdeckel | relativer YAML-Pfad | nie | `../installationen/<installation>.yaml`; Deckel bleibt dort 350 EUR |
 | `spec.budgetDeckel.euroProUtcTag` | beschriebenes Tageslimit; keine AWS-Ressource | Zahl > 0 | jederzeit | 20 EUR/UTC-Tag; befristete Records wie E-311 können abweichen |
 | `spec.budgetDeckel.usdProEuro` | Kurs, USD je EUR; Limit wird auf Cents abgerundet | Zahl > 0 | jederzeit | 1,1172; 350 EUR ergeben 391,02 USD |
 | `spec.budgetDeckel.kursdatum` | Provenienz des Kurses und Budget-Tag | gültiges `YYYY-MM-DD` | jederzeit | `2026-10-30`, der Tag am bestehenden Budget (gelesen im Plan vom 18.11.2026) |
 | `spec.budgetDeckel.periodeAb` | bestehender Periodenbeginn, UTC-Mitternacht | gültiges `YYYY-MM-DD` | nie | `2026-10-01` |
 | `spec.budgetDeckel.schwellenProzent` | ACTUAL-Warnungen bei GREATER_THAN | 1–5 verschiedene Zahlen > 0 und ≤ 100 | jederzeit | 50, 80, 100; unverändert |
 | `spec.budgetDeckel.empfaengerSecret` | Secrets-Manager-Name, `x-secret-ref`; reine Adresse in SecretString | Name, keine Adresse/kein ARN | jederzeit | `fabrik/pilot/budget-empfaenger` *(Vorschlag)*; Admin muss Secret erst anlegen |
-| `spec.budgetDeckel.cells` | erfasste Cell- und EKS-Cluster-Tags, Tax ausgeschlossen | nichtleere eindeutige Liste von Cell-Namen | jederzeit | je erfasster Cell `<cell>` |
+| `spec.budgetDeckel.cells` | erfasste Cell- und EKS-Cluster-Tags, Tax ausgeschlossen | nichtleere eindeutige Liste von Cell-Namen | jederzeit | je erfasster Cell `<installation>` |
 | `spec.budgetDeckel.uebernehmen` | vorhandenes Monatsbudget importieren | `true`, `false` (Default) | jederzeit | `true` |
-| `spec.costAllocationTags.{factory,cell,stream,task,agent,eksCluster}.schluessel` | exakt sechs bekannte Kostentags | `fabrik.example.org/{factory,cell,stream,task,agent}`, `aws:eks:cluster-name` | jederzeit | bisherige Aktivierungsliste |
+| `spec.costAllocationTags.{factory,installation,stream,task,agent,eksCluster}.schluessel` | exakt sechs bekannte Kostentags | `fabrik.example.org/{factory,installation,stream,task,agent}`, `aws:eks:cluster-name` | jederzeit | bisherige Aktivierungsliste |
 | `spec.costAllocationTags.<eintrag>.uebernehmen` | genau diesen Tag importieren | `true`, `false` (Default) | jederzeit | je Eintrag `true` |
 | `spec.loeschschutzAufgehoben` | dauerhafte Cells ohne Löschschutz durch AWS | Liste dauerhafter Cells des Accounts, Default leer | nur mit Go des Inhabers | fehlt: Cell 01 geschützt |
 
-Die Manifeste `infra/zellen/*.yaml` neben `infra/konten` liest die Wurzel zusätzlich: welche Cells des Accounts dauerhaft sind (`spec.lebensdauer`) und wer sie ausrollt (`spec.zugang.admins`).
+Die Manifeste `infra/installationen/*.yaml` neben `infra/konten` liest die Wurzel zusätzlich: welche Cells des Accounts dauerhaft sind (`spec.lebensdauer`) und wer sie ausrollt (`spec.zugang.admins`).
 
 SCAD und Quoten bleiben Handgriffe in der Billing-Konsole bzw. in Service Quotas; [`infra/preflight.sh`](../preflight.sh) prüft sie gegen die Sollwerte: Quote darunter = FAIL; bei `resource-requests` ohne CUR-2.0-Export mit SCAD-Spalten = WARN, weil der Schalter selbst keine API hat und den Export erst `infra/cell` anlegt.
 
@@ -45,9 +45,9 @@ Der State-Bucket wurde bereits in E17.4 übernommen. Für den neuen Umzug sind a
 
 | Adresse in `infra/konto` | Import-ID |
 |---|---|
-| `aws_budgets_budget.account` | `999988887777:<cell>-vor-steuern` |
+| `aws_budgets_budget.account` | `999988887777:<installation>-vor-steuern` |
 | `aws_ce_cost_allocation_tag.account["fabrik.example.org/factory"]` | `fabrik.example.org/factory` |
-| `aws_ce_cost_allocation_tag.account["fabrik.example.org/cell"]` | `fabrik.example.org/cell` |
+| `aws_ce_cost_allocation_tag.account["fabrik.example.org/installation"]` | `fabrik.example.org/installation` |
 | `aws_ce_cost_allocation_tag.account["fabrik.example.org/stream"]` | `fabrik.example.org/stream` |
 | `aws_ce_cost_allocation_tag.account["fabrik.example.org/task"]` | `fabrik.example.org/task` |
 | `aws_ce_cost_allocation_tag.account["fabrik.example.org/agent"]` | `fabrik.example.org/agent` |
@@ -86,7 +86,7 @@ cat >"$tmp/alt/main.tf" <<'HCL'
 terraform {
   backend "s3" {
     key                  = "ledger-budget.tfstate"
-    workspace_key_prefix = "rebuild"
+    workspace_key_prefix = "installations"
     encrypt              = true
     use_lockfile         = true
   }
@@ -137,9 +137,9 @@ Der letzte Plan endet mit Exit 0 (keine Änderung). Grenze: `infra/cell.sh` und 
 
 ## Löschschutz der dauerhaften Cells (E23.321)
 
-Auftrag des Inhabers (18.11.2026): AWS selbst verweigert das Löschen jeder dauerhaften Cell, erklärt in OpenTofu. [`loeschschutz.tf`](loeschschutz.tf) liest `infra/zellen/*.yaml` neben `infra/konten`, nimmt jede Cell mit `spec.account` gleich diesem Account und `spec.lebensdauer: dauerhaft`, ohne die Namen in `spec.loeschschutzAufgehoben`, und schreibt die IAM-Policy `loeschschutz-dauerhafte-cells` (`prevent_destroy`). Sie hängt an jedem User und jeder Rolle aus `spec.zugang.admins` aller Manifeste des Accounts (`aws_iam_user_policy_attachment`, `aws_iam_role_policy_attachment`); unter ihnen laufen `tofu`, die Wrapper und der Runner (`AWS_PROFILE`). Nie am Root-User: er ist kein Admin eines Manifests, und eine Identitäts-Policy bindet ihn nicht. Build-Worker, CI-Pods (`infra/build`, `infra/bau-ci`) und die übrigen Rollen wenden kein OpenTofu an und haben keine dieser Löschaktionen außer den eng auf ihre Wegwerf-Cell begrenzten Rollen von `infra/cell-rebuild-recovery` und `infra/experiment-acceptance`; sie tragen die Policy nicht, sonst scheiterte ihr eigener Abbau am Anhang (`DeleteConflict`).
+Auftrag des Inhabers (18.11.2026): AWS selbst verweigert das Löschen jeder dauerhaften Cell, erklärt in OpenTofu. [`loeschschutz.tf`](loeschschutz.tf) liest `infra/installationen/*.yaml` neben `infra/konten`, nimmt jede Cell mit `spec.account` gleich diesem Account und `spec.lebensdauer: dauerhaft`, ohne die Namen in `spec.loeschschutzAufgehoben`, und schreibt die IAM-Policy `loeschschutz-dauerhafte-cells` (`prevent_destroy`). Sie hängt an jedem User und jeder Rolle aus `spec.zugang.admins` aller Manifeste des Accounts (`aws_iam_user_policy_attachment`, `aws_iam_role_policy_attachment`); unter ihnen laufen `tofu`, die Wrapper und der Runner (`AWS_PROFILE`). Nie am Root-User: er ist kein Admin eines Manifests, und eine Identitäts-Policy bindet ihn nicht. Build-Worker, CI-Pods (`infra/build`, `infra/bau-ci`) und die übrigen Rollen wenden kein OpenTofu an und haben keine dieser Löschaktionen außer den eng auf ihre Wegwerf-Cell begrenzten Rollen von `infra/cell-rebuild-recovery` und `infra/experiment-acceptance`; sie tragen die Policy nicht, sonst scheiterte ihr eigener Abbau am Anhang (`DeleteConflict`).
 
-**Verweigert** (`Deny`, `aws:ResourceTag/fabrik.example.org/cell` gleich einer geschützten Cell; jede Aktion laut Service Authorization Reference mit diesem Schlüssel am Ressourcentyp):
+**Verweigert** (`Deny`, `aws:ResourceTag/fabrik.example.org/installation` gleich einer geschützten Cell; jede Aktion laut Service Authorization Reference mit diesem Schlüssel am Ressourcentyp):
 
 | Dienst | Aktionen |
 |---|---|
@@ -153,13 +153,13 @@ Auftrag des Inhabers (18.11.2026): AWS selbst verweigert das Löschen jeder daue
 | DynamoDB | `DeleteTable` |
 | ECR | `DeleteRepository` |
 | CloudWatch Logs | `DeleteLogGroup` |
-| S3 | `DeleteBucket`, `DeleteBucketPolicy` auf `arn:aws:s3:::<cell>-*` und den State-Bucket, nach Namen statt Tag: ein Bucket wertet `aws:ResourceTag`/`s3:BucketTag` nur aus, wenn ABAC an ihm eingeschaltet ist (`PutBucketABAC`, Vorgabe aus), und das schriebe die Wurzel des Buckets. Jeder Bucket einer Cell heißt `<cell>-…` (`infra/cell`, `saat`, `hold`, `fragen`, `forgejo-sicherung`, `build`, `bau-ci`) |
+| S3 | `DeleteBucket`, `DeleteBucketPolicy` auf `arn:aws:s3:::<installation>-*` und den State-Bucket, nach Namen statt Tag: ein Bucket wertet `aws:ResourceTag`/`s3:BucketTag` nur aus, wenn ABAC an ihm eingeschaltet ist (`PutBucketABAC`, Vorgabe aus), und das schriebe die Wurzel des Buckets. Jeder Bucket einer Cell heißt `<installation>-…` (`infra/cell`, `saat`, `hold`, `fragen`, `forgejo-sicherung`, `build`, `bau-ci`) |
 
 **Ausnahmen**, die ihre Wurzel routinemäßig entfernt: Objekte mit dem Tag `fabrik.example.org/build-run` (Build-Worker jeder Runde, `infra/build`), mit `fabrik.example.org/agent` `*-probe` (`infra/forgejo-sicherung/probe`, `infra/pod-identity-probe`) oder `model-agentgateway` (Session-Rollen eines Modellfensters, `infra/gateways/aws`).
 
 **Nicht betroffen:** Service-Linked Roles (EKS, Knotengruppen, Auto Scaling: Rollouts und Skalierung der Knoten), Karpenter, die CSI-Treiber, DLM, ESO und jede andere Rolle einer Arbeitslast; sie tragen die Policy nicht.
 
-**Lücken:** ein Objekt ohne den Cell-Tag (etwa die Objekte von `infra/bau-ci/plattform`: ECR `loesung/*`, KMS-Schlüssel, IRSA-Rollen tragen nur ihre Labels; ihr Bucket ist über den Namen geschützt); Daten in einem Objekt (`s3:DeleteObject`/`DeleteObjectVersion`, `ecr:BatchDeleteImage`, `secretsmanager:PutSecretValue`, Löschschutz-Schalter wie `rds:ModifyDBInstance`); S3 Tables (`s3tables:DeleteTableBucket`) und AgentCore Memory; der Bucket der Pod-Identity-Probe einer dauerhaften Cell (`<cell>-<account>-b0-probe`) fällt unter den Namen und braucht für ihren Abbau das Aufheben. Wer IAM schreiben darf, kann die Policy selbst lösen; sie schützt vor dem versehentlichen Löschen, nicht vor einem Admin, der sie bewusst entfernt.
+**Lücken:** ein Objekt ohne den Cell-Tag (etwa die Objekte von `infra/bau-ci/plattform`: ECR `loesung/*`, KMS-Schlüssel, IRSA-Rollen tragen nur ihre Labels; ihr Bucket ist über den Namen geschützt); Daten in einem Objekt (`s3:DeleteObject`/`DeleteObjectVersion`, `ecr:BatchDeleteImage`, `secretsmanager:PutSecretValue`, Löschschutz-Schalter wie `rds:ModifyDBInstance`); S3 Tables (`s3tables:DeleteTableBucket`) und AgentCore Memory; der Bucket der Pod-Identity-Probe einer dauerhaften Cell (`<installation>-<account>-b0-probe`) fällt unter den Namen und braucht für ihren Abbau das Aufheben. Wer IAM schreiben darf, kann die Policy selbst lösen; sie schützt vor dem versehentlichen Löschen, nicht vor einem Admin, der sie bewusst entfernt.
 
 **Wirkung auf Cell 01:** jeder Plan einer Wurzel, der ein Objekt der Cell löscht oder ersetzt (auch eine Knotengruppe, eine Security Group oder einen Anhang einer Rolle), scheitert jetzt beim Apply an `AccessDenied`. Updates an Ort und Stelle (`CreatePolicyVersion`, `PutRolePolicy`, `UpdateNodegroupVersion`, …) bleiben erlaubt.
 

@@ -36,7 +36,7 @@
       "description": "Gewünschter Zustand des Accounts.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["region", "kontoweiteCell", "stateBucket", "quote", "scad", "budgetDeckel", "costAllocationTags"],
+      "required": ["region", "kontoweiteInstallation", "stateBucket", "quote", "scad", "budgetDeckel", "costAllocationTags"],
       "x-wirkung": {"kosten": "siehe die Felder", "riskClass": null, "aenderbar": "jederzeit"},
       "properties": {
         "region": {
@@ -45,10 +45,10 @@
           "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$",
           "x-wirkung": {"kosten": "keine; Datenhaltung folgt der Region (EU-Verarbeitung nach Spec 01)", "riskClass": null, "aenderbar": "nie"}
         },
-        "kontoweiteCell": {
-          "description": "Die eine dauerhafte Cell dieses Accounts, die die kontoweiten Objekte besitzt: nur für sie laufen die Einheiten, deren exclude auf kontoweit von infra/root.hcl prüft (Athena-Arbeitsgruppe fabrik-ledger, Glue-Datenbanken fabrik_cur und fabrik_ledger, npm-Spiegel, Bau-CI; Spec 11, Kontoweite Namen). Unabhängig von registry.art: eine zweite Cell mit eigener Registry unter anderem pfad besitzt sie nicht. Ein Feld, also genau ein Eigentümer; infra/konten/check.py verlangt eine dauerhafte Cell aus infra/zellen in diesem Account.",
+        "kontoweiteInstallation": {
+          "description": "Die eine dauerhafte Cell dieses Accounts, die die kontoweiten Objekte besitzt: nur für sie laufen die Einheiten, deren exclude auf kontoweit von infra/root.hcl prüft (Athena-Arbeitsgruppe fabrik-ledger, Glue-Datenbanken fabrik_cur und fabrik_ledger, npm-Spiegel, Bau-CI; Spec 11, Kontoweite Namen). Unabhängig von registry.art: eine zweite Cell mit eigener Registry unter anderem pfad besitzt sie nicht. Ein Feld, also genau ein Eigentümer; infra/konten/check.py verlangt eine dauerhafte Cell aus infra/installationen in diesem Account.",
           "type": "string",
-          "pattern": "^(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$",
+          "pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$",
           "x-wirkung": {"kosten": "keine", "riskClass": 3, "aenderbar": "nie"}
         },
         "stateBucket": {
@@ -59,7 +59,7 @@
           "x-wirkung": {"kosten": "unter 1 USD im Monat (wenige MB State, versioniert, ohne Ablaufregel)", "riskClass": null, "aenderbar": "nie"},
           "properties": {
             "name": {
-              "description": "Name des Buckets; die Units der Terragrunt-Wurzeln und tools/ausrollen lesen ihn von hier (Spec 55 P2). Ein Bucket, den eine Cell-Wurzel anlegte, heißt <cell>-<account>-rebuild-state.",
+              "description": "Name des Buckets; die Units der Terragrunt-Wurzeln und tools/ausrollen lesen ihn von hier (Spec 55 P2). Ein Bucket, den eine Cell-Wurzel anlegte, heißt <installation>-<account>-rebuild-state.",
               "type": "string",
               "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
               "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
@@ -97,9 +97,9 @@
           "description": "Ein Monatsalarm mit Deckel ausschließlich aus dem Cell-Manifest. Account-Felder bestimmen Kurs, Zeitraum, Schwellen und Secret-Verweis. Das UTC-Tageslimit ist beschrieben, erzeugt aber keine AWS-Ressource.",
           "type": "object",
           "additionalProperties": false,
-          "required": ["cells", "euroProUtcTag", "usdProEuro", "kursdatum", "schwellenProzent", "empfaengerSecret", "cellDatei", "periodeAb"],
+          "required": ["installationen", "euroProUtcTag", "usdProEuro", "kursdatum", "schwellenProzent", "empfaengerSecret", "installationDatei", "periodeAb"],
           "properties": {
-            "cells": {
+            "installationen": {
               "description": "Erfasste Cell- und EKS-Cluster-Tags. Die Pilot-Cells 01 und 99 teilen den Monatsrahmen; Tax bleibt ausgeschlossen.",
               "type": "array",
               "minItems": 1,
@@ -155,7 +155,7 @@
               "default": false,
               "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
             },
-            "cellDatei": {
+            "installationDatei": {
               "description": "Pfad des Cell-Manifests relativ zur Account-Datei; metadata.name und spec.factory liefern Namen/Tags des einzigen Monatsalarms, spec.budgetDeckel.euroProMonat bleibt die einzige Quelle des Monatsdeckels. Der Account der Cell muss diesem Account entsprechen.",
               "type": "string",
               "pattern": "^(?!/)(?!.*\\\\).+\\.yaml$",
@@ -175,7 +175,7 @@
           "description": "Sechs accountweite Cost Allocation Tags. Je Key ein Objekt in infra/konto mit Status Active und prevent_destroy; fremde Tags bleiben unberührt.",
           "type": "object",
           "additionalProperties": false,
-          "required": ["factory", "cell", "stream", "task", "agent", "eksCluster"],
+          "required": ["factory", "installation", "stream", "task", "agent", "eksCluster"],
           "properties": {
             "factory": {
               "description": "Kostenzuordnung über factory.",
@@ -198,7 +198,7 @@
               },
               "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
             },
-            "cell": {
+            "installation": {
               "description": "Kostenzuordnung über cell.",
               "type": "object",
               "additionalProperties": false,
@@ -207,7 +207,7 @@
                 "schluessel": {
                   "description": "Exakter bereits vom bisherigen Aktivierungshelfer verwalteter Tag-Key.",
                   "type": "string",
-                  "const": "fabrik.example.org/cell",
+                  "const": "fabrik.example.org/installation",
                   "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
                 },
                 "uebernehmen": {
@@ -312,12 +312,12 @@
           "x-wirkung": {"kosten": "keine Gebühr; mehr Zeilen im CUR und damit etwas mehr S3 und Athena", "riskClass": null, "aenderbar": "jederzeit"}
         },
         "loeschschutzAufgehoben": {
-          "description": "Dauerhafte Cells dieses Accounts (lebensdauer dauerhaft in infra/zellen), deren Löschschutz durch AWS aufgehoben ist; je Name ein Schalter. Ohne Eintrag verweigert AWS den Admin-Identitäten der Manifeste das Löschen der Objekte mit dem Tag fabrik.example.org/cell der Cell und ihrer Buckets <cell>-* (Deny-Policy von infra/konto, E23.321). Ein Eintrag nur mit Go des Inhabers, wirksam erst mit dem Apply von infra/konto (README, Löschschutz); infra/konto verweigert einen Namen, der keine dauerhafte Cell des Accounts ist.",
+          "description": "Dauerhafte Cells dieses Accounts (lebensdauer dauerhaft in infra/installationen), deren Löschschutz durch AWS aufgehoben ist; je Name ein Schalter. Ohne Eintrag verweigert AWS den Admin-Identitäten der Manifeste das Löschen der Objekte mit dem Tag fabrik.example.org/installation der Cell und ihrer Buckets <installation>-* (Deny-Policy von infra/konto, E23.321). Ein Eintrag nur mit Go des Inhabers, wirksam erst mit dem Apply von infra/konto (README, Löschschutz); infra/konto verweigert einen Namen, der keine dauerhafte Cell des Accounts ist.",
           "type": "array",
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "pattern": "^(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$"
+            "pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$"
           },
           "default": [],
           "x-wirkung": {"kosten": "keine", "riskClass": 3, "aenderbar": "jederzeit"}

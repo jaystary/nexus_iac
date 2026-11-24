@@ -9,10 +9,10 @@ terraform {
     kubernetes = { source = "hashicorp/kubernetes", version = "3.4.0" }
   }
   # Bucket and region come from `tofu init -backend-config=…` (terragrunt.hcl); the workspace is the cell, so the state lands
-  # at rebuild/<cell>/zentrale.tfstate next to the cell's own state.
+  # at installations/<installation>/zentrale.tfstate next to the cell's own state.
   backend "s3" {
     key                  = "zentrale.tfstate"
-    workspace_key_prefix = "rebuild"
+    workspace_key_prefix = "installations"
     encrypt              = true
     use_lockfile         = true
   }
@@ -30,13 +30,13 @@ variable "endet" {
 
 variable "eingabe" {
   type        = string
-  description = "Path of this level's input file infra/zentrale/eingabe/<cell>.yaml; zentrale.schema.json next to it explains every field."
+  description = "Path of this level's input file infra/zentrale/eingabe/<installation>.yaml; zentrale.schema.json next to it explains every field."
   validation {
     condition = can(yamldecode(file(var.eingabe))) && try(
-      length(setsubtract(keys(yamldecode(file(var.eingabe))), ["zelle", "rds", "saat", "datenknoten", "postgresWartung", "systeme", "systemeRuecksetzen", "bootstrapImage", "fleetClientSetup", "forgejoAdmin", "loginTheme", "contextReaderClient", "managementPlaneImage", "keycloakProvider", "keycloak", "keycloakBereit", "uebernahme", "temporal", "temporalRolle", "forgejoBootstrap"])) == 0 &&
-      length(setsubtract(["zelle", "saat", "keycloak", "uebernahme"], keys(yamldecode(file(var.eingabe))))) == 0,
+      length(setsubtract(keys(yamldecode(file(var.eingabe))), ["installation", "rds", "saat", "datenknoten", "postgresWartung", "systeme", "systemeRuecksetzen", "bootstrapImage", "fleetClientSetup", "forgejoAdmin", "loginTheme", "contextReaderClient", "managementPlaneImage", "keycloakProvider", "keycloak", "keycloakBereit", "uebernahme", "temporal", "temporalRolle", "forgejoBootstrap"])) == 0 &&
+      length(setsubtract(["installation", "saat", "keycloak", "uebernahme"], keys(yamldecode(file(var.eingabe))))) == 0,
     false)
-    error_message = "The input has exactly the fields of zentrale.schema.json: zelle, saat, keycloak, uebernahme and optionally rds, datenknoten, postgresWartung, systeme, systemeRuecksetzen, bootstrapImage, fleetClientSetup, forgejoAdmin, loginTheme, contextReaderClient, managementPlaneImage, keycloakProvider, keycloakBereit, temporal, temporalRolle and forgejoBootstrap."
+    error_message = "The input has exactly the fields of zentrale.schema.json: installation, saat, keycloak, uebernahme and optionally rds, datenknoten, postgresWartung, systeme, systemeRuecksetzen, bootstrapImage, fleetClientSetup, forgejoAdmin, loginTheme, contextReaderClient, managementPlaneImage, keycloakProvider, keycloakBereit, temporal, temporalRolle and forgejoBootstrap."
   }
   validation {
     condition     = try(contains([true, false], lookup(yamldecode(file(var.eingabe)), "keycloakBereit", true)), false)
@@ -95,10 +95,10 @@ variable "eingabe" {
   }
   validation {
     condition = try(
-      can(regex("^(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$", yamldecode(file(var.eingabe)).zelle)) &&
-      fileexists("${path.module}/../../zellen/${yamldecode(file(var.eingabe)).zelle}.yaml"),
+      can(regex("^[a-z][a-z0-9-]{0,19}[a-z0-9]$", yamldecode(file(var.eingabe)).installation)) &&
+      fileexists("${path.module}/../../installationen/${yamldecode(file(var.eingabe)).installation}.yaml"),
     false)
-    error_message = "zelle names an existing cell manifest infra/zellen/<zelle>.yaml."
+    error_message = "installation names an existing cell manifest infra/installationen/<installation>.yaml."
   }
   validation {
     condition = try(
@@ -126,7 +126,7 @@ variable "eingabe" {
     condition = try(
       !contains(keys(yamldecode(file(var.eingabe))), "datenknoten") || yamldecode(file(var.eingabe)).datenknoten == false || (
         yamldecode(file(var.eingabe)).datenknoten == true &&
-        yamldecode(file("${path.module}/../../zellen/${yamldecode(file(var.eingabe)).zelle}.yaml")).spec.datenKnoten == 1
+        yamldecode(file("${path.module}/../../installationen/${yamldecode(file(var.eingabe)).installation}.yaml")).spec.datenKnoten == 1
       ),
     false)
     error_message = "datenknoten is a boolean, and true needs spec.datenKnoten: 1 in the cell manifest: the node comes first, and leaves last."
@@ -146,7 +146,7 @@ variable "eingabe" {
       !contains(keys(yamldecode(file(var.eingabe))), "systeme") || (
         length(distinct([for e in yamldecode(file(var.eingabe)).systeme : e.factory])) == length(yamldecode(file(var.eingabe)).systeme) &&
         length(distinct([for e in yamldecode(file(var.eingabe)).systeme : e.sql])) == 1 &&
-        contains([for e in yamldecode(file(var.eingabe)).systeme : e.factory], yamldecode(file("${path.module}/../../zellen/${yamldecode(file(var.eingabe)).zelle}.yaml")).spec.factory) &&
+        contains([for e in yamldecode(file(var.eingabe)).systeme : e.factory], yamldecode(file("${path.module}/../../installationen/${yamldecode(file(var.eingabe)).installation}.yaml")).spec.factory) &&
         alltrue([for e in yamldecode(file(var.eingabe)).systeme : toset(keys(e)) == toset(["factory", "stream", "sql"]) &&
           contains(yamldecode(file(var.eingabe)).keycloak.factories[e.factory].streams, e.stream) &&
         can(regex("^[a-z0-9][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)*$", e.sql)) && fileexists("${path.module}/../../../${e.sql}/job.sh")])
@@ -160,7 +160,7 @@ variable "eingabe" {
         contains(keys(yamldecode(file(var.eingabe))), "systeme") &&
         floor(yamldecode(file(var.eingabe)).systemeRuecksetzen) == yamldecode(file(var.eingabe)).systemeRuecksetzen &&
         yamldecode(file(var.eingabe)).systemeRuecksetzen >= 1 &&
-        yamldecode(file("${path.module}/../../zellen/${yamldecode(file(var.eingabe)).zelle}.yaml")).spec.datenklasse == "synthetisch"
+        yamldecode(file("${path.module}/../../installationen/${yamldecode(file(var.eingabe)).installation}.yaml")).spec.datenklasse == "synthetisch"
     ), false)
     error_message = "systemeRuecksetzen is a whole number from 1, needs systeme, and only a Cell with datenklasse synthetisch resets its stock."
   }
@@ -295,19 +295,19 @@ variable "eingabe" {
         ]) <= 1 &&
         length(distinct([for k in jsondecode(file("${path.module}/../eingabe/organisation/${yamldecode(file(var.eingabe)).keycloak.organisation.stream}.json")).konten : k.person if can(k.person)])) ==
         length([for k in jsondecode(file("${path.module}/../eingabe/organisation/${yamldecode(file(var.eingabe)).keycloak.organisation.stream}.json")).konten : k.person if can(k.person)]) &&
-        (try(jsondecode(file("${path.module}/../../cell-addons/factory-host.json"))[yamldecode(file(var.eingabe)).zelle][yamldecode(file("${path.module}/../../zellen/${yamldecode(file(var.eingabe)).zelle}.yaml")).spec.factory].bestand, false) != true ||
-        contains(yamldecode(file(var.eingabe)).keycloak.organisation.factories, yamldecode(file("${path.module}/../../zellen/${yamldecode(file(var.eingabe)).zelle}.yaml")).spec.factory))
+        (try(jsondecode(file("${path.module}/../../cell-addons/factory-host.json"))[yamldecode(file(var.eingabe)).installation][yamldecode(file("${path.module}/../../installationen/${yamldecode(file(var.eingabe)).installation}.yaml")).spec.factory].bestand, false) != true ||
+        contains(yamldecode(file(var.eingabe)).keycloak.organisation.factories, yamldecode(file("${path.module}/../../installationen/${yamldecode(file(var.eingabe)).installation}.yaml")).spec.factory))
     ), false)
     error_message = "keycloak.organisation: Stream roles only in its stream, at most one account beyond x-ohne-freigabe, each person once, and the cell manifest's factory stays in factories while factory-host.json marks it bestand."
   }
 }
 
 locals {
-  eingabe = yamldecode(file(var.eingabe))
-  zelle   = yamldecode(file("${path.module}/../../zellen/${local.eingabe.zelle}.yaml"))
-  name    = local.zelle.metadata.name
-  spec    = local.zelle.spec
-  ecr     = "${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com"
+  eingabe      = yamldecode(file(var.eingabe))
+  installation = yamldecode(file("${path.module}/../../installationen/${local.eingabe.installation}.yaml"))
+  name         = local.installation.metadata.name
+  spec         = local.installation.spec
+  ecr          = "${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com"
   # The chart is an OCI artifact in the account's ECR mirror, pinned once by digest in the mirror catalog (E14.10).
   cnpg_pin    = one([for l in split("\n", file("${path.module}/../../spiegel/images.txt")) : trimspace(l) if startswith(trimspace(l), "ghcr.io/cloudnative-pg/charts/cloudnative-pg:")])
   cnpg_source = regex("^([^@]+):[^:/@]+@(sha256:[0-9a-f]{64})$", local.cnpg_pin)
@@ -318,7 +318,7 @@ locals {
   ]
 
   chart = "${path.module}/.."
-  # cert-manager and gp3 come before Forgejo without Argo CD (infra/zellen/cell.schema.json, spec 11, E23.342).
+  # cert-manager and gp3 come before Forgejo without Argo CD (infra/installationen/installation.schema.json, spec 11, E23.342).
   grundlage_vor_forgejo = try(local.spec.grundlageVorForgejo, false)
   # The provider does not see a change inside a local chart; the hash in the release description turns one into a plan.
   chart_sha256 = sha256(join("", [for f in sort(fileset(local.chart, "{Chart.yaml,values.yaml,values.schema.json,templates/*,stand/*,sql/**}")) : "${f}=${filesha256("${local.chart}/${f}")}\n" if !endswith(f, ".terragrunt-source-manifest")]))
@@ -350,8 +350,8 @@ locals {
       bucket          = "${local.name}-${local.spec.account}-saat"
       stateBucket     = yamldecode(file("${path.module}/../../konten/${local.spec.account}.yaml")).spec.stateBucket.name
       sicherungBucket = "${local.name}-${local.spec.account}-forgejo-sicherung"
-      }, local.name == yamldecode(file("${path.module}/../../konten/${local.spec.account}.yaml")).spec.kontoweiteCell ? {} : {
-      statePrefixe = ["rebuild/${local.name}/", "cells/${local.name}/"]
+      }, local.name == yamldecode(file("${path.module}/../../konten/${local.spec.account}.yaml")).spec.kontoweiteInstallation ? {} : {
+      statePrefixe = ["installations/${local.name}/"]
     }) })] : [],
     contains(keys(local.eingabe), "bootstrapImage") ? [yamlencode({ bootstrapImage = "${local.ecr}/${local.eingabe.bootstrapImage}" })] : [],
     # Spec 47 "Ausrollen in der Zentrale": the BFF serves the first origin; without the CA (no Factory API yet) it waits (E23.342).
@@ -401,12 +401,12 @@ provider "aws" {
   allowed_account_ids = [local.spec.account]
   default_tags {
     tags = merge(yamldecode(templatefile("${path.module}/../../tags.yaml", { eigner = "zentrale.${local.name}" })), {
-      "fabrik.example.org/cell"    = local.name
-      "fabrik.example.org/typ"     = local.spec.typ
-      "fabrik.example.org/factory" = local.spec.factory
-      "fabrik.example.org/stream"  = "plattform"
-      "fabrik.example.org/task"    = "t-1031-zentrale"
-      "fabrik.example.org/agent"   = "zentrale"
+      "fabrik.example.org/installation" = local.name
+      "fabrik.example.org/typ"          = local.spec.typ
+      "fabrik.example.org/factory"      = local.spec.factory
+      "fabrik.example.org/stream"       = "plattform"
+      "fabrik.example.org/task"         = "t-1031-zentrale"
+      "fabrik.example.org/agent"        = "zentrale"
     })
   }
 }
@@ -511,7 +511,7 @@ provider "keycloak" {
 module "rds" {
   count          = contains(keys(local.eingabe), "rds") ? 1 : 0
   source         = "../rds"
-  zelle          = local.name
+  installation   = local.name
   wegwerf        = contains(keys(local.spec), "wiederaufbauVon")
   endet          = var.endet
   klasse         = local.eingabe.rds.klasse
@@ -528,7 +528,7 @@ data "terraform_remote_state" "cell" {
   config = {
     bucket               = yamldecode(file("${path.module}/../../konten/${local.spec.account}.yaml")).spec.stateBucket.name
     key                  = "cell.tfstate"
-    workspace_key_prefix = "cells"
+    workspace_key_prefix = "installations"
     region               = yamldecode(file("${path.module}/../../konten/${local.spec.account}.yaml")).spec.region
   }
 }
@@ -624,7 +624,7 @@ resource "aws_secretsmanager_secret_version" "argo_workflows" {
 
 # Client secret and session key of the Management Plane BFF (spec 47 "Anmeldung über Keycloak") in one secret, written only;
 # the session key is random and never in the state. ESO brings both into the BFF's Pod as files. Raising the version rotates the key.
-# The name lies under fabrik/<factory>/<cell>/zentrale/, the only prefix the ESO role of namespace zentrale reads (spec 51).
+# The name lies under fabrik/<factory>/<installation>/zentrale/, the only prefix the ESO role of namespace zentrale reads (spec 51).
 locals {
   management_plane             = try(local.eingabe.keycloak.managementPlane, null)
   management_plane_secret_name = "fabrik/${local.spec.factory}/${local.name}/zentrale/management-plane"

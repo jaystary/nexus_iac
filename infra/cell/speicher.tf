@@ -1,14 +1,14 @@
 # Persistent host storage (spec 05); lifecycle never deletes retained application data.
 locals {
-  cell_ebs_key = local.disposable_cell ? aws_kms_key.ebs_disposable : aws_kms_key.ebs
-  # spec.verschluesselung (cell.schema.json, default zellschluessel): this key is the Cell's one encryption key, which
+  installation_ebs_key = local.disposable_installation ? aws_kms_key.ebs_disposable : aws_kms_key.ebs
+  # spec.verschluesselung (installation.schema.json, default zellschluessel): this key is the Cell's one encryption key, which
   # infra/forgejo-sicherung and infra/context/memory read as ebs_key_arn; je-dienst (Cell 01) keeps their own keys.
-  zellschluessel = "zellschluessel" == try(local.spec.verschluesselung, try(local.shared_cell.spec.verschluesselung, "zellschluessel"))
+  zellschluessel = "zellschluessel" == try(local.spec.verschluesselung, try(local.shared_manifest.spec.verschluesselung, "zellschluessel"))
   # The provider's default_tags for the writers they never reach (Spec 03): launch templates, EFS, EBS CSI, VPC CNI, NAT root.
-  cell_volume_tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "cell.${local.name}" })), {
-    "fabrik.example.org/cell"    = local.name
-    "fabrik.example.org/factory" = local.spec.factory
-    "fabrik.example.org/typ"     = local.spec.typ
+  installation_volume_tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "installation.${local.name}" })), {
+    "fabrik.example.org/installation" = local.name
+    "fabrik.example.org/factory"      = local.spec.factory
+    "fabrik.example.org/typ"          = local.spec.typ
   })
   ec2_resource_prefix = "arn:aws:ec2:${local.spec.region}:${local.spec.account}"
 }
@@ -19,7 +19,7 @@ resource "aws_kms_key" "ebs" {
   deletion_window_in_days = 7
   policy                  = data.aws_iam_policy_document.ebs_key.json
   lifecycle {
-    enabled         = !local.disposable_cell
+    enabled         = !local.disposable_installation
     prevent_destroy = true
   }
 }
@@ -30,7 +30,7 @@ resource "aws_kms_key" "ebs_disposable" {
   deletion_window_in_days = 7
   policy                  = data.aws_iam_policy_document.ebs_key.json
   lifecycle {
-    enabled = local.disposable_cell
+    enabled = local.disposable_installation
   }
 }
 
@@ -131,7 +131,7 @@ resource "aws_iam_policy" "ebs_boundary" {
         Effect    = "Allow"
         Action    = "ec2:CreateVolume"
         Resource  = "${local.ec2_resource_prefix}:volume/*"
-        Condition = { StringEquals = { "aws:RequestTag/fabrik.example.org/cell" = local.name } }
+        Condition = { StringEquals = { "aws:RequestTag/fabrik.example.org/installation" = local.name } }
       },
       {
         Effect    = "Allow"
@@ -143,7 +143,7 @@ resource "aws_iam_policy" "ebs_boundary" {
         Effect    = "Allow"
         Action    = ["ec2:ModifyVolume", "ec2:AttachVolume", "ec2:DetachVolume", "ec2:DeleteVolume"]
         Resource  = "${local.ec2_resource_prefix}:volume/*"
-        Condition = { StringEquals = { "ec2:ResourceTag/fabrik.example.org/cell" = local.name } }
+        Condition = { StringEquals = { "ec2:ResourceTag/fabrik.example.org/installation" = local.name } }
       },
       {
         Effect    = "Allow"
@@ -227,7 +227,7 @@ resource "aws_eks_addon" "ebs" {
     controller = {
       replicaCount    = 1
       podLabels       = local.bootstrap_pod_labels
-      extraVolumeTags = local.cell_volume_tags
+      extraVolumeTags = local.installation_volume_tags
       loggingFormat   = "json"
     }
     node     = { podLabels = local.bootstrap_pod_labels, enableWindows = false, loggingFormat = "json" }
@@ -237,5 +237,5 @@ resource "aws_eks_addon" "ebs" {
 }
 
 output "ebs_key_arn" {
-  value = local.cell_ebs_key.arn
+  value = local.installation_ebs_key.arn
 }

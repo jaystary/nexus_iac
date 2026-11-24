@@ -1,11 +1,11 @@
-# Secrets Manager access of namespace argocd (Spec 51, Secrets aus Secrets Manager; E14.14e). Role and secret names: infra/external-secrets/eingabe/{{ .Values.cell.name }}.yaml.
+# Secrets Manager access of namespace argocd (Spec 51, Secrets aus Secrets Manager; E14.14e). Role and secret names: infra/external-secrets/eingabe/{{ .Values.installation.name }}.yaml.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: external-secrets
   namespace: argocd
   annotations:
-    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.cell.konto }}:role/{{ .Values.cell.name }}-eso-argocd
+    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.installation.konto }}:role/{{ .Values.installation.name }}-eso-argocd
 automountServiceAccountToken: false
 ---
 # The operator may request a token for this one ServiceAccount (rbac.serviceAccountTokenCreate is off in the chart).
@@ -43,7 +43,7 @@ spec:
   provider:
     aws:
       service: SecretsManager
-      region: {{ .Values.cell.region }}
+      region: {{ .Values.installation.region }}
       auth:
         jwt:
           serviceAccountRef:
@@ -57,7 +57,7 @@ metadata:
   name: ecr
   namespace: argocd
 spec:
-  region: {{ .Values.cell.region }}
+  region: {{ .Values.installation.region }}
   auth:
     jwt:
       serviceAccountRef:
@@ -82,7 +82,7 @@ spec:
           argocd.argoproj.io/secret-type: repo-creds
       data:
         type: oci
-        url: oci://{{ .Values.cell.registry }}/spiegel
+        url: oci://{{ .Values.installation.registry }}/spiegel
         username: "{{ "{{" }} .username }}"
         password: "{{ "{{" }} .password }}"
   dataFrom:
@@ -111,7 +111,7 @@ spec:
           argocd.argoproj.io/secret-type: repo-creds
       data:
         type: oci
-        url: oci://{{ .Values.cell.registry }}/eigenbau/blaupause
+        url: oci://{{ .Values.installation.registry }}/eigenbau/blaupause
         username: "{{ "{{" }} .username }}"
         password: "{{ "{{" }} .password }}"
   dataFrom:

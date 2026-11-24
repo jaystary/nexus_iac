@@ -1,6 +1,6 @@
 # Input of the root infra/external-secrets for the example Cell (schema: infra/external-secrets/eingabe/external-secrets.schema.json).
-# Every value is invented; the Secrets Manager entries are fabrik/<factory>/<cell>/<namespace>/<name>, one role per namespace.
-zelle: bau-eu-central-1-21
+# Every value is invented; the Secrets Manager entries are fabrik/<factory>/<installation>/<namespace>/<name>, one role per namespace.
+installation: nordwind
 namensraeume:
   argocd: []
   bau-ci:
@@ -8,11 +8,11 @@ namensraeume:
     - bau-pin-unternehmen
   eso-probe:
     - probe
-  fab-pilot:
+  fab-werk:
     - teilen-forgejo-token
   fabrik-system:
     - factory-operator-keycloak
-  kontext-pilot: []
+  kontext-werk: []
   observability: []
   stellwerk:
     - forgejo-token
@@ -31,7 +31,7 @@ namensraeume:
 # Running secrets that ESO takes over once per PushSecret into Secrets Manager; the role of the namespace may create exactly
 # these entries.
 uebernahme:
-  kontext-pilot:
+  kontext-werk:
     - context-reader-db
     - context-writer-db
   observability:

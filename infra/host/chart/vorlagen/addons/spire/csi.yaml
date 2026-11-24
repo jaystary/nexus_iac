@@ -1,7 +1,7 @@
 {{- /* Second SPIRE pass (E23.342): the seeder refuses a Cell whose agent or CSI driver exists, so this file waits until the read-back
    holds spiffeBundle, which only the server of the seeded root publishes; the line renders the marker of render.py while it is missing.
    With spireSchluessel disk there is no seeder: the driver comes with the server. */ -}}
-{{- if and (ne (toString .Values.cell.spireSchluessel) "disk") (hasPrefix "<<rueck:" (toString .Values.rueck.spiffeBundle)) }}{{ .Values.rueck.spiffeBundle }}{{ end -}}
+{{- if and (ne (toString .Values.installation.spireSchluessel) "disk") (hasPrefix "<<rueck:" (toString .Values.rueck.spiffeBundle)) }}{{ .Values.rueck.spiffeBundle }}{{ end -}}
 # SPIFFE CSI driver of Cell 01, phase csi of infra/spire/render.sh (Spec 51, E14.14h).
 apiVersion: apps/v1
 kind: DaemonSet
@@ -17,7 +17,7 @@ spec:
       labels:
         app.kubernetes.io/name: spiffe-csi-driver
         fabrik.example.org/agent: bootstrap
-        fabrik.example.org/factory: {{ .Values.cell.factory }}
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
         fabrik.example.org/stream: plattform
         fabrik.example.org/task: t-1101-spire
     spec:
@@ -43,7 +43,7 @@ spec:
           valueFrom:
             fieldRef:
               fieldPath: spec.nodeName
-        image: {{ .Values.cell.registry }}/spiegel/ghcr.io/spiffe/spiffe-csi-driver@sha256:6f1ba5d635ba9bf55ae69ba11d71bf169c8fa3e0139a5063738cbc227c8b5546
+        image: {{ .Values.installation.registry }}/spiegel/ghcr.io/spiffe/spiffe-csi-driver@sha256:6f1ba5d635ba9bf55ae69ba11d71bf169c8fa3e0139a5063738cbc227c8b5546
         name: driver
         resources:
           limits:
@@ -74,7 +74,7 @@ spec:
         - /spiffe-csi/csi.sock
         - -kubelet-registration-path
         - /var/lib/kubelet/plugins/csi.spiffe.io/csi.sock
-        image: {{ .Values.cell.registry }}/spiegel/registry.k8s.io/sig-storage/csi-node-driver-registrar@sha256:b7fefd08651f00ac4df1a196ed4c621c2451fbb899297fe9fad9e36c667af0c0
+        image: {{ .Values.installation.registry }}/spiegel/registry.k8s.io/sig-storage/csi-node-driver-registrar@sha256:b7fefd08651f00ac4df1a196ed4c621c2451fbb899297fe9fad9e36c667af0c0
         name: node-driver-registrar
         resources:
           limits:
@@ -101,7 +101,7 @@ spec:
         - chmod
         - '0700'
         - /spiffe-csi
-        image: {{ .Values.cell.registry }}/spiegel/mirror.gcr.io/library/alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+        image: {{ .Values.installation.registry }}/spiegel/mirror.gcr.io/library/alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
         name: socket-permissions
         resources:
           limits:

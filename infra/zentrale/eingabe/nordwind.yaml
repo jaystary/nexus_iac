@@ -1,6 +1,6 @@
 # Zentrale of the example Cell (schema: infra/zentrale/eingabe/zentrale.schema.json): installed fresh, nothing taken over but
 # the realm the chart imports. Every value is invented; image digests and the Keycloak provider come from the image round.
-zelle: bau-eu-central-1-21
+installation: nordwind
 rds:
   klasse: db.t4g.micro
   speicherGb: 20
@@ -31,7 +31,7 @@ keycloak:
       - fachbereich
       - governance
   factories:
-    pilot:
+    werk:
       streams:
         - unternehmen
       gruppen:
@@ -53,7 +53,7 @@ keycloak:
         - zeitwirtschaft
       # Port-forward of this Cell's BFF on a laptop port of its own.
       login:
-        name: pilot
+        name: werk
         loginTarget: "http://127.0.0.1:8465/auth/login"
   managementPlane:
     origins:
@@ -64,7 +64,7 @@ keycloak:
     stream: unternehmen
     version: 1
     factories:
-      - pilot
+      - werk
   lokalerAgent: true
   ausfuehrer: true
 keycloakProvider:

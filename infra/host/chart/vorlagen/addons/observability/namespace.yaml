@@ -3,8 +3,8 @@ kind: Namespace
 metadata:
   name: observability
   labels:
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
-    fabrik.example.org/cell: {{ .Values.cell.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1102-observability
     fabrik.example.org/agent: bootstrap

@@ -4,7 +4,7 @@
 locals {
   probe_namespace = "ledger-scad-probe"
   # SCAD turns these pod labels into the task key; the Cell label keeps other Cells' rows out of the check.
-  probe_labels = merge(local.labels, { "fabrik.example.org/cell" = var.cell })
+  probe_labels = merge(local.labels, { "fabrik.example.org/installation" = var.installation })
   alpine_pin   = one([for l in split("\n", file("${path.module}/../spiegel/images.txt")) : trimspace(l) if startswith(trimspace(l), "mirror.gcr.io/library/alpine:")])
   alpine_image = "${local.registry}/mirror.gcr.io/library/alpine@${regex("@(sha256:[0-9a-f]{64})$", local.alpine_pin)[0]}"
 }

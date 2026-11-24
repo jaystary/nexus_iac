@@ -9,9 +9,9 @@ dependencies {
 
 # local.seeder of main.tf: spec.spireSchluessel, default disk, a rebuild probe takes its owner's.
 locals {
-  spec = include.root.locals.zelle.spec
+  spec = include.root.locals.manifest.spec
   seeder = "seeder" == try(local.spec.spireSchluessel, can(local.spec.wiederaufbauVon) ? try(
-    yamldecode(file("${get_repo_root()}/infra/zellen/${local.spec.wiederaufbauVon}.yaml")).spec.spireSchluessel, "disk"
+    yamldecode(file("${get_repo_root()}/infra/installationen/${local.spec.wiederaufbauVon}.yaml")).spec.spireSchluessel, "disk"
   ) : "disk")
 }
 

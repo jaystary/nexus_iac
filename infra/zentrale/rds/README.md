@@ -1,8 +1,8 @@
 # Zentrale-Datenbank (RDS PostgreSQL 16)
 
-Eine kleine Instanz für Event Log und Temporal nach [Spec 10](../../../docs/specs/10-zentrale.md) „Zentrale-Datenbank“. Modul der [Wurzel der Zentrale](../wurzel/README.md), nicht in `module.cell`; ob es die Instanz gibt und wie groß sie ist, steht in der Eingabe `infra/zentrale/eingabe/<cell>.yaml` (`rds`). Netz und Cluster-Security-Group werden über die Tags der Cell gefunden, nie über IDs.
+Eine kleine Instanz für Event Log und Temporal nach [Spec 10](../../../docs/specs/10-zentrale.md) „Zentrale-Datenbank“. Modul der [Wurzel der Zentrale](../wurzel/README.md), nicht in `module.cell`; ob es die Instanz gibt und wie groß sie ist, steht in der Eingabe `infra/zentrale/eingabe/<installation>.yaml` (`rds`). Netz und Cluster-Security-Group werden über die Tags der Cell gefunden, nie über IDs.
 
-**Legt an:** DB-Subnetzgruppe aus den privaten Subnetzen, eine Security Group (5432 nur von der EKS-Cluster-Security-Group), Instanz der Klasse aus der Eingabe, Single-AZ, gp3, verschlüsselt mit dem AWS-verwalteten Key, nicht öffentlich, Master-Passwort nur in Secrets Manager. Destroy hinterlässt einen Final Snapshot `<cell>-zentrale-final-<Anlagezeit>`. Deletion Protection ist nur in einer Wiederaufbau-Cell (`spec.wiederaufbauVon`) aus.
+**Legt an:** DB-Subnetzgruppe aus den privaten Subnetzen, eine Security Group (5432 nur von der EKS-Cluster-Security-Group), Instanz der Klasse aus der Eingabe, Single-AZ, gp3, verschlüsselt mit dem AWS-verwalteten Key, nicht öffentlich, Master-Passwort nur in Secrets Manager. Destroy hinterlässt einen Final Snapshot `<installation>-zentrale-final-<Anlagezeit>`. Deletion Protection ist nur in einer Wiederaufbau-Cell (`spec.wiederaufbauVon`) aus.
 
 ## Start und Abbau
 
@@ -10,7 +10,7 @@ Eine kleine Instanz für Event Log und Temporal nach [Spec 10](../../../docs/spe
 
 ```bash
 aws rds describe-db-snapshots --db-snapshot-identifier "<final_snapshot aus tofu output>" --query 'DBSnapshots[0].Status'   # erwartet: "available"
-aws rds describe-db-subnet-groups --db-subnet-group-name <cell>-zentrale   # erwartet: DBSubnetGroupNotFoundFault
+aws rds describe-db-subnet-groups --db-subnet-group-name <installation>-zentrale   # erwartet: DBSubnetGroupNotFoundFault
 ```
 
 ## Datenbanken anlegen

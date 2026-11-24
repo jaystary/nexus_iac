@@ -5,7 +5,7 @@ terraform {
   # State in the cell state bucket; only the bucket comes from `tofu init -backend-config=bucket=…`, so no account number lives here.
   backend "s3" {
     key                  = "gateways-endpoints.tfstate"
-    workspace_key_prefix = "rebuild"
+    workspace_key_prefix = "installations"
     region               = "eu-central-1"
     encrypt              = true
     use_lockfile         = true
@@ -18,32 +18,32 @@ terraform {
   }
 }
 
-variable "cell" {
+variable "installation" {
   type        = string
-  description = "Cell whose manifest infra/zellen/<cell>.yaml names account, region, Factory and the prefix of the account-wide names (spec 11, Kontoweite Namen)."
+  description = "Cell whose manifest infra/installationen/<installation>.yaml names account, region, Factory and the prefix of the account-wide names (spec 11, Kontoweite Namen)."
   validation {
-    condition     = can(regex("^(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$", var.cell))
+    condition     = can(regex("^[a-z][a-z0-9-]{0,19}[a-z0-9]$", var.installation))
     error_message = "cell must be a Cell name <typ>-<region>-<nn>."
   }
 }
 
 locals {
-  spec      = yamldecode(file("${path.module}/../../zellen/${var.cell}.yaml")).spec
-  account   = local.spec.account
-  region    = local.spec.region
-  cell      = var.cell
-  workspace = try(local.spec.namen.stateOhneWorkspace, false) ? "default" : var.cell
-  tags = merge(yamldecode(templatefile("${path.module}/../../tags.yaml", { eigner = "cell.${local.cell}" })), {
-    "fabrik.example.org/cell"    = local.cell
-    "fabrik.example.org/factory" = local.spec.factory
-    "fabrik.example.org/stream"  = "plattform"
-    "fabrik.example.org/task"    = "t-1104-a-bis-z"
-    "fabrik.example.org/agent"   = "model-route"
-    "fabrik.example.org/typ"     = local.spec.typ
-    "fabrik:factory"             = local.spec.factory
-    "fabrik:stream"              = "plattform"
-    "fabrik:task"                = "t-1104-a-bis-z"
-    "fabrik:agent"               = "model-route"
+  spec         = yamldecode(file("${path.module}/../../installationen/${var.installation}.yaml")).spec
+  account      = local.spec.account
+  region       = local.spec.region
+  installation = var.installation
+  workspace    = var.installation
+  tags = merge(yamldecode(templatefile("${path.module}/../../tags.yaml", { eigner = "installation.${local.installation}" })), {
+    "fabrik.example.org/installation" = local.installation
+    "fabrik.example.org/factory"      = local.spec.factory
+    "fabrik.example.org/stream"       = "plattform"
+    "fabrik.example.org/task"         = "t-1104-a-bis-z"
+    "fabrik.example.org/agent"        = "model-route"
+    "fabrik.example.org/typ"          = local.spec.typ
+    "fabrik:factory"                  = local.spec.factory
+    "fabrik:stream"                   = "plattform"
+    "fabrik:task"                     = "t-1104-a-bis-z"
+    "fabrik:agent"                    = "model-route"
   })
 }
 
@@ -54,12 +54,12 @@ provider "aws" {
 }
 
 data "aws_vpc" "cell" {
-  tags = { Name = local.cell }
+  tags = { Name = local.installation }
   lifecycle {
-    # The state lives without workspace for the Cell whose states predate E23.321, else in the Cell's own (spec 11).
+    # The state lives in the installation's own workspace.
     precondition {
       condition     = terraform.workspace == local.workspace
-      error_message = "The workspace must be default for the Cell with namen.stateOhneWorkspace and the Cell itself for every other."
+      error_message = "The workspace must be the installation itself."
     }
   }
 }
@@ -69,11 +69,11 @@ resource "aws_subnet" "endpoints" {
   vpc_id            = data.aws_vpc.cell.id
   availability_zone = "${local.region}a"
   cidr_block        = cidrsubnet(data.aws_vpc.cell.cidr_block, 12, 4064)
-  tags              = { Name = "${local.cell}-endpoints" }
+  tags              = { Name = "${local.installation}-endpoints" }
 }
 
 resource "aws_security_group" "endpoints" {
-  name        = "${local.cell}-model-route-endpoints"
+  name        = "${local.installation}-model-route-endpoints"
   description = "STS and Secrets Manager endpoints: HTTPS from the cell only"
   vpc_id      = data.aws_vpc.cell.id
   ingress {
@@ -93,7 +93,7 @@ resource "aws_vpc_endpoint" "service" {
   private_dns_enabled = true
   subnet_ids          = [aws_subnet.endpoints.id]
   security_group_ids  = [aws_security_group.endpoints.id]
-  tags                = { Name = "${local.cell}-${each.key}" }
+  tags                = { Name = "${local.installation}-${each.key}" }
 }
 
 output "endpoint_subnet" {

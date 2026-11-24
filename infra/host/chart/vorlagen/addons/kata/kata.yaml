@@ -6,7 +6,7 @@ kind: Namespace
 metadata:
   labels:
     fabrik.example.org/agent: kata-installer
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
     pod-security.kubernetes.io/enforce: privileged
@@ -18,7 +18,7 @@ kind: NetworkPolicy
 metadata:
   labels:
     fabrik.example.org/agent: kata-installer
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
   name: kata-installer
@@ -30,9 +30,9 @@ spec:
       protocol: TCP
     to:
     - ipBlock:
-        cidr: {{ .Values.cell.vpcCidr }}
+        cidr: {{ .Values.installation.vpcCidr }}
     - ipBlock:
-        cidr: {{ .Values.cell.kubernetesApi }}/32
+        cidr: {{ .Values.installation.kubernetesApi }}/32
   - ports:
     - port: 53
       protocol: TCP
@@ -40,7 +40,7 @@ spec:
       protocol: UDP
     to:
     - ipBlock:
-        cidr: {{ .Values.cell.kubeDns }}/32
+        cidr: {{ .Values.installation.kubeDns }}/32
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: kube-system
@@ -57,7 +57,7 @@ kind: NetworkPolicy
 metadata:
   labels:
     fabrik.example.org/agent: kata-installer
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
   name: kata-installer-dns
@@ -88,7 +88,7 @@ kind: ValidatingAdmissionPolicy
 metadata:
   labels:
     fabrik.example.org/agent: kata-installer
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
   name: kata-installer-node-scope
@@ -125,7 +125,7 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   labels:
     fabrik.example.org/agent: kata-installer
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
   name: kata-installer-node-scope
@@ -141,7 +141,7 @@ metadata:
     helm.sh/resource-policy: keep
   labels:
     fabrik.example.org/agent: kata-installer
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
   name: kata-deploy-sa
@@ -161,7 +161,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: kata-deploy
     fabrik.example.org/agent: kata-installer
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
     helm.sh/chart: kata-deploy-4.3.1
@@ -178,7 +178,7 @@ metadata:
     app.kubernetes.io/instance: m1-kata
     app.kubernetes.io/name: kata-deploy
     fabrik.example.org/agent: kata-installer
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
   name: m1-kata-kata-deploy-state
@@ -191,7 +191,7 @@ metadata:
     helm.sh/resource-policy: keep
   labels:
     fabrik.example.org/agent: kata-installer
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
   name: kata-deploy-role
@@ -219,7 +219,7 @@ metadata:
     helm.sh/resource-policy: keep
   labels:
     fabrik.example.org/agent: kata-installer
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
   name: kata-deploy-rb
@@ -237,7 +237,7 @@ kind: DaemonSet
 metadata:
   labels:
     fabrik.example.org/agent: kata-installer
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
   name: kata-deploy
@@ -252,7 +252,7 @@ spec:
         checksum/custom-configs: 3962108bb15f4c77f279ce3d2f2ee6ff455347b7e74a7a63c0674ff78f70dcad
       labels:
         fabrik.example.org/agent: kata-installer
-        fabrik.example.org/factory: {{ .Values.cell.factory }}
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
         fabrik.example.org/stream: plattform
         fabrik.example.org/task: t-1031-cloud-build
         name: kata-deploy
@@ -286,7 +286,7 @@ spec:
           value: /etc/containerd/
         - name: HEALTH_PORT
           value: '8090'
-        image: {{ .Values.cell.registry }}/spiegel/quay.io/kata-containers/kata-deploy@sha256:799c17dcbd6f2c93f2c84f69667aa74b250ce91986096cc990a12abfc8871799
+        image: {{ .Values.installation.registry }}/spiegel/quay.io/kata-containers/kata-deploy@sha256:799c17dcbd6f2c93f2c84f69667aa74b250ce91986096cc990a12abfc8871799
         imagePullPolicy: IfNotPresent
         livenessProbe:
           failureThreshold: 3
@@ -439,7 +439,7 @@ metadata:
   labels:
     app.kubernetes.io/managed-by: kata-deploy
     fabrik.example.org/agent: kata-installer
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cloud-build
     kata-deploy/instance: default

@@ -3,10 +3,10 @@ provider "aws" {
   region              = local.spec.region
   allowed_account_ids = [local.spec.account]
   default_tags {
-    tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "cell.${local.name}" })), {
-      "fabrik.example.org/cell"    = local.name
-      "fabrik.example.org/typ"     = local.spec.typ
-      "fabrik.example.org/factory" = local.spec.factory
+    tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "installation.${local.name}" })), {
+      "fabrik.example.org/installation" = local.name
+      "fabrik.example.org/typ"          = local.spec.typ
+      "fabrik.example.org/factory"      = local.spec.factory
     })
   }
 }
@@ -16,10 +16,10 @@ provider "aws" {
   region              = "us-east-1"
   allowed_account_ids = [local.spec.account]
   default_tags {
-    tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "cell.${local.name}" })), {
-      "fabrik.example.org/cell"    = local.name
-      "fabrik.example.org/typ"     = local.spec.typ
-      "fabrik.example.org/factory" = local.spec.factory
+    tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "installation.${local.name}" })), {
+      "fabrik.example.org/installation" = local.name
+      "fabrik.example.org/typ"          = local.spec.typ
+      "fabrik.example.org/factory"      = local.spec.factory
     })
   }
 }

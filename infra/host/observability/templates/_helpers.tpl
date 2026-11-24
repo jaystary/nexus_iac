@@ -1,6 +1,6 @@
 {{- define "obs.labels" -}}
 fabrik.example.org/factory: pilot
-fabrik.example.org/cell: {{ .Values.cell | default "bau-eu-central-1-01" }}
+fabrik.example.org/installation: {{ .Values.installation | required "installation is the name of the installation" }}
 fabrik.example.org/stream: plattform
 fabrik.example.org/task: {{ .Values.task | quote }}
 fabrik.example.org/agent: bootstrap

@@ -6,7 +6,7 @@ receivers:
     include:
       - /var/log/pods/stellwerk_*/*/*.log
       - /var/log/pods/zentrale_*/*/*.log
-      - /var/log/pods/fab-{{ .Values.cell.factory }}_*/*/*.log
+      - /var/log/pods/fab-{{ .Values.installation.factory }}_*/*/*.log
       - /var/log/pods/bau-ci_*/*/*.log
       - /var/log/pods/argocd_*/*/*.log
       - /var/log/pods/spire_*/*/*.log
@@ -33,7 +33,7 @@ processors:
       metadata: []
       labels:
         - {tag_name: factory, key: fabrik.example.org/factory, from: pod}
-        - {tag_name: cell, key: fabrik.example.org/cell, from: pod}
+        - {tag_name: cell, key: fabrik.example.org/installation, from: pod}
         - {tag_name: stream, key: fabrik.example.org/stream, from: pod}
         - {tag_name: task.id, key: fabrik.example.org/task, from: pod}
         - {tag_name: agent, key: fabrik.example.org/agent, from: pod}
@@ -41,7 +41,7 @@ processors:
         - {tag_name: lauf, key: fabrik.example.org/lauf, from: pod}
   resource/cell:
     attributes:
-      - {key: cell, value: {{ .Values.cell.name }}, action: insert}
+      - {key: cell, value: {{ .Values.installation.name }}, action: insert}
   transform/schema:
     error_mode: propagate
     log_statements:

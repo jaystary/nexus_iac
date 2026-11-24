@@ -1,5 +1,5 @@
 # Cost Ledger of the account (Athena fabrik-ledger, Glue fabrik_cur and fabrik_ledger), which the dbt project ledger/ reads
-# by these names: only the kontoweiteCell of the account file runs it, and it is never torn down.
+# by these names: only the kontoweiteInstallation of the account file runs it, and it is never torn down.
 # Outside infra/, so the shared settings are named by path.
 include "root" {
   path   = "${get_repo_root()}/infra/root.hcl"
@@ -17,5 +17,5 @@ exclude {
 }
 
 inputs = {
-  cell = include.root.locals.cell
+  installation = include.root.locals.installation
 }

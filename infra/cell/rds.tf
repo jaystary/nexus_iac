@@ -1,6 +1,6 @@
 # Opt-in shared Cell-RDS PostgreSQL 16 for ProjectSpaces (Spec 64 section 1.1 D2, 3.1, 6.2; AK-64-18/22).
 # Strictly separate from the Zentrale RDS instance (Event Log & Temporal). Unset or aktiv = false plans zero
-# resources; disposable rebuild Cells (!local.disposable_cell) never plan Cell-RDS even if requested.
+# resources; disposable rebuild Cells (!local.disposable_installation) never plan Cell-RDS even if requested.
 
 # shortcut: tofu test cannot swap the manifest of its workspace, so this stands in for spec.cellRds in tests only;
 # drop it once tofu test can swap a manifest per run.
@@ -21,13 +21,13 @@ variable "cell_rds_override" {
       var.cell_rds_override.sicherungTage >= 7 && var.cell_rds_override.sicherungTage <= 35 &&
       floor(var.cell_rds_override.sicherungTage) == var.cell_rds_override.sicherungTage
     )
-    error_message = "cell_rds_override must match spec.cellRds bounds in infra/zellen/cell.schema.json (Graviton class, 20..1000 GB gp3, 7..35 backup days)."
+    error_message = "cell_rds_override must match spec.cellRds bounds in infra/installationen/installation.schema.json (Graviton class, 20..1000 GB gp3, 7..35 backup days)."
   }
 }
 
 locals {
   cell_rds_spec           = var.cell_rds_override != null ? var.cell_rds_override : try(local.spec.cellRds, null)
-  cell_rds_aktiv          = !local.disposable_cell && try(local.cell_rds_spec.aktiv, false) == true
+  cell_rds_aktiv          = !local.disposable_installation && try(local.cell_rds_spec.aktiv, false) == true
   cell_rds_klasse         = coalesce(try(local.cell_rds_spec.klasse, null), "db.t4g.micro")
   cell_rds_speicher_gb    = coalesce(try(local.cell_rds_spec.speicherGb, null), 20)
   cell_rds_sicherung_tage = coalesce(try(local.cell_rds_spec.sicherungTage, null), 7)
@@ -86,7 +86,7 @@ resource "aws_db_instance" "cell_rds" {
         floor(local.cell_rds_sicherung_tage) == local.cell_rds_sicherung_tage,
         false
       )
-      error_message = "spec.cellRds must match infra/zellen/cell.schema.json (Graviton class db.t4g.{micro,small,medium}, 20..1000 GiB gp3 integer, 7..35 backup days integer)."
+      error_message = "spec.cellRds must match infra/installationen/installation.schema.json (Graviton class db.t4g.{micro,small,medium}, 20..1000 GiB gp3 integer, 7..35 backup days integer)."
     }
   }
 
@@ -107,7 +107,7 @@ resource "aws_db_instance" "cell_rds" {
   manage_master_user_password         = true
   backup_retention_period             = local.cell_rds_sicherung_tage
   copy_tags_to_snapshot               = true
-  deletion_protection                 = !local.disposable_cell && !local.endet
+  deletion_protection                 = !local.disposable_installation && !local.endet
   skip_final_snapshot                 = local.endet
   final_snapshot_identifier           = local.endet ? null : "${local.name}-cell-rds-final-${terraform_data.cell_rds_created.input}"
   tags                                = { "fabrik.example.org/task" = "sp-cell-rds" }

@@ -169,7 +169,7 @@ locals {
   }
   # The result of a successful aarch64 image job at the pinned commit, and build info that names that commit and the JAR's digest.
   keycloak_provider_ready = local.keycloak_provider_source == null || try(
-    startswith(local.keycloak_provider_source.ergebnis, "s3://${yamldecode(file("${path.module}/../../konten/${local.spec.account}.yaml")).spec.kontoweiteCell}-build-${local.spec.account}/results/") &&
+    startswith(local.keycloak_provider_source.ergebnis, "s3://${yamldecode(file("${path.module}/../../konten/${local.spec.account}.yaml")).spec.kontoweiteInstallation}-build-${local.spec.account}/results/") &&
     jsondecode(base64decode(local.keycloak_provider_inhalt["ergebnis"])).job == "image" &&
     jsondecode(base64decode(local.keycloak_provider_inhalt["ergebnis"])).architecture == "aarch64" &&
     jsondecode(base64decode(local.keycloak_provider_inhalt["ergebnis"])).exit_code == 0 &&

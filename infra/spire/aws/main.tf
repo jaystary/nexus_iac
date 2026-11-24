@@ -9,7 +9,7 @@ terraform {
   # State in the cell state bucket; only the bucket comes from `tofu init -backend-config=bucket=…`, so no account number lives here.
   backend "s3" {
     key                  = "spire-aws.tfstate"
-    workspace_key_prefix = "rebuild"
+    workspace_key_prefix = "installations"
     region               = "eu-central-1"
     encrypt              = true
     use_lockfile         = true
@@ -20,26 +20,26 @@ terraform {
 variable "endet" {
   type        = bool
   nullable    = false
-  description = "true for a throw-away Cell (spec 11, \"Abbau einer Cell\"): the roll-out runner passes the one decision of infra/zellen/check.py (ende_grund). Its secrets then go without recovery window, so the teardown leaves no name pending (review 18.11., L7); Cell 01 passes false and keeps it."
+  description = "true for a throw-away Cell (spec 11, \"Abbau einer Cell\"): the roll-out runner passes the one decision of infra/installationen/check.py (ende_grund). Its secrets then go without recovery window, so the teardown leaves no name pending (review 18.11., L7); Cell 01 passes false and keeps it."
 }
 
 locals {
-  cell      = yamldecode(file("${path.module}/../../zellen/${terraform.workspace}.yaml"))
-  spec      = local.cell.spec
+  manifest  = yamldecode(file("${path.module}/../../installationen/${terraform.workspace}.yaml"))
+  spec      = local.manifest.spec
   account   = local.spec.account
   region    = local.spec.region
-  cluster   = local.cell.metadata.name
+  cluster   = local.manifest.metadata.name
   permanent = !contains(keys(local.spec), "wiederaufbauVon")
   # A disposable Cell rebuilds its owner and keeps the owner's trust domain (spec 10, Root-Bindung je Cell).
-  trust = local.permanent ? local.spec.trustDomain : yamldecode(file("${path.module}/../../zellen/${local.spec.wiederaufbauVon}.yaml")).spec.trustDomain
-  # A permanent Cell names its secrets by its prefix (infra/zellen/namen.json, spec 11): Cell 01 (praefix pilot) keeps
+  trust = local.permanent ? local.spec.trustDomain : yamldecode(file("${path.module}/../../installationen/${local.spec.wiederaufbauVon}.yaml")).spec.trustDomain
+  # A permanent Cell names its secrets by its prefix (infra/installationen/namen.json, spec 11): Cell 01 (praefix pilot) keeps
   # the names and generation its root already wrote, a further Cell of the same Factory and type gets its own.
   # A disposable Cell has no prefix and shares the account, so its own Cell name keeps the two roots off one object.
-  namen      = { for k, v in jsondecode(file("${path.module}/../../zellen/namen.json")) : k => replace(v, "<praefix>", try(local.spec.namen.praefix, "")) }
+  namen      = { for k, v in jsondecode(file("${path.module}/../../installationen/namen.json")) : k => replace(v, "<praefix>", try(local.spec.namen.praefix, "")) }
   scope      = local.permanent ? "${local.namen.spireWurzel}/${local.trust}" : "fabrik/${local.spec.factory}/${local.cluster}/${local.trust}"
   generation = uuidv5("dns", local.permanent ? "${local.trust}:${local.spec.namen.praefix}/t-1101-spire:root-v1" : "${local.trust}:${local.spec.factory}/${local.cluster}/t-1101-spire:root-v1")
-  tags = merge(yamldecode(templatefile("${path.module}/../../tags.yaml", { eigner = "cell.${local.cluster}" })), {
-    "fabrik.example.org/cell"            = local.cluster
+  tags = merge(yamldecode(templatefile("${path.module}/../../tags.yaml", { eigner = "installation.${local.cluster}" })), {
+    "fabrik.example.org/installation"    = local.cluster
     "fabrik.example.org/factory"         = local.spec.factory
     "fabrik.example.org/stream"          = "plattform"
     "fabrik.example.org/task"            = "t-1101-spire"
@@ -47,10 +47,10 @@ locals {
     "fabrik.example.org/trust-domain"    = local.trust
     "fabrik.example.org/root-generation" = local.generation
   })
-  # spec.spireSchluessel (cell.schema.json, default disk; a rebuild probe takes its owner's): "disk" keeps every CA and JWT
+  # spec.spireSchluessel (installation.schema.json, default disk; a rebuild probe takes its owner's): "disk" keeps every CA and JWT
   # key in a file on the server's encrypted volume, so this root creates nothing for it; "seeder" is Cell 01's root, seeded
   # once into Secrets Manager (Spec 51 Grundsatz 6).
-  seeder = "seeder" == try(local.spec.spireSchluessel, local.permanent ? "disk" : try(yamldecode(file("${path.module}/../../zellen/${local.spec.wiederaufbauVon}.yaml")).spec.spireSchluessel, "disk"))
+  seeder = "seeder" == try(local.spec.spireSchluessel, local.permanent ? "disk" : try(yamldecode(file("${path.module}/../../installationen/${local.spec.wiederaufbauVon}.yaml")).spec.spireSchluessel, "disk"))
   secret_services = {
     server = {
       account = "spire-server"

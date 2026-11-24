@@ -1,16 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Eingabe der Zentrale-Wurzel (Spec 51, Wurzel der Zentrale; E-90)",
-  "description": "Eine Datei je Cell, in der die Zentrale läuft: infra/zentrale/eingabe/<zelle>.yaml. Die Wurzel infra/zentrale/wurzel liest nur diese Datei und das Cell-Manifest, das zelle nennt; Konto, Region und Factory kommen aus dem Manifest.",
+  "description": "Eine Datei je Cell, in der die Zentrale läuft: infra/zentrale/eingabe/<installation>.yaml. Die Wurzel infra/zentrale/wurzel liest nur diese Datei und das Cell-Manifest, das installation nennt; Konto, Region und Factory kommen aus dem Manifest.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["zelle", "saat", "keycloak", "uebernahme"],
+  "required": ["installation", "saat", "keycloak", "uebernahme"],
   "properties": {
-    "zelle": {
-      "description": "Name des Cell-Manifests infra/zellen/<zelle>.yaml; gleich dem Dateinamen und dem OpenTofu-Workspace.",
+    "installation": {
+      "description": "Name des Cell-Manifests infra/installationen/<installation>.yaml; gleich dem Dateinamen und dem OpenTofu-Workspace.",
       "type": "string",
-      "pattern": "^(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$",
-      "x-wirkung": "Bindet State (rebuild/<zelle>/zentrale.tfstate), Cluster und Bucket-Namen an diese Cell. Nicht änderbar, ohne die Zentrale neu aufzubauen."
+      "pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$",
+      "x-wirkung": "Bindet State (installations/<installation>/zentrale.tfstate), Cluster und Bucket-Namen an diese Cell. Nicht änderbar, ohne die Zentrale neu aufzubauen."
     },
     "rds": {
       "description": "Zentrale-Datenbank PostgreSQL 16 (Spec 10). Fehlt das Feld, legt die Wurzel keine Instanz an.",
@@ -118,14 +118,14 @@
       "x-wirkung": {"kosten": "ein Job mit 100m CPU und 256 MiB für höchstens 180 Sekunden je Update des Release (Vorschlag)", "riskClass": 2, "aenderbar": "jederzeit", "text": "true: der Job läuft als Hook nach jedem Install und Update, Helm wartet auf ihn; scheitert er, scheitert dieses Apply. Zurück auf false entfernt Konto, Rolle und NetworkPolicies des Jobs; bau-admin und sein Secret bleiben."}
     },
     "temporalRolle": {
-      "description": "Der Job temporal-rolle-<sha> des Release zentrale setzt LOGIN und Passwort der Rolle temporal auf der RDS-Instanz als RDS-Master mit infra/temporal/rolle.sql und ersetzt so Schritt 2 aus infra/temporal/README.md (Spec 51, E23.321). Er schreibt nur, wenn sich temporal mit dem Passwort aus fabrik/<factory>/<zelle>/zentrale/temporal-sql nicht anmelden kann; pruefen meldet die Abweichung nur. Verlangt rds und temporal hier und rdsMaster: true in der Eingabe von infra/external-secrets. Fehlt das Feld, rendert nichts; Cell 01 nennt es nicht, ihre Rolle steht seit E5.2i.",
+      "description": "Der Job temporal-rolle-<sha> des Release zentrale setzt LOGIN und Passwort der Rolle temporal auf der RDS-Instanz als RDS-Master mit infra/temporal/rolle.sql und ersetzt so Schritt 2 aus infra/temporal/README.md (Spec 51, E23.321). Er schreibt nur, wenn sich temporal mit dem Passwort aus fabrik/<factory>/<installation>/zentrale/temporal-sql nicht anmelden kann; pruefen meldet die Abweichung nur. Verlangt rds und temporal hier und rdsMaster: true in der Eingabe von infra/external-secrets. Fehlt das Feld, rendert nichts; Cell 01 nennt es nicht, ihre Rolle steht seit E5.2i.",
       "type": "string",
       "enum": ["pruefen", "schreiben"],
       "x-optional": true,
       "x-wirkung": {"kosten": "ein Job mit 10m CPU und 32 MiB für höchstens 300 Sekunden je Änderung seiner Werte (Vorschlag)", "riskClass": 2, "aenderbar": "jederzeit", "text": "Der Job ist ein Objekt des Release, Helm wartet auf ihn; scheitert er, scheitert dieses Apply. Ohne das Feld verschwinden Job, ConfigMap, ExternalSecrets und NetworkPolicies; die Rolle und ihr Passwort bleiben in der Datenbank."}
     },
     "forgejoBootstrap": {
-      "description": "Stufe 1 des Forgejo-Bootstraps als Job forgejo-bootstrap des Release zentrale (Spec 51, E23.321): legt die technischen Konten aus infra/forgejo-bau/eingabe/<zelle>.json an, setzt ihre Rechte und legt je leerem Container in Secrets Manager genau ein Token ab; ein Container mit Wert bleibt unberührt, ein zweiter Lauf schreibt nichts. pruefen zählt nur. Die Wurzel legt dazu die Rolle <zelle>-forgejo-bootstrap mit DescribeSecret und PutSecretValue genau auf diesen Containern an und bindet sie per Pod Identity an zentrale/forgejo-bootstrap. Verlangt forgejoAdmin: true und die Datei der Cell; die Container legt infra/external-secrets an. Cell 01 nennt das Feld nicht, ihr Weg bleibt bootstrap.py vom Laptop.",
+      "description": "Stufe 1 des Forgejo-Bootstraps als Job forgejo-bootstrap des Release zentrale (Spec 51, E23.321): legt die technischen Konten aus infra/forgejo-bau/eingabe/<installation>.json an, setzt ihre Rechte und legt je leerem Container in Secrets Manager genau ein Token ab; ein Container mit Wert bleibt unberührt, ein zweiter Lauf schreibt nichts. pruefen zählt nur. Die Wurzel legt dazu die Rolle <installation>-forgejo-bootstrap mit DescribeSecret und PutSecretValue genau auf diesen Containern an und bindet sie per Pod Identity an zentrale/forgejo-bootstrap. Verlangt forgejoAdmin: true und die Datei der Cell; die Container legt infra/external-secrets an. Cell 01 nennt das Feld nicht, ihr Weg bleibt bootstrap.py vom Laptop.",
       "type": "string",
       "enum": ["pruefen", "schreiben"],
       "x-optional": true,
@@ -249,11 +249,11 @@
             "kosten": "Secret im Secrets Manager, rund 0,40 USD im Monat (Vorschlag)",
             "riskClass": 2,
             "aenderbar": "jederzeit",
-            "text": "Legt den Client management-plane im Realm fabrik an, mit der Factory aus spec.factory des Cell-Manifests als Anzeigenamen, den die deutsche Anmeldeseite an der Stelle der Wortmarke zeigt (Spec 47, Anmeldeseite; kein eigenes Feld), und das Secret fabrik/<factory>/<zelle>/zentrale/management-plane (Schlüssel client-secret, session-key), unter dem Präfix, das die ESO-Rolle des Namespace zentrale liest (Spec 51). Keine Origin darf den tunnelPort der Cell belegen; die Wurzel lehnt das ab. Das Client-Secret erzeugt Keycloak (verschlüsselter State, wie bei den Operator-Clients), den Sitzungsschlüssel die Wurzel zufällig (nie im State); ins Secret gehen beide nur write-only, der BFF liest sie über ESO als Dateien. Eine Origin ändern ist ein Update des Clients; das Feld entfernen löscht Client und Secret und beendet alle Sitzungen (der Plan-Guard lehnt das Löschen ab, bis Root es freigibt)."
+            "text": "Legt den Client management-plane im Realm fabrik an, mit der Factory aus spec.factory des Cell-Manifests als Anzeigenamen, den die deutsche Anmeldeseite an der Stelle der Wortmarke zeigt (Spec 47, Anmeldeseite; kein eigenes Feld), und das Secret fabrik/<factory>/<installation>/zentrale/management-plane (Schlüssel client-secret, session-key), unter dem Präfix, das die ESO-Rolle des Namespace zentrale liest (Spec 51). Keine Origin darf den tunnelPort der Cell belegen; die Wurzel lehnt das ab. Das Client-Secret erzeugt Keycloak (verschlüsselter State, wie bei den Operator-Clients), den Sitzungsschlüssel die Wurzel zufällig (nie im State); ins Secret gehen beide nur write-only, der BFF liest sie über ESO als Dateien. Eine Origin ändern ist ein Update des Clients; das Feld entfernen löscht Client und Secret und beendet alle Sitzungen (der Plan-Guard lehnt das Löschen ab, bis Root es freigibt)."
           }
         },
         "abnahme": {
-          "description": "Synthetische Konten für die Live-Abnahme der Ansichten der Management Plane an der echten Cell (Spec 12, Abnahme-Identität in Cell 01; E-195 Punkt 3). Je Eintrag schreibt die Wurzel einen Benutzer im Realm fabrik, genau seine Mitgliedschaften in den Blattgruppen der genannten Rollen (exhaustive) und einen Container fabrik/<factory>/<zelle>/abnahme/<name> im Secrets Manager mit dem Passwort. Kein Mensch nutzt diese Konten; sie melden sich nur über den Code-Flow des BFF an. Ein Konto, das die Liste infra/zentrale/abnahme/objekte.json nur als ziel nennt, meldet niemand an: Es ist das Ziel eines echten Aufnehmens und Entfernens (E-203 Punkt 3), und weil seine Mitgliedschaften exhaustive sind, trägt der nächste Apply aus, was ein abgebrochener Lauf stehen ließ. Fehlt das Feld oder ist die Liste leer, gibt es kein Konto. x-ohne-freigabe nennt die Rollen, die E-195 Punkt 3 deckt; ein Konto mit einer anderen Rolle verweigert der Plan-Guard ohne das Feld freigabe.",
+          "description": "Synthetische Konten für die Live-Abnahme der Ansichten der Management Plane an der echten Cell (Spec 12, Abnahme-Identität in Cell 01; E-195 Punkt 3). Je Eintrag schreibt die Wurzel einen Benutzer im Realm fabrik, genau seine Mitgliedschaften in den Blattgruppen der genannten Rollen (exhaustive) und einen Container fabrik/<factory>/<installation>/abnahme/<name> im Secrets Manager mit dem Passwort. Kein Mensch nutzt diese Konten; sie melden sich nur über den Code-Flow des BFF an. Ein Konto, das die Liste infra/zentrale/abnahme/objekte.json nur als ziel nennt, meldet niemand an: Es ist das Ziel eines echten Aufnehmens und Entfernens (E-203 Punkt 3), und weil seine Mitgliedschaften exhaustive sind, trägt der nächste Apply aus, was ein abgebrochener Lauf stehen ließ. Fehlt das Feld oder ist die Liste leer, gibt es kein Konto. x-ohne-freigabe nennt die Rollen, die E-195 Punkt 3 deckt; ein Konto mit einer anderen Rolle verweigert der Plan-Guard ohne das Feld freigabe.",
           "type": "array",
           "uniqueItems": true,
           "default": [],
@@ -351,10 +351,10 @@
           },
           "x-optional": true,
           "x-wirkung": {
-            "kosten": "keine; der Container fabrik/<factory>/<zelle>/bau-ci/argo-server-sso kommt aus infra/external-secrets",
+            "kosten": "keine; der Container fabrik/<factory>/<installation>/bau-ci/argo-server-sso kommt aus infra/external-secrets",
             "riskClass": 2,
             "aenderbar": "jederzeit",
-            "text": "Legt den Client argo-workflows im Realm fabrik an und schreibt client-id und client-secret write-only in den Container fabrik/<factory>/<zelle>/bau-ci/argo-server-sso, den infra/external-secrets ohne Wert anlegt (ohne Container scheitert der Apply); ESO bringt sie als Secret argo-server-sso nach bau-ci. Keine Origin darf den tunnelPort der Cell belegen. Das Feld entfernen löscht den Client und beendet die Anmeldung an der Pipeline-Ansicht."
+            "text": "Legt den Client argo-workflows im Realm fabrik an und schreibt client-id und client-secret write-only in den Container fabrik/<factory>/<installation>/bau-ci/argo-server-sso, den infra/external-secrets ohne Wert anlegt (ohne Container scheitert der Apply); ESO bringt sie als Secret argo-server-sso nach bau-ci. Keine Origin darf den tunnelPort der Cell belegen. Das Feld entfernen löscht den Client und beendet die Anmeldung an der Pipeline-Ansicht."
           }
         },
         "organisation": {
@@ -460,7 +460,7 @@
           }
         },
         "server": {
-          "description": "false: nur das Passwort-Secret fabrik/<factory>/<zelle>/zentrale/temporal-sql entsteht, damit Root LOGIN der Rolle temporal setzt (infra/temporal/rolle.sql). true: zusätzlich das Release temporal im Namespace zentrale.",
+          "description": "false: nur das Passwort-Secret fabrik/<factory>/<installation>/zentrale/temporal-sql entsteht, damit Root LOGIN der Rolle temporal setzt (infra/temporal/rolle.sql). true: zusätzlich das Release temporal im Namespace zentrale.",
           "type": "boolean",
           "default": false,
           "x-wirkung": {

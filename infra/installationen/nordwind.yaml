@@ -1,13 +1,13 @@
 apiVersion: fabrik.example.org/v1alpha1
-kind: Cell
+kind: Installation
 metadata:
-  name: bau-eu-central-1-21
+  name: nordwind
 spec:
   template:
     name: cell
     version: 0.1.0
   typ: bau
-  trustDomain: beispiel.bau.fabrik
+  trustDomain: nordwind.example.org
   groesse: XS
   systemKnoten: 1
   natTyp: t4g.nano
@@ -16,7 +16,7 @@ spec:
   account: "999988887777"
   region: eu-central-1
   namen:
-    praefix: beispiel
+    praefix: nordwind
   registry:
     account: "999988887777"
     region: eu-central-1
@@ -36,4 +36,4 @@ spec:
   budgetDeckel:
     euroProMonat: 350
   lebensdauer: dauerhaft
-  factory: pilot
+  factory: werk

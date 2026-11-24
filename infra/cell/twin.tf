@@ -15,12 +15,12 @@ variable "twins_override" {
   default     = null
   validation {
     condition     = var.twins_override == null || can([for t in var.twins_override : regex("^[a-z][a-z0-9]{0,17}$", t)])
-    error_message = "Every Twin is a name without hyphen of at most 18 characters, as spec.twins in infra/zellen/cell.schema.json."
+    error_message = "Every Twin is a name without hyphen of at most 18 characters, as spec.twins in infra/installationen/installation.schema.json."
   }
 }
 
 locals {
-  twins = toset(local.disposable_cell ? [] : var.twins_override != null ? var.twins_override : try(local.spec.twins, []))
+  twins = toset(local.disposable_installation ? [] : var.twins_override != null ? var.twins_override : try(local.spec.twins, []))
   # Who assumes the role of <t>: the Gate runs in stellwerk like that of every further Factory, the Job in fab-<t>.
   twin_bindings = merge([for t in local.twins : {
     "${t}/gate-service"  = { twin = t, namespace = "stellwerk", service_account = "gate-service-${t}" }
@@ -60,17 +60,17 @@ resource "aws_iam_role_policy" "twin" {
     Version = "2012-10-17"
     Statement = [
       { Effect = "Allow", Action = ["kms:Sign", "kms:GetPublicKey"], Resource = aws_kms_key.pruefwurzel.arn },
-      { Effect = "Allow", Action = ["s3:ListBucket"], Resource = local.cell_evidence_bucket.arn,
+      { Effect = "Allow", Action = ["s3:ListBucket"], Resource = local.installation_evidence_bucket.arn,
       Condition = { StringEquals = { "s3:prefix" = "evidenz/${each.key}/" } } },
-      { Effect = "Allow", Action = ["s3:GetObject"], Resource = "${local.cell_evidence_bucket.arn}/evidenz/${each.key}/*" },
-      { Effect = "Allow", Action = ["s3:PutObject"], Resource = "${local.cell_evidence_bucket.arn}/evidenz/${each.key}/*",
+      { Effect = "Allow", Action = ["s3:GetObject"], Resource = "${local.installation_evidence_bucket.arn}/evidenz/${each.key}/*" },
+      { Effect = "Allow", Action = ["s3:PutObject"], Resource = "${local.installation_evidence_bucket.arn}/evidenz/${each.key}/*",
       Condition = { StringEquals = { "s3:if-none-match" = "*" } } },
-      { Effect = "Allow", Action = ["s3:ListBucket"], Resource = local.cell_evidence_bucket.arn,
+      { Effect = "Allow", Action = ["s3:ListBucket"], Resource = local.installation_evidence_bucket.arn,
       Condition = { StringLike = { "s3:prefix" = "antraege/${each.key}/*" } } },
-      { Effect = "Allow", Action = ["s3:GetObject"], Resource = "${local.cell_evidence_bucket.arn}/antraege/${each.key}/*" },
-      { Effect = "Allow", Action = ["s3:ListBucket"], Resource = local.cell_evidence_bucket.arn,
+      { Effect = "Allow", Action = ["s3:GetObject"], Resource = "${local.installation_evidence_bucket.arn}/antraege/${each.key}/*" },
+      { Effect = "Allow", Action = ["s3:ListBucket"], Resource = local.installation_evidence_bucket.arn,
       Condition = { StringEquals = { "s3:prefix" = "evidenz/${local.spec.factory}/" } } },
-      { Effect = "Allow", Action = ["s3:GetObject"], Resource = "${local.cell_evidence_bucket.arn}/evidenz/${local.spec.factory}/*" },
+      { Effect = "Allow", Action = ["s3:GetObject"], Resource = "${local.installation_evidence_bucket.arn}/evidenz/${local.spec.factory}/*" },
       { Effect = "Allow", Action = ["s3:ListBucket"], Resource = local.ci_evidence_bucket_arn,
       Condition = { StringLike = { "s3:prefix" = "nachweise/*" } } },
       { Effect = "Allow", Action = ["s3:GetObject"], Resource = "${local.ci_evidence_bucket_arn}/nachweise/*" },

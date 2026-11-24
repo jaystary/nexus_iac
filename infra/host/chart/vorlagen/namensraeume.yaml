@@ -5,7 +5,7 @@ kind: Namespace
 metadata:
   name: fabrik-system
   labels:
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cell-bootstrap
     fabrik.example.org/agent: bootstrap
@@ -21,13 +21,13 @@ kind: Namespace
 metadata:
   name: stellwerk
   labels:
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-cell-bootstrap
     fabrik.example.org/agent: bootstrap
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/enforce-version: v1.36
-{{- if .Values.cell.werkstattRunner }}
+{{- if .Values.installation.werkstattRunner }}
 ---
 # Self-hosted GitHub Actions runners of the workshop (Spec 60, E23.82): runner pods and the GitHub App Secret, no way into
 # the cluster. Baseline, not restricted: the workshop's jobs install packages with sudo, which needs privilege escalation in
@@ -37,7 +37,7 @@ kind: Namespace
 metadata:
   name: werkstatt-runner
   labels:
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1114-werkstatt-runner
     fabrik.example.org/agent: bootstrap
@@ -50,7 +50,7 @@ kind: Namespace
 metadata:
   name: werkstatt-runner-system
   labels:
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1114-werkstatt-runner
     fabrik.example.org/agent: bootstrap

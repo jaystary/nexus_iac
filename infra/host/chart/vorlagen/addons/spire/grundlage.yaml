@@ -1,6 +1,6 @@
-{{- /* spireSchluessel disk (infra/zellen/cell.schema.json): no root seeder, so neither its ServiceAccount, NetworkPolicy and
+{{- /* spireSchluessel disk (infra/installationen/installation.schema.json): no root seeder, so neither its ServiceAccount, NetworkPolicy and
      root ConfigMap nor the seeder server's configuration; the end of this file carries its own server. */ -}}
-{{- $disk := eq (toString .Values.cell.spireSchluessel) "disk" -}}
+{{- $disk := eq (toString .Values.installation.spireSchluessel) "disk" -}}
 # SPIRE in Cell 01, phase prepare of infra/spire/render.sh: namespace, identities, RBAC, configuration, Service and
 # network rules; also what the root seeder Job (infra/spire/bootstrap/seed.sh) needs. Rendered from infra/spire,
 # without the empty NetworkPolicy lists the API server drops (Spec 51, E14.14h).
@@ -9,7 +9,7 @@ kind: Namespace
 metadata:
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1101-spire
   name: spire
@@ -167,12 +167,12 @@ subjects:
 ---
 apiVersion: v1
 data:
-  agent.conf: "agent {\n  trust_domain = \"{{ .Values.cell.trustDomain }}\"\n  server_address = \"spire-server.spire.svc.cluster.local\"\n  server_port\
+  agent.conf: "agent {\n  trust_domain = \"{{ .Values.installation.trustDomain }}\"\n  server_address = \"spire-server.spire.svc.cluster.local\"\n  server_port\
     \ = \"8081\"\n  data_dir = \"/opt/spire/data/agent\"\n  socket_path = \"/run/spire/agent-sockets/api.sock\"\n  trust_bundle_path\
     \ = \"/run/spire/bundle/bundle.crt\"\n  insecure_bootstrap = false\n  rebootstrap_mode = \"never\"\n  disable_sds_api\
     \ = true\n  log_format = \"json\"\n  log_level = \"INFO\"\n  log_selectors = [\"k8s:pod-uid\", \"k8s:container-name\"\
     ]\n}\n\nplugins {\n  KeyManager \"disk\" {\n    plugin_data {\n      directory = \"/opt/spire/data/agent\"\n    }\n  }\n\
-    \  NodeAttestor \"k8s_psat\" {\n    plugin_data {\n      cluster = \"{{ .Values.cell.name }}\"\n      token_path = \"/var/run/secrets/tokens/spire-agent\"\
+    \  NodeAttestor \"k8s_psat\" {\n    plugin_data {\n      cluster = \"{{ .Values.installation.name }}\"\n      token_path = \"/var/run/secrets/tokens/spire-agent\"\
     \n    }\n  }\n  WorkloadAttestor \"k8s\" {\n    plugin_data {\n      node_name_env = \"MY_NODE_NAME\"\n      kubelet_secure_port\
     \ = \"10250\"\n      kubelet_ca_path = \"/var/run/secrets/kubernetes.io/serviceaccount/ca.crt\"\n      skip_kubelet_verification\
     \ = false\n      use_new_container_locator = true\n    }\n  }\n}\n"
@@ -180,7 +180,7 @@ kind: ConfigMap
 metadata:
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1101-spire
   name: spire-agent-config-tht98gtt72
@@ -235,7 +235,7 @@ kind: ConfigMap
 metadata:
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1101-spire
   name: spire-aws-roots-87d9h876t2
@@ -257,10 +257,10 @@ metadata:
 ---
 apiVersion: v1
 data:
-  ROOT_CERT_ARN: arn:aws:secretsmanager:{{ .Values.cell.region }}:{{ .Values.cell.konto }}:secret:fabrik/{{ .Values.cell.spireScope }}/root-cert-{{ .Values.rueck.spireWurzelZertifikatSuffix }}
-  ROOT_GENERATION: {{ .Values.cell.spireGeneration }}
-  ROOT_KEY_ARN: arn:aws:secretsmanager:{{ .Values.cell.region }}:{{ .Values.cell.konto }}:secret:fabrik/{{ .Values.cell.spireScope }}/root-key-{{ .Values.rueck.spireWurzelSchluesselSuffix }}
-  ROOT_KMS_ARN: arn:aws:kms:{{ .Values.cell.region }}:{{ .Values.cell.konto }}:key/{{ .Values.rueck.spireWurzelKmsSchluessel }}
+  ROOT_CERT_ARN: arn:aws:secretsmanager:{{ .Values.installation.region }}:{{ .Values.installation.konto }}:secret:fabrik/{{ .Values.installation.spireScope }}/root-cert-{{ .Values.rueck.spireWurzelZertifikatSuffix }}
+  ROOT_GENERATION: {{ .Values.installation.spireGeneration }}
+  ROOT_KEY_ARN: arn:aws:secretsmanager:{{ .Values.installation.region }}:{{ .Values.installation.konto }}:secret:fabrik/{{ .Values.installation.spireScope }}/root-key-{{ .Values.rueck.spireWurzelSchluesselSuffix }}
+  ROOT_KMS_ARN: arn:aws:kms:{{ .Values.installation.region }}:{{ .Values.installation.konto }}:key/{{ .Values.rueck.spireWurzelKmsSchluessel }}
 immutable: true
 kind: ConfigMap
 metadata:
@@ -269,13 +269,13 @@ metadata:
 ---
 apiVersion: v1
 data:
-  server.conf: "server {\n  bind_address = \"0.0.0.0\"\n  bind_port = \"8081\"\n  trust_domain = \"{{ .Values.cell.trustDomain }}\"\n  data_dir\
+  server.conf: "server {\n  bind_address = \"0.0.0.0\"\n  bind_port = \"8081\"\n  trust_domain = \"{{ .Values.installation.trustDomain }}\"\n  data_dir\
     \ = \"/opt/spire/data/server\"\n  socket_path = \"/run/spire/server/api.sock\"\n  log_format = \"json\"\n  log_level =\
     \ \"INFO\"\n}\n\nplugins {\n  DataStore \"sql\" {\n    plugin_data {\n      database_type = \"sqlite3\"\n      connection_string\
     \ = \"/opt/spire/data/server/datastore.sqlite3\"\n    }\n  }\n  KeyManager \"disk\" {\n    plugin_data {\n      keys_path\
     \ = \"/opt/spire/data/server/keys.json\"\n    }\n  }\n  UpstreamAuthority \"awssecret\" {\n    plugin_data {\n      region\
-    \ = \"{{ .Values.cell.region }}\"\n      cert_file_arn = \"${ROOT_CERT_ARN}\"\n      key_file_arn = \"${ROOT_KEY_ARN}\"\n    }\n  }\n\
-    \  NodeAttestor \"k8s_psat\" {\n    plugin_data {\n      clusters = {\n        \"{{ .Values.cell.name }}\" = {\n         \
+    \ = \"{{ .Values.installation.region }}\"\n      cert_file_arn = \"${ROOT_CERT_ARN}\"\n      key_file_arn = \"${ROOT_KEY_ARN}\"\n    }\n  }\n\
+    \  NodeAttestor \"k8s_psat\" {\n    plugin_data {\n      clusters = {\n        \"{{ .Values.installation.name }}\" = {\n         \
     \ service_account_allow_list = [\"spire:spire-agent\"]\n          audience = [\"spire-server\"]\n        }\n      }\n\
     \    }\n  }\n  BundlePublisher \"k8s_configmap\" {\n    plugin_data {\n      clusters = {\n        \"agent\" = {\n   \
     \       configmap_name = \"spire-bundle\"\n          configmap_key = \"bundle.crt\"\n          namespace = \"spire\"\n\
@@ -287,7 +287,7 @@ kind: ConfigMap
 metadata:
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1101-spire
   name: spire-server-config-t2t56tgktk
@@ -348,7 +348,7 @@ spec:
       protocol: TCP
     to:
     - ipBlock:
-        cidr: {{ .Values.cell.vpcCidr }}
+        cidr: {{ .Values.installation.vpcCidr }}
   - ports:
     - port: 53
       protocol: UDP
@@ -462,7 +462,7 @@ kind: ConfigMap
 metadata:
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1101-spire
   name: spire-server-config
@@ -489,7 +489,7 @@ spec:
       labels:
         app.kubernetes.io/name: spire-server
         fabrik.example.org/agent: bootstrap
-        fabrik.example.org/factory: {{ .Values.cell.factory }}
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
         fabrik.example.org/stream: plattform
         fabrik.example.org/task: t-1101-spire
     spec:
@@ -506,7 +506,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: server
-        image: {{ .Values.cell.registry }}/spiegel/ghcr.io/spiffe/spire-server@sha256:a728418a76e5054e977680a7c70a291f93389294e4bef00e2aaad65324f39357
+        image: {{ .Values.installation.registry }}/spiegel/ghcr.io/spiffe/spire-server@sha256:a728418a76e5054e977680a7c70a291f93389294e4bef00e2aaad65324f39357
         command:
         - /opt/spire/bin/spire-server
         args:
@@ -577,7 +577,7 @@ spec:
     metadata:
       labels:
         fabrik.example.org/agent: bootstrap
-        fabrik.example.org/factory: {{ .Values.cell.factory }}
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
         fabrik.example.org/stream: plattform
         fabrik.example.org/task: t-1101-spire
       name: data

@@ -9,8 +9,8 @@ dependencies {
 }
 
 inputs = {
-  cell  = include.root.locals.cell
-  endet = include.root.locals.endet
+  installation = include.root.locals.installation
+  endet        = include.root.locals.endet
 }
 
 # The teardown never deletes a KMS key nor schedules its deletion (decision of the owner): it stays with its state entry.

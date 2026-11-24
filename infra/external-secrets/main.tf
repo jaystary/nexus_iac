@@ -1,6 +1,6 @@
 # Secrets Manager access of a Cell's namespaces for the External Secrets Operator (Spec 51, Secrets aus Secrets Manager;
 # E14.14e, E-122 point 1): one IRSA role per namespace, trusted only by that namespace's ServiceAccount external-secrets and
-# reading only fabrik/<factory>/<cell>/<namespace>/*, plus the secret containers. Values never enter this root or its state.
+# reading only fabrik/<factory>/<installation>/<namespace>/*, plus the secret containers. Values never enter this root or its state.
 # While running Secrets move over (E14.14k), a role may also create exactly the entries its PushSecrets take over.
 terraform {
   required_version = ">= 1.11.0"
@@ -8,10 +8,10 @@ terraform {
     aws = { source = "hashicorp/aws", version = "6.69.1" }
   }
   # Only the bucket comes from `tofu init -backend-config=bucket=…`; the workspace is the Cell, so the state lands at
-  # rebuild/<cell>/external-secrets.tfstate.
+  # installations/<installation>/external-secrets.tfstate.
   backend "s3" {
     key                  = "external-secrets.tfstate"
-    workspace_key_prefix = "rebuild"
+    workspace_key_prefix = "installations"
     region               = "eu-central-1"
     encrypt              = true
     use_lockfile         = true
@@ -21,18 +21,18 @@ terraform {
 variable "endet" {
   type        = bool
   nullable    = false
-  description = "true for a throw-away Cell (spec 11, \"Abbau einer Cell\"): the roll-out runner passes the one decision of infra/zellen/check.py (ende_grund). Its secrets then go without recovery window, so the teardown leaves no name pending (review 18.11., L7); Cell 01 passes false and keeps it."
+  description = "true for a throw-away Cell (spec 11, \"Abbau einer Cell\"): the roll-out runner passes the one decision of infra/installationen/check.py (ende_grund). Its secrets then go without recovery window, so the teardown leaves no name pending (review 18.11., L7); Cell 01 passes false and keeps it."
   # The variable alone says nothing more; the refusal for a permanent Cell needs its manifest, so it is the precondition on
   # data.aws_eks_cluster.cell (shortcut: a validation naming var.eingabe would hold it earlier, once a plan here proves it).
   validation {
     condition     = contains([true, false], var.endet)
-    error_message = "endet is true or false, the decision of infra/zellen/check.py (ende_grund)."
+    error_message = "endet is true or false, the decision of infra/installationen/check.py (ende_grund)."
   }
 }
 
 variable "eingabe" {
   type        = string
-  description = "Input file infra/external-secrets/eingabe/<cell>.yaml (schema eingabe/external-secrets.schema.json); its zelle must equal the workspace."
+  description = "Input file infra/external-secrets/eingabe/<installation>.yaml (schema eingabe/external-secrets.schema.json); its installation must equal the workspace."
   validation {
     condition     = endswith(var.eingabe, ".yaml")
     error_message = "eingabe is the path of a YAML input file."
@@ -40,12 +40,12 @@ variable "eingabe" {
 }
 
 locals {
-  eingabe = yamldecode(file(var.eingabe))
-  zelle   = local.eingabe.zelle
-  spec    = yamldecode(file("${path.module}/../zellen/${local.zelle}.yaml")).spec
+  eingabe      = yamldecode(file(var.eingabe))
+  installation = local.eingabe.installation
+  spec         = yamldecode(file("${path.module}/../installationen/${local.installation}.yaml")).spec
   # The slash before * keeps zentrale away from zentrale-probe.
   # fab-<f> and kontext-<f> belong to Factory <f>, every other namespace to the Cell's Factory (Spec 11, E23.316).
-  praefix = { for ns, _ in local.eingabe.namensraeume : ns => "fabrik/${try(regex("^(?:fab|kontext)-([a-z][a-z0-9-]*)$", ns)[0], local.spec.factory)}/${local.zelle}/${ns}/" }
+  praefix = { for ns, _ in local.eingabe.namensraeume : ns => "fabrik/${try(regex("^(?:fab|kontext)-([a-z][a-z0-9-]*)$", ns)[0], local.spec.factory)}/${local.installation}/${ns}/" }
   secrets = merge({}, [for ns, names in local.eingabe.namensraeume : { for n in names : "${ns}/${n}" => { ns = ns, name = "${local.praefix[ns]}${n}" } }]...)
   # Namespace -> ECR repository prefixes its role may pull from (Argo CD's repo-creds, Spec 51).
   ecr = try(local.eingabe.ecr, {})
@@ -61,26 +61,26 @@ locals {
   rds_master = try(local.eingabe.rdsMaster, false)
   oidc       = trimprefix(data.aws_eks_cluster.cell.identity[0].oidc[0].issuer, "https://")
   tags = {
-    "fabrik.example.org/cell"    = local.zelle
-    "fabrik.example.org/typ"     = local.spec.typ
-    "fabrik.example.org/factory" = local.spec.factory
-    "fabrik.example.org/stream"  = "plattform"
-    "fabrik.example.org/task"    = "t-1109-external-secrets"
-    "fabrik.example.org/agent"   = "external-secrets"
+    "fabrik.example.org/installation" = local.installation
+    "fabrik.example.org/typ"          = local.spec.typ
+    "fabrik.example.org/factory"      = local.spec.factory
+    "fabrik.example.org/stream"       = "plattform"
+    "fabrik.example.org/task"         = "t-1109-external-secrets"
+    "fabrik.example.org/agent"        = "external-secrets"
   }
 }
 
 provider "aws" {
   region              = local.spec.region
   allowed_account_ids = [local.spec.account]
-  default_tags { tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "cell.${local.zelle}" })), local.tags) }
+  default_tags { tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "installation.${local.installation}" })), local.tags) }
 }
 
 data "aws_eks_cluster" "cell" {
-  name = local.zelle
+  name = local.installation
   lifecycle {
     precondition {
-      condition     = terraform.workspace == local.zelle
+      condition     = terraform.workspace == local.installation
       error_message = "The workspace must be the Cell of the input; the state key binds the roles to it."
     }
     # A hand-typed -var endet=true never lowers a permanent Cell or a rebuild probe (review 18.11., L1, N2 a, L7); the runner passes ende_grund.
@@ -88,7 +88,7 @@ data "aws_eks_cluster" "cell" {
       condition     = !var.endet || (local.spec.lebensdauer != "dauerhaft" && !contains(keys(local.spec), "wiederaufbauVon"))
       error_message = "endet is true only for a throw-away Cell; this Cell's manifest says lebensdauer: dauerhaft or wiederaufbauVon (a rebuild probe ends by infra/cell.sh)."
     }
-    # The schema's rules again, because tofu does not read the schema: DNS labels short enough for <cell>-eso-<namespace>.
+    # The schema's rules again, because tofu does not read the schema: DNS labels short enough for <installation>-eso-<namespace>.
     precondition {
       condition = alltrue(flatten([for ns, names in local.eingabe.namensraeume : concat(
         [can(regex("^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$", ns))],
@@ -119,10 +119,10 @@ data "aws_iam_openid_connect_provider" "host" {
   url = data.aws_eks_cluster.cell.identity[0].oidc[0].issuer
 }
 
-# The instance of infra/zentrale/rds, named <cell>-zentrale; without it a plan with rdsMaster fails, so the switch follows its apply.
+# The instance of infra/zentrale/rds, named <installation>-zentrale; without it a plan with rdsMaster fails, so the switch follows its apply.
 data "aws_db_instance" "zentrale" {
   count                  = local.rds_master ? 1 : 0
-  db_instance_identifier = "${local.zelle}-zentrale"
+  db_instance_identifier = "${local.installation}-zentrale"
   lifecycle {
     postcondition {
       condition     = length(self.master_user_secret) == 1
@@ -134,7 +134,7 @@ data "aws_db_instance" "zentrale" {
 # Permissions and boundary in one document (Spec 05: a boundary for every role we create).
 resource "aws_iam_policy" "leser" {
   for_each = local.praefix
-  name     = "${local.zelle}-eso-${each.key}"
+  name     = "${local.installation}-eso-${each.key}"
   policy = jsonencode({ Version = "2012-10-17", Statement = concat([{
     Sid      = "ReadOwnNamespace"
     Effect   = "Allow"
@@ -183,7 +183,7 @@ resource "aws_iam_policy" "leser" {
 # ESO asks the API server for a token of <namespace>/external-secrets (SecretStore auth.jwt) and exchanges it for this role.
 resource "aws_iam_role" "leser" {
   for_each             = local.praefix
-  name                 = "${local.zelle}-eso-${each.key}"
+  name                 = "${local.installation}-eso-${each.key}"
   permissions_boundary = aws_iam_policy.leser[each.key].arn
   assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
     Effect    = "Allow"
@@ -206,7 +206,7 @@ resource "aws_iam_role_policy_attachment" "leser" {
 resource "aws_secretsmanager_secret" "container" {
   for_each                = local.secrets
   name                    = each.value.name
-  description             = "Read by namespace ${each.value.ns} of ${local.zelle} through the External Secrets Operator (Spec 51)."
+  description             = "Read by namespace ${each.value.ns} of ${local.installation} through the External Secrets Operator (Spec 51)."
   recovery_window_in_days = var.endet ? 0 : 7
   tags                    = merge(local.tags, { "fabrik.example.org/namespace" = each.value.ns })
 }
@@ -215,7 +215,7 @@ resource "aws_secretsmanager_secret" "container" {
 resource "aws_secretsmanager_secret" "erzeugt" {
   for_each                = { for k, s in local.erzeugen : k => s if !contains(keys(local.secrets), k) }
   name                    = each.value.name
-  description             = "Value generated once by OpenTofu for namespace ${each.value.ns} of ${local.zelle} (Spec 51)."
+  description             = "Value generated once by OpenTofu for namespace ${each.value.ns} of ${local.installation} (Spec 51)."
   recovery_window_in_days = var.endet ? 0 : 7
   tags                    = merge(local.tags, { "fabrik.example.org/namespace" = each.value.ns })
 }

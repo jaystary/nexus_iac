@@ -2,15 +2,15 @@
 # Push of one commit to main of the Factory repository in the Forgejo of a further Cell, for the waits of its rollout
 # (tools/ausrollen/ausserhalb-iac.md: cell-verzeichnis-gepusht, forgejo-main, spire-server, cell-verzeichnis-2; spec 11, "Push in die
 # Cell"), run by the coordinator on the laptop from the repository (tunnel of the Cell running).
-# usage: infra/forgejo-bau/zell_push.sh <cell> <commit>
-# Everything comes from <cell>: its Forgejo input eingabe/<cell>.json of the pushed commit, its kube context, its admin token and
+# usage: infra/forgejo-bau/zell_push.sh <installation> <commit>
+# Everything comes from <installation>: its Forgejo input eingabe/<installation>.json of the pushed commit, its kube context, its admin token and
 # CA, and its own port-forward on a free local port, never a fixed one. The Cell of eingabe.json has no such file, so its main
 # moves only with root_push.sh and the proof of the round. The first push makes main, every later one is a fast-forward;
-# bootstrap.py <cell> of the pushed commit restores the protection of main.
+# bootstrap.py <installation> of the pushed commit restores the protection of main.
 set -euo pipefail
 export GIT_NO_REPLACE_OBJECTS=1 # the pushed identity must not depend on replace refs
 die() { echo "zell-push refused: $*" >&2; exit 1; }
-(($# == 2)) || die 'usage: zell_push.sh <cell> <commit>'
+(($# == 2)) || die 'usage: zell_push.sh <installation> <commit>'
 cell=$1
 [[ $cell =~ ^[a-z][a-z0-9-]{1,38}$ ]] || die "no Cell name: $cell"
 new=$(git rev-parse --verify --quiet "$2^{commit}") || die "unknown commit $2"
@@ -31,14 +31,14 @@ finish() {
 trap finish EXIT
 
 mkdir "$tmp/gepusht"
-# bootstrap.py loads the Cell check beside it (infra/zellen), as in root_push.sh.
-git archive "$new" infra/forgejo-bau infra/zellen | tar -xf - -C "$tmp/gepusht"
+# bootstrap.py loads the Cell check beside it (infra/installationen), as in root_push.sh.
+git archive "$new" infra/forgejo-bau infra/installationen | tar -xf - -C "$tmp/gepusht"
 boot=$tmp/gepusht/infra/forgejo-bau
 eingabe=$boot/eingabe/$cell.json
 # By name, not only by a missing file: a commit that carried eingabe/<that Cell>.json must not move its main (review of E23.350, C1).
-[[ $(jq -er .zelle "$boot/eingabe.json") != "$cell" ]] || die "$cell is the Cell of infra/forgejo-bau/eingabe.json; its main moves only with root_push.sh"
+[[ $(jq -er .installation "$boot/eingabe.json") != "$cell" ]] || die "$cell is the Cell of infra/forgejo-bau/eingabe.json; its main moves only with root_push.sh"
 [[ -f $eingabe ]] || die "$new has no infra/forgejo-bau/eingabe/$cell.json; the Cell of eingabe.json moves only with root_push.sh"
-[[ $(jq -er .zelle "$eingabe") == "$cell" ]] || die "infra/forgejo-bau/eingabe/$cell.json of $new names another Cell"
+[[ $(jq -er .installation "$eingabe") == "$cell" ]] || die "infra/forgejo-bau/eingabe/$cell.json of $new names another Cell"
 org=$(jq -er .organisation "$eingabe")
 name=$(jq -er .repository "$eingabe")
 

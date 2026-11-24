@@ -8,6 +8,6 @@ dependencies {
 }
 
 inputs = {
-  eingabe = "eingabe/${include.root.locals.cell}.yaml"
+  eingabe = "eingabe/${include.root.locals.installation}.yaml"
   endet   = include.root.locals.endet
 }

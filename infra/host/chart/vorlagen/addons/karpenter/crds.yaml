@@ -11,7 +11,7 @@ metadata:
     fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
   name: ec2nodeclasses.karpenter.k8s.aws
@@ -982,7 +982,7 @@ metadata:
     fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
   name: nodeclaims.karpenter.sh
@@ -1442,7 +1442,7 @@ metadata:
     fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
   name: nodeoverlays.karpenter.sh
@@ -1713,7 +1713,7 @@ metadata:
     fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
   name: nodepools.karpenter.sh
@@ -2379,7 +2379,7 @@ metadata:
     fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     fabrik.example.org/agent: karpenter
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1104-ci
   name: capacitybuffers.autoscaling.x-k8s.io

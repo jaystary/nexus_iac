@@ -9,18 +9,18 @@ Was zum Ausrollen und Abbau einer Cell neben den Terragrunt-Einheiten liegt ([Sp
 
 ## Start
 
-Mit `AWS_PROFILE=fabrik-admin`, Tunnel der Cell offen (`infra/tunnel.sh <cell>`), Terragrunt nach `infra/README.md` auf `PATH` oder in `TERRAGRUNT`, vorher `make ausrollen-plan CELL=<cell>` für beide Cells (initialisiert jede Einheit):
+Mit `AWS_PROFILE=fabrik-admin`, Tunnel der Cell offen (`infra/tunnel.sh <installation>`), Terragrunt nach `infra/README.md` auf `PATH` oder in `TERRAGRUNT`, vorher `make ausrollen-plan INSTALLATION=<installation>` für beide Cells (initialisiert jede Einheit):
 
 ```sh
 python3 tools/ausrollen/vergleich.py --check
-python3 tools/ausrollen/vergleich.py lesen --cell <cell> --out .artifacts/ausrollen/vergleich/<cell>
+python3 tools/ausrollen/vergleich.py lesen --cell <installation> --out .artifacts/ausrollen/vergleich/<installation>
 python3 tools/ausrollen/vergleich.py vergleichen --a <dir-a> --b <dir-b> --out .artifacts/ausrollen/vergleich/ergebnis.json
 ```
 
 ## Konfiguration
 
 - `infra/ausrollen-vergleich.yaml` mit Schema `infra/ausrollen-vergleich.schema.json`: die Prüfungen.
-- `infra/zellen/<cell>.yaml` und `infra/konten/<account>.yaml`: Namen, Account, Region und Merkmale der Cell.
+- `infra/installationen/<installation>.yaml` und `infra/konten/<account>.yaml`: Namen, Account, Region und Merkmale der Cell.
 
 ## Betrieb in Mode C
 

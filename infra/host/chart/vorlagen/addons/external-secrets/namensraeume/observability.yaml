@@ -1,11 +1,11 @@
-# Secrets Manager access of namespace observability (Spec 51, Secrets aus Secrets Manager; E14.14e, E14.14k). Role and secret names: infra/external-secrets/eingabe/{{ .Values.cell.name }}.yaml.
+# Secrets Manager access of namespace observability (Spec 51, Secrets aus Secrets Manager; E14.14e, E14.14k). Role and secret names: infra/external-secrets/eingabe/{{ .Values.installation.name }}.yaml.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: external-secrets
   namespace: observability
   annotations:
-    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.cell.konto }}:role/{{ .Values.cell.name }}-eso-observability
+    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.installation.konto }}:role/{{ .Values.installation.name }}-eso-observability
 automountServiceAccountToken: false
 ---
 # The operator may request a token for this one ServiceAccount (rbac.serviceAccountTokenCreate is off in the chart).
@@ -46,7 +46,7 @@ spec:
 {{- if include "eintrag.speicherLoescht" (list . "observability" "grafana-encryption") }}
       secretsManager: {forceDeleteWithoutRecovery: true}
 {{- end }}
-      region: {{ .Values.cell.region }}
+      region: {{ .Values.installation.region }}
       auth:
         jwt:
           serviceAccountRef:
@@ -75,7 +75,7 @@ spec:
     - storeRef:
         name: secrets-manager
         kind: SecretStore
-      remoteKey: {{ .Values.cell.secretPraefix }}/observability/grafana-encryption
+      remoteKey: {{ .Values.installation.secretPraefix }}/observability/grafana-encryption
       conversionStrategy: None
 # E14.14k (Spec 51, Reihenfolge je Secret, step 5): each ExternalSecret reads the entry its PushSecret wrote, one property per key;
 # type, labels and immutability match the running Secret, so ESO takes it over without a change of its data.
@@ -87,7 +87,7 @@ metadata:
   namespace: observability
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1102-observability
 spec:
@@ -105,11 +105,11 @@ spec:
       metadata:
         labels:
           fabrik.example.org/agent: bootstrap
-          fabrik.example.org/factory: {{ .Values.cell.factory }}
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
           fabrik.example.org/stream: plattform
           fabrik.example.org/task: t-1102-observability
   data:
     - secretKey: secret-key
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/observability/grafana-encryption
+        key: {{ .Values.installation.secretPraefix }}/observability/grafana-encryption
         property: secret-key

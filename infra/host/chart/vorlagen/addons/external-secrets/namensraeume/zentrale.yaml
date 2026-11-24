@@ -1,11 +1,11 @@
-# Secrets Manager access of namespace zentrale (Spec 51, Secrets aus Secrets Manager; E14.14e). Role and secret names: infra/external-secrets/eingabe/{{ .Values.cell.name }}.yaml.
+# Secrets Manager access of namespace zentrale (Spec 51, Secrets aus Secrets Manager; E14.14e). Role and secret names: infra/external-secrets/eingabe/{{ .Values.installation.name }}.yaml.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: external-secrets
   namespace: zentrale
   annotations:
-    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.cell.konto }}:role/{{ .Values.cell.name }}-eso-zentrale
+    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.installation.konto }}:role/{{ .Values.installation.name }}-eso-zentrale
 automountServiceAccountToken: false
 ---
 # The operator may request a token for this one ServiceAccount (rbac.serviceAccountTokenCreate is off in the chart).
@@ -46,7 +46,7 @@ spec:
 {{- if include "eintrag.speicherLoescht" (list . "zentrale" "keycloak-db" "forgejo-db" "sicherung-db" "keycloak-bootstrap" "forgejo-oidc" "forgejo-security" "context-reader-db" "context-writer-db") }}
       secretsManager: {forceDeleteWithoutRecovery: true}
 {{- end }}
-      region: {{ .Values.cell.region }}
+      region: {{ .Values.installation.region }}
       auth:
         jwt:
           serviceAccountRef:
@@ -75,7 +75,7 @@ spec:
     - storeRef:
         name: secrets-manager
         kind: SecretStore
-      remoteKey: {{ .Values.cell.secretPraefix }}/zentrale/keycloak-db
+      remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/keycloak-db
       conversionStrategy: None
 ---
 apiVersion: external-secrets.io/v1alpha1
@@ -97,7 +97,7 @@ spec:
     - storeRef:
         name: secrets-manager
         kind: SecretStore
-      remoteKey: {{ .Values.cell.secretPraefix }}/zentrale/forgejo-db
+      remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-db
       conversionStrategy: None
 ---
 apiVersion: external-secrets.io/v1alpha1
@@ -119,7 +119,7 @@ spec:
     - storeRef:
         name: secrets-manager
         kind: SecretStore
-      remoteKey: {{ .Values.cell.secretPraefix }}/zentrale/sicherung-db
+      remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/sicherung-db
       conversionStrategy: None
 ---
 apiVersion: external-secrets.io/v1alpha1
@@ -141,7 +141,7 @@ spec:
     - storeRef:
         name: secrets-manager
         kind: SecretStore
-      remoteKey: {{ .Values.cell.secretPraefix }}/zentrale/keycloak-bootstrap
+      remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/keycloak-bootstrap
       conversionStrategy: None
 ---
 apiVersion: external-secrets.io/v1alpha1
@@ -163,7 +163,7 @@ spec:
     - storeRef:
         name: secrets-manager
         kind: SecretStore
-      remoteKey: {{ .Values.cell.secretPraefix }}/zentrale/forgejo-oidc
+      remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-oidc
       conversionStrategy: None
 ---
 apiVersion: external-secrets.io/v1alpha1
@@ -185,7 +185,7 @@ spec:
     - storeRef:
         name: secrets-manager
         kind: SecretStore
-      remoteKey: {{ .Values.cell.secretPraefix }}/zentrale/forgejo-security
+      remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-security
       conversionStrategy: None
 ---
 apiVersion: external-secrets.io/v1alpha1
@@ -207,7 +207,7 @@ spec:
     - storeRef:
         name: secrets-manager
         kind: SecretStore
-      remoteKey: {{ .Values.cell.secretPraefix }}/zentrale/context-reader-db
+      remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/context-reader-db
       conversionStrategy: None
 ---
 apiVersion: external-secrets.io/v1alpha1
@@ -229,7 +229,7 @@ spec:
     - storeRef:
         name: secrets-manager
         kind: SecretStore
-      remoteKey: {{ .Values.cell.secretPraefix }}/zentrale/context-writer-db
+      remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/context-writer-db
       conversionStrategy: None
 # E14.14k (Spec 51, Reihenfolge je Secret, step 5): each ExternalSecret reads the entry its PushSecret wrote, one property per key;
 # type, labels and immutability match the running Secret, so ESO takes it over without a change of its data.
@@ -241,7 +241,7 @@ metadata:
   namespace: zentrale
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1103-context
 spec:
@@ -259,21 +259,21 @@ spec:
       metadata:
         labels:
           fabrik.example.org/agent: bootstrap
-          fabrik.example.org/factory: {{ .Values.cell.factory }}
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
           fabrik.example.org/stream: plattform
           fabrik.example.org/task: t-1103-context
   data:
     - secretKey: username
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/context-reader-db
+        key: {{ .Values.installation.secretPraefix }}/zentrale/context-reader-db
         property: username
     - secretKey: password
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/context-reader-db
+        key: {{ .Values.installation.secretPraefix }}/zentrale/context-reader-db
         property: password
     - secretKey: pgpass
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/context-reader-db
+        key: {{ .Values.installation.secretPraefix }}/zentrale/context-reader-db
         property: pgpass
 ---
 apiVersion: external-secrets.io/v1
@@ -283,7 +283,7 @@ metadata:
   namespace: zentrale
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1103-context
 spec:
@@ -301,21 +301,21 @@ spec:
       metadata:
         labels:
           fabrik.example.org/agent: bootstrap
-          fabrik.example.org/factory: {{ .Values.cell.factory }}
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
           fabrik.example.org/stream: plattform
           fabrik.example.org/task: t-1103-context
   data:
     - secretKey: username
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/context-writer-db
+        key: {{ .Values.installation.secretPraefix }}/zentrale/context-writer-db
         property: username
     - secretKey: password
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/context-writer-db
+        key: {{ .Values.installation.secretPraefix }}/zentrale/context-writer-db
         property: password
     - secretKey: pgpass
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/context-writer-db
+        key: {{ .Values.installation.secretPraefix }}/zentrale/context-writer-db
         property: pgpass
 # E14.14k (Spec 51, Reihenfolge je Secret, step 6): the six Secrets of the Zentrale's pre-install hook, taken over after step 5;
 # type, labels and keys match the running Secrets, so ESO takes them over without a change of their data.
@@ -327,7 +327,7 @@ metadata:
   namespace: zentrale
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-zentrale
 spec:
@@ -344,17 +344,17 @@ spec:
       metadata:
         labels:
           fabrik.example.org/agent: bootstrap
-          fabrik.example.org/factory: {{ .Values.cell.factory }}
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
           fabrik.example.org/stream: plattform
           fabrik.example.org/task: t-1031-zentrale
   data:
     - secretKey: username
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/keycloak-db
+        key: {{ .Values.installation.secretPraefix }}/zentrale/keycloak-db
         property: username
     - secretKey: password
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/keycloak-db
+        key: {{ .Values.installation.secretPraefix }}/zentrale/keycloak-db
         property: password
 ---
 apiVersion: external-secrets.io/v1
@@ -364,7 +364,7 @@ metadata:
   namespace: zentrale
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-zentrale
 spec:
@@ -381,17 +381,17 @@ spec:
       metadata:
         labels:
           fabrik.example.org/agent: bootstrap
-          fabrik.example.org/factory: {{ .Values.cell.factory }}
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
           fabrik.example.org/stream: plattform
           fabrik.example.org/task: t-1031-zentrale
   data:
     - secretKey: username
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/forgejo-db
+        key: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-db
         property: username
     - secretKey: password
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/forgejo-db
+        key: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-db
         property: password
 ---
 apiVersion: external-secrets.io/v1
@@ -401,7 +401,7 @@ metadata:
   namespace: zentrale
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-zentrale
 spec:
@@ -418,17 +418,17 @@ spec:
       metadata:
         labels:
           fabrik.example.org/agent: bootstrap
-          fabrik.example.org/factory: {{ .Values.cell.factory }}
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
           fabrik.example.org/stream: plattform
           fabrik.example.org/task: t-1031-zentrale
   data:
     - secretKey: username
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/sicherung-db
+        key: {{ .Values.installation.secretPraefix }}/zentrale/sicherung-db
         property: username
     - secretKey: password
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/sicherung-db
+        key: {{ .Values.installation.secretPraefix }}/zentrale/sicherung-db
         property: password
 ---
 apiVersion: external-secrets.io/v1
@@ -438,7 +438,7 @@ metadata:
   namespace: zentrale
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-zentrale
 spec:
@@ -455,17 +455,17 @@ spec:
       metadata:
         labels:
           fabrik.example.org/agent: bootstrap
-          fabrik.example.org/factory: {{ .Values.cell.factory }}
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
           fabrik.example.org/stream: plattform
           fabrik.example.org/task: t-1031-zentrale
   data:
     - secretKey: username
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/keycloak-bootstrap
+        key: {{ .Values.installation.secretPraefix }}/zentrale/keycloak-bootstrap
         property: username
     - secretKey: password
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/keycloak-bootstrap
+        key: {{ .Values.installation.secretPraefix }}/zentrale/keycloak-bootstrap
         property: password
 ---
 apiVersion: external-secrets.io/v1
@@ -475,7 +475,7 @@ metadata:
   namespace: zentrale
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-zentrale
 spec:
@@ -492,13 +492,13 @@ spec:
       metadata:
         labels:
           fabrik.example.org/agent: bootstrap
-          fabrik.example.org/factory: {{ .Values.cell.factory }}
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
           fabrik.example.org/stream: plattform
           fabrik.example.org/task: t-1031-zentrale
   data:
     - secretKey: client-secret
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/forgejo-oidc
+        key: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-oidc
         property: client-secret
 ---
 apiVersion: external-secrets.io/v1
@@ -508,7 +508,7 @@ metadata:
   namespace: zentrale
   labels:
     fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-zentrale
 spec:
@@ -525,19 +525,19 @@ spec:
       metadata:
         labels:
           fabrik.example.org/agent: bootstrap
-          fabrik.example.org/factory: {{ .Values.cell.factory }}
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
           fabrik.example.org/stream: plattform
           fabrik.example.org/task: t-1031-zentrale
   data:
     - secretKey: secret-key
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/forgejo-security
+        key: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-security
         property: secret-key
     - secretKey: internal-token
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/forgejo-security
+        key: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-security
         property: internal-token
     - secretKey: jwt-secret
       remoteRef:
-        key: {{ .Values.cell.secretPraefix }}/zentrale/forgejo-security
+        key: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-security
         property: jwt-secret

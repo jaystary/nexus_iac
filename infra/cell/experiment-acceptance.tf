@@ -16,14 +16,14 @@ data "aws_kms_key" "experiment_acceptance" {
 
 locals {
   # Preserve the original scalar JSON exactly when the temporary binding is absent.
-  ebs_key_policy_resource = jsondecode(var.experiment_ebs_key_arn == null ? jsonencode(local.cell_ebs_key.arn) : jsonencode([local.cell_ebs_key.arn, var.experiment_ebs_key_arn]))
+  ebs_key_policy_resource = jsondecode(var.experiment_ebs_key_arn == null ? jsonencode(local.installation_ebs_key.arn) : jsonencode([local.installation_ebs_key.arn, var.experiment_ebs_key_arn]))
 }
 
 output "experiment_storage_binding" {
   value = var.experiment_ebs_key_arn
   precondition {
     condition = var.experiment_ebs_key_arn == null || try(
-      !local.disposable_cell && split(":", var.experiment_ebs_key_arn)[4] == local.spec.account &&
+      !local.disposable_installation && split(":", var.experiment_ebs_key_arn)[4] == local.spec.account &&
       data.aws_kms_key.experiment_acceptance[0].description == "Temporary Experiment acceptance for ${local.name}" &&
       data.aws_kms_key.experiment_acceptance[0].key_manager == "CUSTOMER" &&
       data.aws_kms_key.experiment_acceptance[0].key_usage == "ENCRYPT_DECRYPT" &&

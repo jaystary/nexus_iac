@@ -10,7 +10,7 @@ terraform {
   }
 }
 
-variable "zelle" {
+variable "installation" {
   type        = string
   description = "Cell name; the cluster, the network tags and every name below derive from it."
 }
@@ -45,7 +45,7 @@ variable "sicherung_tage" {
 }
 
 data "aws_vpc" "cell" {
-  tags = { "fabrik.example.org/cell" = var.zelle, Name = var.zelle }
+  tags = { "fabrik.example.org/installation" = var.installation, Name = var.installation }
 }
 
 data "aws_subnets" "private" {
@@ -53,22 +53,22 @@ data "aws_subnets" "private" {
     name   = "vpc-id"
     values = [data.aws_vpc.cell.id]
   }
-  tags = { "fabrik.example.org/cell" = var.zelle, Name = "${var.zelle}-private-*" }
+  tags = { "fabrik.example.org/installation" = var.installation, Name = "${var.installation}-private-*" }
 }
 
 # EKS tags its own cluster security group; every node pool of the cell carries it.
 data "aws_security_group" "cluster" {
   vpc_id = data.aws_vpc.cell.id
-  tags   = { "aws:eks:cluster-name" = var.zelle }
+  tags   = { "aws:eks:cluster-name" = var.installation }
 }
 
 resource "aws_db_subnet_group" "zentrale" {
-  name       = "${var.zelle}-zentrale"
+  name       = "${var.installation}-zentrale"
   subnet_ids = data.aws_subnets.private.ids
 }
 
 resource "aws_security_group" "rds" {
-  name        = "${var.zelle}-zentrale-rds"
+  name        = "${var.installation}-zentrale-rds"
   description = "PostgreSQL from cluster nodes only"
   vpc_id      = data.aws_vpc.cell.id
   ingress {
@@ -89,7 +89,7 @@ resource "terraform_data" "created" {
 }
 
 resource "aws_db_instance" "zentrale" {
-  identifier        = "${var.zelle}-zentrale"
+  identifier        = "${var.installation}-zentrale"
   engine            = "postgres"
   engine_version    = "16"
   instance_class    = var.klasse
@@ -107,7 +107,7 @@ resource "aws_db_instance" "zentrale" {
   copy_tags_to_snapshot       = true
   deletion_protection         = !var.wegwerf && !var.endet
   skip_final_snapshot         = var.endet
-  final_snapshot_identifier   = "${var.zelle}-zentrale-final-${terraform_data.created.input}"
+  final_snapshot_identifier   = "${var.installation}-zentrale-final-${terraform_data.created.input}"
 }
 
 output "database" {

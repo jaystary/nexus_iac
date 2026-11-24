@@ -1,5 +1,5 @@
 # Stage 1 of the Forgejo bootstrap as a Job (spec 51, E23.321): the AWS identity of the Job forgejo-bootstrap. It may describe and
-# fill exactly the containers its cell's input names (infra/forgejo-bau/eingabe/<cell>.json), nothing else and never read a value.
+# fill exactly the containers its cell's input names (infra/forgejo-bau/eingabe/<installation>.json), nothing else and never read a value.
 # The containers themselves belong to infra/external-secrets; without forgejoBootstrap in the input nothing here exists.
 locals {
   forgejo_bootstrap_datei   = "${path.module}/../../forgejo-bau/eingabe/${local.name}.json"
@@ -9,9 +9,9 @@ locals {
   ]))
   # The Job's values document; the chart and the Job refuse every field the design does not know.
   forgejo_bootstrap_values = local.forgejo_bootstrap_eingabe == "" ? [] : [yamlencode({ forgejoBootstrap = {
-    modus   = local.eingabe.forgejoBootstrap
-    zelle   = local.name
-    eingabe = local.forgejo_bootstrap_eingabe
+    modus        = local.eingabe.forgejoBootstrap
+    installation = local.name
+    eingabe      = local.forgejo_bootstrap_eingabe
   } })]
 }
 
@@ -29,10 +29,10 @@ resource "aws_iam_role" "forgejo_bootstrap" {
   }] })
   lifecycle {
     precondition {
-      condition = jsondecode(local.forgejo_bootstrap_eingabe).zelle == local.name && length(local.forgejo_bootstrap_container) > 0 && alltrue([
+      condition = jsondecode(local.forgejo_bootstrap_eingabe).installation == local.name && length(local.forgejo_bootstrap_container) > 0 && alltrue([
         for name in local.forgejo_bootstrap_container : can(regex("^fabrik/${local.spec.factory}/${local.name}/[a-z0-9-]+/[a-z0-9-]+$", name))
       ])
-      error_message = "infra/forgejo-bau/eingabe/<cell>.json belongs to this cell and names only containers fabrik/<factory>/<cell>/<namespace>/<name>."
+      error_message = "infra/forgejo-bau/eingabe/<installation>.json belongs to this cell and names only containers fabrik/<factory>/<installation>/<namespace>/<name>."
     }
   }
 }

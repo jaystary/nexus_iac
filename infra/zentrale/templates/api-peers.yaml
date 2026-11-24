@@ -14,7 +14,7 @@
 {{- $_ := set $targets "argocd" (list "argocd-application-controller-bounded" "argocd-applicationset-controller-bounded" "argocd-redis-bounded") }}
 {{- $count = 11 }}
 {{- end }}
-{{- if or (not (regexMatch "^[a-z0-9]+(-[a-z0-9]+)+$" (toString $config.cell))) (not $config.serviceUID) (ne (len $config.policyUIDs) $count) }}{{ fail "API peers requires the Cell's name and exact metadata UID bindings" }}{{- end }}
+{{- if or (not (regexMatch "^[a-z][a-z0-9-]{0,19}[a-z0-9]$" (toString $config.installation))) (not $config.serviceUID) (ne (len $config.policyUIDs) $count) }}{{ fail "API peers requires the Cell's name and exact metadata UID bindings" }}{{- end }}
 {{- /* E23.342: the reconciler takes the Cell's network from its config, not from a constant of Cell 01. */}}
 {{- $config = merge (dict "netzCIDR" $netz) $config }}
 {{- if not (regexMatch "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" (toString $config.serviceIP)) }}{{ fail "API peers requires the read-back API Service IP" }}{{- end }}
