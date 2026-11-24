@@ -148,7 +148,7 @@ resource "aws_iam_policy" "leser" {
       Effect = "Allow"
       Action = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
       # The repository the prefix names and those below it: spiegel is a tree, eigenbau/blaupause exactly one repository.
-      Resource = flatten([for p in local.ecr[each.key] : [for r in [p, "${p}/*"] : "arn:aws:ecr:${local.spec.region}:${local.spec.account}:repository/${r}"]])
+      Resource = flatten([for p in local.ecr[each.key] : [for r in [p, "${p}/*"] : "arn:aws:ecr:${local.spec.region}:${local.spec.account}:repository/${try(local.spec.registry.pfad, yamldecode(file("${path.module}/../installationen/${local.spec.wiederaufbauVon}.yaml")).spec.registry.pfad, "")}${r}"]])
     },
     ] : [], contains(keys(local.uebernahme), each.key) ? [{
       # E14.14k: ESO's PushSecret creates each named entry once with the running value and its managed-by tag. No PutSecretValue,

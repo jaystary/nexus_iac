@@ -16,7 +16,7 @@ import sys
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
-BASE_GROUPS = {"system-ondemand", "m1-pilot-ondemand", "zentrale-daten-ondemand"}
+BASE_GROUPS = {"system-ondemand", "steuerung-ondemand"}
 FINISHED_WORKFLOW = {"Succeeded", "Failed", "Error"}
 ROLE_TEST = r"node .*abnahme/unternehmen/e2e\.mjs"
 HEALTHY_POSTGRES = "Cluster in healthy state"

@@ -3,6 +3,7 @@ kind: Konto
 metadata:
   name: "999988887777"
 spec:
+  kontoObjekte: eigen
   region: eu-central-1
   kontoweiteInstallation: nordwind
   stateBucket:

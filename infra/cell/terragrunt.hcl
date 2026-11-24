@@ -11,8 +11,7 @@ locals {
   region       = include.root.locals.konto.spec.region
   # Every KMS key of the root stays with its state entry when a Cell ends (decision of the owner, spec 11 "Abbau einer Cell");
   # prevent_destroy holds them in every other plan.
-  schluessel = ["aws_kms_key.evidence", "aws_kms_key.evidence_disposable", "aws_kms_key.ebs", "aws_kms_key.ebs_disposable",
-  "aws_kms_key.artifacts", "aws_kms_key.pruefwurzel"]
+  schluessel = ["aws_kms_key.ebs", "aws_kms_key.ebs_disposable"]
   # Endpoint overrides and inherited CLI arguments are emptied, not trusted: the S3 backend reads its own aliases past the
   # SDK's ignore flag, and TF_CLI_CONFIG_FILE could load provider dev_overrides instead of the locked providers.
   umgebung = {
@@ -48,9 +47,10 @@ terraform {
     env_vars = merge(local.umgebung, { TF_WORKSPACE = local.installation })
   }
 
-  # A destroy leaves the KMS keys out (-exclude); a plan or apply of the root never touches them otherwise.
+  # A destroy leaves the KMS keys out (-exclude), also as plan -destroy and apply -destroy; a plan or apply of the root never
+  # touches them otherwise.
   extra_arguments "schluessel_bleiben" {
-    commands  = ["plan", "destroy"]
+    commands  = ["plan", "apply", "destroy"]
     arguments = get_terraform_command() == "destroy" || contains(get_terraform_cli_args(), "-destroy") ? [for k in local.schluessel : "-exclude=${k}"] : []
   }
 
@@ -61,18 +61,15 @@ terraform {
   }
 }
 
-# A Cell with an end (spec 11, "Abbau einer Cell") loses its evidence bucket with its teardown: the override lifts
-# prevent_destroy for that bucket only, and OpenTofu empties it (force_destroy = local.endet, evidence.tf). Every other Cell
-# runs without the file; Terragrunt removes the one it wrote.
+# Lifts prevent_destroy of the installation's ECR repositories (spiegel.tf) only while a throw-away installation is torn down
+# (root.hcl, abbau); every other run writes the literal true again.
 generate "abbau" {
-  path        = "abbau_override.tf"
-  if_exists   = "overwrite_terragrunt"
-  if_disabled = "remove_terragrunt"
-  disable     = !include.root.locals.endet
-  contents    = <<-EOF
-    resource "aws_s3_bucket" "evidence" {
+  path      = "abbau_override.tf"
+  if_exists = "overwrite_terragrunt"
+  contents  = <<-EOF
+    resource "aws_ecr_repository" "spiegel" {
       lifecycle {
-        prevent_destroy = false
+        prevent_destroy = ${!include.root.locals.abbau}
       }
     }
   EOF

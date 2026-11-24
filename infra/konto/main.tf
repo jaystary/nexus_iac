@@ -20,6 +20,11 @@ variable "konto_datei" {
     condition     = can(regex("(^|/)[0-9]{12}\\.yaml$", var.konto_datei)) && try(yamldecode(file(var.konto_datei)).metadata.name == trimsuffix(basename(var.konto_datei), ".yaml"), false)
     error_message = "konto_datei must be an account file <account>.yaml whose metadata.name equals the file name."
   }
+  # Also outside run --all, where the exclude of the unit does not hold: only an account of ours is written here.
+  validation {
+    condition     = try(yamldecode(file(var.konto_datei)).spec.kontoObjekte == "eigen", false)
+    error_message = "The account file must say spec.kontoObjekte: eigen; with vorhanden (or without the key) another repository owns the state bucket, the budget and the cost tags, and infra/konto writes nothing."
+  }
 }
 
 locals {

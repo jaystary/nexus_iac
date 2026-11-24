@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Packs a chart without OCI upstream (temporal, vcluster) as an OCI chart and copies it into the mirror (E14.10).
 # usage: infra/spiegel/chart-oci.sh <registry> temporal|vcluster   (Root, from the repository root; needs helm 4, crane, aws, curl, python3)
+# <registry> is the output registry of infra/cell: the ECR host with the installation's path.
 # The catalog pins the manifest digest. helm derives the manifest from the archive and its mtime, so the archive is
 # checked by SHA-256, its mtime and TZ are fixed, the result is built in a throwaway local registry and must match
 # the catalog digest before anything reaches ECR (tags there are immutable).
 set -euo pipefail
 # The pinned crane and helm of make toolchain, also when the script runs without make.
 PATH="$(python3 "$(dirname "$0")/../../tools/toolchain/fetch.py" --dir)/bin:$PATH"
-if [[ $# != 2 || ! $1 =~ ^[0-9]{12}\.dkr\.ecr\.eu-central-1\.amazonaws\.com$ ]]; then
+if [[ $# != 2 || ! $1 =~ ^[0-9]{12}\.dkr\.ecr\.eu-central-1\.amazonaws\.com(/[a-z0-9][a-z0-9._-]*)*$ ]]; then
   echo 'usage: chart-oci.sh <registry> temporal|vcluster' >&2
   exit 2
 fi
@@ -69,7 +70,7 @@ TZ=UTC helm push "$work/pack/$name-$version.tgz" "oci://127.0.0.1:$port/pack" --
 local_ref="127.0.0.1:$port/pack/$name:$version"
 [[ $(crane digest "$local_ref") == "$digest" ]] || { echo "chart-oci: built digest differs from the catalog pin $digest; stopping" >&2; exit 1; }
 
-aws ecr get-login-password --region eu-central-1 | crane auth login "$registry" -u AWS --password-stdin >/dev/null 2>&1
+aws ecr get-login-password --region eu-central-1 | crane auth login "${registry%%/*}" -u AWS --password-stdin >/dev/null 2>&1
 if [[ $(crane digest "$dst" 2>/dev/null || true) != "$digest" ]]; then crane copy "$local_ref" "$dst"; fi
 [[ $(crane digest "$dst") == "$digest" ]] || { echo "chart-oci: digest mismatch for $dst" >&2; exit 1; }
 echo "mirrored $dst@$digest"

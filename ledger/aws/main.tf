@@ -27,6 +27,7 @@ variable "installation" {
 locals {
   manifest = yamldecode(file("${path.module}/../../infra/installationen/${var.installation}.yaml"))
   spec     = local.manifest.spec
+  konto    = yamldecode(file("${path.module}/../../infra/konten/${local.spec.account}.yaml"))
   bucket   = "${var.installation}-${local.spec.account}-kosten"
   results  = "s3://${local.bucket}/athena-results/"
   raw_tables = {
@@ -152,6 +153,11 @@ resource "aws_athena_workgroup" "ledger" {
       # Review 17.11.: a hand run in another Cell's workspace would plan against that Cell's state (spec 11).
       condition     = terraform.workspace == var.installation
       error_message = "The workspace is the installation itself."
+    }
+    precondition {
+      # The account-wide names fabrik-ledger, fabrik_cur and fabrik_ledger, also outside run --all, where the unit's exclude does not hold.
+      condition     = try(local.konto.spec.kontoObjekte == "eigen" && local.konto.spec.kontoweiteInstallation == var.installation, false)
+      error_message = "Only the kontoweiteInstallation of an account file with spec.kontoObjekte: eigen writes the account's Cost Ledger; with vorhanden (or without the key) another repository owns it."
     }
   }
 }

@@ -32,11 +32,7 @@ pruefungen:
       - merkmal: registry
         wert: eigen
         muster: '^aws_ecr_(repository|lifecycle_policy)\.'
-        grund: "Only a Cell with registry art eigen owns the account's repositories eigenbau/*, spiegel/*, mocks/* (eigenbau.tf, spiegel.tf); art vorhanden pulls from them."
-      - merkmal: grundlage
-        wert: vor-forgejo
-        muster: '^aws_eks_addon\.cert_manager$'
-        grund: "spec.grundlageVorForgejo makes cert-manager the EKS add-on of infra/cell (cert-manager.tf); otherwise Argo CD writes it."
+        grund: "Only an installation with registry art eigen owns its repositories <pfad>spiegel/* and <pfad>paket/host-chart (spiegel.tf); art vorhanden pulls from them."
   - id: eks-cluster
     schritt: cell
     befehl: [aws, eks, describe-cluster, --name, <installation>, --region, <region>, --query, 'cluster.[version,kubernetesNetworkConfig.ipFamily,accessConfig.authenticationMode]', --output, text]
@@ -106,16 +102,11 @@ pruefungen:
     befehl: [tofu, -chdir=infra/cell-addons, state, list]
     beziehung: gleich-nach-namen
     weglassen: []
-  # Pod Identity associations of the roots cell to gateway-endpoints, the last of them in the order; the list form names no
+  # Pod Identity associations of the roots cell to spire-aws, the last of them in the order; the list form names no
   # role (open in spec 11), a role of the other Cell shows only through a name in namespace or service account.
   - id: pod-identitaet
-    schritt: gateway-endpoints
+    schritt: spire-aws
     befehl: [aws, eks, list-pod-identity-associations, --cluster-name, <installation>, --region, <region>, --query, 'associations[].[namespace,serviceAccount]', --output, text]
-    beziehung: gleich-nach-namen
-    weglassen: []
-  - id: zustand-gateway-endpoints
-    schritt: gateway-endpoints
-    befehl: [tofu, -chdir=infra/gateways/endpoints, state, list]
     beziehung: gleich-nach-namen
     weglassen: []
   # What Argo CD syncs from blaupause/cells/<installation>/ once bootstrap is Synced and Healthy.

@@ -33,6 +33,10 @@ Die Manifeste `infra/installationen/*.yaml` neben `infra/konten` liest die Wurze
 
 SCAD und Quoten bleiben Handgriffe in der Billing-Konsole bzw. in Service Quotas; [`infra/preflight.sh`](../preflight.sh) prüft sie gegen die Sollwerte: Quote darunter = FAIL; bei `resource-requests` ohne CUR-2.0-Export mit SCAD-Spalten = WARN, weil der Schalter selbst keine API hat und den Export erst `infra/cell` anlegt.
 
+### An account whose objects another repository owns
+
+`spec.kontoObjekte: vorhanden` *(proposal)* in the account file says that the state bucket, the budget, the cost allocation tags and the cost report of the account were written elsewhere. Then this unit and `ledger/aws` are excluded from every run of every installation of the account (`exclude` on `konto_eigen` and `kontoweit` of [`infra/root.hcl`](../root.hcl)), and the account file carries `region` and `stateBucket` (the backend of every other root) and none of `kontoweiteInstallation`, `scad`, `budgetDeckel`, `costAllocationTags` and `loeschschutzAufgehoben`; [`infra/konten/check.py`](../konten/check.py) refuses them. `python3 infra/konten/vorhanden_test.py` asks Terragrunt for the units of the example installation in such an account and finds neither. The key is required and has no default: an account file without it stops every run in `infra/root.hcl`, and `infra/konto` (validation of `konto_datei`) and `ledger/aws` (precondition) refuse every account that does not say `eigen` themselves, also when they are run outside `run --all`.
+
 ## Start
 
 Root, Go des Inhabers je Apply (E-76). Jede Zeile läuft aus der Wurzel des Repositorys.

@@ -1,4 +1,4 @@
-# Host EKS, size XS (spec 05 Schritt 2): private endpoint only, one managed node, no Karpenter.
+# Host EKS, size XS: private endpoint only, the managed node groups system and steuerung (steuerung.tf).
 
 # shortcut: tofu test cannot swap the manifest of its workspace, so this stands in for spec.eksSecretsEncryption in tests only;
 # drop it once tofu test can swap a manifest per run.
@@ -115,8 +115,9 @@ resource "aws_eks_cluster" "cell" {
   depends_on = [aws_iam_role_policy_attachment.cluster]
 }
 
+# The deploy identities the Helm and Kubernetes providers apply through, and the break-glass role nobody holds standing.
 resource "aws_eks_access_entry" "admin" {
-  for_each      = toset(local.spec.zugang.admins)
+  for_each      = toset(concat(local.spec.zugang.admins, local.break_glass))
   cluster_name  = aws_eks_cluster.cell.name
   principal_arn = each.key
 }
@@ -131,26 +132,25 @@ resource "aws_eks_access_policy_association" "admin" {
   }
 }
 
-# A permanent Cell runs the add-on's verified Standard default (no enforcing mode), a rebuild Cell (wiederaufbauVon) explicit
-# Standard; Strict with no policy yet denies every pod, so no Cell renders it before the Strict acceptance (Spec 11 "VPC CNI").
+# The VPC CNI stays the IP manager and Cilium, chained to it by infra/cell-addons, is the only policy enforcer: the add-on's
+# own network policy agent is off from birth (docs/SPEC.md 4.2). Mode eni of spec.netz.cni is not built (identity.tf).
 resource "aws_eks_addon" "vpc_cni" {
   cluster_name                = aws_eks_cluster.cell.name
   addon_name                  = "vpc-cni"
-  addon_version               = "v1.23.1-eksbuild.1"
+  addon_version               = local.addons.vpcCni
   resolve_conflicts_on_create = "OVERWRITE"
   configuration_values = jsonencode({
-    enableNetworkPolicy = "true"
+    enableNetworkPolicy = "false"
     podLabels           = local.bootstrap_pod_labels
     # aws-node tags the ENIs it creates (Spec 03); ENIs that exist keep their tags until their node goes.
-    env = merge({ ADDITIONAL_ENI_TAGS = jsonencode(local.installation_volume_tags) }, local.disposable_installation ? { NETWORK_POLICY_ENFORCING_MODE = "standard" } : {})
+    env = { ADDITIONAL_ENI_TAGS = jsonencode(local.installation_volume_tags) }
   })
 }
 
 resource "aws_eks_addon" "kube_proxy" {
-  cluster_name = aws_eks_cluster.cell.name
-  addon_name   = "kube-proxy"
-  # shortcut: AWS supports this minor on 1.37; upgrade when a 1.37 build has verified release age.
-  addon_version               = "v1.36.0-eksbuild.21"
+  cluster_name                = aws_eks_cluster.cell.name
+  addon_name                  = "kube-proxy"
+  addon_version               = local.addons.kubeProxy
   resolve_conflicts_on_create = "OVERWRITE"
   configuration_values        = jsonencode({ podLabels = local.bootstrap_pod_labels })
 }
@@ -180,6 +180,7 @@ resource "aws_iam_role_policy_attachment" "node" {
 
 resource "aws_launch_template" "system" {
   name_prefix = "${local.name}-system-"
+  user_data   = local.node_user_data
   block_device_mappings {
     device_name = "/dev/xvda"
     ebs {
@@ -210,7 +211,8 @@ resource "aws_eks_node_group" "system" {
   node_role_arn   = aws_iam_role.node.arn
   subnet_ids      = [aws_subnet.private[0].id]
   ami_type        = "AL2023_ARM_64_STANDARD"
-  release_version = "1.37.0-20261012"
+  version         = local.kubernetes
+  release_version = local.node_release
   capacity_type   = local.groesse.capacity
   instance_types  = [local.groesse.instance_type]
   launch_template {
@@ -239,50 +241,11 @@ resource "aws_eks_node_group" "system" {
   ]
 }
 
-# Forgejo and its database alone on 4 vCPU without CPU credits (spec 11, "Datenknoten der Zentrale"). Same subnet as the
-# system pool: their volumes live in its zone.
-resource "aws_eks_node_group" "daten" {
-  count           = local.daten_knoten
-  cluster_name    = aws_eks_cluster.cell.name
-  node_group_name = "zentrale-daten-ondemand"
-  node_role_arn   = aws_iam_role.node.arn
-  subnet_ids      = [aws_subnet.private[0].id]
-  ami_type        = "AL2023_ARM_64_STANDARD"
-  release_version = "1.37.0-20261012"
-  capacity_type   = "ON_DEMAND"
-  instance_types  = ["m7g.xlarge"]
-  launch_template {
-    id      = aws_launch_template.system.id
-    version = aws_launch_template.system.latest_version
-  }
-
-  labels = { "fabrik.example.org/node-pool" = "zentrale-daten" }
-  taint {
-    key    = "fabrik.example.org/node-pool"
-    value  = "zentrale-daten"
-    effect = "NO_SCHEDULE"
-  }
-
-  scaling_config {
-    desired_size = local.schlaf ? 0 : 1
-    min_size     = local.schlaf ? 0 : 1
-    max_size     = 1
-  }
-
-  depends_on = [
-    aws_iam_role_policy_attachment.node,
-    aws_eks_addon.vpc_cni,
-    aws_eks_addon.kube_proxy,
-    aws_route_table_association.private,
-    aws_ec2_instance_state.nat,
-  ]
-}
-
 # CoreDNS only turns healthy once a node exists.
 resource "aws_eks_addon" "coredns" {
   cluster_name                = aws_eks_cluster.cell.name
   addon_name                  = "coredns"
-  addon_version               = "v1.14.3-eksbuild.16"
+  addon_version               = local.addons.coredns
   resolve_conflicts_on_create = "OVERWRITE"
   configuration_values        = jsonencode({ replicaCount = 1, podLabels = local.bootstrap_pod_labels })
   depends_on                  = [aws_eks_node_group.system]

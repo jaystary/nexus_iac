@@ -307,7 +307,7 @@ locals {
   installation = yamldecode(file("${path.module}/../../installationen/${local.eingabe.installation}.yaml"))
   name         = local.installation.metadata.name
   spec         = local.installation.spec
-  ecr          = "${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com"
+  ecr          = trimsuffix("${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com/${try(local.spec.registry.pfad, yamldecode(file("${path.module}/../../installationen/${local.spec.wiederaufbauVon}.yaml")).spec.registry.pfad, "")}", "/")
   # The chart is an OCI artifact in the account's ECR mirror, pinned once by digest in the mirror catalog (E14.10).
   cnpg_pin    = one([for l in split("\n", file("${path.module}/../../spiegel/images.txt")) : trimspace(l) if startswith(trimspace(l), "ghcr.io/cloudnative-pg/charts/cloudnative-pg:")])
   cnpg_source = regex("^([^@]+):[^:/@]+@(sha256:[0-9a-f]{64})$", local.cnpg_pin)
@@ -350,7 +350,7 @@ locals {
       bucket          = "${local.name}-${local.spec.account}-saat"
       stateBucket     = yamldecode(file("${path.module}/../../konten/${local.spec.account}.yaml")).spec.stateBucket.name
       sicherungBucket = "${local.name}-${local.spec.account}-forgejo-sicherung"
-      }, local.name == yamldecode(file("${path.module}/../../konten/${local.spec.account}.yaml")).spec.kontoweiteInstallation ? {} : {
+      }, local.name == try(yamldecode(file("${path.module}/../../konten/${local.spec.account}.yaml")).spec.kontoweiteInstallation, "") ? {} : {
       statePrefixe = ["installations/${local.name}/"]
     }) })] : [],
     contains(keys(local.eingabe), "bootstrapImage") ? [yamlencode({ bootstrapImage = "${local.ecr}/${local.eingabe.bootstrapImage}" })] : [],

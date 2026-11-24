@@ -21,7 +21,11 @@ terraform {
 }
 
 locals {
-  kubernetes = "1.37"
+  # The cluster's minor and the pins that follow it (spec.kubernetes, installation.schema.json). Every add-on version and
+  # the node release are required: a missing key stops the plan, EKS never picks a version nobody pinned.
+  kubernetes   = local.spec.kubernetes.minor
+  addons       = local.spec.kubernetes.addons
+  node_release = local.spec.kubernetes.nodeRelease
 
   # Only XS exists so far; S/M/L bring Karpenter pools (spec 11). The node count is spec.systemKnoten (identity.tf).
   groessen = {
@@ -54,13 +58,13 @@ output "cluster" {
 
 module "kapazitaet" {
   source     = "./kapazitaet"
-  kapazitaet = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml")).spec.kapazitaet
+  kapazitaet = local.konto.spec.kapazitaet
   rechner    = local.rechner
 }
 
 locals {
   rechner = concat(
-    [for g in concat([aws_eks_node_group.system], aws_eks_node_group.daten, aws_eks_node_group.m1_pilot) : { typen = g.instance_types, anzahl = g.scaling_config[0].max_size }],
+    [for g in [aws_eks_node_group.system, aws_eks_node_group.steuerung] : { typen = g.instance_types, anzahl = g.scaling_config[0].max_size }],
     [{ typen = [aws_instance.nat.instance_type], anzahl = 1 }],
   )
 }
@@ -68,6 +72,37 @@ locals {
 # The subnet of the node groups; the CI nodes of Karpenter start in the same one.
 output "karpenter_subnet_id" {
   value = aws_subnet.private[0].id
+}
+
+# What installation.yaml is computed from (docs/SPEC.md section 5); cluster above and ebs_key_arn stay for the roots that
+# read them today.
+output "cluster_name" {
+  value = aws_eks_cluster.cell.name
+}
+
+output "oidc_issuer_url" {
+  value = aws_eks_cluster.cell.identity[0].oidc[0].issuer
+}
+
+output "private_subnet_cidrs" {
+  value = aws_subnet.private[*].cidr_block
+}
+
+# The ClusterIP of default/kubernetes: the first address of the service range EKS chose.
+output "api_service_ip" {
+  value = cidrhost(aws_eks_cluster.cell.kubernetes_network_config[0].service_ipv4_cidr, 1)
+}
+
+output "ebs_kms_key_arn" {
+  value = local.installation_ebs_key.arn
+}
+
+output "node_role_name" {
+  value = aws_iam_role.node.name
+}
+
+output "steuerung_selector" {
+  value = { (local.pool_label) = "steuerung" }
 }
 
 output "nat_instance" {

@@ -2,9 +2,8 @@
 
 locals {
   cost_prefix = "cur"
-  # A Cell with an end, the date identity.tf stores (spec 11, "Abbau einer Cell"): its costs bucket empties with its
-  # destroy, set at birth like every bucket of such a Cell; Cell 01 and every permanent Cell keep false.
-  endet = !local.disposable_installation && try(local.spec.lebensdauer, "dauerhaft") != "dauerhaft"
+  # The cost report is account-wide: only an installation of an account whose objects this repository owns makes one.
+  kosten = local.owns_shared_resources && local.konto_eigen
   # This Cell and every disposable Cell whose manifest names it in wiederaufbauVon (they share its account and budget).
   cost_cells = concat([local.name], sort([
     for f in fileset("${path.module}/../installationen", "*.yaml") : trimsuffix(f, ".yaml")
@@ -55,7 +54,7 @@ locals {
 
 resource "aws_s3_bucket" "kosten" {
   lifecycle {
-    enabled = local.owns_shared_resources
+    enabled = local.kosten
   }
 
   bucket        = "${local.name}-${local.spec.account}-kosten"
@@ -64,7 +63,7 @@ resource "aws_s3_bucket" "kosten" {
 
 resource "aws_s3_bucket_versioning" "kosten" {
   lifecycle {
-    enabled = local.owns_shared_resources
+    enabled = local.kosten
   }
 
   bucket = aws_s3_bucket.kosten.bucket
@@ -75,7 +74,7 @@ resource "aws_s3_bucket_versioning" "kosten" {
 
 resource "aws_s3_bucket_public_access_block" "kosten" {
   lifecycle {
-    enabled = local.owns_shared_resources
+    enabled = local.kosten
   }
 
   bucket                  = aws_s3_bucket.kosten.id
@@ -87,7 +86,7 @@ resource "aws_s3_bucket_public_access_block" "kosten" {
 
 resource "aws_s3_bucket_ownership_controls" "kosten" {
   lifecycle {
-    enabled = local.owns_shared_resources
+    enabled = local.kosten
   }
 
   bucket = aws_s3_bucket.kosten.id
@@ -98,7 +97,7 @@ resource "aws_s3_bucket_ownership_controls" "kosten" {
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "kosten" {
   lifecycle {
-    enabled = local.owns_shared_resources
+    enabled = local.kosten
   }
 
   bucket = aws_s3_bucket.kosten.id
@@ -111,7 +110,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "kosten" {
 
 resource "aws_s3_bucket_policy" "kosten" {
   lifecycle {
-    enabled = local.owns_shared_resources
+    enabled = local.kosten
   }
 
   bucket = aws_s3_bucket.kosten.id
@@ -143,7 +142,7 @@ resource "aws_s3_bucket_policy" "kosten" {
 
 resource "aws_bcmdataexports_export" "kosten" {
   lifecycle {
-    enabled = local.owns_shared_resources
+    enabled = local.kosten
   }
 
   provider = aws.billing
@@ -193,7 +192,7 @@ resource "aws_bcmdataexports_export" "kosten" {
 }
 
 output "kosten" {
-  value = local.owns_shared_resources ? {
+  value = local.kosten ? {
     export_arn = aws_bcmdataexports_export.kosten.arn
     bucket     = aws_s3_bucket.kosten.bucket
     prefix     = local.cost_prefix
