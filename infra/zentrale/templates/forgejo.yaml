@@ -1,0 +1,239 @@
+{{- /* Forgejo reads app.ini and runs the init script only at start; their hash on the Pod template restarts it on any change. */}}
+{{- define "zentrale.forgejoConfig" }}
+  app.ini: |
+    APP_NAME = Fabrik
+    RUN_MODE = prod
+    RUN_USER = git
+    WORK_PATH = /var/lib/gitea
+    [server]
+    PROTOCOL = https
+    SSL_MIN_VERSION = TLSv1.3
+    SSL_MAX_VERSION = TLSv1.3
+    DOMAIN = forgejo.{{ .Release.Namespace }}.svc.cluster.local
+    ROOT_URL = {{ include "zentrale.forgejoURL" . }}/
+    HTTP_PORT = 8444
+    CERT_FILE = /var/run/tls/tls.crt
+    KEY_FILE = /var/run/tls/tls.key
+    APP_DATA_PATH = /var/lib/gitea/data
+    DISABLE_SSH = true
+    [database]
+    DB_TYPE = postgres
+    HOST = postgres-rw:5432
+    NAME = forgejo
+    USER = forgejo
+    PASSWD_URI = file:/var/run/db/password
+    SSL_MODE = verify-full
+    MAX_OPEN_CONNS = 10
+    MAX_IDLE_CONNS = 2
+    [repository]
+    ROOT = /var/lib/gitea/git/repositories
+    DEFAULT_PRIVATE = private
+    FORCE_PRIVATE = true
+    [security]
+    INSTALL_LOCK = true
+    SECRET_KEY_URI = file:/var/run/security/secret-key
+    INTERNAL_TOKEN_URI = file:/var/run/security/internal-token
+    DISABLE_GIT_HOOKS = false
+    [oauth2]
+    JWT_SECRET_URI = file:/var/run/security/jwt-secret
+    [oauth2_client]
+    ENABLE_AUTO_REGISTRATION = true
+    ACCOUNT_LINKING = disabled
+    USERNAME = userid
+    [service]
+    DISABLE_REGISTRATION = true
+    ALLOW_ONLY_EXTERNAL_REGISTRATION = true
+    ALLOW_CROSS_REPOSITORY_DEPENDENCIES = false
+    REQUIRE_SIGNIN_VIEW = true
+    ENABLE_INTERNAL_SIGNIN = false
+    ENABLE_BASIC_AUTHENTICATION = false
+    DEFAULT_KEEP_EMAIL_PRIVATE = true
+    ENABLE_USER_HEATMAP = false
+    ENABLE_TIMETRACKING = false
+    DEFAULT_USER_VISIBILITY = private
+    DEFAULT_ALLOW_CREATE_ORGANIZATION = false
+    [admin]
+    DISABLE_REGULAR_ORG_CREATION = true
+    [session]
+    ; Idle limit; the next OIDC login syncs teams with removal, and that login sets no remember cookie (Spec 43, E14.54).
+    SESSION_LIFE_TIME = 3600
+    [openid]
+    ENABLE_OPENID_SIGNIN = false
+    ENABLE_OPENID_SIGNUP = false
+    [webhook]
+    ALLOWED_HOST_LIST = {{ join "," .Values.forgejoWebhookHosts }}
+    [actions]
+    ENABLED = false
+    [mailer]
+    ENABLED = false
+    [log]
+    MODE = console
+    LEVEL = warn
+  initialize.sh: |
+    #!/bin/sh
+    set -eu
+    umask 077
+    mkdir -p /tmp/gitea /var/lib/gitea/git /var/lib/gitea/data
+    cli() { /app/gitea/forgejo-cli --config /etc/forgejo/app.ini "$@"; }
+    # Suppress upstream diagnostic bodies because they may include configuration.
+    if ! cli migrate >/dev/null 2>&1; then
+      echo 'Forgejo database migration failed' >&2
+      exit 1
+    fi
+    if ! sources=$(cli admin auth list 2>/dev/null); then
+      echo 'Forgejo auth source lookup failed' >&2
+      exit 1
+    fi
+    source_id=$(printf '%s\n' "$sources" | awk '$2 == "keycloak" {print $1}')
+    if [ -n "$source_id" ]; then
+      set -- update-oauth --id "$source_id"
+    else
+      set -- add-oauth
+    fi
+    # The secret is read only inside this trusted service container, never by the caller.
+    # Login needs the group /forgejo; teams map full group paths, so a stream role (leaf engineer) is no
+    # team of fabrik (Spec 12 E19.94). group_paths is the full-path mapper of the client (infra/zentrale/keycloak).
+    if ! cli admin auth "$@" --name keycloak --provider openidConnect \
+      --key forgejo --secret "$(cat /var/run/oidc/client-secret)" \
+      --auto-discover-url '{{ include "zentrale.keycloakURL" . }}/realms/fabrik/.well-known/openid-configuration' \
+      --scopes profile --scopes email --required-claim-name group_paths --required-claim-value /forgejo \
+      --group-claim-name group_paths --admin-group /platform-engineer \
+      --group-team-map '{"/engineer":{"fabrik":["engineer"]},"/platform-engineer":{"fabrik":["platform-engineer","Owners"]},"/fabrik/{{ .Values.factory }}/stream/referenz/engineer":{"{{ .Values.factory }}":["referenz-engineer","referenz-daten"]},"/fabrik/{{ .Values.factory }}/stream/unternehmen/engineer":{"{{ .Values.factory }}":["unternehmen-engineer","unternehmen-daten"]},"/fabrik/{{ .Values.factory }}/stream/unternehmen/lead":{"{{ .Values.factory }}":["unternehmen-lead","unternehmen-kontext-merge","unternehmen-kontext-pulls"]}}' \
+      --group-team-map-removal >/dev/null 2>&1; then
+      echo 'Forgejo OIDC source initialization failed' >&2
+      exit 1
+    fi
+{{- end }}
+{{- if eq .Values.phase "applications" }}
+{{- $config := include "zentrale.forgejoConfig" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: forgejo-config
+data:
+{{- $config }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: forgejo
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: forgejo}
+  ports:
+    - name: https
+      port: 8444
+      targetPort: https
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forgejo
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: forgejo}
+  template:
+    metadata:
+      annotations:
+        fabrik.example.org/forgejo-config-sha256: {{ $config | sha256sum | quote }}
+      labels:
+        app.kubernetes.io/name: forgejo
+        {{- include "zentrale.labels" . | nindent 8 }}
+    spec:
+      {{- with include "zentrale.datenPool" . }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: initialize
+          image: {{ include "zentrale.image" (dict "root" . "image" .Values.images.forgejo) | quote }}
+          command: [/bin/sh, /etc/forgejo/initialize.sh]
+          env:
+            - {name: SSL_CERT_FILE, value: /var/run/issuer-ca/ca.crt}
+            - {name: SSL_CERT_DIR, value: /var/run/issuer-ca}
+            - {name: PGSSLROOTCERT, value: /var/run/postgres-ca/ca.crt}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 768Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/gitea}
+            - {name: config, mountPath: /etc/forgejo, readOnly: true}
+            - {name: tls, mountPath: /var/run/tls, readOnly: true}
+            - {name: issuer-ca, mountPath: /var/run/issuer-ca, readOnly: true}
+            - {name: postgres-ca, mountPath: /var/run/postgres-ca, readOnly: true}
+            - {name: db, mountPath: /var/run/db, readOnly: true}
+            - {name: security, mountPath: /var/run/security, readOnly: true}
+            - {name: oidc, mountPath: /var/run/oidc, readOnly: true}
+      containers:
+        - name: forgejo
+          image: {{ include "zentrale.image" (dict "root" . "image" .Values.images.forgejo) | quote }}
+          command: [/bin/sh, -ec]
+          args:
+            - mkdir -p /tmp/gitea; exec /app/gitea/forgejo-cli --config /etc/forgejo/app.ini web
+          env:
+            - {name: SSL_CERT_FILE, value: /var/run/issuer-ca/ca.crt}
+            - {name: SSL_CERT_DIR, value: /var/run/issuer-ca}
+            - {name: PGSSLROOTCERT, value: /var/run/postgres-ca/ca.crt}
+          ports:
+            - {name: https, containerPort: 8444}
+          startupProbe:
+            httpGet: {path: /api/healthz, port: https, scheme: HTTPS}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /api/healthz, port: https, scheme: HTTPS}
+          livenessProbe:
+            httpGet: {path: /api/healthz, port: https, scheme: HTTPS}
+            initialDelaySeconds: 30
+          resources:
+            # Measured 293 MiB and 71m idle (10.11.2026) and about 2 cores while 660 issue timelines were read (11.11.2026): 2 CPU on
+            # the data node. On the system pool the request stays at 100m: 250m left the pod unschedulable there (10.11., 20:22 UTC).
+            # No CPU limit, so it bursts.
+            requests: {cpu: {{ ternary "100m" "2" (empty .Values.datenPool) | quote }}, memory: 512Mi}
+            limits: {memory: 1536Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/gitea}
+            - {name: config, mountPath: /etc/forgejo, readOnly: true}
+            - {name: tls, mountPath: /var/run/tls, readOnly: true}
+            - {name: issuer-ca, mountPath: /var/run/issuer-ca, readOnly: true}
+            - {name: postgres-ca, mountPath: /var/run/postgres-ca, readOnly: true}
+            - {name: db, mountPath: /var/run/db, readOnly: true}
+            - {name: security, mountPath: /var/run/security, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: forgejo-data}
+        - name: config
+          configMap: {name: forgejo-config}
+        - name: tls
+          secret: {secretName: forgejo-tls}
+        - name: issuer-ca
+          secret:
+            secretName: keycloak-tls
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: postgres-ca
+          secret:
+            secretName: postgres-ca
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: db
+          secret:
+            secretName: forgejo-db
+            items: [{key: password, path: password}]
+        - name: security
+          secret: {secretName: forgejo-security}
+        - name: oidc
+          secret: {secretName: forgejo-oidc}
+{{- end }}

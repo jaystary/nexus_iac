@@ -1,0 +1,52 @@
+# Input of the root infra/external-secrets for the example Cell (schema: infra/external-secrets/eingabe/external-secrets.schema.json).
+# Every value is invented; the Secrets Manager entries are fabrik/<factory>/<cell>/<namespace>/<name>, one role per namespace.
+zelle: bau-eu-central-1-21
+namensraeume:
+  argocd: []
+  bau-ci:
+    - argo-server-sso
+    - bau-pin-unternehmen
+  eso-probe:
+    - probe
+  fab-pilot:
+    - teilen-forgejo-token
+  fabrik-system:
+    - factory-operator-keycloak
+  kontext-pilot: []
+  observability: []
+  stellwerk:
+    - forgejo-token
+    - gate-forgejo-token
+    - gate-register-unternehmen-forgejo-token
+    - gate-revision-forgejo-token
+    - gate-revision-unternehmen-forgejo-token
+    - gate-service-keycloak
+    - gate-unternehmen-forgejo-token
+    - hold-forgejo-token
+    - keycloak-members
+    - kontext-forgejo-token
+    - kontext-gateway-token
+    - vorschlag-forgejo-token
+  zentrale: []
+# Running secrets that ESO takes over once per PushSecret into Secrets Manager; the role of the namespace may create exactly
+# these entries.
+uebernahme:
+  kontext-pilot:
+    - context-reader-db
+    - context-writer-db
+  observability:
+    - grafana-encryption
+  zentrale:
+    - keycloak-db
+    - forgejo-db
+    - sicherung-db
+    - keycloak-bootstrap
+    - forgejo-oidc
+    - forgejo-security
+    - context-reader-db
+    - context-writer-db
+# Namespace -> repository prefixes in the Cell's ECR that its role may read (credential template of Argo CD).
+ecr:
+  argocd:
+    - spiegel
+    - eigenbau/blaupause

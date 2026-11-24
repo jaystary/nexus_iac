@@ -1,0 +1,306 @@
+{{- /* Spec 51 "Weitere Factory", spec 59 section 12.5 (E23.316): a further Factory of the cell on pilot's server, prefixed by
+       its name and separated by its own roles (database.yaml appends them and their pg_hba lines to the Cluster). Its Jobs map
+       the role and schema names in a copy of pilot's SQL (sql/zuordnung.sh); pilot's files, Jobs and hashes stay.
+       E23.340: a further Factory under eventLog.factories has no Systeme database and gets only its Event Log. */}}
+{{- $sys := .Values.systeme }}
+{{- $log := .Values.eventLog }}
+{{- $factories := default (list) $sys.factories }}
+{{- $all := concat $factories (default (list) $log.factories) }}
+{{- $writers := default (list) $log.agentControllerFactories }}
+{{- range concat $all $writers }}
+{{- if or (not (regexMatch "^[a-z][a-z0-9-]{0,30}$" .)) (eq . $.Values.factory) }}{{ fail "systeme.factories, eventLog.factories and eventLog.agentControllerFactories hold further Factories: DNS labels other than the release's factory" }}{{- end }}
+{{- if not (has . $all) }}{{ fail "eventLog.agentControllerFactories names only Factories of systeme.factories or eventLog.factories" }}{{- end }}
+{{- end }}
+{{- if or (ne (len (uniq $all)) (len $all)) (ne (len (uniq $writers)) (len $writers)) (and $factories (not $sys.schemaSecretName)) (and $all (not $log.writerSecretName)) (and $writers (not $log.agentControllerWriterSecretName)) }}
+{{- fail "systeme.factories needs systeme and eventLog, eventLog.factories needs eventLog, eventLog.agentControllerFactories needs agentControllerWriterSecretName; each names a Factory once, in one of the two lists" }}
+{{- end }}
+{{- if $all }}
+{{- $namespace := .Values.managementPlane.agentAPI.namespace }}
+{{- $prefix := trimSuffix "/zentrale/event-log-schreiber" $log.writerSecretName }}
+{{- $host := printf "postgres-rw.%s.svc.cluster.local" .Release.Namespace }}
+{{- /* The Event Log lies in the context database of the release's Factory (E23.342). */}}
+{{- $ctxDB := printf "factory_%s_context" .Values.factory }}
+{{- /* The hash rules of database.yaml: the Jobs read the immutable ConfigMaps of the SQL of the release's Factory, its names
+       already in them (E23.342), and map those. */}}
+{{- $sysSum := "" }}
+{{- range $rel, $content := include "zentrale.sqlDateien" (dict "root" . "art" "systeme") | fromJson }}{{ $sysSum = printf "%ssql/systeme/%s=%s\n" $sysSum $rel (sha256sum $content) }}{{- end }}
+{{- $sysSQL := printf "systeme-schema-%s" (sha256sum $sysSum | trunc 12) }}
+{{- $logFiles := include "zentrale.sqlDateien" (dict "root" . "art" "eventLog") | fromJson }}
+{{- $logSQL := printf "event-log-schema-%s" (sha256sum (printf "%s%s" (get $logFiles "workflow_events.sql") (get $logFiles "rechte.sql")) | trunc 12) }}
+{{- $schema := replace "-" "_" .Values.factory }}
+{{- $zuordnung := .Files.Get "sql/zuordnung.sh" }}
+{{- $ohneVorlage := .Files.Get "sql/ohne-vorlage.sh" }}
+{{- $map := printf "zuordnung-%s" (sha256sum (printf "%s%s" $zuordnung $ohneVorlage) | trunc 12) }}
+{{- /* A Job is immutable: the names of both take the hashes of the two ConfigMaps each mounts. */}}
+{{- /* The template of a reset and its Job are pilot's (E23.322); a further Factory's owner has no CREATEDB. */}}
+{{- if $sys.factoriesVorlage }}{{ fail "systeme.factoriesVorlage: the template of a reset is declared for pilot only (E23.322, E23.316)" }}{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $map }}
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+immutable: true
+data:
+  zuordnung.sh: {{ $zuordnung | quote }}
+  ohne-vorlage.sh: {{ $ohneVorlage | quote }}
+{{- range $f := $all }}
+{{- $withSys := has $f $factories }}
+{{- $u := replace "-" "_" $f }}
+{{- /* The Factory API's guard names factory_<factory>_systeme with the Factory verbatim; roles take the underscore. */}}
+{{- $db := printf "factory_%s_systeme" $f }}
+{{- $labels := include "zentrale.labels" (dict "Values" (merge (dict "factory" $f) $.Values)) }}
+{{- if $withSys }}
+---
+# The database of the systems of {{ $f }}, owned by its own systeme_owner_{{ $u }}; CNPG keeps the database when this object goes.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: factory-{{ $f }}-systeme
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  name: {{ $db }}
+  owner: systeme_owner_{{ $u }}
+  cluster: {name: postgres}
+{{- end }}
+{{- $logins := list (dict "name" (printf "factory-api-leser-%s-db" $f) "user" (printf "factory_api_leser_%s" $u) "key" (printf "%s/zentrale/event-log-leser-%s" $prefix $f)) (dict "name" (printf "factory-api-schreiber-%s-db" $f) "user" (printf "factory_api_schreiber_%s" $u) "key" (printf "%s/zentrale/event-log-schreiber-%s" $prefix $f)) }}
+{{- if $withSys }}
+{{- $logins = concat (list (dict "name" (printf "systeme-schema-%s-db" $f) "user" (printf "systeme_schema_%s" $u) "key" (printf "%s/zentrale/systeme-schema-%s" $prefix $f)) (dict "name" (printf "systeme-api-%s-db" $f) "user" (printf "systeme_api_%s" $u) "key" (printf "%s/zentrale/systeme-api-%s" $prefix $f))) $logins }}
+{{- end }}
+{{- range $s := $logins }}
+---
+# ESO writes the role's password from the Secrets Manager; the value never passes through this chart.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $s.name }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target:
+    name: {{ $s.name }}
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      type: kubernetes.io/basic-auth
+      metadata: {labels: {cnpg.io/reload: "true"}}
+      data:
+        username: {{ $s.user }}
+        password: {{ "{{ .password }}" | quote }}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ $s.key | quote }}, property: password}
+{{- end }}
+{{- $pgpass := list (dict "ns" $namespace "name" (printf "agent-api-%s-event-log" $f) "line" (printf "%s:factory_api_leser_%s" $ctxDB $u) "key" (printf "%s/%s/event-log-leser-%s" $prefix $namespace $f)) (dict "ns" $namespace "name" (printf "agent-api-%s-event-log-schreiber" $f) "line" (printf "%s:factory_api_schreiber_%s" $ctxDB $u) "key" (printf "%s/%s/event-log-schreiber-%s" $prefix $namespace $f)) }}
+{{- if $withSys }}
+{{- $pgpass = prepend $pgpass (dict "ns" $namespace "name" (printf "agent-api-%s-systeme" $f) "line" (printf "%s:systeme_api_%s" $db $u) "key" (printf "%s/%s/systeme-api-%s" $prefix $namespace $f)) }}
+{{- end }}
+{{- if has $f $writers }}
+{{- $pgpass = append $pgpass (dict "ns" (printf "fab-%s" $f) "name" "agent-controller-event-log" "line" (printf "%s:factory_api_schreiber_%s" $ctxDB $u) "key" (printf "%s/fab-%s/event-log-schreiber" $prefix $f)) }}
+{{- end }}
+{{- range $p := $pgpass }}
+---
+# The same password as the role's, as the pgpass of the Factory API or the Agent Controller of {{ $f }}.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $p.name }}
+  namespace: {{ $p.ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target:
+    name: {{ $p.name }}
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      data:
+        pgpass: {{ printf "%s:5432:%s:{{ .password }}\n" $host $p.line | quote }}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ $p.key | quote }}, property: password}
+{{- end }}
+{{- if has $f $writers }}
+---
+# The CA of the one server for the Agent Controller of {{ $f }}; its vCluster copies it into stellwerk.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-controller-postgres-ca
+  namespace: fab-{{ $f }}
+  labels:
+    {{- $labels | nindent 4 }}
+data:
+  ca.crt: {{ $log.caPEM | quote }}
+{{- end }}
+{{- if $withSys }}
+---
+# Writer of the schemas, tables, policies, rights and the Erstbestand of {{ $db }}: pilot's files with systeme_api,
+# systeme_owner and systeme_schema mapped to this Factory's roles and without the template of a reset (sql/ohne-vorlage.sh),
+# then CONNECT only for its own roles and the backup.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: systeme-schema-{{ $f }}-{{ printf "%s%s" $sysSQL $map | sha256sum | trunc 12 }}
+  labels:
+    app.kubernetes.io/name: systeme-schema
+    {{- $labels | nindent 4 }}
+spec:
+  backoffLimit: 2
+  # shortcut: ten minutes as for pilot's Job; tighten after the first measured run.
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: systeme-schema
+        {{- $labels | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      nodeSelector: {kubernetes.io/arch: arm64}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 26
+        runAsGroup: 26
+        fsGroup: 26
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: schema
+          image: {{ include "zentrale.image" (dict "root" $ "image" $.Values.images.postgres) | quote }}
+          command: [/bin/bash, -ec]
+          args:
+            - |
+              umask 077
+              printf '{{ $host }}:5432:{{ $db }}:systeme_schema_{{ $u }}:%s\n' "$(cat /run/systeme-schema/db/password)" > /tmp/pgpass
+              cp -RL /run/systeme-schema/sql/* /run/systeme-schema/abbild/
+              bash /run/systeme-schema/zuordnung/ohne-vorlage.sh /run/systeme-schema/abbild
+              bash /run/systeme-schema/zuordnung/zuordnung.sh /run/systeme-schema/abbild \
+                systeme_api=systeme_api_{{ $u }} systeme_owner=systeme_owner_{{ $u }} systeme_schema=systeme_schema_{{ $u }}
+              ziel="host={{ $host }} port=5432 dbname={{ $db }} user=systeme_schema_{{ $u }} sslmode=verify-full sslrootcert=/run/systeme-schema/ca/ca.crt"
+              PGPASSFILE=/tmp/pgpass TMPDIR=/run/systeme-schema/probe bash /run/systeme-schema/abbild/job.sh "$ziel"
+              PGPASSFILE=/tmp/pgpass psql -X -q -v ON_ERROR_STOP=1 --single-transaction "$ziel" -c 'SET ROLE systeme_owner_{{ $u }}' \
+                -c 'REVOKE CONNECT ON DATABASE "{{ $db }}" FROM PUBLIC' -c 'GRANT CONNECT ON DATABASE "{{ $db }}" TO systeme_api_{{ $u }}, sicherung'
+              echo 'systeme connect ok'
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: sql, mountPath: /run/systeme-schema/sql, readOnly: true}
+            - {name: zuordnung, mountPath: /run/systeme-schema/zuordnung, readOnly: true}
+            - {name: abbild, mountPath: /run/systeme-schema/abbild}
+            - {name: ca, mountPath: /run/systeme-schema/ca, readOnly: true}
+            - {name: db, mountPath: /run/systeme-schema/db, readOnly: true}
+            - {name: probe, mountPath: /run/systeme-schema/probe}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        {{- include "zentrale.systemeSQLVolume" (dict "root" $ "name" $sysSQL) | nindent 8 }}
+        - name: zuordnung
+          configMap: {name: {{ $map }}, defaultMode: 0444}
+        # The mapped copy of the files (1.1M today).
+        - name: abbild
+          emptyDir: {sizeLimit: 16Mi}
+        - name: ca
+          secret:
+            secretName: postgres-ca
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: db
+          secret:
+            secretName: systeme-schema-{{ $f }}-db
+            defaultMode: 0440
+            items: [{key: password, path: password}]
+        - name: probe
+          emptyDir: {sizeLimit: 512Mi}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+{{- end }}
+---
+# Writer of the schema {{ $u }} of the Event Log: pilot's files with the schema pilot and its two Factory API roles mapped to
+# this Factory's, as the owner of the database like pilot's Job; pilot's schema and roles get no right of it, nor it of them.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: event-log-schema-{{ $f }}-{{ printf "%s%s" $logSQL $map | sha256sum | trunc 12 }}
+  labels:
+    app.kubernetes.io/name: event-log-schema
+    {{- $labels | nindent 4 }}
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: event-log-schema
+        {{- $labels | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      nodeSelector: {kubernetes.io/arch: arm64}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 26
+        runAsGroup: 26
+        fsGroup: 26
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: schema
+          image: {{ include "zentrale.image" (dict "root" $ "image" $.Values.images.postgres) | quote }}
+          command: [/bin/bash, -ec]
+          args:
+            - |
+              umask 077
+              printf '{{ $host }}:5432:{{ $ctxDB }}:event_log_schema:%s\n' "$(cat /run/event-log-schema/db/password)" > /tmp/pgpass
+              cp -RL /run/event-log-schema/sql/* /run/event-log-schema/abbild/
+              bash /run/event-log-schema/zuordnung/zuordnung.sh /run/event-log-schema/abbild \
+                {{ $schema }}={{ $u }} factory_api_leser=factory_api_leser_{{ $u }} factory_api_schreiber=factory_api_schreiber_{{ $u }}
+              PGPASSFILE=/tmp/pgpass psql -X -v ON_ERROR_STOP=1 --single-transaction \
+                "host={{ $host }} port=5432 dbname={{ $ctxDB }} user=event_log_schema sslmode=verify-full sslrootcert=/run/event-log-schema/ca/ca.crt" \
+                -c 'SET ROLE context_owner' -f /run/event-log-schema/abbild/workflow_events.sql -f /run/event-log-schema/abbild/rechte.sql
+              echo 'event-log schema ok'
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: sql, mountPath: /run/event-log-schema/sql, readOnly: true}
+            - {name: zuordnung, mountPath: /run/event-log-schema/zuordnung, readOnly: true}
+            - {name: abbild, mountPath: /run/event-log-schema/abbild}
+            - {name: ca, mountPath: /run/event-log-schema/ca, readOnly: true}
+            - {name: db, mountPath: /run/event-log-schema/db, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: sql
+          configMap: {name: {{ $logSQL }}, defaultMode: 0444}
+        - name: zuordnung
+          configMap: {name: {{ $map }}, defaultMode: 0444}
+        - name: abbild
+          emptyDir: {sizeLimit: 1Mi}
+        - name: ca
+          secret:
+            secretName: postgres-ca
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: db
+          secret:
+            secretName: event-log-schema-db
+            defaultMode: 0440
+            items: [{key: password, path: password}]
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+{{- end }}
+{{- end }}

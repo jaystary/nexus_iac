@@ -1,0 +1,59 @@
+# Admission guard of cert-manager v1.21.2 (#9368, infra/cert-manager/README.md); envtest: infra/cert-manager/guard_test.go.
+# Wave -1: the bootstrap Application applies the guard before the Application cert-manager starts the issuing controller.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cert-manager-status-owner
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [cert-manager.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [certificates, certificates/status]
+  validations:
+    - expression: '!has(request.subResource) || request.subResource != "status" || request.userInfo.username == "system:serviceaccount:cert-manager:cert-manager"'
+      message: Certificate status belongs exclusively to the cert-manager controller
+    - expression: request.operation != 'CREATE' || !has(object.status) || !has(object.status.nextPrivateKeySecretName)
+      message: Certificate creation must not supply a next private key Secret
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cert-manager-status-owner
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: cert-manager-status-owner
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cert-manager-internal-issuers
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [cert-manager.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [issuers, clusterissuers]
+  validations:
+    - expression: request.resource.resource == 'issuers' && (has(object.spec.selfSigned) || has(object.spec.ca)) && !has(object.spec.acme) && !has(object.spec.vault) && !has(object.spec.venafi)
+      message: This private test profile only permits namespace-local SelfSigned and CA issuers
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cert-manager-internal-issuers
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: cert-manager-internal-issuers
+  validationActions: [Deny]

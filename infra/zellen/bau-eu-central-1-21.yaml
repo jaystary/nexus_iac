@@ -1,0 +1,39 @@
+apiVersion: fabrik.example.org/v1alpha1
+kind: Cell
+metadata:
+  name: bau-eu-central-1-21
+spec:
+  template:
+    name: cell
+    version: 0.1.0
+  typ: bau
+  trustDomain: beispiel.bau.fabrik
+  groesse: XS
+  systemKnoten: 1
+  natTyp: t4g.nano
+  factoryKnoten: 2
+  grundlageVorForgejo: true
+  account: "999988887777"
+  region: eu-central-1
+  namen:
+    praefix: beispiel
+  registry:
+    account: "999988887777"
+    region: eu-central-1
+    pfad: ""
+    art: eigen
+    bauRepositories:
+      - werkbank
+  netz:
+    cidr: 10.61.0.0/16
+    serviceCidr: 172.20.0.0/16
+  zugang:
+    admins:
+      - arn:aws:iam::999988887777:user/fabrik-admin
+    tunnelPort: 8451
+  datenklasse: synthetisch
+  connectivity: 0
+  budgetDeckel:
+    euroProMonat: 350
+  lebensdauer: dauerhaft
+  factory: pilot

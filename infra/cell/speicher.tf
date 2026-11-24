@@ -1,0 +1,241 @@
+# Persistent host storage (spec 05); lifecycle never deletes retained application data.
+locals {
+  cell_ebs_key = local.disposable_cell ? aws_kms_key.ebs_disposable : aws_kms_key.ebs
+  # spec.verschluesselung (cell.schema.json, default zellschluessel): this key is the Cell's one encryption key, which
+  # infra/forgejo-sicherung and infra/context/memory read as ebs_key_arn; je-dienst (Cell 01) keeps their own keys.
+  zellschluessel = "zellschluessel" == try(local.spec.verschluesselung, try(local.shared_cell.spec.verschluesselung, "zellschluessel"))
+  # The provider's default_tags for the writers they never reach (Spec 03): launch templates, EFS, EBS CSI, VPC CNI, NAT root.
+  cell_volume_tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "cell.${local.name}" })), {
+    "fabrik.example.org/cell"    = local.name
+    "fabrik.example.org/factory" = local.spec.factory
+    "fabrik.example.org/typ"     = local.spec.typ
+  })
+  ec2_resource_prefix = "arn:aws:ec2:${local.spec.region}:${local.spec.account}"
+}
+
+resource "aws_kms_key" "ebs" {
+  description             = local.zellschluessel ? "Encryption for ${local.name}: EBS, EFS, Forgejo backup, AgentCore Memory" : "Persistent EBS volumes for ${local.name}"
+  enable_key_rotation     = true
+  deletion_window_in_days = 7
+  policy                  = data.aws_iam_policy_document.ebs_key.json
+  lifecycle {
+    enabled         = !local.disposable_cell
+    prevent_destroy = true
+  }
+}
+
+resource "aws_kms_key" "ebs_disposable" {
+  description             = "Disposable EBS volumes for ${local.name}"
+  enable_key_rotation     = true
+  deletion_window_in_days = 7
+  policy                  = data.aws_iam_policy_document.ebs_key.json
+  lifecycle {
+    enabled = local.disposable_cell
+  }
+}
+
+data "aws_iam_policy_document" "ebs_key" {
+  statement {
+    sid       = "EnableAccountIAMPermissions"
+    actions   = ["kms:*"]
+    resources = ["*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::${local.spec.account}:root"]
+    }
+  }
+  dynamic "statement" {
+    # The Factory's context table lives in a Cell with a Factory pool (infra/context/lakehouse/aws).
+    for_each = local.m1_capacity ? [1] : []
+    content {
+      sid       = "MaintainPilotContextS3Table"
+      actions   = ["kms:GenerateDataKey", "kms:Decrypt"]
+      resources = ["*"]
+      principals {
+        type        = "Service"
+        identifiers = ["maintenance.s3tables.amazonaws.com"]
+      }
+      condition {
+        test     = "StringLike"
+        variable = "kms:EncryptionContext:aws:s3:arn"
+        values   = ["arn:aws:s3tables:${local.spec.region}:${local.spec.account}:bucket/${local.name}-${local.spec.account}-context/*"]
+      }
+    }
+  }
+  statement {
+    sid       = "EncryptAutoScalingRootVolumes"
+    actions   = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey"]
+    resources = ["*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::${local.spec.account}:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"]
+    }
+  }
+  statement {
+    sid       = "GrantAutoScalingRootVolumes"
+    actions   = ["kms:CreateGrant"]
+    resources = ["*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::${local.spec.account}:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "kms:GrantIsForAWSResource"
+      values   = ["true"]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "ebs_assume" {
+  statement {
+    actions = ["sts:AssumeRole", "sts:TagSession"]
+    principals {
+      type        = "Service"
+      identifiers = ["pods.eks.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/eks-cluster-arn"
+      values   = [aws_eks_cluster.cell.arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/kubernetes-namespace"
+      values   = ["kube-system"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/kubernetes-service-account"
+      values   = ["ebs-csi-controller-sa"]
+    }
+  }
+}
+
+# This boundary narrows AWS's maintained driver policy to this Cell and key.
+resource "aws_iam_policy" "ebs_boundary" {
+  name = "${local.name}-ebs-boundary"
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "ec2:DescribeAvailabilityZones", "ec2:DescribeInstances", "ec2:DescribeInstanceTypes",
+          "ec2:DescribeSnapshots", "ec2:DescribeVolumes", "ec2:DescribeVolumesModifications", "ec2:DescribeVolumeStatus",
+        ]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = local.spec.region } }
+      },
+      {
+        Effect    = "Allow"
+        Action    = "ec2:CreateVolume"
+        Resource  = "${local.ec2_resource_prefix}:volume/*"
+        Condition = { StringEquals = { "aws:RequestTag/fabrik.example.org/cell" = local.name } }
+      },
+      {
+        Effect    = "Allow"
+        Action    = "ec2:CreateTags"
+        Resource  = "${local.ec2_resource_prefix}:volume/*"
+        Condition = { StringEquals = { "ec2:CreateAction" = "CreateVolume" } }
+      },
+      {
+        Effect    = "Allow"
+        Action    = ["ec2:ModifyVolume", "ec2:AttachVolume", "ec2:DetachVolume", "ec2:DeleteVolume"]
+        Resource  = "${local.ec2_resource_prefix}:volume/*"
+        Condition = { StringEquals = { "ec2:ResourceTag/fabrik.example.org/cell" = local.name } }
+      },
+      {
+        Effect    = "Allow"
+        Action    = ["ec2:AttachVolume", "ec2:DetachVolume"]
+        Resource  = "${local.ec2_resource_prefix}:instance/*"
+        Condition = { StringEquals = { "ec2:ResourceTag/eks:cluster-name" = local.name } }
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey"]
+        Resource = local.ebs_key_policy_resource
+      },
+      {
+        Effect    = "Allow"
+        Action    = ["kms:CreateGrant", "kms:ListGrants", "kms:RevokeGrant"]
+        Resource  = local.ebs_key_policy_resource
+        Condition = { Bool = { "kms:GrantIsForAWSResource" = "true" } }
+      },
+      {
+        # Karpenter tags its nodes eks:eks-cluster-name; managed node groups use eks:cluster-name above.
+        Effect    = "Allow"
+        Action    = ["ec2:AttachVolume", "ec2:DetachVolume"]
+        Resource  = "${local.ec2_resource_prefix}:instance/*"
+        Condition = { StringEquals = { "ec2:ResourceTag/eks:eks-cluster-name" = local.name } }
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role" "ebs" {
+  name                 = "${local.name}-ebs-csi"
+  assume_role_policy   = data.aws_iam_policy_document.ebs_assume.json
+  permissions_boundary = aws_iam_policy.ebs_boundary.arn
+}
+
+resource "aws_iam_role_policy_attachment" "ebs" {
+  role       = aws_iam_role.ebs.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEBSCSIDriverPolicyV2"
+}
+
+resource "aws_iam_role_policy" "ebs_kms" {
+  name = "cell-storage-key"
+  role = aws_iam_role.ebs.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey"]
+        Resource = local.ebs_key_policy_resource
+      },
+      {
+        Effect    = "Allow"
+        Action    = ["kms:CreateGrant", "kms:ListGrants", "kms:RevokeGrant"]
+        Resource  = local.ebs_key_policy_resource
+        Condition = { Bool = { "kms:GrantIsForAWSResource" = "true" } }
+      },
+    ]
+  })
+}
+
+resource "aws_eks_addon" "pod_identity" {
+  cluster_name                = aws_eks_cluster.cell.name
+  addon_name                  = "eks-pod-identity-agent"
+  addon_version               = "v1.4.0-eksbuild.3"
+  resolve_conflicts_on_create = "OVERWRITE"
+  configuration_values        = jsonencode({ podLabels = local.bootstrap_pod_labels })
+  depends_on                  = [aws_eks_node_group.system]
+}
+
+resource "aws_eks_addon" "ebs" {
+  cluster_name                = aws_eks_cluster.cell.name
+  addon_name                  = "aws-ebs-csi-driver"
+  addon_version               = "v1.66.0-eksbuild.1"
+  resolve_conflicts_on_create = "OVERWRITE"
+  pod_identity_association {
+    role_arn        = aws_iam_role.ebs.arn
+    service_account = "ebs-csi-controller-sa"
+  }
+  configuration_values = jsonencode({
+    controller = {
+      replicaCount    = 1
+      podLabels       = local.bootstrap_pod_labels
+      extraVolumeTags = local.cell_volume_tags
+      loggingFormat   = "json"
+    }
+    node     = { podLabels = local.bootstrap_pod_labels, enableWindows = false, loggingFormat = "json" }
+    sidecars = { snapshotter = { forceEnable = false } }
+  })
+  depends_on = [aws_eks_addon.pod_identity, aws_iam_role_policy_attachment.ebs, aws_iam_role_policy.ebs_kms]
+}
+
+output "ebs_key_arn" {
+  value = local.cell_ebs_key.arn
+}

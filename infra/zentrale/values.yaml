@@ -1,0 +1,155 @@
+# No credentials belong in values. The bootstrap Job generates Secrets in-cluster.
+phase: applications
+registry: ""
+bootstrapImage: ""
+# shortcut: the root passes spec.factory (E23.342); this default only feeds about 30 chart test renders that call helm
+# directly with no shared helper; drop it once they pass factory through one helper.
+factory: pilot
+# The Factory the SQL files carry (sql/*.sql, the Systeme directory): the chart maps its names to factory's (E23.342).
+sqlFactory: pilot
+stream: plattform
+task: t-1031-zentrale
+agent: bootstrap
+storageClass: gp3
+# Node pool of Forgejo, PostgreSQL and saat-upload (spec 10 "Forgejo und PostgreSQL auf dem Datenknoten"): the Zentrale root sets
+# it from datenknoten of its input. Empty leaves the three on the system pool with the CPU requests that fit there.
+datenPool: ""
+# CNPG maintenance window for a node replacement (spec 10 "Wartungsfenster von PostgreSQL beim Knotenwechsel"): the Zentrale
+# root sets it from postgresWartung of its input. true drops the PodDisruptionBudget of postgres; false renders the Cluster as before.
+postgresWartung: false
+# Spec 11 "Abbau einer Cell": true for a Cell with an end (var.endet of the root); the claim forgejo-data then goes with the
+# release, the CNPG volumes go with their Cluster. false keeps forgejo-data when the release is removed.
+wegwerf: false
+# Managed roles of the CNPG cluster postgres. These values are their only writer (Invariant 9, Spec 51); no script patches the list.
+# The context_* and sicherung passwords come from Secrets Manager through ESO (Spec 51 E14.14k); the bootstrap Job writes
+# sicherung's only in a new Zentrale without ESO (bootstrapImage set).
+postgresRoles:
+  - name: forgejo
+    ensure: present
+    login: true
+    superuser: false
+    passwordSecret: {name: forgejo-db}
+  - name: context_owner
+    ensure: present
+    login: false
+    superuser: false
+  - name: context_reader
+    ensure: present
+    login: true
+    superuser: false
+    passwordSecret: {name: context-reader-db}
+  - name: context_writer
+    ensure: present
+    login: true
+    superuser: false
+    passwordSecret: {name: context-writer-db}
+  # E-88: CNPG drops the role in the upgrade of E14.8; delete this entry once pg_roles no longer lists coder.
+  - name: coder
+    ensure: absent
+  # Nightly pg_dump must see rows under FORCE RLS in factory_<factory>_systeme (Spec 51 E13.171).
+  - name: sicherung
+    ensure: present
+    login: true
+    superuser: false
+    bypassrls: true
+    inRoles: [pg_read_all_data]
+    passwordSecret: {name: sicherung-db}
+# The Factory API's Event Log reader (spec 51 E14.22): the Zentrale root names its two Secrets Manager entries; empty renders
+# neither the role factory_api_leser nor its two ExternalSecrets.
+eventLogReader:
+  secretName: ""
+  agentAPISecretName: ""
+eventLog:
+  writerSecretName: ""
+  agentAPIWriterSecretName: ""
+  schemaSecretName: ""
+  agentControllerWriterSecretName: ""
+  # Further Factories of systeme.factories whose Agent Controller writes into its own Event Log schema (spec 59 section 12.5).
+  agentControllerFactories: []
+  caPEM: ""
+  sha256: ""
+# The database of the systems, factory_<factory>_systeme (spec 51 E21.32, spec 59 section 6.1): the Zentrale root names the three
+# Secrets Manager entries; empty renders neither the roles systeme_owner, systeme_schema and systeme_api nor the database,
+# its schema Job and their ExternalSecrets.
+systeme:
+  schemaSecretName: ""
+  apiSecretName: ""
+  agentAPISecretName: ""
+  # Further Factories of the cell besides the manifest's (spec 59 section 12.5): own database, schema and roles on this server.
+  factories: []
+fleetClientSetup: false
+# Keycloak setup Jobs login-theme and context-reader-client (templates/native-modes.yaml, spec 51 E23.321); the Zentrale root sets
+# them from loginTheme and contextReaderClient of its input.
+loginThemeSetup: false
+contextReaderClientSetup: false
+# The Job forgejo-admin creates the standing site administrator bau-admin and its token Secret forgejo-bau-admin, each only if
+# missing (spec 51, E23.321). The Zentrale root sets all three fields from forgejoAdmin of its input and the cell manifest.
+forgejoAdmin:
+  enabled: false
+  apiServiceIP: ""
+  netzCIDR: ""
+# Stage 1 of the Forgejo bootstrap as a Job (spec 51, E23.321): technical accounts, rights and container tokens of a new cell. The
+# Zentrale root sets zelle and eingabe (infra/forgejo-bau/eingabe/<zelle>.json) with forgejoBootstrap of its input; an empty
+# modus renders nothing.
+forgejoBootstrap:
+  modus: ""
+  zelle: ""
+  eingabe: ""
+# LOGIN and password of the role temporal on the Zentrale's RDS as a Job (spec 51, E23.321). The Zentrale root sets every field from
+# temporalRolle of its input, the rds module, infra/temporal and the cell manifest; an empty modus renders nothing.
+temporalRolle:
+  modus: ""
+  masterSecretARN: ""
+  host: ""
+  sqlSecretName: ""
+  netzCIDR: ""
+  rdsCaPEM: ""
+  rolleSQL: ""
+# Bucket names for saat-upload and stand-writer (Spec 51, Saat); empty saat.bucket renders neither.
+saat:
+  bucket: ""
+  stateBucket: ""
+  statePrefixe: []
+  sicherungBucket: ""
+forgejoSSOProof: false
+# Hosts Forgejo may deliver webhooks to; Forgejo refuses cluster-internal addresses unless they are listed.
+forgejoWebhookHosts:
+  - ci-bridge.bau-ci.svc.cluster.local
+nativeClientSetup:
+  enabled: false
+  config:
+    namespace: ""
+    serviceAccount: ""
+    issuer: ""
+    discoveryBase: ""
+    jwksURL: ""
+    audience: ""
+keycloakIssuerTrust:
+  caPEM: ""
+  sha256: ""
+keycloakRequesterTrust:
+  caPEM: ""
+  sha256: ""
+# Management Plane BFF (spec 47 "Ausrollen in der Zentrale", E20.1); an empty image renders nothing. The Zentrale root sets
+# image, publicURL, secretName and the Factory API's public CA from its input; namespace and port name the Factory API's Service.
+managementPlane:
+  factoryLogins: []
+  image: ""
+  publicURL: ""
+  secretName: ""
+  agentAPI:
+    namespace: stellwerk
+    port: 8448
+    caPEM: ""
+    sha256: ""
+# Shared login-theme and delegation provider, populated by the Zentrale root from its pinned image result.
+keycloakMapper:
+  rootManaged: false
+  jarBase64: ""
+  sha256: ""
+  sourceCommit: ""
+  buildInfoSHA256: ""
+images:
+  postgres: ghcr.io/cloudnative-pg/postgresql:18.6-202610120828-system-trixie@sha256:5efb66993894055f0aa50bd94337c6c4ff2e2129f4d433c527151aebbf283fb0
+  keycloak: quay.io/keycloak/keycloak:26.8.1@sha256:79c623a22abacf3fe6c00a5fb30f5b7843d717b234033b80995891c06116d244
+  forgejo: codeberg.org/forgejo/forgejo:15.0.10-rootless@sha256:6ffebd9ab9ee9f6677e3523fa60debd9de630ff2a226fa681d6cc0c7ba541d77

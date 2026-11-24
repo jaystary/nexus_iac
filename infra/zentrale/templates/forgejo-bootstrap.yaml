@@ -1,0 +1,242 @@
+{{- /* Stage 1 of the Forgejo bootstrap as a Job (spec 51, E23.321): technical accounts, rights and container tokens of a new cell. */}}
+{{- $b := .Values.forgejoBootstrap | default dict }}
+{{- if and (eq .Values.phase "applications") $b.modus }}
+{{- if ne .Release.Namespace "zentrale" }}{{ fail "forgejo bootstrap is fixed to the zentrale namespace" }}{{- end }}
+{{- if not (has $b.modus (list "pruefen" "schreiben")) }}{{ fail "forgejoBootstrap.modus is pruefen or schreiben" }}{{- end }}
+{{- if not (.Values.forgejoAdmin | default dict).enabled }}{{ fail "forgejo bootstrap reads the token of the forgejo-admin Job: it needs forgejoAdmin.enabled" }}{{- end }}
+{{- $image := required "forgejo bootstrap requires the verified bootstrapImage" .Values.bootstrapImage }}
+{{- if not (regexMatch (printf "^%s/eigenbau/zentrale-bootstrap@sha256:[0-9a-f]{64}$" (regexQuoteMeta .Values.registry)) $image) }}{{ fail "forgejo bootstrap requires the exact own bootstrap repository and digest" }}{{- end }}
+{{- if not (regexMatch "^[a-z0-9]+(-[a-z0-9]+)+$" ($b.zelle | default "")) }}{{ fail "forgejoBootstrap.zelle is the cell name" }}{{- end }}
+{{- $eingabe := required "forgejoBootstrap.eingabe is infra/forgejo-bau/eingabe/<zelle>.json" $b.eingabe }}
+{{- if ne (fromJson $eingabe).zelle $b.zelle }}{{ fail "forgejoBootstrap.eingabe belongs to another cell" }}{{- end }}
+{{- /* pruefen never calls forgejo-cli: no database login, no Forgejo keys, no path to PostgreSQL. */}}
+{{- $cli := eq $b.modus "schreiben" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: forgejo-bootstrap
+  namespace: zentrale
+  labels:
+    app.kubernetes.io/name: forgejo-bootstrap
+    {{- include "zentrale.labels" . | nindent 4 }}
+# No Kubernetes token and no Role: the admin token, the input and the CA come as files. The Zentrale root binds the IAM role
+# <cell>-forgejo-bootstrap to this account through Pod Identity, with DescribeSecret and PutSecretValue on the input's containers.
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: forgejo-bootstrap
+  namespace: zentrale
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+data:
+  eingabe.json: {{ $eingabe | quote }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: forgejo-bootstrap
+  namespace: zentrale
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: forgejo-bootstrap}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: forgejo}}
+      ports: [{protocol: TCP, port: 8444}]
+    {{- if $cli }}
+    # forgejo-cli in the Forgejo image writes users and tokens straight into Forgejo's database, like the forgejo-admin Job.
+    - to:
+        - podSelector: {matchLabels: {cnpg.io/cluster: postgres, cnpg.io/instanceRole: primary}}
+      ports: [{protocol: TCP, port: 5432}]
+    {{- end }}
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    # The Pod Identity Agent, then Secrets Manager, which has no fixed address. shortcut: 443 to all but IMDS like the agent-api;
+    # narrow with an interface endpoint of Secrets Manager. shortcut: pruefen keeps PutSecretValue, one role serves both modes;
+    # give pruefen a DescribeSecret-only role when a cell runs it unattended.
+    - to:
+        - ipBlock: {cidr: 169.254.170.23/32}
+      ports: [{protocol: TCP, port: 80}]
+    - to:
+        - ipBlock: {cidr: 0.0.0.0/0, except: [169.254.169.254/32]}
+      ports: [{protocol: TCP, port: 443}]
+---
+{{- range $peer := ternary (list (dict "name" "forgejo" "port" 8444) (dict "name" "postgres" "port" 5432)) (list (dict "name" "forgejo" "port" 8444)) $cli }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: forgejo-bootstrap-{{ $peer.name }}
+  namespace: zentrale
+  labels:
+    {{- include "zentrale.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- if eq $peer.name "postgres" }}
+      cnpg.io/cluster: postgres
+      app.kubernetes.io/component: database
+      {{- else }}
+      app.kubernetes.io/name: {{ $peer.name }}
+      {{- end }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: forgejo-bootstrap}}
+      ports: [{protocol: TCP, port: {{ $peer.port }}}]
+---
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: forgejo-bootstrap-dns
+  namespace: kube-system
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector: {matchLabels: {k8s-app: kube-dns}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: zentrale}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: forgejo-bootstrap}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: forgejo-bootstrap
+  namespace: zentrale
+  # After forgejo-admin (weight 0), whose Secret holds the token this Job reads; an account, right or filled container takes no
+  # write (bootstrap/forgejo_bootstrap_test.go), so the rerun after every upgrade is harmless.
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+  labels:
+    app.kubernetes.io/name: forgejo-bootstrap
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: forgejo-bootstrap
+        {{- include "zentrale.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: forgejo-bootstrap
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      nodeSelector: {kubernetes.io/arch: arm64}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: executable
+          image: {{ $image | quote }}
+          args: [forgejo-sso-stage]
+          env:
+            {{- range $key := list "factory" "stream" "task" "agent" }}
+            - name: {{ upper $key }}
+              valueFrom:
+                fieldRef: {fieldPath: "metadata.labels['fabrik.example.org/{{ $key }}']"}
+            {{- end }}
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: executable, mountPath: /run/sso-executor}
+      containers:
+        - name: bootstrap
+          image: {{ include "zentrale.image" (dict "root" . "image" .Values.images.forgejo) | quote }}
+          command: [/run/sso-executor/bootstrap]
+          args: [forgejo-bootstrap]
+          env:
+            {{- if $cli }}
+            - {name: PGSSLROOTCERT, value: /var/run/postgres-ca/ca.crt}
+            {{- end }}
+            - name: NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - {name: ZELLE, value: {{ $b.zelle | quote }}}
+            - {name: MODUS, value: {{ $b.modus | quote }}}
+            {{- range $key := list "factory" "stream" "task" "agent" }}
+            - name: {{ upper $key }}
+              valueFrom:
+                fieldRef: {fieldPath: "metadata.labels['fabrik.example.org/{{ $key }}']"}
+            {{- end }}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 768Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: executable, mountPath: /run/sso-executor, readOnly: true}
+            - {name: eingabe, mountPath: /run/forgejo-bootstrap/eingabe, readOnly: true}
+            - {name: admin, mountPath: /run/forgejo-bootstrap/admin, readOnly: true}
+            - {name: ca, mountPath: /run/forgejo-bootstrap/ca, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            {{- if $cli }}
+            - {name: config, mountPath: /etc/forgejo, readOnly: true}
+            - {name: postgres-ca, mountPath: /var/run/postgres-ca, readOnly: true}
+            - {name: db, mountPath: /var/run/db, readOnly: true}
+            - {name: security, mountPath: /var/run/security, readOnly: true}
+            - {name: cli-data, mountPath: /var/lib/gitea}
+            {{- end }}
+      volumes:
+        - name: executable
+          emptyDir: {sizeLimit: 128Mi}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 32Mi}
+        - name: eingabe
+          configMap: {name: forgejo-bootstrap, defaultMode: 0444}
+        - name: admin
+          secret:
+            secretName: forgejo-bau-admin
+            defaultMode: 0440
+            items: [{key: token, path: token}]
+        - name: ca
+          secret:
+            secretName: forgejo-tls
+            defaultMode: 0440
+            items: [{key: ca.crt, path: forgejo.crt}]
+        {{- if $cli }}
+        - name: cli-data
+          emptyDir: {sizeLimit: 32Mi}
+        - name: config
+          configMap: {name: forgejo-config, defaultMode: 0440}
+        - name: postgres-ca
+          secret:
+            secretName: postgres-ca
+            defaultMode: 0440
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: db
+          secret:
+            secretName: forgejo-db
+            defaultMode: 0440
+            items: [{key: password, path: password}]
+        - name: security
+          secret:
+            secretName: forgejo-security
+            defaultMode: 0440
+            items: [{key: secret-key, path: secret-key}, {key: internal-token, path: internal-token}, {key: jwt-secret, path: jwt-secret}]
+        {{- end }}
+{{- end }}

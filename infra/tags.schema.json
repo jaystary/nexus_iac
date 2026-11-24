@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pflicht-Tags jeder AWS-Ressource (Spec 03 Abschnitt 3, E-229 Punkt 4)",
+  "description": "Vorlage der default_tags jeder OpenTofu-Wurzel: der Schlüssel ist das Tag, der Wert ein fester Text oder ein Platzhalter der Form ${name}, den die Wurzel in templatefile() setzt. Gelesen von jeder Wurzel, von tools/tags/lint.py (Wächter) und tools/tags/konto.py (lesende Prüfung über das Konto).",
+  "type": "object",
+  "required": ["fabrik.example.org/eigner"],
+  "propertyNames": {"pattern": "^fabrik\\.example\\.org/[a-z][a-z0-9-]*$"},
+  "additionalProperties": {"type": "string", "pattern": "^([A-Za-z0-9 _.:/=+@-]*|\\$\\{[a-z_]+\\})$"},
+  "properties": {
+    "fabrik.example.org/eigner": {
+      "description": "Eigner der Ressource: der Abbau einer Zentrale, einer Factory, einer Cell oder eines Kontos findet seine Ressourcen über dieses Tag. Die Wurzel setzt den Platzhalter eigner auf <art>.<name>, also zentrale.<cell>, factory.<name>, cell.<name> oder konto.<12 Ziffern>; x-muster ist der erlaubte Wert, den tools/tags/konto.py an jeder Ressource prüft. Punkt statt Schrägstrich, damit derselbe Wert auch als Kubernetes-Label gilt.",
+      "const": "${eigner}",
+      "x-muster": "^(zentrale|factory|cell|konto)\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+      "x-wirkung": {"kosten": "keine", "riskClass": 1, "aenderbar": "jederzeit"}
+    }
+  }
+}

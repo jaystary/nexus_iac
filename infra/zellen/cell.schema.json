@@ -1,0 +1,441 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fabrik.example.org/schemas/cell.schema.json",
+  "title": "Cell-Manifest (Spec 04, Spec 55 P1)",
+  "description": "Eingabedatei einer Cell: infra/zellen/<cell>.yaml. Der Dateiname ist der Name der Cell und der Tofu-Workspace.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": {
+      "description": "API-Version des Manifests.",
+      "const": "fabrik.example.org/v1alpha1",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
+    },
+    "kind": {
+      "description": "Art des Manifests.",
+      "const": "Cell",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
+    },
+    "metadata": {
+      "description": "Name der Cell.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"},
+      "properties": {
+        "name": {
+          "description": "Name der Cell als <typ>-<region>-<nn>, höchstens 63 Zeichen; gleich dem Dateinamen und dem Tofu-Workspace.",
+          "type": "string",
+          "pattern": "^(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$",
+          "maxLength": 63,
+          "x-wirkung": {"kosten": "keine; Teil von Cluster-, Bucket-, Rollen- und State-Namen", "riskClass": null, "aenderbar": "nie"}
+        }
+      }
+    },
+    "spec": {
+      "description": "Gewünschter Zustand der Cell.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["typ", "groesse", "account", "region", "netz", "zugang", "datenklasse", "connectivity", "budgetDeckel", "lebensdauer", "factory"],
+      "x-wirkung": {"kosten": "siehe die Felder", "riskClass": null, "aenderbar": "mit-neuaufbau"},
+      "properties": {
+        "typ": {
+          "description": "Art der Cell; der Name beginnt mit demselben Wert.",
+          "enum": ["bau", "exp", "prod"],
+          "x-wirkung": {"kosten": "keine; Tag fabrik.example.org/typ, die Wiederaufbauprobe verlangt bau", "riskClass": null, "aenderbar": "nie"}
+        },
+        "trustDomain": {
+          "description": "Trust Domain der SPIRE-Wurzel dieser Cell (Spec 10, Root-Bindung je Cell): <typ>.fabrik oder <name>.<typ>.fabrik mit dem Typ der Cell. infra/spire/aws bildet Secret-Namen, Tags und Generation daraus, jeder SPIRE-Seeder bindet sich daran. Pflicht für jede Cell ohne wiederaufbauVon, verboten für eine Wegwerfprobe (sie behält die ihres Eigentümers); infra/zellen/check.py verlangt verschiedene Trust Domains der dauerhaften Cells im Repository, eine Wegwerf-Cell (E-479 Punkt 1) trägt die einer dauerhaften Cell ihres Kontos mit eigener Wurzel. Cell 01 trägt bau.fabrik.",
+          "type": "string",
+          "pattern": "^([a-z][a-z0-9]{1,15}\\.)?(bau|exp|prod)\\.fabrik$",
+          "x-optional": true,
+          "x-wirkung": {"kosten": "keine; ein Wechsel verlangt eine neue SPIRE-Wurzel und neue SVIDs jeder Workload der Cell", "riskClass": 3, "aenderbar": "nie"}
+        },
+        "groesse": {
+          "description": "Größenklasse der Cell. Gebaut ist nur XS; S, M und L (Spec 04) brechen den Plan, bis Karpenter-Pools gebaut sind (Spec 11).",
+          "enum": ["XS"],
+          "x-wirkung": {"kosten": "XS = t4g.large On-Demand als Systemknoten, je Knoten rund 56 USD im Monat (AWS Pricing API 31.10.2026, Spec 05); die Zahl der Knoten nennt systemKnoten", "riskClass": null, "aenderbar": "mit-neuaufbau"}
+        },
+        "systemKnoten": {
+          "description": "Zahl der Knoten des Systempools system-ondemand, auf dem die Dienste der Zentrale und die Add-ons laufen; Instanztyp und Kapazitätsart kommen aus groesse. Alle Knoten liegen in einem Subnetz und einer Zone. Eine Wiederaufbauprobe (wiederaufbauVon) verlangt 1 (Spec 11, Systemknoten je Cell).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "default": 1,
+          "x-wirkung": {"kosten": "je Knoten ein t4g.large On-Demand, rund 56 USD im Monat (AWS Pricing API 31.10.2026, Spec 05); jeder Knoten zählt in der Kapazitätsregel stellwerk/kapazitaet.yaml als eine Instanz mit 2 vCPU", "riskClass": null, "aenderbar": "jederzeit"}
+        },
+        "natTyp": {
+          "description": "Instanztyp der NAT-Instanz (aws_instance.nat), über die alle privaten Subnetze der Cell ihren Egress führen. Alle fünf Typen haben 2 vCPU; die Basis-Bandbreite wächst mit dem Typ von 0,032 Gbit/s (t4g.nano) bis 0,512 Gbit/s (t4g.large), darüber nur Burst. Ein Wechsel ändert die Instanz an Ort und Stelle: Stop und Start, einige Minuten ohne Egress, die öffentliche IP wechselt (Spec 11, NAT-Instanz je Cell).",
+          "type": "string",
+          "enum": ["t4g.nano", "t4g.micro", "t4g.small", "t4g.medium", "t4g.large"],
+          "default": "t4g.nano",
+          "x-wirkung": {"kosten": "USD je Stunde in eu-central-1, Linux, On-Demand (AWS Pricing API 14.11.2026): t4g.nano 0,0048, t4g.micro 0,0096, t4g.small 0,0192, t4g.medium 0,0384, t4g.large 0,0768; jeder Typ zählt in der Kapazitätsregel stellwerk/kapazitaet.yaml als eine Instanz mit 2 vCPU", "riskClass": null, "aenderbar": "jederzeit"}
+        },
+        "datenKnoten": {
+          "description": "Zahl der Knoten des Pools zentrale-daten (Node Group zentrale-daten-ondemand): ein m7g.xlarge On-Demand mit 4 vCPU und 16 GiB für Forgejo und seine Datenbank, im Subnetz und in der Zone des Systempools, mit Label und NoSchedule-Taint fabrik.example.org/node-pool=zentrale-daten. Die Pods ziehen erst mit datenknoten der Eingabe der Zentrale um; zurück in umgekehrter Reihenfolge. Eine Wegwerfprobe hat das Feld nicht (Spec 11, Datenknoten der Zentrale).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0,
+          "x-wirkung": {"kosten": "ein m7g.xlarge On-Demand, 0,1955 USD je Stunde, 4,69 USD am Tag, rund 143 USD im Monat (AWS Pricing API 31.10.2026, Spec 05a); zählt in der Kapazitätsregel stellwerk/kapazitaet.yaml als eine Instanz mit 4 vCPU", "riskClass": null, "aenderbar": "jederzeit"}
+        },
+        "grundlageVorForgejo": {
+          "description": "Was die Zentrale vor ihrem Forgejo braucht, kommt ohne Argo CD: cert-manager als EKS-Add-on aus infra/cell, die StorageClass gp3 aus dem Release zentrale der Wurzel infra/zentrale/wurzel; das Verzeichnis der Cell aus blaupause/cell-host rendert dann weder die Application cert-manager mit ihrem Namespace noch gp3 (ein Schreiber je Objekt). Jede neue Cell setzt es, denn Argo CD synct aus dem Forgejo der Zentrale; Cell 01 bleibt bei false, sie hat beides aus Argo CD (Spec 11, Reihenfolge einer leeren Cell, E23.342).",
+          "type": "boolean",
+          "default": false,
+          "x-wirkung": {"kosten": "keine: das Add-on kostet nichts, seine Pods laufen auf den Systemknoten", "riskClass": null, "aenderbar": "mit-neuaufbau", "text": "Änderbar nur vor dem ersten Apply der Zentrale; danach hätte cert-manager oder gp3 zwei Schreiber. Früher verweigerte infra/zentrale/wurzel/plan_guard.py, gp3 an einem bestehenden Release hinzuzufügen oder zu entfernen."}
+        },
+        "spireSchluessel": {
+          "description": "Wo der SPIRE-Server der Cell seine CA- und JWT-Schlüssel hält. disk: der KeyManager disk von SPIRE hält sie in einer Datei auf dem persistenten Volume des Servers (gp3, verschlüsselt mit dem Schlüssel der Cell), ohne UpstreamAuthority (selbstsignierte CA je Cell); infra/spire/aws legt weder Schlüssel noch Rolle an, Server, Agent und CSI-Treiber kommen aus dem Chart blaupause/cell-host, kein Seeder. seeder: Root in zwei Secrets-Manager-Secrets, einmal vom Seeder infra/spire/bootstrap/seed.sh erzeugt, Server von Hand gerendert; nur Cell 01 setzt es. Eine Wiederaufbauprobe (wiederaufbauVon) ohne das Feld übernimmt den Wert ihres Eigentümers (Spec 51 Grundsatz 6).",
+          "type": "string",
+          "enum": ["seeder", "disk"],
+          "default": "disk",
+          "x-wirkung": {"kosten": "disk: keine eigenen Kosten; seeder: zwei Secrets je 0,40 USD im Monat und ein KMS-Schlüssel 1 USD im Monat", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "Ein Wechsel tauscht die Wurzel der Trust Domain: jedes SVID und jedes veröffentlichte Bundle der Cell wird ungültig; von seeder nach disk entfallen die Root-Secrets; wer das Volume des Servers verliert, verliert mit disk die Wurzel."}
+        },
+        "verschluesselung": {
+          "description": "Wie viele KMS-Schlüssel die Daten der Cell verschlüsseln. zellschluessel: genau einer, aws_kms_key.ebs von infra/cell (Ausgabe ebs_key_arn); EBS und EFS, der Bucket von infra/forgejo-sicherung und die AgentCore Memories von infra/context/memory nehmen ihn, keine dieser Wurzeln legt einen eigenen an (Entscheidung des Inhabers 19.11.2026). je-dienst: jede dieser Wurzeln hat ihren eigenen Schlüssel; nur Cell 01 setzt es. Eine Wiederaufbauprobe (wiederaufbauVon) ohne das Feld übernimmt den Wert ihres Eigentümers. Signierschlüssel regelt das Feld nicht (Spec 11, Schlüssel der Cell).",
+          "type": "string",
+          "enum": ["je-dienst", "zellschluessel"],
+          "default": "zellschluessel",
+          "x-wirkung": {"kosten": "zellschluessel: 1 USD im Monat für den einen Schlüssel; je-dienst: 1 USD im Monat je Schlüssel, ein Schlüssel für den Forgejo-Bucket und einer je Factory für AgentCore Memory dazu (Vorschlag: Listenpreis KMS, nicht aus der AWS Pricing API erhoben)", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "Ein Wechsel ersetzt jede AgentCore Memory der Cell und lässt die Kopien im Forgejo-Bucket unter dem alten Schlüssel; der Plan von infra/forgejo-sicherung und infra/spire/aws bricht an prevent_destroy des alten Schlüssels ab, der von infra/context/memory plante dessen Löschung; eine Cell mit alten Schlüsseln im State wird darum neu aufgebaut, nie umgestellt."}
+        },
+        "cellHost": {
+          "description": "Woher Argo CD die Objekte der Cell nimmt, die keiner Factory gehören: verzeichnis synct das committete Verzeichnis blaupause/cells/<cell>/, das tools/cell_host/render.py aus der Rücklesedatei schreibt (Cell 01); chart lässt Argo CD das Chart blaupause/cell-host selbst rendern, mit den Werten, die infra/cell-addons aus den Ausgaben der Wurzeln und den öffentlichen Objekten der laufenden Cell in die Application bootstrap schreibt (GitOps Bridge; Spec 11, Cell als Terragrunt-Unit). Mit chart gibt es weder Rücklesedatei noch Verzeichnis der Cell; jede neue Cell nimmt es, nur Cell 01 setzt verzeichnis.",
+          "type": "string",
+          "enum": ["verzeichnis", "chart"],
+          "default": "chart",
+          "x-wirkung": {"kosten": "keine: dieselben Objekte, nur ein anderer Weg dahin", "riskClass": null, "aenderbar": "mit-neuaufbau", "text": "Der Wechsel ersetzt die Application bootstrap; ihre Objekte bleiben, Argo CD übernimmt sie unter demselben Namen. Cell 01 bleibt bei verzeichnis, bis der Inhaber den Wechsel freigibt."}
+        },
+        "factoryKnoten": {
+          "description": "Zahl der Knoten des Factory-Pools m1-pilot (Node Group m1-pilot-ondemand, m7i.xlarge On-Demand mit verschachtelter Virtualisierung, Label und NoSchedule-Taint fabrik.example.org/node-pool=m1-pilot). Über 0 legt infra/cell dazu die AWS-Seite von Karpenter (Pool ci), EFS und die Schlüsselfreigabe der Kontext-Tabelle an. 0 heißt: kein Factory-Pool. Eine Wegwerfprobe (wiederaufbauVon) verlangt 0 (Spec 11, Cell als Eingabe).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2,
+          "default": 0,
+          "x-wirkung": {"kosten": "je Knoten ein m7i.xlarge On-Demand mit 4 vCPU und 16 GiB, Preis nicht erhoben (Vorschlag: aus der AWS Pricing API vor der ersten Erhöhung); Cell 01 hat zwei Knoten; jeder Knoten zählt in der Kapazitätsregel stellwerk/kapazitaet.yaml; dazu EFS nach Belegung", "riskClass": 2, "aenderbar": "jederzeit"}
+        },
+        "namen": {
+          "description": "Kontoweite Namen der Cell (Spec 11, Kontoweite Namen): Jede Wurzel bildet die Namen, die im Account oder in der Region eindeutig sein müssen und den Cell-Namen nicht tragen, aus praefix nach der Vorlage in infra/zellen/namen.json. Pflicht für eine dauerhafte Cell, verboten für eine Wegwerfprobe (sie nutzt die Namen der Cell aus wiederaufbauVon); infra/zellen/check.py verlangt verschiedene Präfixe je Account.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["praefix"],
+          "x-optional": true,
+          "x-wirkung": {"kosten": "keine", "riskClass": 3, "aenderbar": "nie"},
+          "properties": {
+            "praefix": {
+              "description": "Präfix der kontoweiten Namen: 2 bis 16 Kleinbuchstaben und Ziffern, ohne Bindestrich (AgentCore Memory erlaubt keinen). Cell 01 trägt pilot, damit ihre heutigen Namen (leases-pilot, mem_pilot) bleiben.",
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]{1,15}$",
+              "x-wirkung": {"kosten": "keine; ein Wechsel ersetzt jede Ressource mit einem solchen Namen und verliert ihre Daten", "riskClass": 3, "aenderbar": "nie"}
+            },
+            "stateOhneWorkspace": {
+              "description": "true: die Wurzeln, denen infra/root.hcl keinen eigenen Workspace gibt, halten den State dieser Cell ohne Workspace (Schlüssel <wurzel>.tfstate), wie vor E23.321 angelegt; sonst im Workspace der Cell (rebuild/<cell>/<wurzel>.tfstate). Nur die Cell, deren States so schon bestehen; infra/zellen/check.py lässt es je Account einmal zu.",
+              "type": "boolean",
+              "default": false,
+              "x-wirkung": {"kosten": "keine; ein Wechsel lässt jede solche Wurzel neu anlegen", "riskClass": 3, "aenderbar": "nie"}
+            },
+            "eingabeOhneCell": {
+              "description": "true: die Wurzeln mit einer Eingabe je Cell (forgejo-bau, hold, fragen, ledger) lesen für diese Cell <wurzel>/eingabe.json, wie vor E23.321 angelegt; sonst <wurzel>/eingabe/<cell>.json (Spec 11, Eingabe je Cell). Nur die Cell, deren Eingaben so schon bestehen; infra/zellen/check.py lässt es im Repository einmal zu.",
+              "type": "boolean",
+              "default": false,
+              "x-wirkung": {"kosten": "keine; ein Wechsel lässt die Wurzeln eine andere Datei lesen", "riskClass": 3, "aenderbar": "nie"}
+            }
+          }
+        },
+        "registry": {
+          "description": "Image-Registry, aus der die Cell eigenbau/*, spiegel/* und mocks/* zieht (Spec 11, Kontoweite Namen). eigen: die Wurzeln dieser Cell legen die Repositories unter pfad an (infra/cell, infra/build, infra/bau-ci/plattform, infra/ledger); vorhanden: eine andere Cell desselben Accounts besitzt sie, diese Cell legt keines an und zieht über die kontoweite verwaltete Policy der Knoten. Pflicht für eine dauerhafte Cell, verboten für eine Wegwerfprobe. Account und Region gleichen denen der Cell: der digestgleiche Kopierschritt in einen anderen Account ist nicht gebaut.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["account", "region", "pfad", "art"],
+          "x-optional": true,
+          "x-wirkung": {"kosten": "eigen: ECR-Speicher 0,10 USD je GB-Monat; vorhanden: keine", "riskClass": 3, "aenderbar": "mit-neuaufbau"},
+          "properties": {
+            "account": {
+              "description": "Account der Registry, zwölf Ziffern als Text; heute gleich dem der Cell.",
+              "type": "string",
+              "pattern": "^[0-9]{12}$",
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "mit-neuaufbau"}
+            },
+            "region": {
+              "description": "Region der Registry; heute gleich der der Cell.",
+              "type": "string",
+              "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$",
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "mit-neuaufbau"}
+            },
+            "pfad": {
+              "description": "Pfadpräfix vor eigenbau/, spiegel/ und mocks/: leer oder Segmente mit abschließendem Schrägstrich (etwa <cell>/ für eine zweite eigene Registry im selben Account).",
+              "type": "string",
+              "pattern": "^([a-z0-9][a-z0-9._-]*/)*$",
+              "x-wirkung": {"kosten": "keine; ein Wechsel ersetzt jedes Repository und löscht seine Images", "riskClass": 3, "aenderbar": "mit-neuaufbau"}
+            },
+            "art": {
+              "description": "eigen: diese Cell legt die Repositories an und bleibt ihr Eigentümer; vorhanden: sie nutzt die einer anderen Cell und legt keines an. Je Account, Region und pfad genau eine Cell mit eigen.",
+              "enum": ["eigen", "vorhanden"],
+              "x-wirkung": {"kosten": "siehe registry", "riskClass": 3, "aenderbar": "mit-neuaufbau"}
+            },
+            "bauRepositories": {
+              "description": "Repositories der Bauumgebung, die infra/cell unter <pfad>eigenbau/ anlegt: je ein Name ohne Schrägstrich, jeder einmal; der Name ist der Schlüssel des for_each von aws_ecr_repository.bau. Pflicht für art eigen, ohne Default; bei vorhanden ohne Wirkung (Spec 11, Bau-Repositories als Eingabe).",
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"type": "string", "pattern": "^[a-z0-9]+([._-][a-z0-9]+)*$", "maxLength": 64},
+              "x-optional": true,
+              "x-wirkung": {"kosten": "ECR-Speicher 0,10 USD je GB-Monat je Repository; ein Name, der wegfällt, löscht sein Repository (force_delete false: nur leer)", "riskClass": 3, "aenderbar": "jederzeit"}
+            },
+            "extraServiceRepositories": {
+              "description": "Optionale zusätzliche Dienst-Repositories unter <pfad>eigenbau/, die infra/cell für art eigen anlegt und infra/build für den Image-Worker freigibt (etwa cap-runner, Spec 63): je ein Name ohne Schrägstrich, jeder einmal, disjunkt zu den festen Diensten und bauRepositories. Fehlt das Feld oder ist es leer, bleibt Cell 01 unverändert.",
+              "type": "array",
+              "default": [],
+              "uniqueItems": true,
+              "items": {"type": "string", "pattern": "^[a-z0-9]+([._-][a-z0-9]+)*$", "maxLength": 64},
+              "x-optional": true,
+              "x-wirkung": {"kosten": "ECR-Speicher 0,10 USD je GB-Monat je Repository; ein Name, der wegfällt, löscht sein Repository (force_delete false: nur leer)", "riskClass": 2, "aenderbar": "jederzeit"}
+            }
+          }
+        },
+        "betrieb": {
+          "description": "Betrieb der Cell: wach, oder schlaf außerhalb der Arbeitssitzungen. schlaf setzt desired_size und min_size jeder Node Group von infra/cell auf 0 (max_size bleibt) und stoppt die NAT-Instanz; Control Plane, Volumes, EFS, S3, KMS, ECR und State bleiben, nichts wird gelöscht. Zurück ist wach. Plan und Apply brauchen keinen Tunnel; vorher und nachher laufen die Prüfungen von infra/zellen/schlaf.py. Eine Wegwerfprobe bleibt wach (Spec 11, Schlaf der Cell 01 außerhalb von Sitzungen).",
+          "enum": ["wach", "schlaf"],
+          "default": "wach",
+          "x-wirkung": {"kosten": "schlaf spart in Cell 01 rund 24 USD je Tag (zwei m7i.xlarge, zwei t4g.large, NAT t4g.large); es bleiben die Control Plane mit 0,10 USD je Stunde und der Speicher. Schlaf- und Wach-Plan brauchen den Go-Eintrag ihres Fußabdrucks in stellwerk/kapazitaet.yaml", "riskClass": null, "aenderbar": "jederzeit"}
+        },
+        "ecrHistorie": {
+          "description": "Zahl der neuesten Bauten, die jedes eigenbau/-, spiegel/- und mocks/-Repository behält (ein Image git-*-amd64, drei Images git-* oder ein Image os-patch-* je Bau); ältere Images ohne keep-Tag verfallen. Gilt in jeder Wurzel, die ein solches Repository deklariert (Spec 11, ECR-Historie).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 10,
+          "x-wirkung": {"kosten": "ECR-Speicher 0,10 USD je GB-Monat; ein Build-Image wiegt je nach Repository 7 MB bis 725 MB (Inventur 11.11.2026)", "riskClass": 2, "aenderbar": "jederzeit"}
+        },
+        "account": {
+          "description": "AWS-Account der Cell; Tofu verweigert jeden anderen. Zwölf Ziffern, als Text zu schreiben.",
+          "type": "string",
+          "pattern": "^[0-9]{12}$",
+          "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
+        },
+        "region": {
+          "description": "AWS-Region der Cell; der Name nennt dieselbe Region.",
+          "type": "string",
+          "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$",
+          "x-wirkung": {"kosten": "keine; Preise und Datenhaltung folgen der Region (EU-Verarbeitung nach Spec 01)", "riskClass": null, "aenderbar": "nie"}
+        },
+        "netz": {
+          "description": "Netze der Cell.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cidr"],
+          "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "mit-neuaufbau"},
+          "properties": {
+            "cidr": {
+              "description": "IPv4-CIDR des VPC (Präfix /16 bis /28, Grenze von AWS); die Wiederaufbauprobe verlangt ein Netz disjunkt zu dem ihrer Quelle.",
+              "type": "string",
+              "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])/(1[6-9]|2[0-8])$",
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "mit-neuaufbau"}
+            },
+            "serviceCidr": {
+              "description": "Service-CIDR des EKS-Clusters; muss dem Wert gleichen, den EKS gewählt hat. infra/cell setzt ihn nicht, Renderer leiten Bereiche daraus ab.",
+              "type": "string",
+              "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])/([0-9]|[12][0-9]|3[0-2])$",
+              "default": "172.20.0.0/16",
+              "x-wirkung": {"kosten": "keine; Netzregeln der Plattform", "riskClass": null, "aenderbar": "mit-neuaufbau"}
+            }
+          }
+        },
+        "zugang": {
+          "description": "Zugang zum Cluster.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["admins", "tunnelPort"],
+          "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"},
+          "properties": {
+            "admins": {
+              "description": "IAM-User- oder -Rollen-ARNs desselben Accounts, die Clusteradmin werden (EKS-Access-Entry); die Identität muss vor dem Apply bestehen, der Root-Account ist keine.",
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {"type": "string", "pattern": "^arn:aws:iam::[0-9]{12}:(user|role)/[A-Za-z0-9+=,.@_/-]+$"},
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "tunnelPort": {
+              "description": "Lokaler Port von infra/tunnel.sh für den privaten EKS-Endpunkt dieser Cell; je Cell verschieden, damit Tunnel nebeneinander laufen (Spec 11, E5.1i).",
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 65535,
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "keycloakPort": {
+              "description": "Lokaler Port des Port-Forwards auf den Keycloak-Service dieser Cell, über den die Wurzel der Zentrale Keycloak schreibt; ohne Feld 8443. Je Cell verschieden, damit kein Lauf die Keycloak einer anderen Cell erreicht (Spec 11, E23.321).",
+              "type": "integer",
+              "default": 8443,
+              "minimum": 1024,
+              "maximum": 65535,
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+            }
+          }
+        },
+        "datenklasse": {
+          "description": "Klasse der Daten, die die Cell verarbeiten darf (Invariante 6); bekannt sind synthetisch, betrieblich und personenbezogen-maskiert, eine feste Werteliste fehlt noch (Spec 04), daher nur die Form.",
+          "type": "string",
+          "pattern": "^[a-z]+(-[a-z]+)*$",
+          "x-wirkung": {"kosten": "keine; technische Wirkung heute nur bei der Wiederaufbauprobe (verlangt synthetisch)", "riskClass": null, "aenderbar": "mit-neuaufbau"}
+        },
+        "connectivity": {
+          "description": "Grad der Außenverbindung von 0 bis 3 (Spec 04); die Wiederaufbauprobe und ihre Quelle verlangen 0.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "x-wirkung": {"kosten": "keine; heute ohne technische Wirkung außer bei der Wiederaufbauprobe", "riskClass": 2, "aenderbar": "jederzeit"}
+        },
+        "budgetDeckel": {
+          "description": "Kostendeckel der Cell.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["euroProMonat"],
+          "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"},
+          "properties": {
+            "euroProMonat": {
+              "description": "Monatsdeckel in Euro vor Steuern; Limit des AWS-Budgets und Rückfragegrenze nach Spec 05 Regel 3.",
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "x-wirkung": {"kosten": "setzt die Obergrenze, verursacht keine; Budget-Alarm bei 50, 80 und 100 Prozent", "riskClass": null, "aenderbar": "jederzeit"}
+            }
+          }
+        },
+        "ausgerollt": {
+          "description": "Die Cell ist ausgerollt: Jede Wurzel, die für sie läuft, hat State. Im Planmodus (make ausrollen-plan) ist eine Wurzel ohne State dann ein Fehler; ohne das Feld ist sie der erwartete Zustand vor dem ersten Ausrollen. Eine Person setzt es nach dem ersten vollständigen Lauf (Spec 11, Planmodus).",
+          "type": "boolean",
+          "x-optional": true,
+          "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+        },
+        "lebensdauer": {
+          "description": "dauerhaft oder das Datum YYYY-MM-DD (Beginn des Tages 00:00 UTC), ab dem nur noch der Abbau erlaubt ist.",
+          "type": "string",
+          "pattern": "^(dauerhaft|[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))$",
+          "x-wirkung": {"kosten": "keine; nach dem Datum sind neue Pläne zum Aufbau gesperrt", "riskClass": null, "aenderbar": "jederzeit"}
+        },
+        "factory": {
+          "description": "Name der einen Factory dieser Cell (bei exp mehrere nach Spec 04); Tag und Präfix evidenz/<factory>/ der Evidence.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*$",
+          "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
+        },
+        "twins": {
+          "description": "Namen der Twin-Factories dieser dauerhaften Cell, ohne Bindestrich, höchstens 18 Zeichen, je einmal und nie spec.factory; spec.pruefung.twinVon von blaupause/factories/<t>.yaml ist spec.factory. infra/cell legt je Name eine Rolle an, die mit der Prüfwurzel signiert und nur die Präfixe des Twins schreibt (Spec 11, Twin-Identität; Spec 46 3.8.2). Erst erklären, wenn Cluster und Prüfwurzel bestehen.",
+          "type": "array",
+          "default": [],
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9]{0,17}$"},
+          "x-wirkung": {"kosten": "keine; eine IAM-Rolle je Twin", "riskClass": null, "aenderbar": "jederzeit"}
+        },
+        "cellRds": {
+          "description": "Optionale gemeinsame PostgreSQL-16-Datenbank der Cell für Projekträume (Spec 64 Abschnitt 1.1 D2, 6.2; getrennt von der Zentrale-Datenbank für Event Log und Temporal). Fehlt das Feld oder ist aktiv false, plant infra/cell keine Cell-RDS-Ressourcen; eine Wegwerfprobe (wiederaufbauVon) plant sie nie.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["aktiv"],
+          "x-optional": true,
+          "x-wirkung": {"kosten": "aktiv false: keine; aktiv true: Single-AZ-PostgreSQL-Instanz (db.t4g.micro ab rund 13 EUR im Monat, Vorschlag) und gp3-Speicher unter Plattform-Task sp-cell-rds", "riskClass": 2, "aenderbar": "jederzeit"},
+          "properties": {
+            "aktiv": {
+              "description": "true legt die private, verschlüsselte Cell-RDS samt Subnet Group und Security Group in dieser dauerhaften Cell an; false plant keine Cell-RDS-Ressourcen.",
+              "type": "boolean",
+              "default": false,
+              "x-wirkung": {"kosten": "siehe cellRds", "riskClass": 2, "aenderbar": "jederzeit"}
+            },
+            "klasse": {
+              "description": "Instanzklasse der gemeinsamen Cell-RDS (Graviton, Single-AZ).",
+              "type": "string",
+              "enum": ["db.t4g.micro", "db.t4g.small", "db.t4g.medium"],
+              "default": "db.t4g.micro",
+              "x-wirkung": {"kosten": "db.t4g.micro rund 13 EUR, db.t4g.small rund 26 EUR, db.t4g.medium rund 52 EUR im Monat On-Demand (Vorschlag)", "riskClass": 2, "aenderbar": "jederzeit"}
+            },
+            "speicherGb": {
+              "description": "Zugewiesener gp3-Speicher der Cell-RDS in GiB; RDS lässt Speicher nur wachsen, nie schrumpfen.",
+              "type": "integer",
+              "minimum": 20,
+              "maximum": 1000,
+              "default": 20,
+              "x-wirkung": {"kosten": "rund 0,13 EUR je GiB und Monat (Vorschlag)", "riskClass": 2, "aenderbar": "jederzeit"}
+            },
+            "sicherungTage": {
+              "description": "Aufbewahrung der automatischen Sicherungen in Tagen (Spec 64 Abschnitt 6.2: mindestens 7 Tage, Vorschlag); bestimmt zugleich das PITR-Fenster.",
+              "type": "integer",
+              "minimum": 7,
+              "maximum": 35,
+              "default": 7,
+              "x-wirkung": {"kosten": "Sicherungen bis zur zugewiesenen Speichergröße sind im Instanzpreis enthalten", "riskClass": 2, "aenderbar": "jederzeit"}
+            }
+          }
+        },
+        "argocd": {
+          "description": "Optionale deklarative Abgleichszeiten des Argo-CD-Application-Controllers (infra/cell-addons, argocd-cm, E13.161). Fehlt der Block, gelten die Defaults der Wurzel (60s ohne Jitter-Schluessel, keine Aenderung an bestehenden Cells).",
+          "type": "object",
+          "additionalProperties": false,
+          "x-optional": true,
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "properties": {
+            "reconciliationTimeout": {
+              "description": "Abgleichsintervall timeout.reconciliation in argocd-cm als Go-Dauer zwischen 10s und 300s (z. B. 30s, 60s, 3m).",
+              "type": "string",
+              "pattern": "^(([1-9][0-9]|[12][0-9]{2}|300)s|[1-5]m)$",
+              "default": "60s",
+              "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}
+            },
+            "reconciliationJitter": {
+              "description": "Optionale Streuung timeout.reconciliation.jitter in argocd-cm als Go-Dauer zwischen 0s und 120s (z. B. 15s), hoechstens so gross wie reconciliationTimeout; weggelassen bleibt der Schluessel aus.",
+              "type": "string",
+              "pattern": "^((0|[1-9][0-9]?|1[01][0-9]|120)s|[12]m)$",
+              "x-optional": true,
+              "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}
+            }
+          }
+        },
+        "eksSecretsEncryption": {
+          "description": "Optionale KMS-Envelope-Verschlüsselung von Kubernetes-Secrets am EKS-Cluster (encryption_config für resources secrets mit dem bestehenden Zellschlüssel aws_kms_key.ebs). Fehlt das Feld oder ist aktiv false, plant infra/cell keinen encryption_config-Block; eine Wegwerfprobe (wiederaufbauVon) plant sie nie, eine dauerhafte Cell oder zeitlich begrenzte Probe-Cell ohne wiederaufbauVon kann sie aktivieren. Die Key-Policy ebs_key bleibt unverändert (AWS KMS prüft beim CreateCluster den Aufrufer über EnableAccountIAMPermissions).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["aktiv"],
+          "x-optional": true,
+          "x-wirkung": {"kosten": "keine eigenen Schlüsselkosten: nutzt aws_kms_key.ebs; KMS-API-Aufrufe für Kubernetes-Secrets im Cent-Bereich (Vorschlag)", "riskClass": 2, "aenderbar": "mit-neuaufbau"},
+          "properties": {
+            "aktiv": {
+              "description": "true aktiviert encryption_config (secrets) am EKS-Cluster mit dem Zellschlüssel aws_kms_key.ebs; false plant keine Envelope-Verschlüsselung.",
+              "type": "boolean",
+              "default": false,
+              "x-wirkung": {"kosten": "siehe eksSecretsEncryption", "riskClass": 2, "aenderbar": "mit-neuaufbau"}
+            }
+          }
+        },
+        "vclusterSicherung": {
+          "description": "Optionale S3-Snapshot-Sicherung des vCluster-Zustands der Cell über infra/forgejo-sicherung (E13.147, E14.36). Fehlt das Feld oder ist aktiv false, plant infra/forgejo-sicherung weder die Lifecycle-Regel vcluster/ noch den Pod-Identity-Eintrag vcluster-sicherung; eine Wegwerfprobe (wiederaufbauVon) erklärt das Feld nicht.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["aktiv"],
+          "x-optional": true,
+          "x-wirkung": {"kosten": "aktiv false: keine; aktiv true: S3-Versionen unter vcluster/<factory>/aktuell.tar.gz im Sicherungs-Bucket mit 30 Tagen Nicht-aktuell-Frist (Vorschlag)", "riskClass": 2, "aenderbar": "jederzeit"},
+          "properties": {
+            "aktiv": {
+              "description": "true legt in infra/forgejo-sicherung die Lifecycle-Regel vcluster/ (30 Tage) und den Pod-Identity-Eintrag vcluster-sicherung (nur s3:PutObject auf vcluster/<factory>/aktuell.tar.gz) an; false plant keine vcluster-sicherung-Ressourcen.",
+              "type": "boolean",
+              "default": false,
+              "x-wirkung": {"kosten": "siehe vclusterSicherung", "riskClass": 2, "aenderbar": "jederzeit"}
+            }
+          }
+        },
+        "wiederaufbauVon": {
+          "description": "Name des dauerhaften Build-Cell-Manifests, dessen gemeinsame Ressourcen diese Wegwerfprobe nur nutzt; fehlt das Feld, ist die Cell dauerhaft (Spec 04, Spec 11).",
+          "type": "string",
+          "pattern": "^bau-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$",
+          "maxLength": 63,
+          "x-optional": true,
+          "x-wirkung": {"kosten": "ein zweites Netz und EKS, aber kein zweites Budget; die Probe läuft nur kurz", "riskClass": null, "aenderbar": "nie"}
+        },
+        "template": {
+          "description": "Pin des Cell Template, aus dem die Cell gebaut ist (Spec 53, Lane E16.2); optional, bis die CRD es festlegt. Nur die Form Objekt ist geprüft.",
+          "type": "object",
+          "x-optional": true,
+          "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+        }
+      }
+    }
+  }
+}

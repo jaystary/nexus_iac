@@ -1,0 +1,698 @@
+{{- $reader := .Values.eventLogReader }}
+{{- $log := .Values.eventLog }}
+{{- $logOn := or $log.writerSecretName $log.agentAPIWriterSecretName $log.schemaSecretName $log.caPEM $log.sha256 $log.agentControllerWriterSecretName }}
+{{- $namespace := .Values.managementPlane.agentAPI.namespace }}
+{{- $prefix := trimSuffix "/zentrale/event-log-leser" $reader.secretName }}
+{{- if $logOn }}
+{{- if not $reader.secretName }}{{ fail "eventLog requires eventLogReader" }}{{- end }}
+{{- if or (ne $log.writerSecretName (printf "%s/zentrale/event-log-schreiber" $prefix)) (ne $log.agentAPIWriterSecretName (printf "%s/%s/event-log-schreiber" $prefix $namespace)) (ne $log.schemaSecretName (printf "%s/zentrale/event-log-schema" $prefix)) }}
+{{- fail "eventLog needs writerSecretName <prefix>/zentrale/event-log-schreiber, agentAPIWriterSecretName <prefix>/<managementPlane.agentAPI.namespace>/event-log-schreiber and schemaSecretName <prefix>/zentrale/event-log-schema with the prefix of eventLogReader" }}
+{{- end }}
+{{- if not (regexMatch "^(-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?)+$" $log.caPEM) }}{{ fail "eventLog.caPEM must hold certificates only" }}{{- end }}
+{{- if ne (sha256sum $log.caPEM) $log.sha256 }}{{ fail "eventLog.sha256 must be the SHA-256 of eventLog.caPEM" }}{{- end }}
+{{- if and $log.agentControllerWriterSecretName (not (regexMatch (printf "^%s/fab-[a-z0-9-]+/event-log-schreiber$" (regexQuoteMeta $prefix)) $log.agentControllerWriterSecretName)) }}
+{{- fail "eventLog.agentControllerWriterSecretName needs <prefix>/fab-<factory>/event-log-schreiber with the prefix of eventLogReader" }}
+{{- end }}
+{{- end }}
+{{- $sys := .Values.systeme }}
+{{- /* The databases of the release's Factory (spec 11 "Keine gebundenen Namen", E23.342), by the rule factory_<factory>_…. */}}
+{{- $ctxDB := printf "factory_%s_context" .Values.factory }}
+{{- $sysDB := printf "factory_%s_systeme" .Values.factory }}
+{{- $sysOn := or $sys.schemaSecretName $sys.apiSecretName $sys.agentAPISecretName }}
+{{- $sysPrefix := trimSuffix "/zentrale/systeme-schema" $sys.schemaSecretName }}
+{{- if and $sysOn (or (eq $sysPrefix $sys.schemaSecretName) (ne $sys.apiSecretName (printf "%s/zentrale/systeme-api" $sysPrefix)) (ne $sys.agentAPISecretName (printf "%s/%s/systeme-api" $sysPrefix $namespace))) }}
+{{- fail "systeme needs schemaSecretName <prefix>/zentrale/systeme-schema, apiSecretName <prefix>/zentrale/systeme-api and agentAPISecretName <prefix>/<managementPlane.agentAPI.namespace>/systeme-api" }}
+{{- end }}
+{{- /* E23.340: the files come from the Systeme directory the root's input names; none without the three names, none missing with them. */}}
+{{- if ne (empty $sys.sql) (not $sysOn) }}{{ fail "systeme.sql and the three names of systeme come together" }}{{- end }}
+{{- if and $sys.ruecksetzen (not $sysOn) }}{{ fail "systeme.ruecksetzen needs the three names of systeme" }}{{- end }}
+{{- if and $sys.ruecksetzen (ne $sys.ruecksetzen.datenklasse "synthetisch") }}{{ fail "systeme.ruecksetzen deletes rows only in a Cell with datenklasse synthetisch" }}{{- end }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: postgres
+spec:
+  instances: 1
+  imageName: {{ include "zentrale.image" (dict "root" . "image" .Values.images.postgres) | quote }}
+  inheritedMetadata:
+    labels:
+      {{- include "zentrale.labels" . | nindent 6 }}
+  enableSuperuserAccess: false
+  bootstrap:
+    initdb:
+      database: keycloak
+      owner: keycloak
+      secret: {name: keycloak-db}
+  managed:
+    {{- $roles := .Values.postgresRoles }}
+    {{- if .Values.eventLogReader.secretName }}
+    {{- /* spec 51 E14.22: SELECT on the Event Log comes from the writer of the schema, not from a role here */}}
+    {{- $roles = append $roles (dict "name" "factory_api_leser" "ensure" "present" "login" true "superuser" false "passwordSecret" (dict "name" "factory-api-leser-db")) }}
+    {{- end }}
+    {{- if $logOn }}
+    {{- $roles = append $roles (dict "name" "factory_api_schreiber" "ensure" "present" "login" true "superuser" false "passwordSecret" (dict "name" "factory-api-schreiber-db")) }}
+    {{- /* spec 51 E14.23: the schema Job logs in as event_log_schema and applies the SQL as the database owner context_owner */}}
+    {{- $roles = append $roles (dict "name" "event_log_schema" "ensure" "present" "login" true "superuser" false "inRoles" (list "context_owner") "passwordSecret" (dict "name" "event-log-schema-db")) }}
+    {{- end }}
+    {{- if $sysOn }}
+    {{- /* spec 51 E21.32: systeme_owner owns $sysDB and its tables; the schema Job logs in as systeme_schema and
+           applies the SQL as systeme_owner; systeme_api is the Factory API's login, member of nothing, so it owns nothing.
+           E23.322: CREATEDB lets systeme_owner write the template and swap the stock on a reset (spec 59 section 6.1) */}}
+    {{- $roles = concat $roles (list (dict "name" "systeme_owner" "ensure" "present" "login" false "superuser" false "bypassrls" false "createdb" true) (dict "name" "systeme_schema" "ensure" "present" "login" true "superuser" false "inRoles" (list "systeme_owner") "passwordSecret" (dict "name" "systeme-schema-db")) (dict "name" "systeme_api" "ensure" "present" "login" true "superuser" false "bypassrls" false "passwordSecret" (dict "name" "systeme-api-db"))) }}
+    {{- end }}
+    {{- /* Spec 51 "Weitere Factory" (E23.316): each further Factory's own roles after the release Factory's, suffixed _<f> (hyphen as underscore,
+           the SQL names them unquoted); none is a member of a role of the release Factory's, none of its of one of them. */}}
+    {{- /* E23.340: a Factory of eventLog.factories gets only the two logins of its Event Log. */}}
+    {{- range concat (default (list) $sys.factories) (default (list) $log.factories) }}
+    {{- $u := replace "-" "_" . }}
+    {{- if has . (default (list) $sys.factories) }}
+    {{- $roles = concat $roles (list (dict "name" (printf "systeme_owner_%s" $u) "ensure" "present" "login" false "superuser" false "bypassrls" false) (dict "name" (printf "systeme_schema_%s" $u) "ensure" "present" "login" true "superuser" false "inRoles" (list (printf "systeme_owner_%s" $u)) "passwordSecret" (dict "name" (printf "systeme-schema-%s-db" .))) (dict "name" (printf "systeme_api_%s" $u) "ensure" "present" "login" true "superuser" false "bypassrls" false "passwordSecret" (dict "name" (printf "systeme-api-%s-db" .)))) }}
+    {{- end }}
+    {{- $roles = concat $roles (list (dict "name" (printf "factory_api_leser_%s" $u) "ensure" "present" "login" true "superuser" false "passwordSecret" (dict "name" (printf "factory-api-leser-%s-db" .))) (dict "name" (printf "factory_api_schreiber_%s" $u) "ensure" "present" "login" true "superuser" false "passwordSecret" (dict "name" (printf "factory-api-schreiber-%s-db" .)))) }}
+    {{- end }}
+    roles:
+      {{- toYaml $roles | nindent 6 }}
+  storage:
+    size: 10Gi
+    storageClass: {{ .Values.storageClass | quote }}
+  {{- with include "zentrale.datenPool" . }}
+  affinity:
+    {{- . | nindent 4 }}
+  {{- end }}
+  {{- if .Values.postgresWartung }}
+  # Spec 10 E13.146: CNPG drops the PodDisruptionBudget so a node drain can evict postgres-1; the pod returns on the same volume.
+  nodeMaintenanceWindow: {inProgress: true, reusePVC: true}
+  {{- end }}
+  resources:
+    # 0.3 to 0.5 cores while Forgejo read 660 issue timelines (11.11.2026): 500m on the data node, 250m on the system pool.
+    requests: {cpu: {{ ternary "250m" "500m" (empty .Values.datenPool) | quote }}, memory: 512Mi}
+    limits: {memory: 1Gi}
+  postgresql:
+    parameters:
+      max_connections: "60"
+      shared_buffers: 128MB
+    {{- $logRoles := list }}
+    {{- if $reader.secretName }}{{ $logRoles = append $logRoles "factory_api_leser" }}{{- end }}
+    {{- if $logOn }}{{ $logRoles = concat $logRoles (list "factory_api_schreiber" "event_log_schema") }}{{- end }}
+    {{- $hba := list }}
+    {{- range $logRoles }}{{ $hba = concat $hba (list (printf "hostssl %s %s all scram-sha-256" $ctxDB .) (printf "host all %s all reject" .)) }}{{- end }}
+    {{- if $sysOn }}
+    {{- /* E23.322: systeme_schema also reaches the template it writes, the copy of a reset and postgres, where a reset works. */}}
+    {{- $hba = concat $hba (list (printf "hostssl %s systeme_schema all scram-sha-256" $sysDB) (printf "hostssl %s_vorlage,%s_neu,postgres systeme_schema all scram-sha-256" $sysDB $sysDB) "host all systeme_schema all reject") }}
+    {{- $hba = concat $hba (list (printf "hostssl %s systeme_api all scram-sha-256" $sysDB) "host all systeme_api all reject") }}
+    {{- /* Spec 51 E13.171: allow the backup login before the catch-all rejection. */}}
+    {{- $hba = concat $hba (list (printf "hostssl %s sicherung all scram-sha-256" $sysDB) (printf "host %s all all reject" $sysDB) (printf "host %s_vorlage,%s_neu all all reject" $sysDB $sysDB)) }}
+    {{- end }}
+    {{- /* E23.316: each further Factory's logins after the release Factory's lines, which name none of them: only to their own databases. */}}
+    {{- range concat (default (list) $sys.factories) (default (list) $log.factories) }}
+    {{- $u := replace "-" "_" . }}
+    {{- $db := printf "factory_%s_systeme" . }}
+    {{- range $login := list "factory_api_leser" "factory_api_schreiber" }}{{ $hba = concat $hba (list (printf "hostssl %s %s_%s all scram-sha-256" $ctxDB $login $u) (printf "host all %s_%s all reject" $login $u)) }}{{- end }}
+    {{- if has . (default (list) $sys.factories) }}
+    {{- range $login := list "systeme_schema" "systeme_api" }}{{ $hba = concat $hba (list (printf "hostssl %s %s_%s all scram-sha-256" $db $login $u) (printf "host all %s_%s all reject" $login $u)) }}{{- end }}
+    {{- $hba = concat $hba (list (printf "hostssl %s sicherung all scram-sha-256" $db) (printf "host %s all all reject" $db)) }}
+    {{- end }}
+    {{- end }}
+    {{- with $hba }}
+    # CNPG puts these lines before its default rule: the Event Log roles reach only {{ $ctxDB }}, the roles of the
+    # systems only {{ $sysDB }}, over TLS (CONNECT for PUBLIC stays open on the other databases, spec 51 E14.23).
+    pg_hba:
+      {{- range . }}
+      - {{ . | quote }}
+      {{- end }}
+    {{- end }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: forgejo
+spec:
+  name: forgejo
+  owner: forgejo
+  cluster: {name: postgres}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: forgejo-data
+  {{- /* Spec 11 "Abbau einer Cell": only a Cell with an end lets the claim go with the release. */}}
+  {{- if not .Values.wegwerf }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ .Values.storageClass | quote }}
+  resources:
+    requests: {storage: 5Gi}
+{{- if or $reader.secretName $reader.agentAPISecretName }}
+{{- if or (eq $prefix $reader.secretName) (ne $reader.agentAPISecretName (printf "%s/%s/event-log-leser" $prefix $namespace)) }}
+{{- fail "eventLogReader needs secretName <prefix>/zentrale/event-log-leser and agentAPISecretName <prefix>/<managementPlane.agentAPI.namespace>/event-log-leser" }}
+{{- end }}
+---
+# The Factory API's Event Log reader (spec 51 E14.22): ESO writes the password of the role factory_api_leser here and the same
+# password as the Factory API's pgpass in its namespace; the value never passes through this chart.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: factory-api-leser-db
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target:
+    name: factory-api-leser-db
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      type: kubernetes.io/basic-auth
+      # CNPG watches the Secret and sets the role's new password after a rotation.
+      metadata: {labels: {cnpg.io/reload: "true"}}
+      data:
+        username: factory_api_leser
+        password: {{ "{{ .password }}" | quote }}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ $reader.secretName | quote }}, property: password}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-api-event-log
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target:
+    name: agent-api-event-log
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      data:
+        pgpass: {{ printf "postgres-rw.%s.svc.cluster.local:5432:%s:factory_api_leser:{{ .password }}\n" .Release.Namespace $ctxDB | quote }}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ $reader.agentAPISecretName | quote }}, property: password}
+{{- end }}
+{{- if $logOn }}
+{{- range $secret := list (dict "name" "factory-api-schreiber-db" "user" "factory_api_schreiber" "key" $log.writerSecretName) (dict "name" "event-log-schema-db" "user" "event_log_schema" "key" $log.schemaSecretName) }}
+---
+# Spec 51 E14.23: ESO writes the role's password from the Secrets Manager; the value never passes through this chart.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $secret.name }}
+  labels:
+    {{- include "zentrale.labels" $ | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target:
+    name: {{ $secret.name }}
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      type: kubernetes.io/basic-auth
+      metadata: {labels: {cnpg.io/reload: "true"}}
+      data:
+        username: {{ $secret.user }}
+        password: {{ "{{ .password }}" | quote }}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ $secret.key | quote }}, property: password}
+{{- end }}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-api-event-log-schreiber
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target:
+    name: agent-api-event-log-schreiber
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      data:
+        pgpass: {{ printf "postgres-rw.%s.svc.cluster.local:5432:%s:factory_api_schreiber:{{ .password }}\n" .Release.Namespace $ctxDB | quote }}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ $log.agentAPIWriterSecretName | quote }}, property: password}
+---
+# The CA of the CNPG cluster for the Factory API's sslmode=verify-full; the root reads only ca.crt of postgres-ca.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-api-postgres-ca
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+data:
+  ca.crt: {{ $log.caPEM | quote }}
+{{- with $log.agentControllerWriterSecretName }}
+{{- $factoryNamespace := trimSuffix "/event-log-schreiber" (trimPrefix (printf "%s/" $prefix) .) }}
+---
+# Spec 51 E5.2k: the same writer for the factory's Agent Controller; its vCluster copies both objects into stellwerk.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-controller-event-log
+  namespace: {{ $factoryNamespace }}
+  labels:
+    {{- include "zentrale.labels" $ | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target:
+    name: agent-controller-event-log
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      data:
+        pgpass: {{ printf "postgres-rw.%s.svc.cluster.local:5432:%s:factory_api_schreiber:{{ .password }}\n" $.Release.Namespace $ctxDB | quote }}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ . | quote }}, property: password}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-controller-postgres-ca
+  namespace: {{ $factoryNamespace }}
+  labels:
+    {{- include "zentrale.labels" $ | nindent 4 }}
+data:
+  ca.crt: {{ $log.caPEM | quote }}
+{{- end }}
+{{- $logFiles := include "zentrale.sqlDateien" (dict "root" . "art" "eventLog") | fromJson }}
+{{- $schema := get $logFiles "workflow_events.sql" }}
+{{- $rechte := get $logFiles "rechte.sql" }}
+{{- $job := printf "event-log-schema-%s" (sha256sum (printf "%s%s" $schema $rechte) | trunc 12) }}
+{{- $host := printf "postgres-rw.%s.svc.cluster.local" .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $job }}
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+immutable: true
+data:
+  workflow_events.sql: {{ $schema | quote }}
+  rechte.sql: {{ $rechte | quote }}
+---
+# Writer of pilot.workflow_events and its rights (spec 51 E14.23). shortcut: a Job of this release writes the table until
+# E14.17/E17.6 give the Event Log its own schema writer; the name follows both SQL files, so a change runs it again.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $job }}
+  labels:
+    app.kubernetes.io/name: event-log-schema
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: event-log-schema
+        {{- include "zentrale.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      nodeSelector: {kubernetes.io/arch: arm64}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 26
+        runAsGroup: 26
+        fsGroup: 26
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: schema
+          image: {{ include "zentrale.image" (dict "root" . "image" .Values.images.postgres) | quote }}
+          command: [/bin/sh, -ec]
+          # The password goes from its file into a pgpass in memory, never into the environment or the command line.
+          args:
+            - |
+              umask 077
+              printf '{{ $host }}:5432:{{ $ctxDB }}:event_log_schema:%s\n' "$(cat /run/event-log-schema/db/password)" > /tmp/pgpass
+              PGPASSFILE=/tmp/pgpass psql -X -v ON_ERROR_STOP=1 --single-transaction \
+                "host={{ $host }} port=5432 dbname={{ $ctxDB }} user=event_log_schema sslmode=verify-full sslrootcert=/run/event-log-schema/ca/ca.crt" \
+                -c 'SET ROLE context_owner' -f /run/event-log-schema/sql/workflow_events.sql -f /run/event-log-schema/sql/rechte.sql
+              echo 'event-log schema ok'
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: sql, mountPath: /run/event-log-schema/sql, readOnly: true}
+            - {name: ca, mountPath: /run/event-log-schema/ca, readOnly: true}
+            - {name: db, mountPath: /run/event-log-schema/db, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: sql
+          configMap: {name: {{ $job }}, defaultMode: 0444}
+        - name: ca
+          secret:
+            secretName: postgres-ca
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: db
+          secret:
+            secretName: event-log-schema-db
+            defaultMode: 0440
+            items: [{key: password, path: password}]
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: event-log-schema
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: event-log-schema}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector: {matchLabels: {cnpg.io/cluster: postgres, cnpg.io/instanceRole: primary}}
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: event-log-schema-postgres
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {cnpg.io/cluster: postgres, cnpg.io/instanceRole: primary}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: event-log-schema}}
+      ports: [{protocol: TCP, port: 5432}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: event-log-schema-dns
+  namespace: kube-system
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector: {matchLabels: {k8s-app: kube-dns}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: event-log-schema}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+{{- end }}
+{{- if $sysOn }}
+{{- /* E23.340: each file hashed under the chart path it had until then, so a Job already applied keeps its name and does not run again;
+       E23.342: the bytes as the release's Factory applies them. */}}
+{{- $sysSum := "" }}
+{{- range $rel, $content := include "zentrale.sqlDateien" (dict "root" . "art" "systeme") | fromJson }}{{ $sysSum = printf "%ssql/systeme/%s=%s\n" $sysSum $rel (sha256sum $content) }}{{- end }}
+{{- $sysJob := printf "systeme-schema-%s" (sha256sum $sysSum | trunc 12) }}
+{{- $sysHost := printf "postgres-rw.%s.svc.cluster.local" .Release.Namespace }}
+---
+# The database of the systems (spec 51 E21.32, spec 59 section 6.1). CNPG keeps the database when this object goes.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: {{ replace "_" "-" $sysDB }}
+spec:
+  name: {{ $sysDB }}
+  owner: systeme_owner
+  cluster: {name: postgres}
+{{- range $secret := list (dict "name" "systeme-schema-db" "user" "systeme_schema" "key" $sys.schemaSecretName) (dict "name" "systeme-api-db" "user" "systeme_api" "key" $sys.apiSecretName) }}
+---
+# Spec 51 E21.32: ESO writes the role's password from the Secrets Manager; the value never passes through this chart.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $secret.name }}
+  labels:
+    {{- include "zentrale.labels" $ | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target:
+    name: {{ $secret.name }}
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      type: kubernetes.io/basic-auth
+      metadata: {labels: {cnpg.io/reload: "true"}}
+      data:
+        username: {{ $secret.user }}
+        password: {{ "{{ .password }}" | quote }}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ $secret.key | quote }}, property: password}
+{{- end }}
+---
+# The same password of systeme_api as the Factory API's pgpass in its namespace; the Factory API mounts it with E21.33.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: agent-api-systeme
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target:
+    name: agent-api-systeme
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      data:
+        pgpass: {{ printf "%s:5432:%s:systeme_api:{{ .password }}\n" $sysHost $sysDB | quote }}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ $sys.agentAPISecretName | quote }}, property: password}
+{{- include "zentrale.systemeSQL" (dict "root" . "name" $sysJob) }}
+---
+# Writer of the schemas, tables, policies, rights and the Erstbestand of {{ $sysDB }} (spec 51 E21.32); the name
+# follows every file of systeme.sql, so a change runs it again. job.sh proves the files on a throwaway server of this image
+# before the first statement reaches the database.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $sysJob }}
+  labels:
+    app.kubernetes.io/name: systeme-schema
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 2
+  # shortcut: ten minutes is a guess for probe, CNPG's reconcile and the apply together; tighten after the first measured run.
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: systeme-schema
+        {{- include "zentrale.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      nodeSelector: {kubernetes.io/arch: arm64}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 26
+        runAsGroup: 26
+        fsGroup: 26
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: schema
+          image: {{ include "zentrale.image" (dict "root" . "image" .Values.images.postgres) | quote }}
+          command: [/bin/bash, -ec]
+          # The password goes from its file into a pgpass in memory, never into the environment or the command line.
+          args:
+            - |
+              umask 077
+              printf '{{ $sysHost }}:5432:*:systeme_schema:%s\n' "$(cat /run/systeme-schema/db/password)" > /tmp/pgpass
+              PGPASSFILE=/tmp/pgpass TMPDIR=/run/systeme-schema/probe exec bash /run/systeme-schema/sql/job.sh \
+                "host={{ $sysHost }} port=5432 dbname={{ $sysDB }} user=systeme_schema sslmode=verify-full sslrootcert=/run/systeme-schema/ca/ca.crt"
+          resources:
+            # shortcut: the throwaway server of the probe ran in 512Mi in the restore probe (infra/forgejo-sicherung); measure here once.
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: sql, mountPath: /run/systeme-schema/sql, readOnly: true}
+            - {name: ca, mountPath: /run/systeme-schema/ca, readOnly: true}
+            - {name: db, mountPath: /run/systeme-schema/db, readOnly: true}
+            - {name: probe, mountPath: /run/systeme-schema/probe}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        {{- include "zentrale.systemeSQLVolume" (dict "root" . "name" $sysJob) | nindent 8 }}
+        - name: ca
+          secret:
+            secretName: postgres-ca
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: db
+          secret:
+            secretName: systeme-schema-db
+            defaultMode: 0440
+            items: [{key: password, path: password}]
+        # The data directory of the throwaway server, on the node's disk so it does not count against the memory limit.
+        - name: probe
+          emptyDir: {sizeLimit: 512Mi}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+{{- with $sys.ruecksetzen }}
+{{- $image := include "zentrale.image" (dict "root" $ "image" $.Values.images.postgres) }}
+---
+# Reset of {{ $sysDB }} from its template (spec 59 section 6.1 "Vorlage und Zurücksetzen", E23.322), only while the
+# input names a revision. The name follows the revision and, like the schema Job, the files and the image, so a Job spec never
+# changes in place; a revision already applied is a run without effect. backoffLimit 0: a refusal is final.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "systeme-ruecksetzen-%d-%s" (int .revision) (sha256sum (printf "%s%s" $sysSum $image) | trunc 12) }}
+  labels:
+    app.kubernetes.io/name: systeme-schema
+    app.kubernetes.io/component: ruecksetzen
+    {{- include "zentrale.labels" $ | nindent 4 }}
+spec:
+  backoffLimit: 0
+  # shortcut: five minutes is a guess for the copy of a stock of some MB and two waits of five seconds; tighten after the first run.
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: systeme-schema
+        app.kubernetes.io/component: ruecksetzen
+        {{- include "zentrale.labels" $ | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      nodeSelector: {kubernetes.io/arch: arm64}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 26
+        runAsGroup: 26
+        fsGroup: 26
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: ruecksetzen
+          image: {{ $image | quote }}
+          command: [/bin/bash, -ec]
+          # The password goes from its file into a pgpass in memory, never into the environment or the command line.
+          args:
+            - |
+              umask 077
+              printf '{{ $sysHost }}:5432:*:systeme_schema:%s\n' "$(cat /run/systeme-schema/db/password)" > /tmp/pgpass
+              PGPASSFILE=/tmp/pgpass exec bash /run/systeme-schema/sql/ruecksetzen.sh {{ int .revision }} {{ .datenklasse }} \
+                "host={{ $sysHost }} port=5432 dbname=postgres user=systeme_schema sslmode=verify-full sslrootcert=/run/systeme-schema/ca/ca.crt" {{ $sysDB }}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: sql, mountPath: /run/systeme-schema/sql, readOnly: true}
+            - {name: ca, mountPath: /run/systeme-schema/ca, readOnly: true}
+            - {name: db, mountPath: /run/systeme-schema/db, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        {{- include "zentrale.systemeSQLVolume" (dict "root" $ "name" $sysJob) | nindent 8 }}
+        - name: ca
+          secret:
+            secretName: postgres-ca
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: db
+          secret:
+            secretName: systeme-schema-db
+            defaultMode: 0440
+            items: [{key: password, path: password}]
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: systeme-schema
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: systeme-schema}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector: {matchLabels: {cnpg.io/cluster: postgres, cnpg.io/instanceRole: primary}}
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: systeme-schema-postgres
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {cnpg.io/cluster: postgres, cnpg.io/instanceRole: primary}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: systeme-schema}}
+      ports: [{protocol: TCP, port: 5432}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: systeme-schema-dns
+  namespace: kube-system
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector: {matchLabels: {k8s-app: kube-dns}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: systeme-schema}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+{{- end }}

@@ -1,0 +1,2 @@
+{{- /* The Application as infra/cell-addons/cell_host.tf builds it; nothing is templated here, so its values keep their own template expressions. */ -}}
+{{ toYaml .Values.application }}

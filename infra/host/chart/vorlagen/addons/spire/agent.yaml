@@ -1,0 +1,172 @@
+{{- /* Second SPIRE pass (E23.342): the seeder refuses a Cell whose agent or CSI driver exists, so this file waits until the read-back
+   holds spiffeBundle, which only the server of the seeded root publishes; the line renders the marker of render.py while it is missing.
+   With spireSchluessel disk there is no seeder: the agent comes with the server and starts once it publishes spire-bundle. */ -}}
+{{- if and (ne (toString .Values.cell.spireSchluessel) "disk") (hasPrefix "<<rueck:" (toString .Values.rueck.spiffeBundle)) }}{{ .Values.rueck.spiffeBundle }}{{ end -}}
+# SPIRE agent of Cell 01, phase agent of infra/spire/render.sh (Spec 51, E14.14h).
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: spire-agent
+  namespace: spire
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: spire-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: spire-agent
+        fabrik.example.org/agent: bootstrap
+        fabrik.example.org/factory: {{ .Values.cell.factory }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1101-spire
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: kubernetes.io/arch
+                operator: In
+                values:
+                - arm64
+                - amd64
+      containers:
+      - args:
+        - run
+        - -config
+        - /run/spire/config/agent.conf
+        command:
+        - /opt/spire/bin/spire-agent
+        env:
+        - name: MY_NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        - name: SSL_CERT_FILE
+          value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        - name: SSL_CERT_DIR
+          value: /run/spire/empty-ca
+        image: {{ .Values.cell.registry }}/spiegel/ghcr.io/spiffe/spire-agent@sha256:adc9e89e171af5764b29f9ffc9d3296b8033ba8c6ca11bcadbb56099170d526e
+        livenessProbe:
+          exec:
+            command:
+            - /opt/spire/bin/spire-agent
+            - healthcheck
+            - -shallow
+            - -socketPath
+            - /run/spire/agent-sockets/api.sock
+          periodSeconds: 30
+        name: agent
+        readinessProbe:
+          exec:
+            command:
+            - /opt/spire/bin/spire-agent
+            - healthcheck
+            - -socketPath
+            - /run/spire/agent-sockets/api.sock
+          periodSeconds: 10
+        resources:
+          limits:
+            memory: 256Mi
+          requests:
+            cpu: 50m
+            memory: 96Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          exec:
+            command:
+            - /opt/spire/bin/spire-agent
+            - healthcheck
+            - -socketPath
+            - /run/spire/agent-sockets/api.sock
+          failureThreshold: 60
+          periodSeconds: 5
+        volumeMounts:
+        - mountPath: /run/spire/config
+          name: config
+          readOnly: true
+        - mountPath: /run/spire/bundle
+          name: bundle
+          readOnly: true
+        - mountPath: /opt/spire/data/agent
+          name: data
+        - mountPath: /run/spire/agent-sockets
+          name: workload-socket
+        - mountPath: /var/run/secrets/tokens
+          name: psat
+          readOnly: true
+        - mountPath: /run/spire/empty-ca
+          name: empty-ca
+          readOnly: true
+        - mountPath: /etc/ssl/certs
+          name: empty-ca
+          readOnly: true
+      hostPID: true
+      initContainers:
+      - command:
+        - chmod
+        - '0700'
+        - /opt/spire/data/agent
+        image: {{ .Values.cell.registry }}/spiegel/mirror.gcr.io/library/alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+        name: data-permissions
+        resources:
+          limits:
+            memory: 16Mi
+          requests:
+            cpu: 5m
+            memory: 8Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /opt/spire/data/agent
+          name: data
+      nodeSelector:
+        kubernetes.io/os: linux
+      securityContext:
+        runAsGroup: 0
+        runAsUser: 0
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: spire-agent
+      tolerations:
+      - effect: NoSchedule
+        key: fabrik.example.org/node-pool
+        operator: Equal
+        value: m1-pilot
+      volumes:
+      - configMap:
+          name: spire-agent-config-tht98gtt72
+        name: config
+      - configMap:
+          items:
+          - key: bundle.crt
+            path: bundle.crt
+          name: spire-bundle
+        name: bundle
+      - hostPath:
+          path: /var/lib/spire/agent
+          type: DirectoryOrCreate
+        name: data
+      - hostPath:
+          path: /run/spire/agent-sockets
+          type: DirectoryOrCreate
+        name: workload-socket
+      - name: psat
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: spire-server
+              expirationSeconds: 600
+              path: spire-agent
+      - emptyDir: {}
+        name: empty-ca

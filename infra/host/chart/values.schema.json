@@ -1,0 +1,431 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Values des Charts cell-host",
+  "description": "Werte einer Cell (Spec 11, Verzeichnis der Cell als Render): tools/cell_host/render.py rechnet sie aus infra/zellen/<cell>.yaml, infra/konten/<account>.yaml und infra/zellen/ruecklesung/<cell>.yaml; die Werte der zwei Eingaben der Factory API dazu aus infra/zentrale/eingabe/<cell>.yaml und der Eingabe der Cell in infra/digest.",
+  "type": "object",
+  "required": [
+    "cell",
+    "rueck",
+    "agentApi",
+    "gruppen",
+    "graphQuellen"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "golden": {
+      "type": "boolean",
+      "description": "Nur für den Test: gibt den rohen Render je Datei als ConfigMap aus.",
+      "x-wirkung": {
+        "kosten": "keine",
+        "riskClass": 2,
+        "aenderbar": "jederzeit"
+      },
+      "x-optional": true
+    },
+    "spireBootstrapAbbild": {
+      "type": "string",
+      "pattern": "^(eigenbau/spire-bootstrap@sha256:[0-9a-f]{64})?$",
+      "description": "Nur für spireSchluessel seeder (Neuaufbau der Wurzel von Cell 01); eine Cell mit disk hat keinen Seeder. Image des SPIRE-Seeders und des Init-Containers root-check einer weiteren Cell, ohne Registry (die der Cell davor): Seed und Server-Render nehmen es aus diesem einen Wert (Schritte spire-abbild, spire-seed, spire-server in tools/ausrollen/ausserhalb-iac.md, E23.342). Leer, bis eine Person es aus spire-image-digest.txt der gepinnten Image-Runde setzt; pin.py setzt es noch nicht (E23.348). Cell 01 behält ihren von Hand gepinnten Digest in addons/spire/server.yaml.",
+      "x-wirkung": {
+        "kosten": "keine",
+        "riskClass": 2,
+        "aenderbar": "jederzeit"
+      },
+      "x-optional": true
+    },
+    "release": {
+      "type": "object",
+      "description": "Schlüssel von fabrik-cell, die in jeder Cell desselben Release gleich sind (Spec 11, Cell als Terragrunt-Unit): blaupause (Pin des Blaupause-Charts, ohne ihn kein GitOpsSynced), ontologyCore und rollenBaseline.<factory>. Steht in values.yaml des Charts; die Pin-Runde tauscht blaupause hier und in der Datei der Cell 01 in einem Zug, render.py --check verweigert eine Abweichung der Cell 01.",
+      "properties": {
+        "blaupause": {
+          "type": "string",
+          "pattern": "^[0-9A-Za-z.+-]+=sha256:[0-9a-f]{64}$",
+          "description": "Pin des Blaupause-Charts, <version>=sha256:<hex>; ohne ihn setzt der Factory Operator kein GitOpsSynced (Spec 20, GitOps-Renderschicht). Die Pin-Runde setzt ihn.",
+          "x-optional": true,
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}
+        },
+        "ontologyCore": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+@[0-9a-f]{40}:[^@\\s]+@sha256:[0-9a-f]{64}$",
+          "description": "Pin des Ontologie-Kerns, <repo>@<commit>:<pfad>@sha256:<hex> (Spec 20).",
+          "x-optional": true,
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}
+        }
+      },
+      "patternProperties": {
+        "^rollenBaseline\\.[a-z]([-a-z0-9]{0,28}[a-z0-9])?$": {"type": "string"}
+      },
+      "additionalProperties": false,
+      "x-wirkung": {
+        "kosten": "keine",
+        "riskClass": 2,
+        "aenderbar": "jederzeit"
+      },
+      "x-optional": true
+    },
+    "cell": {
+      "type": "object",
+      "description": "Abgeleitet aus der Cell-Eingabe und einer Namensregel.",
+      "required": [
+        "name",
+        "konto",
+        "region",
+        "typ",
+        "factory",
+        "registry",
+        "secretPraefix",
+        "vpcCidr",
+        "serviceCidr",
+        "kubernetesApi",
+        "kubeDns",
+        "trustDomain",
+        "spireScope",
+        "spireGeneration",
+        "wegwerf",
+        "factoryKnoten"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "metadata.name der Cell.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          },
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        "konto": {
+          "type": "string",
+          "pattern": "^[0-9]{12}$",
+          "description": "spec.account.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          }
+        },
+        "region": {
+          "type": "string",
+          "description": "spec.region.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          },
+          "pattern": "^[a-z]{2}-[a-z]+-[0-9]$"
+        },
+        "typ": {
+          "type": "string",
+          "description": "spec.typ.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          },
+          "enum": [
+            "bau",
+            "exp",
+            "prod"
+          ]
+        },
+        "factory": {
+          "type": "string",
+          "description": "spec.factory, die Factory der Cell.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          },
+          "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "bestand": {
+          "type": "string",
+          "x-optional": true,
+          "description": "Die Factory der Cell, die nach own() (Spec 11) die Namen ohne Zusatz behält: bestand in infra/cell-addons/factory-host.json. Fehlt ohne eine solche.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          },
+          "pattern": "^[a-z][a-z0-9-]*$"
+        },
+        "registry": {
+          "type": "string",
+          "description": "<konto>.dkr.ecr.<region>.amazonaws.com.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          },
+          "pattern": "^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com$"
+        },
+        "secretPraefix": {
+          "type": "string",
+          "description": "fabrik/<factory>/<cell>, Präfix der Namespaces ohne Factory.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          },
+          "pattern": "^fabrik/[a-z][a-z0-9-]*/[a-z0-9-]+$"
+        },
+        "vpcCidr": {
+          "type": "string",
+          "description": "spec.netz.cidr: ein privater Block (RFC 1918) zwischen /12 und /24, weil er Egress-Regeln öffnet (E23.342).",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          },
+          "pattern": "^((10\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])|172\\.(1[6-9]|2[0-9]|3[01]))\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(1[2-9]|2[0-4])|192\\.168\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(1[6-9]|2[0-4]))$"
+        },
+        "serviceCidr": {
+          "type": "string",
+          "description": "spec.netz.serviceCidr.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          },
+          "pattern": "^((10\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])|172\\.(1[6-9]|2[0-9]|3[01]))\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(1[2-9]|2[0-4])|192\\.168\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(1[6-9]|2[0-4]))$"
+        },
+        "kubernetesApi": {
+          "type": "string",
+          "description": "Erste Adresse des Service-Netzes.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          },
+          "pattern": "^[0-9.]+$"
+        },
+        "kubeDns": {
+          "type": "string",
+          "description": "Zehnte Adresse des Service-Netzes.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          },
+          "pattern": "^[0-9.]+$"
+        },
+        "trustDomain": {
+          "type": "string",
+          "pattern": "^([a-z][a-z0-9]{1,15}\\.)?(bau|exp|prod)\\.fabrik$",
+          "description": "Trust Domain der SPIRE-Wurzel der Cell: spec.trustDomain der Cell-Eingabe, für eine Wegwerfprobe (wiederaufbauVon) die ihres Eigentümers (infra/spire/aws).",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          }
+        },
+        "spireScope": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9./-]*$",
+          "description": "Bereich der SPIRE-Wurzel in Secrets Manager nach fabrik/ (infra/spire/aws, local.scope).",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          }
+        },
+        "spireSchluessel": {
+          "type": "string",
+          "enum": ["seeder", "disk"],
+          "description": "Ausgabe spire_server.schluessel von infra/spire/aws: spec.spireSchluessel der Cell-Eingabe mit Default und Eigentümer aufgelöst (infra/zellen/cell.schema.json). disk: der Chart rendert den SPIRE-Server mit dem KeyManager disk (Ende von addons/spire/grundlage.yaml) und Agent und CSI-Treiber ohne zweiten Durchgang, ohne Root-Secrets und Seeder. Fehlt es, gilt seeder: Cell 01 mit ihrem von Hand gerenderten Server, solange tools/cell_host/render.py den Wert nicht übergibt.",
+          "x-wirkung": {
+            "kosten": "siehe spec.spireSchluessel der Cell-Eingabe",
+            "riskClass": 2,
+            "aenderbar": "mit-neuaufbau"
+          },
+          "x-optional": true
+        },
+        "spireGeneration": {
+          "type": "string",
+          "pattern": "^[0-9a-f-]{36}$",
+          "description": "Generation der SPIRE-Wurzel: UUIDv5 aus Trust Domain und Factory (infra/spire/aws, local.generation).",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          }
+        },
+        "factoryKnoten": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "spec.factoryKnoten der Cell-Eingabe, 0 ohne das Feld. Nur eine Cell mit Factory-Pool hat das EFS-Dateisystem der Bau-Volumes (infra/cell), nur für sie rendert der Chart die StorageClass efs-bau.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          }
+        },
+        "wegwerf": {
+          "type": "boolean",
+          "description": "Wegwerf-Cell nach E-479 Punkt 1: spec.lebensdauer trägt ein Datum, und die Cell ist nicht die kontoweiteCell ihres Kontos. Nur dann gibt die StorageClass gp3 ihre Volumes mit dem Claim auf (reclaimPolicy Delete).",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          }
+        },
+        "grundlageVorForgejo": {
+          "type": "boolean",
+          "x-optional": true,
+          "description": "spec.grundlageVorForgejo der Cell (infra/zellen/cell.schema.json): cert-manager kommt als EKS-Add-on aus infra/cell und gp3 aus dem Release zentrale, das Verzeichnis rendert weder die Application cert-manager mit ihrem Namespace noch gp3. Fehlt ohne das Feld (E23.342).",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "mit-neuaufbau",
+            "text": "Änderbar nur vor dem ersten Apply der Zentrale."
+          }
+        },
+        "wurzelEintraege": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9-]+/[a-z0-9-]+$"}, "x-optional": true, "description": "Spec 11, Abbau einer Cell: die Einträge <namespace>/<name>, deren Container in Secrets Manager eine OpenTofu-Wurzel erklärt (infra/external-secrets namensraeume und erzeugen, der Keycloak-Login einer frisch installierten Zentrale; infra/cell-addons gibt sie mit). Ihr PushSecret behält in einer Cell mit Ende deletionPolicy None, die Wurzel löscht Container und Wert. Fehlt: keiner.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "werkstattRunner": {
+          "type": "boolean",
+          "x-optional": true,
+          "description": "Ob infra/werkstatt-runner/eingabe/<cell>.yaml besteht: nur dann rendert das Verzeichnis die Runner der Werkstatt (Spec 60) mit ihren zwei Namespaces und Applications. Fehlt: keine.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit",
+            "text": "Folgt der Eingabe von infra/werkstatt-runner; Argo CD entfernt die Objekte wegen Prune=false nicht von selbst."
+          }
+        },
+        "esoNamensraeume": {
+          "type": "array",
+          "items": { "type": "string" },
+          "x-optional": true,
+          "description": "Die Namespaces aus namensraeume von infra/external-secrets/eingabe/<cell>.yaml: nur für sie rendert das Verzeichnis die Dateien unter addons/external-secrets/namensraeume/, deren Namespace nicht jede Cell hat (bau-ci, werkstatt-runner). Fehlt ohne Eingabe.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "mit-neuaufbau",
+            "text": "Folgt der Eingabe von infra/external-secrets."
+          }
+        }
+      },
+      "x-wirkung": {
+        "kosten": "keine",
+        "riskClass": 2,
+        "aenderbar": "jederzeit"
+      }
+    },
+    "rueck": {
+      "type": "object",
+      "description": "Rücklesungen der Cell nach Schlüssel (infra/zellen/ruecklesung/<cell>.yaml).",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "x-wirkung": {
+        "kosten": "keine",
+        "riskClass": 2,
+        "aenderbar": "jederzeit"
+      }
+    },
+    "agentApi": {
+      "type": "object",
+      "required": [
+        "eingabe",
+        "forgejo",
+        "app"
+      ],
+      "additionalProperties": false,
+      "description": "Namen der Objekte der Factory API im geteilten Namespace, wie das Host-Chart sie dem Deployment gibt (fh.name dort): der Name allein für die Factory mit den Namen von vor den Charts, sonst <name>-<factory>.",
+      "properties": {
+        "eingabe": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "description": "ConfigMap mit der Eingabe der Factory API (plattform/agent-api/arbeitsgraph.yaml).",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          }
+        },
+        "forgejo": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "description": "ExternalSecret und Secret mit dem Token des Lesekontos in Forgejo, und die NetworkPolicy zu Forgejo.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          }
+        },
+        "app": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$",
+          "description": "app.kubernetes.io/name des Pods der Factory API.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": 2,
+            "aenderbar": "jederzeit"
+          }
+        }
+      },
+      "x-wirkung": {
+        "kosten": "keine",
+        "riskClass": 2,
+        "aenderbar": "jederzeit"
+      }
+    },
+    "gruppen": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Blattgruppen der Factory der Cell im Realm, sortiert: Output leaves von infra/zentrale/keycloak für infra/zentrale/eingabe/<cell>.yaml (Rollen der Factory, freie Gruppen, Rollen je Stream).",
+      "x-wirkung": {
+        "kosten": "keine",
+        "riskClass": 2,
+        "aenderbar": "jederzeit"
+      }
+    },
+    "kontextRepositoryId": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "ID des Kontext-Repositorys <factory>/kontext in Forgejo aus der Eingabe der Cell in infra/digest (forgejo.repository_id); fehlt, bis ein Lesen sie dort eingetragen hat.",
+      "x-wirkung": {
+        "kosten": "keine",
+        "riskClass": 2,
+        "aenderbar": "jederzeit"
+      },
+      "x-optional": true
+    },
+    "factoryHost": {
+      "type": "object",
+      "description": "Das ApplicationSet factory-host einer Cell mit cellHost chart, ganz aus infra/cell-addons (main.tf, local.bootstrap): bootstrap synct es, damit seine Kaskade jede Application einer Factory vor Argo CD und ESO abbaut (Spec 11, Cell als Terragrunt-Unit). Cell 01 gibt es nicht; ihr ApplicationSet bleibt im Release von Argo CD.",
+      "x-wirkung": {
+        "kosten": "keine",
+        "riskClass": 2,
+        "aenderbar": "jederzeit"
+      },
+      "x-optional": true
+    },
+    "graphQuellen": {
+      "type": "array",
+      "description": "Streams, deren Arbeitsgraph die Factory API mit einem eigenen Forgejo-Konto liest: je Konto agent-api-leser-<stream> mit Repository in der Eingabe der Cell in infra/forgejo-bau ein Eintrag. Leer: arbeitsgraph nennt nur plattform, arbeitsgraph-konto ist leer.",
+      "items": {
+        "type": "object",
+        "required": ["stream", "repository", "konto", "eingabe", "name", "ablage"],
+        "additionalProperties": false,
+        "properties": {
+          "stream": {"type": "string", "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$"},
+          "repository": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"},
+          "konto": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}$"},
+          "eingabe": {"type": "string"},
+          "name": {"type": "string"},
+          "ablage": {"type": "string", "pattern": "^fabrik/[a-z0-9/-]+$"}
+        }
+      },
+      "x-wirkung": {
+        "kosten": "keine",
+        "riskClass": 2,
+        "aenderbar": "jederzeit"
+      }
+    }
+  }
+}

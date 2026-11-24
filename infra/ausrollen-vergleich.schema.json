@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fabrik.example.org/schemas/ausrollen-vergleich.schema.json",
+  "title": "Vergleich zweier Cells (Spec 11, E23.321)",
+  "description": "Die geschriebene Prüfliste, nach der tools/ausrollen/vergleich.py eine ausgerollte Cell mit einer anderen vergleicht: infra/ausrollen-vergleich.yaml. Ein Schritt ist eine Unit infra/<wurzel> oder ein Schritt von tools/ausrollen/ausserhalb-iac.md und hat mindestens eine Prüfung oder steht unter ausnahmen; jeder Befehl hat eine der nur lesenden Formen am Kopf von vergleich.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "factoryNamen", "pruefungen", "ausnahmen"],
+  "properties": {
+    "apiVersion": {
+      "description": "API-Version der Datei.",
+      "const": "fabrik.example.org/v1alpha1",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
+    },
+    "kind": {
+      "description": "Art der Datei.",
+      "const": "AusrollenVergleich",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
+    },
+    "factoryNamen": {
+      "description": "Die Namensformen, in denen der Name der Factory einer Cell als dieser Name steht, je mit <factory> genau einmal und Text daneben (fab-<factory>, <factory>/). Nur dort und als ganzes Feld (zwischen Leerraum, Anführungszeichen, =, :, Klammern und Komma, nie nach /) wird er bei gleich-nach-namen ersetzt, nie als Teil eines anderen Namens (eso-probe, m1-pilot). Eine fehlende Form zeigt sich als Abweichung, nie als Gleichheit.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[a-z0-9_/-]*<factory>[a-z0-9_/-]*$"},
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+    },
+    "pruefungen": {
+      "description": "Die Prüfungen; ein Schritt darf mehrere haben.",
+      "type": "array",
+      "minItems": 1,
+      "x-wirkung": {"kosten": "je Prüfung ein lesender Aufruf je Cell", "riskClass": null, "aenderbar": "jederzeit"},
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "schritt", "befehl", "beziehung", "weglassen"],
+        "properties": {
+          "id": {"description": "Name der Prüfung, eindeutig; Dateiname der Lesung <id>.json.", "type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+          "schritt": {"description": "Der Schritt, der das Gelesene hinterlässt: eine Unit infra/<wurzel> oder ein Schritt von tools/ausrollen/ausserhalb-iac.md.", "type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+          "befehl": {"description": "Ein nur lesender Befehl als argv-Liste, ohne Shell ausgeführt, mit den Platzhaltern <cell>, <account>, <region>, <factory>, <praefix>. Erlaubt: kubectl --context <cell> get mit -A, -n, -l und genau einem -o name oder -o jsonpath=…, nur Arten der Liste PATHS und im jsonpath nur deren ganze erklärte Pfade (keine Klammernotation ['x'], nie Secret, ConfigMap, env, args, command, helm); aws nur die Paare in AWS_OPS mit ihrer einen Option, ihrer einen erklärten --query, --output text und --region; tofu -chdir=<Verzeichnis einer Unit mit terragrunt.hcl> state list [Adresse ...], ausgeführt über Terragrunt in dieser Unit mit CELL der Cell. Der gefüllte Befehl wird vor dem Lauf noch einmal geprüft. Jede Ausgabezeile ist ein Eintrag.", "type": "array", "minItems": 2, "items": {"type": "string", "pattern": "\\S"}},
+          "beziehung": {"description": "gleich: dieselben Einträge; gleich-nach-namen: dieselben, nachdem die eigenen Namen jeder Cell (Name, Account, Region, Factory, Präfix und die kontoweiten Namen aus infra/zellen/namen.json) durch Platzhalter ersetzt sind; erwartet-verschieden: kein Eintrag in beiden Cells und keine leer (zwei Cells mit demselben Schlüssel oder Endpunkt sind ein Fehler).", "enum": ["gleich", "gleich-nach-namen", "erwartet-verschieden"]},
+          "weglassen": {"description": "Muster (Python re), deren Treffer vor dem Vergleich aus jedem Eintrag fallen, etwa erzeugte Endungen oder die Größe eines Instanztyps; ein Eintrag, der dadurch leer wird, fällt ganz weg. Zeitstempel, uids, resourceVersion und status liest der Befehl gar nicht erst, er wählt seine Felder selbst. Leer, wenn nichts wegfällt.", "type": "array", "items": {"type": "string", "pattern": "\\S"}},
+          "erklaert": {"description": "Erklärte Unterschiede: eine Zeile, die nur eine Cell hat, ist erklärt, wenn ein Eintrag passt und das Merkmal der Cell mit der Zeile den Wert hat, das der anderen nicht. Nie bei erwartet-verschieden. Erklärt die Prüfung dasselbe Merkmal auch für den Wert der anderen Cell (ein Paar wie gp3 Delete und Retain), braucht die Zeile eine so erklärte Zeile der anderen Cell. Eine Zeile, die kein Eintrag erklärt, bleibt eine Abweichung.", "type": "array", "x-optional": true, "items": {"type": "object", "additionalProperties": false, "required": ["merkmal", "wert", "muster", "grund"], "properties": {"merkmal": {"description": "Merkmal der Cell aus ihren Eingaben, das vergleich.py lesen in manifest.json schreibt: lebensdauer (wegwerf oder dauerhaft, die Entscheidung von infra/zellen/check.py), registry (spec.registry.art), grundlage (vor-forgejo mit spec.grundlageVorForgejo, sonst argo), esoNamensraeume (Namespaces in infra/external-secrets/eingabe/<cell>.yaml).", "enum": ["lebensdauer", "registry", "grundlage", "esoNamensraeume"]}, "wert": {"description": "Der Wert des Merkmals, fest: die Cell mit der Zeile hat ihn, die andere nicht. Kein offener Wert, damit ein verlorener Namespace oder Stream nie als erklärt gilt.", "type": "string", "pattern": "^[a-z0-9-]+$"}, "muster": {"description": "Python re über die verglichene Zeile (nach weglassen und Namen), vom Anfang der Zeile an geprüft (re.match über das ganze Muster, auch über jede Alternative) und mit ^ geschrieben.", "type": "string", "pattern": "^\\^"}, "grund": {"description": "Ein Satz, warum die Eingaben den Unterschied wollen.", "type": "string", "pattern": "\\S"}}}},
+          "leerErlaubt": {"description": "Für welche Cell eine leere Lesung erwartet ist: die mit diesem Wert des Merkmals; für jede andere Cell ist leer nicht-gelesen (ein falsches Label liefert mit Exit 0 nichts). Sind beide Seiten erwartet leer, ist die Zeile erklaert, nie gleich. Nie auf einer Menge, die bestehen muss (Namespaces, CRDs, Workloads, Pods, Knoten, State-Listen), nie bei erwartet-verschieden.", "type": "object", "additionalProperties": false, "required": ["merkmal", "wert", "grund"], "x-optional": true, "properties": {"merkmal": {"description": "Merkmal der Cell aus ihren Eingaben, das vergleich.py lesen in manifest.json schreibt: lebensdauer (wegwerf oder dauerhaft, die Entscheidung von infra/zellen/check.py), registry (spec.registry.art), grundlage (vor-forgejo mit spec.grundlageVorForgejo, sonst argo), esoNamensraeume (Namespaces in infra/external-secrets/eingabe/<cell>.yaml).", "enum": ["lebensdauer", "registry", "grundlage", "esoNamensraeume"]}, "wert": {"description": "Der Wert des Merkmals, bei dem die Lesung leer sein darf.", "type": "string", "pattern": "^[a-z0-9-]+$"}, "grund": {"description": "Ein Satz, warum die Eingaben der Cell hier nichts erwarten.", "type": "string", "pattern": "\\S"}}}
+        }
+      }
+    },
+    "ausnahmen": {
+      "description": "Schritte ohne Prüfung, je mit dem Grund, warum sie in der Cell nichts Lesbares hinterlassen oder warum ihr Gelesenes nichts über die Cell sagt.",
+      "type": "array",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"},
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schritt", "grund"],
+        "properties": {
+          "schritt": {"description": "Der Schritt: eine Unit infra/<wurzel> oder ein Schritt von tools/ausrollen/ausserhalb-iac.md.", "type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+          "grund": {"description": "Ein Satz, warum er keine Prüfung hat.", "type": "string", "pattern": "\\S"}
+        }
+      }
+    }
+  }
+}

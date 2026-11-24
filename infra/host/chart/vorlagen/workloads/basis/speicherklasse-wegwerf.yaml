@@ -1,0 +1,15 @@
+# StorageClass for throw-away workspaces (Spec 51, AK-51-161, E23.326): the parameters of gp3 in speicherklassen.yaml, but the volume
+# goes with its claim. Only session workspaces of the Agent Controller and the volume of a CI build run claim it; every other volume
+# stays in gp3 with Retain. Parameters are immutable, so a new key needs a new class: keep kmsKeyId equal to gp3.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3-wegwerf
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+  kmsKeyId: arn:aws:kms:{{ .Values.cell.region }}:{{ .Values.cell.konto }}:key/{{ .Values.rueck.ebsSchluessel }}
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true

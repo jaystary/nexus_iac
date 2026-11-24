@@ -1,0 +1,208 @@
+{{- if and (eq .Values.phase "applications") .Values.nativeClientSetup.enabled }}
+{{- $image := required "native client setup requires the verified bootstrapImage" .Values.bootstrapImage }}
+{{- if not (regexMatch (printf "^%s/eigenbau/zentrale-bootstrap@sha256:[0-9a-f]{64}$" (regexQuoteMeta .Values.registry)) $image) }}
+{{- fail "native client setup requires the exact own centrale bootstrap repository and digest" }}
+{{- end }}
+{{- $config := .Values.nativeClientSetup.config }}
+{{- /* The Agent Controller's client and tenant of the release's Factory (spec 11 "Keine gebundenen Namen", E23.342). */}}
+{{- $controller := printf "agent-controller-native-%s" .Values.factory }}
+{{- $tenant := printf "fab-%s" .Values.factory }}
+{{- if eq (default "" $config.clientID) $controller }}
+{{- if or (not .Values.keycloakIssuerTrust.caPEM) (ne .Values.keycloakIssuerTrust.sha256 $config.proof.issuerCASHA256) (ne .Values.keycloakIssuerTrust.caPEM $config.proof.issuerCA) }}
+{{- fail "Controller issuer setup requires the same explicitly configured native Keycloak issuer CA trust" }}
+{{- end }}
+{{- end }}
+{{- if and (has (default "" $config.clientID) (list "agent-nia" "agent-pia")) (eq $config.phase "activate") (not .Values.keycloakRequesterTrust.caPEM) }}
+{{- fail "requester activation requires the bound Keycloak resolver projection" }}
+{{- end }}
+{{- if $config.clientID }}
+{{- $expectedPolicies := list "kube-system/platform-coredns" "kube-system/platform-ebs-controller" "kube-system/platform-ebs-node" "cert-manager/platform-cert-controller" "cert-manager/platform-cert-cainjector" "cert-manager/platform-cert-webhook" "zentrale/platform-cnpg" "zentrale/platform-postgres" "zentrale/platform-keycloak" "zentrale/platform-forgejo" }}
+{{- $policyNames := dict }}
+{{- $policyUIDs := dict }}
+{{- if ne (len $config.proof.platformPolicies) 10 }}{{ fail "native issuer setup requires all ten current platform policies" }}{{- end }}
+{{- range $policy := $config.proof.platformPolicies }}
+{{- $identity := printf "%s/%s" $policy.namespace $policy.name }}
+{{- if or (not (has $identity $expectedPolicies)) (hasKey $policyNames $identity) (hasKey $policyUIDs $policy.uid) (ne (sha256sum (toJson $policy.spec)) $policy.spec_sha256) }}
+{{- fail "native issuer setup requires unique exact platform policy identities and specs" }}
+{{- end }}
+{{- $_ := set $policyNames $identity true }}
+{{- $_ := set $policyUIDs $policy.uid true }}
+{{- end }}
+{{- end }}
+{{- $configJSON := toJson $config }}
+{{- $configHash := sha256sum $configJSON }}
+{{- $configName := printf "native-client-config-%s" $configHash }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $configName }}
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+immutable: true
+data:
+  config.json: {{ $configJSON | quote }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: native-client-setup
+  labels:
+    app.kubernetes.io/name: native-client-setup
+    {{- include "zentrale.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: native-client-setup
+  labels:
+    app.kubernetes.io/name: native-client-setup
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: native-client-setup}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: keycloak}
+      ports: [{protocol: TCP, port: 8443}]
+{{- if not $config.clientID }}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+{{- end }}
+{{- if $config.clientID }}
+    - to:
+        - ipBlock: {cidr: {{ printf "%s/32" $config.proof.dnsServiceIP | quote }}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports: [{protocol: UDP, port: {{ $config.proof.dnsPodPort }}}, {protocol: TCP, port: {{ $config.proof.dnsPodPort }}}]
+    {{- if eq $config.clientID $controller }}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ $tenant }}}
+          podSelector:
+            matchLabels: {app: vcluster, release: {{ $tenant }}}
+      ports: [{protocol: TCP, port: {{ $config.proof.tenantPodPort }}}]
+    {{- end }}
+    {{- range $endpoint := $config.proof.endpoints }}
+    - to:
+        - ipBlock: {cidr: {{ printf "%s/32" $endpoint.address | quote }}}
+      ports: [{protocol: TCP, port: {{ $endpoint.port }}}]
+    {{- end }}
+{{- end }}
+{{- if $config.clientID }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: native-issuer-{{ $config.clientID }}
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+  annotations:
+    fabrik.example.org/native-client-config-sha256: {{ $configHash | quote }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: keycloak}
+  policyTypes: [Egress]
+  egress:
+    # EKS discovery uses rotating public DNS; no credentials leave Keycloak here.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4]
+      ports: [{protocol: TCP, port: 443}]
+    {{- if eq $config.clientID $controller }}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ $tenant }}}
+          podSelector:
+            matchLabels: {app: vcluster, release: {{ $tenant }}}
+      ports: [{protocol: TCP, port: {{ $config.proof.tenantPodPort }}}]
+    {{- end }}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: native-client-setup
+  labels:
+    app.kubernetes.io/name: native-client-setup
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 120
+  template:
+    metadata:
+      annotations:
+        fabrik.example.org/native-client-config-sha256: {{ $configHash | quote }}
+      labels:
+        app.kubernetes.io/name: native-client-setup
+        {{- include "zentrale.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: native-client-setup
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector: {kubernetes.io/arch: arm64}
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: setup
+          image: {{ $image | quote }}
+          args: [native-client]
+          env:
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            {{- range $key := list "factory" "stream" "task" "agent" }}
+            - name: {{ upper $key }}
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['fabrik.example.org/{{ $key }}']
+            {{- end }}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: public-config, mountPath: /run/native-client/config, readOnly: true}
+            - {name: server-admin, mountPath: /run/native-client/admin, readOnly: true}
+            - {name: public-ca, mountPath: /run/native-client/ca, readOnly: true}
+      volumes:
+        - name: public-config
+          configMap:
+            name: {{ $configName }}
+            defaultMode: 0440
+            items:
+              - {key: config.json, path: config.json}
+        - name: server-admin
+          secret:
+            secretName: keycloak-bootstrap
+            defaultMode: 0440
+            items:
+              - {key: username, path: username}
+              - {key: password, path: password}
+        - name: public-ca
+          secret:
+            secretName: keycloak-tls
+            defaultMode: 0440
+            items:
+              - {key: ca.crt, path: ca.crt}
+{{- end }}

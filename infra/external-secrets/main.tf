@@ -1,0 +1,239 @@
+# Secrets Manager access of a Cell's namespaces for the External Secrets Operator (Spec 51, Secrets aus Secrets Manager;
+# E14.14e, E-122 point 1): one IRSA role per namespace, trusted only by that namespace's ServiceAccount external-secrets and
+# reading only fabrik/<factory>/<cell>/<namespace>/*, plus the secret containers. Values never enter this root or its state.
+# While running Secrets move over (E14.14k), a role may also create exactly the entries its PushSecrets take over.
+terraform {
+  required_version = ">= 1.11.0"
+  required_providers {
+    aws = { source = "hashicorp/aws", version = "6.69.1" }
+  }
+  # Only the bucket comes from `tofu init -backend-config=bucket=…`; the workspace is the Cell, so the state lands at
+  # rebuild/<cell>/external-secrets.tfstate.
+  backend "s3" {
+    key                  = "external-secrets.tfstate"
+    workspace_key_prefix = "rebuild"
+    region               = "eu-central-1"
+    encrypt              = true
+    use_lockfile         = true
+  }
+}
+
+variable "endet" {
+  type        = bool
+  nullable    = false
+  description = "true for a throw-away Cell (spec 11, \"Abbau einer Cell\"): the roll-out runner passes the one decision of infra/zellen/check.py (ende_grund). Its secrets then go without recovery window, so the teardown leaves no name pending (review 18.11., L7); Cell 01 passes false and keeps it."
+  # The variable alone says nothing more; the refusal for a permanent Cell needs its manifest, so it is the precondition on
+  # data.aws_eks_cluster.cell (shortcut: a validation naming var.eingabe would hold it earlier, once a plan here proves it).
+  validation {
+    condition     = contains([true, false], var.endet)
+    error_message = "endet is true or false, the decision of infra/zellen/check.py (ende_grund)."
+  }
+}
+
+variable "eingabe" {
+  type        = string
+  description = "Input file infra/external-secrets/eingabe/<cell>.yaml (schema eingabe/external-secrets.schema.json); its zelle must equal the workspace."
+  validation {
+    condition     = endswith(var.eingabe, ".yaml")
+    error_message = "eingabe is the path of a YAML input file."
+  }
+}
+
+locals {
+  eingabe = yamldecode(file(var.eingabe))
+  zelle   = local.eingabe.zelle
+  spec    = yamldecode(file("${path.module}/../zellen/${local.zelle}.yaml")).spec
+  # The slash before * keeps zentrale away from zentrale-probe.
+  # fab-<f> and kontext-<f> belong to Factory <f>, every other namespace to the Cell's Factory (Spec 11, E23.316).
+  praefix = { for ns, _ in local.eingabe.namensraeume : ns => "fabrik/${try(regex("^(?:fab|kontext)-([a-z][a-z0-9-]*)$", ns)[0], local.spec.factory)}/${local.zelle}/${ns}/" }
+  secrets = merge({}, [for ns, names in local.eingabe.namensraeume : { for n in names : "${ns}/${n}" => { ns = ns, name = "${local.praefix[ns]}${n}" } }]...)
+  # Namespace -> ECR repository prefixes its role may pull from (Argo CD's repo-creds, Spec 51).
+  ecr = try(local.eingabe.ecr, {})
+  # Namespace -> running Secrets its PushSecrets copy once (Spec 51 E14.14k); never also a container, see the precondition.
+  uebernahme = try(local.eingabe.uebernahme, {})
+  # Namespace -> name -> a Secret no running writer has in a new Cell (Spec 51): one random value per Secret for the fields
+  # under zufall, fixed fields under fest, where "{zufall}" stands for it. Written once and write-only, never in the state.
+  erzeugen = merge({}, [for ns, names in try(local.eingabe.erzeugen, {}) : { for n, s in names : "${ns}/${n}" => {
+    ns = ns, name = "${local.praefix[ns]}${n}", felder = merge({ for f in try(s.zufall, []) : f => "{zufall}" }, try(s.fest, {}))
+  } }]...)
+  # Spec 51 (E23.321): the role of zentrale reads the RDS-managed master login of the cell's Zentrale database for the Job
+  # temporal-rolle; exactly that secret and its key, read back fresh from the instance.
+  rds_master = try(local.eingabe.rdsMaster, false)
+  oidc       = trimprefix(data.aws_eks_cluster.cell.identity[0].oidc[0].issuer, "https://")
+  tags = {
+    "fabrik.example.org/cell"    = local.zelle
+    "fabrik.example.org/typ"     = local.spec.typ
+    "fabrik.example.org/factory" = local.spec.factory
+    "fabrik.example.org/stream"  = "plattform"
+    "fabrik.example.org/task"    = "t-1109-external-secrets"
+    "fabrik.example.org/agent"   = "external-secrets"
+  }
+}
+
+provider "aws" {
+  region              = local.spec.region
+  allowed_account_ids = [local.spec.account]
+  default_tags { tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "cell.${local.zelle}" })), local.tags) }
+}
+
+data "aws_eks_cluster" "cell" {
+  name = local.zelle
+  lifecycle {
+    precondition {
+      condition     = terraform.workspace == local.zelle
+      error_message = "The workspace must be the Cell of the input; the state key binds the roles to it."
+    }
+    # A hand-typed -var endet=true never lowers a permanent Cell or a rebuild probe (review 18.11., L1, N2 a, L7); the runner passes ende_grund.
+    precondition {
+      condition     = !var.endet || (local.spec.lebensdauer != "dauerhaft" && !contains(keys(local.spec), "wiederaufbauVon"))
+      error_message = "endet is true only for a throw-away Cell; this Cell's manifest says lebensdauer: dauerhaft or wiederaufbauVon (a rebuild probe ends by infra/cell.sh)."
+    }
+    # The schema's rules again, because tofu does not read the schema: DNS labels short enough for <cell>-eso-<namespace>.
+    precondition {
+      condition = alltrue(flatten([for ns, names in local.eingabe.namensraeume : concat(
+        [can(regex("^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$", ns))],
+        [for n in names : can(regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", n))]
+      )]))
+      error_message = "Namespace and secret names must be DNS labels (namespace at most 40 characters)."
+    }
+    precondition {
+      condition = alltrue(flatten([for ns, prefixes in local.ecr : concat([contains(keys(local.eingabe.namensraeume), ns), length(prefixes) > 0],
+      [for p in prefixes : can(regex("^[a-z0-9]+([-.][a-z0-9]+)*(/[a-z0-9]+([-.][a-z0-9]+)*)*$", p))])]))
+      error_message = "ecr names only namespaces of namensraeume, each with at least one ECR repository prefix."
+    }
+    # A container without a version makes ESO's CreateSecret fail; the PushSecret creates the entry, this root imports it later.
+    precondition {
+      condition = alltrue(flatten([for ns, names in local.uebernahme : concat([contains(keys(local.eingabe.namensraeume), ns), length(names) > 0],
+      [for n in names : can(regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", n)) && !contains(keys(local.secrets), "${ns}/${n}")])]))
+      error_message = "uebernahme names only namespaces of namensraeume and secret names that are no container of this root."
+    }
+    precondition {
+      condition     = (local.rds_master == true || local.rds_master == false) && (!local.rds_master || contains(keys(local.eingabe.namensraeume), "zentrale"))
+      error_message = "rdsMaster is a boolean, and true needs zentrale in namensraeume."
+    }
+  }
+}
+
+# The Cell owns the OIDC provider (infra/cell/karpenter.tf); this root only references it, like infra/bau-ci/plattform.
+data "aws_iam_openid_connect_provider" "host" {
+  url = data.aws_eks_cluster.cell.identity[0].oidc[0].issuer
+}
+
+# The instance of infra/zentrale/rds, named <cell>-zentrale; without it a plan with rdsMaster fails, so the switch follows its apply.
+data "aws_db_instance" "zentrale" {
+  count                  = local.rds_master ? 1 : 0
+  db_instance_identifier = "${local.zelle}-zentrale"
+  lifecycle {
+    postcondition {
+      condition     = length(self.master_user_secret) == 1
+      error_message = "rdsMaster needs the instance's RDS-managed master secret (manage_master_user_password)."
+    }
+  }
+}
+
+# Permissions and boundary in one document (Spec 05: a boundary for every role we create).
+resource "aws_iam_policy" "leser" {
+  for_each = local.praefix
+  name     = "${local.zelle}-eso-${each.key}"
+  policy = jsonencode({ Version = "2012-10-17", Statement = concat([{
+    Sid      = "ReadOwnNamespace"
+    Effect   = "Allow"
+    Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+    Resource = ["arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:${each.value}*"]
+    }], contains(keys(local.ecr), each.key) ? [
+    # GetAuthorizationToken has no resource; the token pulls only what the next statement allows.
+    { Sid = "EcrToken", Effect = "Allow", Action = ["ecr:GetAuthorizationToken"], Resource = ["*"] },
+    {
+      Sid    = "EcrPull"
+      Effect = "Allow"
+      Action = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+      # The repository the prefix names and those below it: spiegel is a tree, eigenbau/blaupause exactly one repository.
+      Resource = flatten([for p in local.ecr[each.key] : [for r in [p, "${p}/*"] : "arn:aws:ecr:${local.spec.region}:${local.spec.account}:repository/${r}"]])
+    },
+    ] : [], contains(keys(local.uebernahme), each.key) ? [{
+      # E14.14k: ESO's PushSecret creates each named entry once with the running value and its managed-by tag. No PutSecretValue,
+      # so an existing value is never overwritten. DeleteSecret only in a Cell with an end, whose PushSecrets delete their entry
+      # when the teardown deletes them (spec 11 "Abbau einer Cell"). The six ? are exactly the suffix Secrets Manager appends.
+      Sid      = "TakeOver"
+      Effect   = "Allow"
+      Action   = concat(["secretsmanager:CreateSecret", "secretsmanager:TagResource"], var.endet ? ["secretsmanager:DeleteSecret"] : [])
+      Resource = [for n in local.uebernahme[each.key] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:${each.value}${n}-??????"]
+    }] : [],
+    # Spec 51 (E23.321): the two statements differ in their attributes (one has a Condition), so the conditional carries them as
+    # JSON strings, which always unify, and the for decodes each one back into the statement list.
+    [for statement in(local.rds_master && each.key == "zentrale" ? [jsonencode({
+      # The master login of the Zentrale database for the Job temporal-rolle, read only, this one secret.
+      Sid      = "ReadRdsMaster"
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+      Resource = [data.aws_db_instance.zentrale[0].master_user_secret[0].secret_arn]
+      }), jsonencode({
+      # Its key decrypts only through Secrets Manager of the region and only for that secret.
+      Sid      = "DecryptRdsMaster"
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt"]
+      Resource = [data.aws_db_instance.zentrale[0].master_user_secret[0].kms_key_id]
+      Condition = { StringEquals = {
+        "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"
+        "kms:EncryptionContext:SecretARN" = data.aws_db_instance.zentrale[0].master_user_secret[0].secret_arn
+      } }
+  })] : []) : jsondecode(statement)]) })
+}
+
+# ESO asks the API server for a token of <namespace>/external-secrets (SecretStore auth.jwt) and exchanges it for this role.
+resource "aws_iam_role" "leser" {
+  for_each             = local.praefix
+  name                 = "${local.zelle}-eso-${each.key}"
+  permissions_boundary = aws_iam_policy.leser[each.key].arn
+  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
+    Effect    = "Allow"
+    Action    = "sts:AssumeRoleWithWebIdentity"
+    Principal = { Federated = data.aws_iam_openid_connect_provider.host.arn }
+    Condition = { StringEquals = {
+      "${local.oidc}:sub" = "system:serviceaccount:${each.key}:external-secrets"
+      "${local.oidc}:aud" = "sts.amazonaws.com"
+    } }
+  }] })
+}
+
+resource "aws_iam_role_policy_attachment" "leser" {
+  for_each   = local.praefix
+  role       = aws_iam_role.leser[each.key].name
+  policy_arn = aws_iam_policy.leser[each.key].arn
+}
+
+# Container only: the value comes from whoever creates it (Spec 51), never from here, so it never lands in the state.
+resource "aws_secretsmanager_secret" "container" {
+  for_each                = local.secrets
+  name                    = each.value.name
+  description             = "Read by namespace ${each.value.ns} of ${local.zelle} through the External Secrets Operator (Spec 51)."
+  recovery_window_in_days = var.endet ? 0 : 7
+  tags                    = merge(local.tags, { "fabrik.example.org/namespace" = each.value.ns })
+}
+
+# A Secret of erzeugen that is no container gets its entry here; one that is a container gets only its value.
+resource "aws_secretsmanager_secret" "erzeugt" {
+  for_each                = { for k, s in local.erzeugen : k => s if !contains(keys(local.secrets), k) }
+  name                    = each.value.name
+  description             = "Value generated once by OpenTofu for namespace ${each.value.ns} of ${local.zelle} (Spec 51)."
+  recovery_window_in_days = var.endet ? 0 : 7
+  tags                    = merge(local.tags, { "fabrik.example.org/namespace" = each.value.ns })
+}
+
+ephemeral "aws_secretsmanager_random_password" "erzeugt" {
+  for_each            = local.erzeugen
+  password_length     = 40
+  exclude_punctuation = true
+}
+
+resource "aws_secretsmanager_secret_version" "erzeugt" {
+  for_each                 = local.erzeugen
+  secret_id                = contains(keys(local.secrets), each.key) ? aws_secretsmanager_secret.container[each.key].id : aws_secretsmanager_secret.erzeugt[each.key].id
+  secret_string_wo         = jsonencode({ for feld, wert in each.value.felder : feld => replace(wert, "{zufall}", ephemeral.aws_secretsmanager_random_password.erzeugt[each.key].random_password) })
+  secret_string_wo_version = 1
+}
+
+output "rollen" {
+  description = "Role ARN per namespace; the ServiceAccount external-secrets of that namespace carries it as eks.amazonaws.com/role-arn."
+  value       = { for ns, role in aws_iam_role.leser : ns => role.arn }
+}

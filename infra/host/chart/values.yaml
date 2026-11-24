@@ -1,0 +1,18 @@
+# Defaults of the chart cell-host. cell and rueck come from tools/cell_host/render.py: cell from the Cell input and its account
+# file, rueck from the Cell's read-back file, agentApi, gruppen and kontextRepositoryId from the Cell's other inputs (api there). Digests stay in the templates: they are pins and the same for every Cell.
+golden: false
+rueck: {}
+# Only for a Cell with spireSchluessel seeder (Cell 01): a Cell with disk has no seeder and no root-check (addons/spire/grundlage.yaml).
+# The one declared image of the SPIRE seeder and server of a further Cell (E23.342), without registry; no template renders it, the
+# steps spire-seed and spire-server of tools/ausrollen/ausserhalb-iac.md read it, the registry comes from the Cell's input. Set from
+# spire-image-digest.txt of round runde-20261118-1207-r53 (wait spire-abbild); shortcut: set by hand, the round does not set it
+# yet (pin.py does not write it), replace with the round writing it (E23.348).
+spireBootstrapAbbild: eigenbau/spire-bootstrap@sha256:f3996ca0a6e9379cdb2f80ecdd794d896e0dc8d86801edeb14f0d542a09864e5
+# The release of every Cell (Spec 11, Cell als Terragrunt-Unit): the keys of fabrik-cell that are the same in every Cell that
+# runs this release (tools/cell_host/render.py, RELEASE). templates render them into fabrik-cell; Cell 01's directory file
+# gets the same lines from its render, so render.py --check refuses a drift. The pin round swaps blaupause here and there
+# in one pass (tools/stand/pin_check.py ROUND_PINS); ontologyCore and rollenBaseline.<factory> change with their release.
+release:
+  rollenBaseline.pilot: '{"quelle":"git:1ea3ebcfacb702f3663b92cfe941e418863fd327:stellwerk/rbac-matrix.yaml","sha256":"sha256:6366efc5bcbf96be02c63a785c75886330da240cc1c908aa57b716bf48c005df","rolle":"mitglied"}'
+  blaupause: 0.1.0=sha256:72559d9d6a8719774117740c959de9db8cd56910886071eed7925827dd3141eb
+  ontologyCore: sfa@22b181da3abfa7386f4a48750241378ed31875da:ontologie/plattform.ttl@sha256:a39d2443b718af2e2fa1d31018608b4d49f604eb96f213e9b72b7781e9fc1502

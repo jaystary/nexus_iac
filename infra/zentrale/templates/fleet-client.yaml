@@ -1,0 +1,109 @@
+{{- if and (eq .Values.phase "applications") .Values.fleetClientSetup }}
+{{- $image := required "fleet client setup requires the verified bootstrapImage" .Values.bootstrapImage }}
+{{- if not (regexMatch (printf "^%s/eigenbau/zentrale-bootstrap@sha256:[0-9a-f]{64}$" (regexQuoteMeta .Values.registry)) $image) }}
+{{- fail "fleet client setup requires the exact own centrale bootstrap repository and digest" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fleet-client-setup
+  labels:
+    app.kubernetes.io/name: fleet-client-setup
+    {{- include "zentrale.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fleet-client-setup
+  labels:
+    app.kubernetes.io/name: fleet-client-setup
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: fleet-client-setup}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: keycloak}
+      ports: [{protocol: TCP, port: 8443}]
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fleet-client-setup
+  # A hook runs after every install and upgrade and replaces the previous Job first: a failed run blocks no later apply, and a new
+  # bootstrapImage meets no immutable Pod template (spec 24, E23.309). The complete client takes no write, so a rerun is harmless.
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+  labels:
+    app.kubernetes.io/name: fleet-client-setup
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 120
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fleet-client-setup
+        {{- include "zentrale.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: fleet-client-setup
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: setup
+          image: {{ $image | quote }}
+          args: [fleet-client]
+          env:
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            {{- range $key := list "factory" "stream" "task" "agent" }}
+            - name: {{ upper $key }}
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['fabrik.example.org/{{ $key }}']
+            {{- end }}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: server-admin, mountPath: /run/fleet-client/admin, readOnly: true}
+            - {name: public-ca, mountPath: /run/fleet-client/ca, readOnly: true}
+      volumes:
+        - name: server-admin
+          secret:
+            secretName: keycloak-bootstrap
+            defaultMode: 0440
+            items:
+              - {key: username, path: username}
+              - {key: password, path: password}
+        - name: public-ca
+          secret:
+            secretName: keycloak-tls
+            defaultMode: 0440
+            items:
+              - {key: ca.crt, path: ca.crt}
+{{- end }}

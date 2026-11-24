@@ -1,0 +1,328 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fabrik.example.org/schemas/konto.schema.json",
+  "title": "Account-Datei (Spec 55 P3)",
+  "description": "Eingabedatei eines AWS-Accounts: infra/konten/<account>.yaml. Der Dateiname ist die Account-ID; eine Cell nennt ihren Account in spec.account und findet die Datei darüber. Schreiber ist die OpenTofu-Wurzel infra/konto, geprüft vor jedem Bau von infra/preflight.sh.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": {
+      "description": "API-Version der Datei.",
+      "const": "fabrik.example.org/v1alpha1",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
+    },
+    "kind": {
+      "description": "Art der Datei.",
+      "const": "Konto",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
+    },
+    "metadata": {
+      "description": "Name des Accounts.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"},
+      "properties": {
+        "name": {
+          "description": "AWS-Account-ID, zwölf Ziffern als Text; gleich dem Dateinamen. Tofu und die Vorprüfung verweigern jeden anderen Account.",
+          "type": "string",
+          "pattern": "^[0-9]{12}$",
+          "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
+        }
+      }
+    },
+    "spec": {
+      "description": "Gewünschter Zustand des Accounts.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["region", "kontoweiteCell", "stateBucket", "quote", "scad", "budgetDeckel", "costAllocationTags"],
+      "x-wirkung": {"kosten": "siehe die Felder", "riskClass": null, "aenderbar": "jederzeit"},
+      "properties": {
+        "region": {
+          "description": "Heimatregion des Accounts: dort liegen State-Bucket und Tofu-Backend jeder Wurzel.",
+          "type": "string",
+          "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$",
+          "x-wirkung": {"kosten": "keine; Datenhaltung folgt der Region (EU-Verarbeitung nach Spec 01)", "riskClass": null, "aenderbar": "nie"}
+        },
+        "kontoweiteCell": {
+          "description": "Die eine dauerhafte Cell dieses Accounts, die die kontoweiten Objekte besitzt: nur für sie laufen die Einheiten, deren exclude auf kontoweit von infra/root.hcl prüft (Athena-Arbeitsgruppe fabrik-ledger, Glue-Datenbanken fabrik_cur und fabrik_ledger, npm-Spiegel, Bau-CI; Spec 11, Kontoweite Namen). Unabhängig von registry.art: eine zweite Cell mit eigener Registry unter anderem pfad besitzt sie nicht. Ein Feld, also genau ein Eigentümer; infra/konten/check.py verlangt eine dauerhafte Cell aus infra/zellen in diesem Account.",
+          "type": "string",
+          "pattern": "^(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$",
+          "x-wirkung": {"kosten": "keine", "riskClass": 3, "aenderbar": "nie"}
+        },
+        "stateBucket": {
+          "description": "S3-Bucket für den OpenTofu-State aller Wurzeln dieses Accounts (Spec 11, Bindung von Manifest, State und Plan).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name"],
+          "x-wirkung": {"kosten": "unter 1 USD im Monat (wenige MB State, versioniert, ohne Ablaufregel)", "riskClass": null, "aenderbar": "nie"},
+          "properties": {
+            "name": {
+              "description": "Name des Buckets; die Units der Terragrunt-Wurzeln und tools/ausrollen lesen ihn von hier (Spec 55 P2). Ein Bucket, den eine Cell-Wurzel anlegte, heißt <cell>-<account>-rebuild-state.",
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
+            },
+            "uebernehmen": {
+              "description": "true: der Bucket besteht schon (angelegt von einem früheren Schreiber, für 999988887777 von infra/cell der Cell 01) und infra/konto übernimmt ihn samt Schutzkonfiguration per import, statt ihn neu anzulegen. Im neuen Account false.",
+              "type": "boolean",
+              "default": false,
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+            }
+          }
+        },
+        "quote": {
+          "description": "Sollwerte der EC2-vCPU-Quoten in der Heimatregion; infra/preflight.sh meldet FAIL, wenn eine Quote darunter liegt. Erhöhen ist ein Handgriff in Service Quotas (AK-05-05).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["vcpuOnDemand", "vcpuSpot"],
+          "x-wirkung": {"kosten": "keine; die Quote ist eine Obergrenze, kein Verbrauch", "riskClass": null, "aenderbar": "jederzeit"},
+          "properties": {
+            "vcpuOnDemand": {
+              "description": "Mindestquote Running On-Demand Standard Instances (L-1216C47A) in vCPU. 8 reicht für die kleinste Variante (Spec 05); ohne Quote startet kein Knoten.",
+              "type": "integer",
+              "minimum": 0,
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "vcpuSpot": {
+              "description": "Mindestquote All Standard Spot Instance Requests (L-34B43A08) in vCPU; 32 erst mit den Karpenter-Pools (Spec 05), 0 schaltet die Prüfung ab.",
+              "type": "integer",
+              "minimum": 0,
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+            }
+          }
+        },
+        "budgetDeckel": {
+          "description": "Ein Monatsalarm mit Deckel ausschließlich aus dem Cell-Manifest. Account-Felder bestimmen Kurs, Zeitraum, Schwellen und Secret-Verweis. Das UTC-Tageslimit ist beschrieben, erzeugt aber keine AWS-Ressource.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cells", "euroProUtcTag", "usdProEuro", "kursdatum", "schwellenProzent", "empfaengerSecret", "cellDatei", "periodeAb"],
+          "properties": {
+            "cells": {
+              "description": "Erfasste Cell- und EKS-Cluster-Tags. Die Pilot-Cells 01 und 99 teilen den Monatsrahmen; Tax bleibt ausgeschlossen.",
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9-]+$"
+              },
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "euroProUtcTag": {
+              "description": "Beschriebenes Limit je UTC-Tag in EUR vor Steuern: 20 EUR. Kein DAILY-Budget, keine Abschaltung und keine neue AWS-Ressource. Ein zeitlich begrenzter Decision Record kann einen abweichenden Wert vorgeben (E-311: 30 USD bis 16.11.2026 07:00 UTC); dessen Betrag ersetzt dieses dauerhafte Feld nicht.",
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "usdProEuro": {
+              "description": "Belegter Wechselkurs als USD je EUR; für den Umzug 1.1172 mit Kursdatum 2026-11-14. Limit wird auf zwei USD-Nachkommastellen abgerundet.",
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "kursdatum": {
+              "description": "Datum des belegten Wechselkurses (YYYY-MM-DD); Teil des Budget-Tags exchange-rate-date.",
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+              "format": "date",
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "schwellenProzent": {
+              "description": "Eine bis fünf unterschiedliche ACTUAL-Schwellen in Prozent; GREATER_THAN und PERCENTAGE. Bestand: 50, 80, 100.",
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 5,
+              "uniqueItems": true,
+              "items": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 100
+              },
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "empfaengerSecret": {
+              "description": "Name eines bestehenden Secrets Manager Secrets in spec.region; SecretString hält genau die freigegebene Warnadresse. Nur Tofu liest sie beim Plan. Kein ARN, keine Adresse und kein Secret-Wert in der Account-Datei.",
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_./-]{1,128}$",
+              "x-secret-ref": true,
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "uebernehmen": {
+              "description": "true importiert ausschließlich den bestehenden MONTHLY-Alarm mit Account-ID:Budgetname; false legt ihn an.",
+              "type": "boolean",
+              "default": false,
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "cellDatei": {
+              "description": "Pfad des Cell-Manifests relativ zur Account-Datei; metadata.name und spec.factory liefern Namen/Tags des einzigen Monatsalarms, spec.budgetDeckel.euroProMonat bleibt die einzige Quelle des Monatsdeckels. Der Account der Cell muss diesem Account entsprechen.",
+              "type": "string",
+              "pattern": "^(?!/)(?!.*\\\\).+\\.yaml$",
+              "x-wirkung": {"kosten": "Monatsdeckel nur aus dem Cell-Manifest", "riskClass": null, "aenderbar": "nie"}
+            },
+            "periodeAb": {
+              "description": "Beginn des bestehenden Monatsbudgets als UTC-Datum; 2026-10-01 bleibt bei Übernahme erhalten. Tofu verwendet Mitternacht UTC.",
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+              "format": "date",
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
+            }
+          },
+          "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+        },
+        "costAllocationTags": {
+          "description": "Sechs accountweite Cost Allocation Tags. Je Key ein Objekt in infra/konto mit Status Active und prevent_destroy; fremde Tags bleiben unberührt.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["factory", "cell", "stream", "task", "agent", "eksCluster"],
+          "properties": {
+            "factory": {
+              "description": "Kostenzuordnung über factory.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["schluessel"],
+              "properties": {
+                "schluessel": {
+                  "description": "Exakter bereits vom bisherigen Aktivierungshelfer verwalteter Tag-Key.",
+                  "type": "string",
+                  "const": "fabrik.example.org/factory",
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                },
+                "uebernehmen": {
+                  "description": "true importiert den bereits vorhandenen Key; false verwaltet ihn erstmals. Der Key muss von AWS entdeckt sein.",
+                  "type": "boolean",
+                  "default": false,
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                }
+              },
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "cell": {
+              "description": "Kostenzuordnung über cell.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["schluessel"],
+              "properties": {
+                "schluessel": {
+                  "description": "Exakter bereits vom bisherigen Aktivierungshelfer verwalteter Tag-Key.",
+                  "type": "string",
+                  "const": "fabrik.example.org/cell",
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                },
+                "uebernehmen": {
+                  "description": "true importiert den bereits vorhandenen Key; false verwaltet ihn erstmals. Der Key muss von AWS entdeckt sein.",
+                  "type": "boolean",
+                  "default": false,
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                }
+              },
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "stream": {
+              "description": "Kostenzuordnung über stream.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["schluessel"],
+              "properties": {
+                "schluessel": {
+                  "description": "Exakter bereits vom bisherigen Aktivierungshelfer verwalteter Tag-Key.",
+                  "type": "string",
+                  "const": "fabrik.example.org/stream",
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                },
+                "uebernehmen": {
+                  "description": "true importiert den bereits vorhandenen Key; false verwaltet ihn erstmals. Der Key muss von AWS entdeckt sein.",
+                  "type": "boolean",
+                  "default": false,
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                }
+              },
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "task": {
+              "description": "Kostenzuordnung über task.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["schluessel"],
+              "properties": {
+                "schluessel": {
+                  "description": "Exakter bereits vom bisherigen Aktivierungshelfer verwalteter Tag-Key.",
+                  "type": "string",
+                  "const": "fabrik.example.org/task",
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                },
+                "uebernehmen": {
+                  "description": "true importiert den bereits vorhandenen Key; false verwaltet ihn erstmals. Der Key muss von AWS entdeckt sein.",
+                  "type": "boolean",
+                  "default": false,
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                }
+              },
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "agent": {
+              "description": "Kostenzuordnung über agent.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["schluessel"],
+              "properties": {
+                "schluessel": {
+                  "description": "Exakter bereits vom bisherigen Aktivierungshelfer verwalteter Tag-Key.",
+                  "type": "string",
+                  "const": "fabrik.example.org/agent",
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                },
+                "uebernehmen": {
+                  "description": "true importiert den bereits vorhandenen Key; false verwaltet ihn erstmals. Der Key muss von AWS entdeckt sein.",
+                  "type": "boolean",
+                  "default": false,
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                }
+              },
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "eksCluster": {
+              "description": "Kostenzuordnung über eksCluster.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["schluessel"],
+              "properties": {
+                "schluessel": {
+                  "description": "Exakter bereits vom bisherigen Aktivierungshelfer verwalteter Tag-Key.",
+                  "type": "string",
+                  "const": "aws:eks:cluster-name",
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                },
+                "uebernehmen": {
+                  "description": "true importiert den bereits vorhandenen Key; false verwaltet ihn erstmals. Der Key muss von AWS entdeckt sein.",
+                  "type": "boolean",
+                  "default": false,
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                }
+              },
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            }
+          },
+          "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+        },
+        "scad": {
+          "description": "Sollwert von Split Cost Allocation Data für EKS (Kosten je Pod im CUR). Der Schalter selbst steht nur in der Billing-Konsole des Payers und hat keine API; infra/preflight.sh prüft bei resource-requests, dass ein CUR-2.0-Export die SCAD-Spalten enthält (angelegt von infra/cell), und meldet sonst WARN.",
+          "enum": ["aus", "resource-requests"],
+          "x-wirkung": {"kosten": "keine Gebühr; mehr Zeilen im CUR und damit etwas mehr S3 und Athena", "riskClass": null, "aenderbar": "jederzeit"}
+        },
+        "loeschschutzAufgehoben": {
+          "description": "Dauerhafte Cells dieses Accounts (lebensdauer dauerhaft in infra/zellen), deren Löschschutz durch AWS aufgehoben ist; je Name ein Schalter. Ohne Eintrag verweigert AWS den Admin-Identitäten der Manifeste das Löschen der Objekte mit dem Tag fabrik.example.org/cell der Cell und ihrer Buckets <cell>-* (Deny-Policy von infra/konto, E23.321). Ein Eintrag nur mit Go des Inhabers, wirksam erst mit dem Apply von infra/konto (README, Löschschutz); infra/konto verweigert einen Namen, der keine dauerhafte Cell des Accounts ist.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$"
+          },
+          "default": [],
+          "x-wirkung": {"kosten": "keine", "riskClass": 3, "aenderbar": "jederzeit"}
+        }
+      }
+    }
+  }
+}

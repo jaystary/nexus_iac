@@ -1,0 +1,20 @@
+{{- /* StorageClass gp3 of a Cell with spec.grundlageVorForgejo (spec 11, Reihenfolge einer leeren Cell; E23.342): the Zentrale's
+   volumes need it before Forgejo, from which Argo CD syncs the Cell's directory, so this release is its one writer there and
+   blaupause/cell-host renders none for such a Cell. The same object as workloads/basis/speicherklassen.yaml of the Cell host chart. */ -}}
+{{- with .Values.speicherklasse }}
+{{- if not (regexMatch "^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}$" (.kmsKeyId | default "")) }}{{ fail "speicherklasse.kmsKeyId is the ARN of the Cell's EBS key (output ebs_key_arn of infra/cell)" }}{{- end }}
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ $.Values.storageClass }}
+  labels:
+    {{- include "zentrale.labels" $ | nindent 4 }}
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+  kmsKeyId: {{ .kmsKeyId }}
+reclaimPolicy: {{ if .wegwerf }}Delete{{ else }}Retain{{ end }}
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+{{- end }}

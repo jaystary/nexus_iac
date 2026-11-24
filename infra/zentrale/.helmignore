@@ -1,0 +1,19 @@
+# OpenTofu next to the chart: the root's run directory holds provider binaries, far beyond the release Secret's 1 MiB.
+wurzel/
+eingabe/
+eventlog/
+rds/
+keycloak/
+.terraform/
+# The templates read only sql/ and stand/; tests, tools and the acceptance helpers pushed the release Secret past 1 MiB (15.11.2026).
+abnahme/
+bootstrap/
+/*_test.go
+/*_test.py
+/*.sh
+/*.md
+/cnpg-values.yaml
+# E23.340: the comparison render of the Systeme objects is a test file, not part of the release.
+/testdata/
+# Terragrunt writes one into every directory of its copy of the repository (infra/root.hcl); it is binary, never a template.
+.terragrunt-source-manifest

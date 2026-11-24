@@ -1,0 +1,73 @@
+{{- $root := . -}}
+{{- range $component := list "collector" "mimir" "loki" "tempo" "grafana" }}
+{{- $file := ternary "grafana.ini" (printf "%s.yaml" $component) (eq $component "grafana") }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "obs.name" $component }}-config
+  namespace: observability
+  labels:
+    {{- include "obs.labels" $root | nindent 4 }}
+data:
+  {{ $file }}: |
+    {{- tpl ($root.Files.Get (printf "config/%s" $file)) $root | nindent 4 }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-provisioning
+  namespace: observability
+  labels:
+    {{- include "obs.labels" . | nindent 4 }}
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    prune: true
+    datasources:
+      - name: Mimir
+        uid: mimir
+        type: prometheus
+        access: proxy
+        url: https://mimir.observability.svc.cluster.local:9009/prometheus
+        editable: false
+        isDefault: true
+        jsonData: {tlsSkipVerify: false, httpMethod: POST}
+      - name: Loki
+        uid: loki
+        type: loki
+        access: proxy
+        url: https://loki.observability.svc.cluster.local:3100
+        editable: false
+        jsonData: {tlsSkipVerify: false}
+      - name: Tempo
+        uid: tempo
+        type: tempo
+        access: proxy
+        url: https://tempo.observability.svc.cluster.local:3200
+        editable: false
+        jsonData: {tlsSkipVerify: false}
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: fabrik
+        orgId: 1
+        folder: Factory
+        type: file
+        disableDeletion: true
+        allowUiUpdates: false
+        options: {path: /etc/grafana/dashboards}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard
+  namespace: observability
+  labels:
+    {{- include "obs.labels" . | nindent 4 }}
+data:
+  fabrik.json: |
+    {{- .Files.Get "config/dashboard.json" | nindent 4 }}
+  bau-pruefschichten.json: |
+    {{- .Files.Get "dashboards/bau-pruefschichten.json" | nindent 4 }}

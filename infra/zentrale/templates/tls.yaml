@@ -1,0 +1,51 @@
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: zentrale-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: zentrale-ca
+spec:
+  isCA: true
+  commonName: zentrale-test-ca
+  secretName: zentrale-ca
+  duration: 8760h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  issuerRef:
+    name: zentrale-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: zentrale-ca
+spec:
+  ca: {secretName: zentrale-ca}
+{{- range $name := list "keycloak" "forgejo" }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-tls
+spec:
+  secretName: {{ $name }}-tls
+  duration: 2160h
+  renewBefore: 360h
+  dnsNames:
+    - {{ $name }}.{{ $.Release.Namespace }}.svc.cluster.local
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: zentrale-ca
+    kind: Issuer
+{{- end }}

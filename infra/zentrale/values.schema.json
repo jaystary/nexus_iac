@@ -1,0 +1,1008 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": [
+    "phase",
+    "registry",
+    "factory",
+    "stream",
+    "task",
+    "agent",
+    "keycloakMapper"
+  ],
+  "properties": {
+    "postgresRoles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "ensure"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$"},
+          "ensure": {"enum": ["present", "absent"]},
+          "login": {"type": "boolean"},
+          "superuser": {"const": false},
+          "bypassrls": {"type": "boolean", "description": "Erlaubt der Sicherungsrolle, Tabellen unter FORCE ROW LEVEL SECURITY zu lesen (Spec 51 E13.171). PostgreSQL-Default ist false."},
+          "inRoles": {"type": "array", "items": {"enum": ["pg_read_all_data"]}},
+          "passwordSecret": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {"name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$"}}
+          }
+        },
+        "if": {"required": ["bypassrls"], "properties": {"bypassrls": {"const": true}}},
+        "then": {"properties": {"name": {"const": "sicherung"}}}
+      }
+    },
+    "eventLogReader": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-optional": true,
+      "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+      "description": "Leser des Event Log für die Factory API (Spec 51, E14.22). Sind beide Namen gesetzt, rendert das Chart die CNPG-Rolle factory_api_leser (LOGIN, ohne weitere Rolle), das ExternalSecret factory-api-leser-db mit ihrem Passwort und das ExternalSecret agent-api-event-log mit demselben Passwort als pgpass im Namespace der Factory API (managementPlane.agentAPI.namespace). Leer rendert nichts davon. Die Wurzel der Zentrale setzt beide; die Rechte auf pilot.workflow_events vergibt der Schreiber des Schemas, nicht dieses Chart.",
+      "properties": {
+        "secretName": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/zentrale/event-log-leser)?$",
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Eintrag im Secrets Manager mit dem Schlüssel password: fabrik/<factory>/<cell>/zentrale/event-log-leser, unter dem Präfix, das die IRSA-Rolle von zentrale lesen darf. CNPG setzt daraus das Passwort der Rolle. Leer schaltet den Leser ab; die Rolle bleibt dann in PostgreSQL, bis ein Eintrag mit ensure absent sie entfernt."
+        },
+        "agentAPISecretName": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/[a-z0-9-]+/event-log-leser)?$",
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Eintrag im Secrets Manager mit demselben Passwort für die Factory API: fabrik/<factory>/<cell>/<managementPlane.agentAPI.namespace>/event-log-leser, mit demselben Präfix wie secretName; sonst bricht der Render ab. ESO schreibt daraus die Datei pgpass ins Secret agent-api-event-log."
+        }
+      }
+    },
+    "eventLog": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-optional": true,
+      "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+      "description": "Schreiber des Event Log für die Factory API (Spec 51, E14.23). Ist ein Feld gesetzt, müssen alle gesetzt sein und eventLogReader auch; dann rendert das Chart die CNPG-Rollen factory_api_schreiber und event_log_schema (Mitglied von context_owner), pg_hba, das die drei Event-Log-Rollen nur über TLS an factory_pilot_context lässt, die ExternalSecrets factory-api-schreiber-db, event-log-schema-db und agent-api-event-log-schreiber, die ConfigMap agent-api-postgres-ca und den Job event-log-schema-<sha>, der pilot.workflow_events und sql/rechte.sql anwendet. Leer rendert nichts davon. Die Wurzel der Zentrale setzt alle Felder, sobald die CA des Clusters lesbar ist.",
+      "properties": {
+        "writerSecretName": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/zentrale/event-log-schreiber)?$",
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Eintrag im Secrets Manager mit dem Schlüssel password für die Rolle factory_api_schreiber: fabrik/<factory>/<cell>/zentrale/event-log-schreiber, mit dem Präfix von eventLogReader.secretName; sonst bricht der Render ab."
+        },
+        "agentAPIWriterSecretName": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/[a-z0-9-]+/event-log-schreiber)?$",
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Eintrag im Secrets Manager mit demselben Passwort für die Factory API: fabrik/<factory>/<cell>/<managementPlane.agentAPI.namespace>/event-log-schreiber. ESO schreibt daraus die Datei pgpass ins Secret agent-api-event-log-schreiber."
+        },
+        "schemaSecretName": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/zentrale/event-log-schema)?$",
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Eintrag im Secrets Manager mit dem Passwort der Rolle event_log_schema, mit der der Job event-log-schema sich anmeldet: fabrik/<factory>/<cell>/zentrale/event-log-schema."
+        },
+        "agentControllerWriterSecretName": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/fab-[a-z0-9-]+/event-log-schreiber)?$",
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Eintrag im Secrets Manager mit demselben Passwort der Rolle factory_api_schreiber für den Agent Controller der Factory (Spec 51, E5.2k): fabrik/<factory>/<cell>/fab-<factory>/event-log-schreiber, mit dem Präfix von eventLogReader.secretName; sonst bricht der Render ab. Gesetzt rendert das Chart im Namespace fab-<factory> das ExternalSecret agent-controller-event-log (pgpass) und die ConfigMap agent-controller-postgres-ca; der vCluster der Factory kopiert beide nach stellwerk. Leer rendert nichts davon. Die Wurzel setzt es mit temporal.server."
+        },
+        "factories": {
+          "type": "array",
+          "default": [],
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,30}$"},
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Weitere Factories der Cell ohne Systeme-Datenbank (Spec 59 Abschnitt 6.1 „Systeme-Verzeichnis als Eingabe“, E23.340): je Factory f nur ihr Event Log wie unter systeme.factories, also die Rollen factory_api_leser_<f> und factory_api_schreiber_<f> mit ihren pg_hba-Zeilen, ihre zwei ExternalSecrets aus <prefix>/zentrale/event-log-{leser,schreiber}-<f>, zwei pgpass der Factory API, den Job event-log-schema-<f>-<sha> und die ConfigMap zuordnung-<sha>; keine Rolle, Datenbank, kein Geheimnis und kein Job der Systeme. Nur mit eventLog und nie zugleich in systeme.factories, sonst bricht der Render ab. Die Wurzel setzt es aus den übrigen Schlüsseln von keycloak.factories ohne Eintrag unter systeme."
+        },
+        "agentControllerFactories": {
+          "type": "array",
+          "default": [],
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,30}$"},
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Weitere Factories aus systeme.factories oder eventLog.factories (Spec 59 Abschnitt 12.5), deren Agent Controller mit der Rolle factory_api_schreiber_<f> ins Schema <f> des Event Log schreibt; nur mit agentControllerWriterSecretName und nur Namen aus systeme.factories oder eventLog.factories, sonst bricht der Render ab. Je Factory f rendert das Chart im Namespace fab-<f> das ExternalSecret agent-controller-event-log (pgpass auf postgres-rw, aus <prefix>/fab-<f>/event-log-schreiber) und die ConfigMap agent-controller-postgres-ca. Leer rendert nichts davon. Die Wurzel setzt es mit temporal.server aus den übrigen Schlüsseln von keycloak.factories."
+        },
+        "caPEM": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(-----BEGIN CERTIFICATE-----\\n[A-Za-z0-9+/=\\n]+-----END CERTIFICATE-----\\n?)*$",
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Öffentliche CA des CNPG-Clusters (ca.crt aus dem Secret postgres-ca), nur CERTIFICATE-Blöcke; ein privater Schlüssel bricht den Render ab. Die Wurzel liest sie bei jedem Plan; das Chart legt sie als ConfigMap agent-api-postgres-ca für sslmode=verify-full der Factory API ab."
+        },
+        "sha256": {
+          "type": "string",
+          "default": "",
+          "pattern": "^([0-9a-f]{64})?$",
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "SHA-256 von caPEM in Hex; passt er nicht, bricht der Render ab, damit nur die gelesene CA ankommt."
+        }
+      }
+    },
+    "systeme": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-optional": true,
+      "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+      "description": "Datenbank der Systeme, factory_pilot_systeme (Spec 51, E21.32; Spec 59 Abschnitt 6.1). Ist ein Name gesetzt, müssen alle drei gesetzt sein; dann rendert das Chart die CNPG-Rollen systeme_owner (ohne LOGIN, Eigentümer), systeme_schema (LOGIN, Mitglied von systeme_owner, Anmeldung des Schema-Jobs) und systeme_api (LOGIN, ohne weitere Rolle, die Factory API), die Datenbank factory_pilot_systeme mit dem Eigentümer systeme_owner, pg_hba, das beide Anmeldungen und die Rolle sicherung nur über TLS an diese Datenbank lässt und die übrigen Rollen dort abweist, die ExternalSecrets systeme-schema-db, systeme-api-db und agent-api-systeme und den Job systeme-schema-<sha>, der die Dateien aus sql erst an einem Wegwerf-Server prüft und dann anwendet. Leer rendert nichts davon; Rollen, Datenbank und Daten bleiben dann in PostgreSQL. Die Wurzel der Zentrale setzt alle drei und sql zusammen mit eventLog, nur wenn ihre Eingabe unter systeme die Factory des Cell-Manifests nennt (E23.340).",
+      "properties": {
+        "schemaSecretName": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/zentrale/systeme-schema)?$",
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Eintrag im Secrets Manager mit dem Schlüssel password für die Rolle systeme_schema: fabrik/<factory>/<cell>/zentrale/systeme-schema, unter dem Präfix, das die IRSA-Rolle von zentrale lesen darf. Nur der Schema-Job meldet sich damit an."
+        },
+        "apiSecretName": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/zentrale/systeme-api)?$",
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Eintrag im Secrets Manager mit dem Schlüssel password für die Rolle systeme_api: fabrik/<factory>/<cell>/zentrale/systeme-api, mit dem Präfix von schemaSecretName; sonst bricht der Render ab. CNPG setzt daraus das Passwort der Rolle."
+        },
+        "agentAPISecretName": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/[a-z0-9-]+/systeme-api)?$",
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Eintrag im Secrets Manager mit demselben Passwort für die Factory API: fabrik/<factory>/<cell>/<managementPlane.agentAPI.namespace>/systeme-api, mit dem Präfix von schemaSecretName; sonst bricht der Render ab. ESO schreibt daraus die Datei pgpass ins Secret agent-api-systeme."
+        },
+        "sql": {
+          "type": "object",
+          "additionalProperties": {"type": "string"},
+          "propertyNames": {"pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)*\\.(sql|sh)$"},
+          "default": {},
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Die Dateien des Systeme-Verzeichnisses, das die Eingabe der Wurzel unter systeme nennt (Spec 59 Abschnitt 6.1, E23.340): Pfad unter dem Verzeichnis → Inhalt. Die Jobs systeme-schema-<sha> und systeme-ruecksetzen-<revision>-<sha> hängen sie unter ihren Pfaden ein; der Hash ihres Namens nimmt jede Datei als sql/systeme/<pfad>, wie bis E23.340 im Chart. Nur zusammen mit den drei Namen, sonst bricht der Render ab."
+        },
+        "ruecksetzen": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision", "datenklasse"],
+          "x-optional": true,
+          "x-wirkung": {"kosten": "keine Cloud-Kosten; ein Job mit 50m CPU für Sekunden", "riskClass": 2, "aenderbar": "jederzeit", "text": "nur steigend und allein in einem Plan; solange es steht, ändert sich am Release nichts sonst; Entfernen schaltet es ab"},
+          "description": "Zurücksetzen von factory_pilot_systeme aus factory_pilot_systeme_vorlage (Spec 59 Abschnitt 6.1, E23.322). Die Wurzel setzt es aus systemeRuecksetzen der Eingabe und der datenklasse des Cell-Manifests; das Chart rendert dann den Job systeme-ruecksetzen-<revision>-<hash>. Löscht alle Zeilen, die seit dem Schema-Job geschrieben wurden; nur mit allen drei Namen von systeme.",
+          "properties": {
+            "revision": {"type": "integer", "minimum": 1, "description": "Revision des Zurücksetzens; eine schon angewandte ist ein Lauf ohne Wirkung.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+            "datenklasse": {"const": "synthetisch", "description": "datenklasse der Cell aus infra/zellen/<cell>.yaml; nur synthetische Zeilen dürfen gelöscht werden.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}}
+          }
+        },
+        "factories": {
+          "type": "array",
+          "default": [],
+          "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,30}$"},
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Weitere Factories der Cell neben der des Manifests (Spec 59 Abschnitt 12.5, Spec 51 „Weitere Factory“) auf demselben Server, mit dem Namen der Factory als Präfix und eigenen Rollen; nur mit den drei Namen oben und mit eventLog, sonst bricht der Render ab. Je Factory f (in Rollen- und Schemanamen Bindestrich als Unterstrich, im Namen der Datenbank unverändert wie im Wächter der Factory API) hängt das Chart an den Cluster postgres die Rollen systeme_owner_<f> (NOLOGIN), systeme_schema_<f> (Mitglied nur von systeme_owner_<f>), systeme_api_<f>, factory_api_leser_<f> und factory_api_schreiber_<f> und ihre pg_hba-Zeilen an und rendert die Datenbank factory_<f>_systeme (Eigentümer systeme_owner_<f>), vier ExternalSecrets der Rollen aus <prefix>/zentrale/{systeme-schema,systeme-api,event-log-leser,event-log-schreiber}-<f>, drei pgpass der Factory API in <managementPlane.agentAPI.namespace>, die Jobs systeme-schema-<f>-<sha> und event-log-schema-<f>-<sha>, die die Dateien von pilot über sql/zuordnung.sh auf die Namen der Factory abbilden, und die ConfigMap zuordnung-<sha>. Kein anderes Objekt von pilot ändert sich. Leer rendert nichts davon. Die Wurzel setzt es aus den übrigen Factories mit Eintrag unter systeme (E23.340)."
+        },
+        "factoriesVorlage": {
+          "type": "boolean",
+          "default": false,
+          "x-optional": true,
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Vorlage eines Zurücksetzens für die weiteren Factories aus factories (Spec 59 Abschnitte 6.1 und 12.5): aus. Vorlage und Zurücksetzen sind nur für pilot erklärt (E23.322); der Schema-Job einer weiteren Factory schneidet die Schritte der Vorlage mit sql/ohne-vorlage.sh aus seiner Kopie von job.sh, ihr Eigentümer hat kein CREATEDB, und ihre Anmeldungen erreichen keine Datenbank außer ihrer eigenen. true bricht den Render ab, bis ein Ticket Rechte, pg_hba und einen Job des Zurücksetzens für eine weitere Factory erklärt."
+        }
+      }
+    },
+    "fleetClientSetup": {
+      "type": "boolean"
+    },
+    "loginThemeSetup": {"type": "boolean", "default": false, "description": "Job login-theme (Spec 24, Login-Theme fabrik): setzt loginTheme des Realms fabrik, wenn Keycloak das Theme geladen hat; idempotent.", "x-wirkung": {"kosten": "ein Job je Install und Update", "riskClass": 2, "aenderbar": "jederzeit"}},
+    "contextReaderClientSetup": {"type": "boolean", "default": false, "description": "Job context-reader-client (Spec 42): legt den öffentlichen Device-Client context-reader an; ein gleicher Client bleibt, ein abweichender stoppt den Job.", "x-wirkung": {"kosten": "ein Job je Install und Update", "riskClass": 2, "aenderbar": "jederzeit"}},
+    "forgejoBootstrap": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-optional": true,
+      "description": "Job forgejo-bootstrap (Spec 51, E23.321): technische Konten, Rechte und je leerem Container in Secrets Manager ein Token. Die Wurzel der Zentrale setzt die Felder aus forgejoBootstrap der Eingabe und infra/forgejo-bau/eingabe/<zelle>.json.",
+      "x-wirkung": {"kosten": "ein Job je Install und Update", "riskClass": 2, "aenderbar": "jederzeit"},
+      "properties": {
+        "modus": {"type": "string", "default": "", "enum": ["", "pruefen", "schreiben"], "description": "Leer rendert nichts; pruefen zählt, schreiben schreibt.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "zelle": {"type": "string", "default": "", "pattern": "^([a-z0-9]+(-[a-z0-9]+)+)?$", "description": "Name der Cell, gleich zelle der Eingabe.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "eingabe": {"type": "string", "default": "", "pattern": "^(\\{[\\s\\S]*\\})?$", "description": "Inhalt von infra/forgejo-bau/eingabe/<zelle>.json; der Job prüft jedes Feld.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}}
+      }
+    },
+    "forgejoAdmin": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-optional": true,
+      "description": "Job forgejo-admin (Spec 51, E23.321): legt bau-admin an, wenn es fehlt, und sein Token im Secret forgejo-bau-admin, wenn das Secret fehlt. Die Wurzel der Zentrale setzt alle drei Felder aus forgejoAdmin der Eingabe und spec.netz des Cell-Manifests.",
+      "x-wirkung": {"kosten": "ein Job je Install und Update", "riskClass": 2, "aenderbar": "jederzeit"},
+      "properties": {
+        "enabled": {"type": "boolean", "default": false, "description": "Rendert Konto, Rolle, NetworkPolicies und den Job.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "apiServiceIP": {"type": "string", "default": "", "pattern": "^([0-9]{1,3}(\\.[0-9]{1,3}){3})?$", "description": "ClusterIP von default/kubernetes, erste Adresse von spec.netz.serviceCidr.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "netzCIDR": {"type": "string", "default": "", "pattern": "^([0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2})?$", "description": "Netz der Cell (spec.netz.cidr) mit den Endpunkten der API.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}}
+      }
+    },
+    "temporalRolle": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-optional": true,
+      "description": "Job temporal-rolle-<sha> (Spec 51, E23.321): setzt LOGIN und Passwort der Rolle temporal auf der RDS-Instanz der Zentrale als RDS-Master mit infra/temporal/rolle.sql, nur wenn sich temporal mit seinem Passwort nicht anmelden kann; pruefen meldet das nur. Leeres modus rendert nichts. Die Wurzel der Zentrale setzt alle Felder aus temporalRolle der Eingabe, dem Modul rds, infra/temporal und spec.netz.",
+      "x-wirkung": {"kosten": "ein Job mit 10m CPU und 32 MiB für höchstens 300 Sekunden je Änderung", "riskClass": 2, "aenderbar": "jederzeit"},
+      "properties": {
+        "modus": {"type": "string", "default": "", "enum": ["", "pruefen", "schreiben"], "description": "pruefen meldet eine Abweichung ohne zu schreiben, schreiben führt rolle.sql aus.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "masterSecretARN": {"type": "string", "default": "", "pattern": "^(arn:aws:secretsmanager:eu-central-1:[0-9]{12}:secret:rds!db-[0-9a-f-]+-[A-Za-z0-9]{6})?$", "description": "ARN des von RDS verwalteten Master-Secrets (Ausgabe database.master_secret des Moduls rds).", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "host": {"type": "string", "default": "", "pattern": "^([a-z0-9-]+\\.[a-z0-9]+\\.eu-central-1\\.rds\\.amazonaws\\.com)?$", "description": "Adresse der RDS-Instanz.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "sqlSecretName": {"type": "string", "default": "", "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/zentrale/temporal-sql)?$", "description": "Eintrag mit dem Passwort der Rolle temporal, den die Wurzel schreibt.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "netzCIDR": {"type": "string", "default": "", "pattern": "^([0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2})?$", "description": "Netz der Cell (spec.netz.cidr) mit der RDS-Instanz.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "rdsCaPEM": {"type": "string", "default": "", "pattern": "^((-----BEGIN CERTIFICATE-----\\n[A-Za-z0-9+/=\\n]+-----END CERTIFICATE-----\\n?)+)?$", "description": "Öffentliches RDS-CA-Bündel der Region aus infra/temporal/rds-ca.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "rolleSQL": {"type": "string", "default": "", "pattern": "^((--[^\\n]*\\n)+\\\\set ON_ERROR_STOP on\\n[\\s\\S]*)?$", "description": "Inhalt von infra/temporal/rolle.sql.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}}
+      }
+    },
+    "saat": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Buckets der Saat (Spec 51, Saat und Stand-Index). Ist bucket leer, rendert das Chart weder saat-upload noch stand-writer.",
+      "properties": {
+        "bucket": {
+          "type": "string",
+          "default": "",
+          "pattern": "^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])?$",
+          "description": "Saat-Bucket, Ausgabe `bucket` von infra/saat. Gesetzt: saat-upload legt je Push in Forgejo ein Bundle dort ab, stand-writer alle 10 min einen Stand (S3 unter 1 USD im Monat). Objekte bleiben 35 Tage unter Object Lock und lassen sich in der Zeit nicht löschen."
+        },
+        "stateBucket": {
+          "type": "string",
+          "default": "",
+          "pattern": "^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])?$",
+          "description": "State-Bucket der Cell (<cell>-<konto>-rebuild-state); stand-writer hält je State-Objekt die S3-Version fest. Pflicht, wenn bucket gesetzt ist."
+        },
+        "statePrefixe": {
+          "type": "array",
+          "default": [],
+          "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9/._-]*/$"},
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Präfixe des State-Buckets, die stand-writer allein auflistet. Leer (kontoweite Cell) listet er den ganzen Bucket; eine weitere Cell darf nur ihre eigenen Präfixe rebuild/<cell>/ und cells/<cell>/ lesen (infra/saat, E23.342)."
+        },
+        "sicherungBucket": {
+          "type": "string",
+          "default": "",
+          "pattern": "^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])?$",
+          "description": "Sicherungs-Bucket aus infra/forgejo-sicherung (<cell>-<konto>-forgejo-sicherung); stand-writer hält die S3-Versionen der Sicherungen fest. Pflicht, wenn bucket gesetzt ist."
+        }
+      }
+    },
+    "forgejoKontext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "apiServiceIP", "netzCIDR", "config"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "apiServiceIP": {"type": "string", "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$"},
+        "netzCIDR": {"type": "string", "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$", "description": "Netz der Cell (spec.netz.cidr ihres Manifests) mit den Endpunkten der API (L6).", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "config": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "lead", "capturedAt"],
+          "properties": {
+            "version": {"const": 1},
+            "lead": {"type": "string", "maxLength": 36},
+            "capturedAt": {"type": "string", "maxLength": 32}
+          }
+        }
+      }
+    },
+    "datenPool": {
+      "type": "string",
+      "default": "",
+      "pattern": "^([a-z][a-z0-9-]{0,62})?$",
+      "description": "Wert des Labels und Taints fabrik.example.org/node-pool des Knotenpools, auf dem Forgejo, PostgreSQL und saat-upload laufen (Spec 10, Forgejo und PostgreSQL auf dem Datenknoten). Gesetzt wählen und dulden die drei Pods den Pool, Forgejo fragt 2 CPU an und PostgreSQL 500m, beide ohne CPU-Limit. Leer (Default) bleiben sie auf dem Systempool mit 100m und 250m. Eine Änderung startet Forgejo, saat-upload und PostgreSQL neu und hängt ihre Volumes um (einige Minuten Unterbrechung); ohne einen bereiten Knoten des Pools bleiben die Pods Pending, deshalb prüft die Wurzel ihn vor Plan und Apply (lesen.tf).",
+      "x-wirkung": {"kosten": "keine; den Knoten bezahlt spec.datenKnoten des Cell-Manifests", "riskClass": null, "aenderbar": "jederzeit"}
+    },
+    "wegwerf": {
+      "type": "boolean",
+      "default": false,
+      "description": "true für eine Cell, die endet (var.endet der Wurzel; Spec 11, Abbau einer Cell): der Claim forgejo-data trägt kein helm.sh/resource-policy keep und geht mit dem Release; die Volumes von CNPG gehen mit ihrem Cluster. false (Default) behält forgejo-data, wenn das Release entfernt wird.",
+      "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "true löscht beim Abbau die Daten von Forgejo und PostgreSQL; nur für eine Cell mit Ende."}
+    },
+    "postgresWartung": {
+      "type": "boolean",
+      "default": false,
+      "description": "Wartungsfenster des CNPG-Clusters postgres für einen Knotenwechsel (Spec 10, Wartungsfenster von PostgreSQL beim Knotenwechsel). true setzt spec.nodeMaintenanceWindow {inProgress: true, reusePVC: true}: CloudNativePG nimmt die PodDisruptionBudget weg, ein Drain räumt postgres-1, und der Pod entsteht auf demselben Volume neu. false (Default) rendert den Cluster ohne nodeMaintenanceWindow wie bisher. Nur ein Schalter: reusePVC: false (ein leeres Volume) ist nicht ausdrückbar.",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit", "text": "true nur für die Dauer eines Knotenwechsels; solange hat die Datenbank keinen Schutz vor Disruption."}
+    },
+    "grundlageNetz": {"type": "boolean", "default": false, "description": "true für eine Cell mit spec.grundlageVorForgejo: das Release lässt die Grundlage (EBS-CSI, cert-manager, CNPG, PostgreSQL, Keycloak, Forgejo, SPIRE, Argo CD) zu kube-dns, PostgreSQL, Keycloak und Forgejo zu, die in Cell 01 die platform-*-Policies zulassen (templates/grundlage-netz.yaml).", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "mit-neuaufbau", "text": "Nur mit spec.grundlageVorForgejo, vor dem ersten Apply; ohne den Wert schließen die Policies des Releases in einer leeren Cell DNS und Datenbank für jeden Pod, den sie nicht nennen."}},
+    "speicherklasse": {
+      "type": "object",
+      "default": {},
+      "additionalProperties": false,
+      "required": ["kmsKeyId", "wegwerf"],
+      "properties": {
+        "kmsKeyId": {"type": "string", "pattern": "^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]{36}$", "description": "ARN des EBS-Schlüssels der Cell, Ausgabe ebs_key_arn von infra/cell.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie", "text": "Parameter einer StorageClass sind unveränderlich; ein neuer Schlüssel braucht eine neue Klasse."}},
+        "wegwerf": {"type": "boolean", "description": "true für eine Cell, die endet (var.endet der Wurzel): reclaimPolicy Delete, sonst Retain.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie", "text": "Parameter einer StorageClass sind unveränderlich."}}
+      },
+      "description": "StorageClass storageClass (gp3) einer Cell mit spec.grundlageVorForgejo (Spec 11, Reihenfolge einer leeren Cell; E23.342): kmsKeyId ist der EBS-Schlüssel der Cell (Ausgabe ebs_key_arn von infra/cell), wegwerf gibt Volumes mit dem Claim auf (reclaimPolicy Delete) wie die StorageClass des Cell-Verzeichnisses. Die Wurzel setzt es aus dem Cell-Manifest; leer (Default) rendert keine StorageClass, sie kommt dann aus dem Verzeichnis der Cell.",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "mit-neuaufbau", "text": "Änderbar nur vor dem ersten Apply der Zentrale; danach hätte gp3 zwei Schreiber."}
+    },
+    "forgejoSSOProof": {
+      "type": "boolean"
+    },
+    "forgejoWebhookHosts": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "default": ["ci-bridge.bau-ci.svc.cluster.local"],
+      "description": "Hosts, an die Forgejo Webhooks zustellen darf (app.ini [webhook] ALLOWED_HOST_LIST). Erlaubt sind nur volle DNS-Namen, keine Muster wie `*`, `private` oder `external` und keine CIDR: Forgejo stellt dann an genau diese Hosts zu und an keine anderen, auch nicht ins Internet. Default ist der Service der ci-bridge (Spec 48, AK-48-09); fehlt er, lehnt Forgejo die Zustellung an die Bridge ab und kein Prüflauf startet. Eine Änderung startet Forgejo neu (Recreate, kurze Unterbrechung), kostet nichts und lässt sich jederzeit zurücknehmen.",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+      }
+    },
+    "phase": {
+      "enum": [
+        "database",
+        "applications"
+      ]
+    },
+    "registry": {
+      "type": "string",
+      "pattern": "^[0-9]{12}\\.dkr\\.ecr\\.eu-central-1\\.amazonaws\\.com$"
+    },
+    "factory": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,30}$"
+    },
+    "sqlFactory": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,30}$",
+      "default": "pilot",
+      "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "nie"},
+      "description": "Factory, deren Namen die SQL-Dateien tragen: Schema und Kontextdatenbank in sql/workflow_events.sql und sql/rechte.sql, die Systeme-Datenbank im Systeme-Verzeichnis (Spec 11 „Keine gebundenen Namen“, E23.342). Das Chart bildet diese Namen beim Render als ganzes Wort auf die von factory ab, nach der Regel von sql/zuordnung.sh; ist factory gleich sqlFactory, bleibt jedes Byte. Nur der Default des Charts setzt es."
+    },
+    "stream": {
+      "type": "string",
+      "minLength": 1
+    },
+    "agent": {
+      "type": "string",
+      "minLength": 1
+    },
+    "task": {
+      "type": "string",
+      "maxLength": 40,
+      "pattern": "^(betrieb|t-(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])-[a-z0-9][a-z0-9-]*)$"
+    },
+    "keycloakMapper": {
+      "description": "Öffentliches gemeinsames JAR für Login-Theme und Delegation; die Zentrale-Wurzel bindet diese Werte an keycloakProvider der Eingabe und den Image-Buildnachweis.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "jarBase64",
+        "sha256",
+        "sourceCommit",
+        "buildInfoSHA256"
+      ],
+      "properties": {
+        "rootManaged": {"type": "boolean", "default": false, "description": "Nur die Wurzel setzt true: neues keycloak-provider-Präfix, bestehende KSA/Trust-ConfigMaps nur referenzieren, nicht schreiben oder übernehmen."},
+        "jarBase64": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "sourceCommit": {
+          "type": "string"
+        },
+        "buildInfoSHA256": {
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "jarBase64": {
+              "const": ""
+            },
+            "sha256": {
+              "const": ""
+            },
+            "sourceCommit": {
+              "const": ""
+            },
+            "buildInfoSHA256": {
+              "const": ""
+            }
+          }
+        },
+        {
+          "properties": {
+            "jarBase64": {
+              "minLength": 4,
+              "maxLength": 87384,
+              "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+            },
+            "sha256": {
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "sourceCommit": {
+              "pattern": "^[a-f0-9]{40}$"
+            },
+            "buildInfoSHA256": {
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        }
+      ]
+    },
+    "nativeClientSetup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "config"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "config": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "namespace",
+            "serviceAccount",
+            "issuer",
+            "discoveryBase",
+            "jwksURL",
+            "audience"
+          ],
+          "properties": {
+            "namespace": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "serviceAccount": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "issuer": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "discoveryBase": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "jwksURL": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "audience": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "clientID": {
+              "type": "string",
+              "pattern": "^((judge|digest|context-store|agent-api|token-broker|runtime-registrar|gate-service|gate-revision|lease-service|hold-queue|agent-controller|hookd)-native-[a-z][a-z0-9-]{0,30}|agent-nia|agent-pia)$"
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "prepare",
+                "activate"
+              ]
+            },
+            "streams": {
+              "type": "array",
+              "x-optional": true,
+              "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+              "description": "Erklärte Streams der Factory aus spec.streams von blaupause/factories/pilot.yaml, wie die Root sie mit declared_streams() liest (Spec 13, Runde 49 B9). Der Katalog nimmt einen Activate-Beleg nur mit genau einem Workspace stream-<Stream> je erklärtem Stream an; ohne Streams verweigert er ihn.",
+              "maxItems": 16,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "maxLength": 56,
+                "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$"
+              }
+            },
+            "proof": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "capturedAt",
+                "namespaceUID",
+                "serviceAccountUID",
+                "issuerCA",
+                "issuerCASHA256",
+                "discoverySHA256",
+                "jwksSHA256",
+                "endpoints",
+                "dnsServiceUID",
+                "dnsServiceIP",
+                "dnsPodPort",
+                "clientUUID",
+                "serviceSubject",
+                "workspaces",
+                "platformPolicies"
+              ],
+              "properties": {
+                "capturedAt": {
+                  "type": "string",
+                  "format": "date-time",
+                  "maxLength": 32
+                },
+                "namespaceUID": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                },
+                "serviceAccountUID": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                },
+                "issuerCA": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 65536
+                },
+                "issuerCASHA256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "discoverySHA256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "jwksSHA256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "endpoints": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "address",
+                      "port"
+                    ],
+                    "properties": {
+                      "address": {
+                        "type": "string",
+                        "pattern": "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$"
+                      },
+                      "port": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535
+                      }
+                    }
+                  }
+                },
+                "dnsServiceUID": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                },
+                "dnsServiceIP": {
+                  "type": "string",
+                  "pattern": "^(10\\.[0-9]{1,3}|172\\.(1[6-9]|2[0-9]|3[01])|192\\.168)\\.[0-9]{1,3}\\.[0-9]{1,3}$"
+                },
+                "dnsPodPort": {
+                  "type": "integer",
+                  "enum": [
+                    53,
+                    1053
+                  ]
+                },
+                "clientUUID": {
+                  "type": "string",
+                  "maxLength": 36
+                },
+                "serviceSubject": {
+                  "type": "string",
+                  "maxLength": 36
+                },
+                "workspaces": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "name",
+                      "uid",
+                      "memberSHA256",
+                      "subject",
+                      "role"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "maxLength": 63,
+                        "pattern": "^stream-[a-z]([a-z0-9-]*[a-z0-9])?$"
+                      },
+                      "uid": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                      },
+                      "subject": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                      },
+                      "role": {
+                        "const": "user"
+                      },
+                      "memberSHA256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
+                    }
+                  }
+                },
+                "gateway": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "deploymentUID",
+                    "configSHA256",
+                    "audience",
+                    "rolesClaim",
+                    "scopesClaim",
+                    "userRole",
+                    "adminRole"
+                  ],
+                  "properties": {
+                    "deploymentUID": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                    },
+                    "configSHA256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "audience": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "rolesClaim": {
+                      "const": "openshell_roles"
+                    },
+                    "scopesClaim": {
+                      "const": "openshell_scopes"
+                    },
+                    "userRole": {
+                      "const": "agent-api-native"
+                    },
+                    "adminRole": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "not": {
+                        "const": "agent-api-native"
+                      }
+                    }
+                  }
+                },
+                "tenantServiceUID": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                },
+                "tenantPodPort": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "platformPolicies": {
+                  "type": "array",
+                  "minItems": 10,
+                  "maxItems": 10,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "namespace",
+                      "name",
+                      "uid",
+                      "generation",
+                      "spec",
+                      "spec_sha256"
+                    ],
+                    "properties": {
+                      "namespace": {
+                        "type": "string",
+                        "enum": [
+                          "kube-system",
+                          "cert-manager",
+                          "zentrale"
+                        ]
+                      },
+                      "name": {
+                        "type": "string",
+                        "pattern": "^platform-[a-z-]+$"
+                      },
+                      "uid": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                      },
+                      "generation": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "spec": {
+                        "type": "object",
+                        "minProperties": 1
+                      },
+                      "spec_sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
+                    }
+                  }
+                },
+                "requester": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "agentUID",
+                    "fleetUUID"
+                  ],
+                  "properties": {
+                    "agentUID": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                    },
+                    "fleetUUID": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "required": [
+                  "clientID"
+                ]
+              },
+              "then": {
+                "required": [
+                  "phase",
+                  "proof"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "clientID": {
+                    "pattern": "^agent-controller-native-[a-z][a-z0-9-]{0,30}$"
+                  }
+                },
+                "required": [
+                  "clientID"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "proof": {
+                    "required": [
+                      "tenantServiceUID",
+                      "tenantPodPort"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "clientID": {
+                    "const": "agent-nia"
+                  }
+                },
+                "required": [
+                  "clientID"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "namespace": {
+                    "const": "stellwerk"
+                  },
+                  "serviceAccount": {
+                    "const": "agent-nia"
+                  },
+                  "audience": {
+                    "const": "agent-nia"
+                  },
+                  "proof": {
+                    "required": [
+                      "requester"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "clientID": {
+                    "const": "agent-pia"
+                  }
+                },
+                "required": [
+                  "clientID"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "namespace": {
+                    "const": "stellwerk"
+                  },
+                  "serviceAccount": {
+                    "const": "agent-pia"
+                  },
+                  "audience": {
+                    "const": "agent-pia"
+                  },
+                  "proof": {
+                    "required": [
+                      "requester"
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "properties": {
+                  "namespace": {
+                    "minLength": 1,
+                    "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+                  },
+                  "serviceAccount": {
+                    "minLength": 1,
+                    "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+                  },
+                  "issuer": {
+                    "minLength": 1,
+                    "pattern": "^https://[^\\s@?#]+$"
+                  },
+                  "discoveryBase": {
+                    "minLength": 1,
+                    "pattern": "^https://[^\\s@?#]+$"
+                  },
+                  "jwksURL": {
+                    "minLength": 1,
+                    "pattern": "^https://[^\\s@?#]+$"
+                  },
+                  "audience": {
+                    "minLength": 1
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "anyOf": [
+                        {
+                          "not": {
+                            "required": [
+                              "clientID"
+                            ]
+                          }
+                        },
+                        {
+                          "properties": {
+                            "clientID": {
+                              "pattern": "^((agent-api|agent-controller)-native-[a-z][a-z0-9-]{0,30}|agent-nia|agent-pia)$"
+                            }
+                          },
+                          "required": [
+                            "clientID"
+                          ]
+                        }
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "audience": {
+                          "not": {
+                            "const": "agent-api"
+                          }
+                        }
+                      }
+                    },
+                    "else": {
+                      "properties": {
+                        "audience": {
+                          "const": "agent-api"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "managementPlane": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image", "publicURL", "secretName", "agentAPI"],
+      "x-optional": true,
+      "x-wirkung": {"kosten": "25m CPU und 64 MiB angefordert (Vorschlag), sonst keine", "riskClass": 2, "aenderbar": "jederzeit"},
+      "description": "BFF der Management Plane in der Zentrale (Spec 47, Ausrollen in der Zentrale; E20.1). Ist image leer, rendert das Chart nichts davon. Gesetzt: ServiceAccount, Deployment (1 Replica), Service ClusterIP, drei NetworkPolicies (eine davon im Namespace der Factory API), ExternalSecret und die CA der Factory API als ConfigMap; kein Ingress, kein LoadBalancer, kein NodePort. Die Wurzel der Zentrale setzt image, publicURL, secretName und agentAPI.caPEM/sha256 aus ihrer Eingabe. Kosten: 25m CPU und 64 MiB angefordert (Vorschlag), sonst keine. Risk Class 2 (Anmeldung von Menschen). Jederzeit änderbar; ein neues Image oder eine neue CA startet den Pod neu, laufende Sitzungen bleiben gültig.",
+      "properties": {
+        "image": {"type": "string", "default": "", "pattern": "^(.+/eigenbau/management-plane@sha256:[0-9a-f]{64})?$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}, "description": "Image des BFF mit Registry und Digest aus dem Image-Lauf (kodata = web/dist unter /var/run/ko); das Chart verlangt die Registry aus registry. Leer schaltet den BFF ab und entfernt seine Objekte beim nächsten Apply."},
+        "publicURL": {"type": "string", "default": "", "pattern": "^((https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?|http://(127\\.0\\.0\\.1|localhost))(:[0-9]{1,5})?)?$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}, "description": "Origin, unter der der Browser den BFF sieht: die erste Origin aus keycloak.managementPlane.origins der Eingabe, über den Tunnel der Port-Forward http://127.0.0.1:8445 (Vorschlag). Keycloak nimmt nur <publicURL>/auth/callback als Rücksprung an."},
+        "factoryLogins": {"type": "array", "maxItems": 100, "uniqueItems": true, "default": [], "items": {"type": "object", "additionalProperties": false, "required": ["name", "loginTarget"], "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]+$", "description": "Öffentlicher Auswahlname; keine Mitglieder, Rollen oder Betriebsdaten."}, "loginTarget": {"type": "string", "maxLength": 2048, "pattern": "^(https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?|http://(127\\.0\\.0\\.1|localhost))(:[0-9]{1,5})?/auth/login$", "description": "Festes /auth/login eines bereitgestellten BFF; Origin muss in keycloak.managementPlane.origins stehen. Kein Default, keine Query oder Fragmente."}}, "description": "Öffentliche Auswahl vor der Anmeldung (E-162). Fehlt das Feld, wird diese Factory nicht veröffentlicht. Genau Name und festes Anmeldeziel; Admin bestätigt den bereitgestellten BFF. Default: nicht gesetzt.", "x-wirkung": "Veröffentlicht Name und Ziel im Login-Panel und in GET /public/factories; erteilt keine Rechte und erstellt keinen BFF."}, "description": "Exakte öffentliche Projektion der deklarativen keycloak.factories.*.login, sortiert nach Factory-ID. Leer: keine Auswahl. Ausschließlich Name und festes Login-Ziel; keine Rollen oder Betriebsdaten.", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+        "secretName": {"type": "string", "default": "", "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/[a-z0-9-]+/management-plane)?$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}, "description": "Eintrag im Secrets Manager mit den Schlüsseln client-secret und session-key: fabrik/<factory>/<cell>/<namespace>/management-plane, unter dem Präfix, das die IRSA-Rolle des Namespace lesen darf (Spec 51). ESO bringt beide als Dateien in den Pod; das Chart nimmt nur den eigenen Namespace an."},
+        "agentAPI": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["namespace", "port", "caPEM", "sha256"],
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+          "description": "Factory API, an die der BFF /api/* weiterleitet: Service agent-api in namespace, HTTPS auf port. Die NetworkPolicy des BFF erlaubt genau diesen Weg; die Ingress-Regel auf der Seite der Factory API (management-plane-agent-api in namespace) rendert das Chart mit.",
+          "properties": {
+            "namespace": {"type": "string", "default": "stellwerk", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}, "description": "Namespace des Service agent-api."},
+            "port": {"type": "integer", "default": 8448, "minimum": 1, "maximum": 65535, "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}, "description": "Port des Service agent-api."},
+            "caPEM": {"type": "string", "default": "", "maxLength": 65536, "pattern": "^(-----BEGIN CERTIFICATE-----[\\s\\S]*-----END CERTIFICATE-----\\s*)?$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}, "description": "Öffentliche CA des Server-Zertifikats der Factory API (PEM, ohne privaten Schlüssel); die Wurzel liest sie bei jedem Plan frisch aus ca.crt des Secrets agent-api-tls. Pflicht, wenn image gesetzt ist."},
+            "sha256": {"type": "string", "default": "", "pattern": "^([0-9a-f]{64})?$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}, "description": "SHA-256 von caPEM; Teil des Namens der ConfigMap, damit eine neue CA den Pod neu startet."}
+          }
+        }
+      }
+    },
+    "keycloakIssuerTrust": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "caPEM",
+        "sha256"
+      ],
+      "properties": {
+        "caPEM": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "sha256": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "keycloakRequesterTrust": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "caPEM",
+        "sha256"
+      ],
+      "properties": {
+        "caPEM": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "sha256": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    }
+  }
+}

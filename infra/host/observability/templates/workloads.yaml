@@ -1,0 +1,182 @@
+{{- include "obs.gate" . -}}
+{{- $root := . -}}
+{{- $pins := .Files.Get "upstream.json" | fromJson -}}
+{{- $specs := dict
+  "collector" (dict "port" 4318 "cpu" "100m" "memory" "128Mi" "limitCPU" "500m" "limitMemory" "256Mi" "uid" 10001 "args" (list "--config=/etc/observability/collector.yaml"))
+  "mimir" (dict "port" 9009 "cpu" "200m" "memory" "768Mi" "limitCPU" "1000m" "limitMemory" "1536Mi" "uid" 10001 "args" (list "-config.file=/etc/observability/mimir.yaml"))
+  "loki" (dict "port" 3100 "cpu" "100m" "memory" "256Mi" "limitCPU" "500m" "limitMemory" "768Mi" "uid" 10001 "args" (list "-config.file=/etc/observability/loki.yaml"))
+  "tempo" (dict "port" 3200 "cpu" "100m" "memory" "256Mi" "limitCPU" "500m" "limitMemory" "768Mi" "uid" 10001 "args" (list "-config.file=/etc/observability/tempo.yaml"))
+  "grafana" (dict "port" 3000 "cpu" "100m" "memory" "256Mi" "limitCPU" "500m" "limitMemory" "512Mi" "uid" 472 "args" (list "--config=/etc/observability/grafana.ini"))
+-}}
+{{- range $component, $spec := $specs }}
+{{- $name := include "obs.name" $component }}
+{{- $pin := index $pins.components $component }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: observability
+  labels:
+    {{- include "obs.labels" $root | nindent 4 }}
+    app.kubernetes.io/name: {{ $name }}
+  annotations:
+    fabrik.example.org/upstream-pins-sha256: {{ $root.Files.Get "upstream.json" | sha256sum | quote }}
+    fabrik.example.org/runtime-enabled: {{ $root.Values.enableRuntime | quote }}
+spec:
+  replicas: {{ ternary 1 0 $root.Values.enableRuntime }}
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: {{ $name }}}
+  template:
+    metadata:
+      labels:
+        {{- include "obs.labels" $root | nindent 8 }}
+        app.kubernetes.io/name: {{ $name }}
+      annotations:
+        fabrik.example.org/config-sha256: {{ tpl ($root.Files.Get (printf "config/%s" (ternary "grafana.ini" (printf "%s.yaml" $component) (eq $component "grafana")))) $root | sha256sum | quote }}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+        fabrik.example.org/node-pool: m1-pilot
+      tolerations:
+        - {key: fabrik.example.org/node-pool, operator: Equal, value: m1-pilot, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ $spec.uid }}
+        runAsGroup: {{ $spec.uid }}
+        fsGroup: {{ $spec.uid }}
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: {{ $component }}
+          image: {{ printf "%s/%s@%s" $root.Values.registry $pin.ecr_repository $pin.amd64_digest | quote }}
+          imagePullPolicy: IfNotPresent
+          args: {{ $spec.args | toJson }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: {{ $spec.cpu | quote }}, memory: {{ $spec.memory | quote }}}
+            limits: {cpu: {{ $spec.limitCPU | quote }}, memory: {{ $spec.limitMemory | quote }}}
+          ports:
+            - {name: https, containerPort: {{ $spec.port }}}
+            {{- if and (eq $component "collector") $root.Values.bauLanes $root.Values.bauLanes.enabled }}
+            - {name: bau-lanes, containerPort: {{ $root.Values.bauLanes.port | default 4319 }}}
+            {{- end }}
+          {{- if eq $component "collector" }}
+          readinessProbe: {tcpSocket: {port: https}, periodSeconds: 5}
+          {{- else }}
+          readinessProbe:
+            httpGet: {scheme: HTTPS, path: {{ ternary "/api/health" "/ready" (eq $component "grafana") }}, port: https}
+            periodSeconds: 5
+            failureThreshold: 12
+          {{- end }}
+          {{- if eq $component "grafana" }}
+          env:
+            - {name: SSL_CERT_FILE, value: /run/observability-tls/ca.crt}
+            - {name: SSL_CERT_DIR, value: /run/observability-tls}
+            {{- /* The image sets these, and they override grafana.ini. */}}
+            - {name: GF_PATHS_DATA, value: /var/lib/observability}
+            - {name: GF_PATHS_LOGS, value: /tmp/grafana-logs}
+            - {name: GF_PATHS_PLUGINS, value: /var/lib/observability/plugins}
+          {{- end }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/observability, readOnly: true}
+            - {name: tls, mountPath: /run/observability-tls, readOnly: true}
+            - {name: scratch, mountPath: /tmp}
+            {{- if ne $component "collector" }}
+            - {name: data, mountPath: /var/lib/observability}
+            {{- end }}
+            {{- if eq $component "collector" }}
+            - {name: hookd-client-ca, mountPath: /run/hookd-client-ca, readOnly: true}
+            {{- if and $root.Values.bauLanes $root.Values.bauLanes.enabled }}
+            - {name: bau-lanes-client-ca, mountPath: /run/bau-lanes-client-ca, readOnly: true}
+            {{- end }}
+            {{- end }}
+            {{- if eq $component "grafana" }}
+            - {name: encryption, mountPath: /run/grafana-secret, readOnly: true}
+            - {name: provisioning, mountPath: /etc/grafana/provisioning, readOnly: true}
+            - {name: dashboards, mountPath: /etc/grafana/dashboards, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap: {name: {{ $name }}-config, defaultMode: 0444}
+        - name: tls
+          secret: {secretName: {{ $name }}-tls, defaultMode: 0440}
+        - name: scratch
+          emptyDir: {sizeLimit: 64Mi}
+        {{- if ne $component "collector" }}
+        - name: data
+          persistentVolumeClaim: {claimName: {{ $name }}-data}
+        {{- end }}
+        {{- if eq $component "collector" }}
+        - name: hookd-client-ca
+          configMap: {name: hookd-client-ca, defaultMode: 0444}
+        {{- if and $root.Values.bauLanes $root.Values.bauLanes.enabled }}
+        - name: bau-lanes-client-ca
+          secret:
+            secretName: bau-lanes-ca
+            defaultMode: 0444
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
+        {{- end }}
+        {{- if eq $component "grafana" }}
+        - name: encryption
+          secret:
+            secretName: grafana-encryption
+            defaultMode: 0440
+            items: [{key: secret-key, path: secret-key}]
+        - name: provisioning
+          configMap:
+            name: grafana-provisioning
+            items:
+              - {key: datasources.yaml, path: datasources/fabrik.yaml}
+              - {key: dashboards.yaml, path: dashboards/fabrik.yaml}
+        - name: dashboards
+          configMap: {name: grafana-dashboard}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: observability
+  labels:
+    {{- include "obs.labels" $root | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: {{ $name }}}
+  ports:
+    - {name: https, port: {{ $spec.port }}, targetPort: https}
+    {{- if and (eq $component "collector") $root.Values.bauLanes $root.Values.bauLanes.enabled }}
+    - {name: bau-lanes, port: {{ $root.Values.bauLanes.port | default 4319 }}, targetPort: bau-lanes}
+    {{- end }}
+    {{- if eq $component "tempo" }}
+    - {name: otlp-https, port: 4318, targetPort: 4318}
+    {{- end }}
+{{- if and $root.Values.enableRuntime (ne $component "collector") }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-data
+  namespace: observability
+  labels:
+    {{- include "obs.labels" $root | nindent 4 }}
+  {{- /* Spec 11 "Abbau einer Cell": only a Cell with an end lets the claims go with the Application. */}}
+  {{- if not $root.Values.wegwerf }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  storageClassName: gp3
+  volumeMode: Filesystem
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: {{ ternary "1Gi" "5Gi" (eq $component "grafana") }}}
+{{- end }}
+{{- end }}

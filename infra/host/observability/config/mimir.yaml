@@ -1,0 +1,43 @@
+target: all
+multitenancy_enabled: false
+server:
+  http_listen_port: 9009
+  grpc_listen_address: 127.0.0.1
+  log_level: error
+  tls_min_version: VersionTLS13
+  http_tls_config:
+    cert_file: /run/observability-tls/tls.crt
+    key_file: /run/observability-tls/tls.key
+activity_tracker: {filepath: /var/lib/observability/metrics-activity.log}
+ruler: {rule_path: /var/lib/observability/data-ruler}
+blocks_storage:
+  backend: filesystem
+  filesystem: {dir: /var/lib/observability/blocks}
+  bucket_store: {sync_dir: /var/lib/observability/tsdb-sync}
+  tsdb: {dir: /var/lib/observability/tsdb}
+compactor:
+  data_dir: /var/lib/observability/compactor
+  sharding_ring:
+    kvstore: {store: inmemory}
+distributor:
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore: {store: inmemory}
+ingester:
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore: {store: inmemory}
+    replication_factor: 1
+store_gateway:
+  sharding_ring:
+    instance_addr: 127.0.0.1
+    replication_factor: 1
+    kvstore: {store: inmemory}
+frontend:
+  address: 127.0.0.1
+ruler_storage:
+  backend: filesystem
+  filesystem: {dir: /var/lib/observability/rules}
+limits:
+  compactor_blocks_retention_period: 24h
+usage_stats: {enabled: false}

@@ -1,0 +1,247 @@
+{{- $mp := .Values.managementPlane }}
+{{- if and (eq .Values.phase "applications") $mp.image }}
+{{- if not (regexMatch (printf "^%s/eigenbau/management-plane@sha256:[0-9a-f]{64}$" (regexQuoteMeta .Values.registry)) $mp.image) }}
+{{- fail "managementPlane.image must be eigenbau/management-plane by digest in the cell's registry" }}
+{{- end }}
+{{- if not (regexMatch "^(https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?|http://(127\\.0\\.0\\.1|localhost))(:[0-9]{1,5})?$" $mp.publicURL) }}
+{{- fail "managementPlane.publicURL must be an origin without path; plain http only on loopback" }}
+{{- end }}
+{{- if not (regexMatch (printf "^fabrik/[a-z0-9-]+/[a-z0-9-]+/%s/management-plane$" (regexQuoteMeta .Release.Namespace)) $mp.secretName) }}
+{{- fail "managementPlane.secretName must lie under fabrik/<factory>/<cell>/<this namespace>/, the prefix its ESO role reads" }}
+{{- end }}
+{{- $ca := $mp.agentAPI.caPEM }}
+{{- if or (not $ca) (ne (sha256sum $ca) $mp.agentAPI.sha256) (contains "PRIVATE KEY" $ca) (not (contains "-----BEGIN CERTIFICATE-----" $ca)) }}
+{{- fail "managementPlane.agentAPI needs the hash-bound public PEM CA of the Factory API" }}
+{{- end }}
+{{- /* Spec 47 "Ausrollen in der Zentrale" (E20.1): reachable only through a port-forward, so the pod admits no other pod. */}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: management-plane
+  labels:
+    app.kubernetes.io/name: management-plane
+    {{- include "zentrale.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: management-plane-agent-api-ca-{{ $mp.agentAPI.sha256 }}
+  labels:
+    app.kubernetes.io/name: management-plane
+    {{- include "zentrale.labels" . | nindent 4 }}
+immutable: true
+data:
+  ca.pem: {{ $ca | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: management-plane-factory-logins-{{ toJson $mp.factoryLogins | sha256sum }}
+  labels:
+    app.kubernetes.io/name: management-plane
+    {{- include "zentrale.labels" . | nindent 4 }}
+immutable: true
+data:
+  factory-logins.json: {{ toJson $mp.factoryLogins | quote }}
+---
+# ESO writes the Secret management-plane from Secrets Manager (spec 51); the value never passes through this chart.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: management-plane
+  labels:
+    app.kubernetes.io/name: management-plane
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target: {name: management-plane, creationPolicy: Owner, deletionPolicy: Retain}
+  data:
+    {{- range $key := list "client-secret" "session-key" }}
+    - secretKey: {{ $key }}
+      remoteRef: {key: {{ $mp.secretName | quote }}, property: {{ $key }}}
+    {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: management-plane
+  labels:
+    app.kubernetes.io/name: management-plane
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: management-plane}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# kubectl port-forward enters through the pod's own loopback, which no NetworkPolicy filters; every other pod stays out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: management-plane
+  labels:
+    app.kubernetes.io/name: management-plane
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: management-plane}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: keycloak}
+      ports: [{protocol: TCP, port: 8443}]
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ $mp.agentAPI.namespace }}}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: agent-api}
+      ports: [{protocol: TCP, port: {{ $mp.agentAPI.port }}}]
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: management-plane-keycloak
+  labels:
+    app.kubernetes.io/name: management-plane
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: keycloak}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: management-plane}
+      ports: [{protocol: TCP, port: 8443}]
+---
+# kube-dns admits only named peers (platform-coredns); the BFF resolves its issuer and the Factory API by name.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: management-plane-dns
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: management-plane
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector: {matchLabels: {k8s-app: kube-dns}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: management-plane}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+# The Factory API's own policy m1-agent-api (E14.14f) admits no ingress; the caller brings its rule on the far side.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: management-plane-agent-api
+  namespace: {{ $mp.agentAPI.namespace }}
+  labels:
+    app.kubernetes.io/name: management-plane
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: agent-api}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: management-plane}
+      ports: [{protocol: TCP, port: {{ $mp.agentAPI.port }}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: management-plane
+  labels:
+    app.kubernetes.io/name: management-plane
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: management-plane}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: management-plane
+        {{- include "zentrale.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: management-plane
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: management-plane
+          image: {{ $mp.image | quote }}
+          args:
+            - -factory={{ .Values.factory }}
+            - -listen=0.0.0.0:8080
+            - -public-url={{ $mp.publicURL }}
+            - -issuer={{ include "zentrale.keycloakURL" . }}/realms/fabrik
+            - -issuer-ca=/run/management-plane/issuer-ca/ca.crt
+            - -agent-api=https://agent-api.{{ $mp.agentAPI.namespace }}.svc.cluster.local:{{ $mp.agentAPI.port }}
+            - -agent-api-ca=/run/management-plane/agent-api-ca/ca.pem
+            - -static-dir=/var/run/ko
+            - -factory-logins-file=/run/management-plane/factory-logins/factory-logins.json
+            - -client-secret-file=/run/management-plane/secret/client-secret
+            - -session-key-file=/run/management-plane/secret/session-key
+          env:
+            # shortcut: no OTLP export until the BFF holds a client certificate for the collector's mTLS; logs go to stdout. Replace with that ticket.
+            - {name: OTEL_SDK_DISABLED, value: "true"}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: factory-logins, mountPath: /run/management-plane/factory-logins, readOnly: true}
+            - {name: secret, mountPath: /run/management-plane/secret, readOnly: true}
+            - {name: issuer-ca, mountPath: /run/management-plane/issuer-ca, readOnly: true}
+            - {name: agent-api-ca, mountPath: /run/management-plane/agent-api-ca, readOnly: true}
+      volumes:
+        - name: factory-logins
+          configMap: {name: management-plane-factory-logins-{{ toJson $mp.factoryLogins | sha256sum }}}
+        - name: secret
+          secret:
+            secretName: management-plane
+            defaultMode: 0440
+            items:
+              - {key: client-secret, path: client-secret}
+              - {key: session-key, path: session-key}
+        - name: issuer-ca
+          secret:
+            secretName: keycloak-tls
+            items: [{key: ca.crt, path: ca.crt}]
+        - name: agent-api-ca
+          configMap: {name: management-plane-agent-api-ca-{{ $mp.agentAPI.sha256 }}}
+{{- end }}

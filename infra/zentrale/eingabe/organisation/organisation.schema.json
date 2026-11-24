@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Organisation eines Streams als Eingabe der Zentrale-Wurzel (Spec 12, Organisation des Streams unternehmen; E-309 Punkt 5, E-311 Punkt 2)",
+  "description": "Eine Datei je Stream: infra/zentrale/eingabe/organisation/<stream>.json, erzeugt von tools/organisation/organisation.py aus tools/organisation/organisation.yaml und nie von Hand geändert (organisation.py --check beweist die Gleichheit). Die Wurzel liest sie nur, wenn keycloak.organisation der Eingabe der Cell ihren Stream nennt. Alles darin ist erfunden.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["erzeugt", "startwert", "konten"],
+  "properties": {
+    "erzeugt": {
+      "description": "Woher die Datei kommt; fest. Kein Default.",
+      "type": "string",
+      "enum": ["tools/organisation/organisation.py aus tools/organisation/organisation.yaml; nicht von Hand ändern"],
+      "x-wirkung": {
+        "kosten": "keine",
+        "riskClass": null,
+        "aenderbar": "nie",
+        "text": "Keine Wirkung auf die Zentrale; ein anderer Wert zeigt eine Datei, die nicht aus dem Werkzeug kommt."
+      }
+    },
+    "startwert": {
+      "description": "Startwert des Generators der Werkstatt, aus dem die Quelle entstand; gleicher Startwert, gleiche Organisation. Kein Default.",
+      "type": "integer",
+      "minimum": 1,
+      "x-wirkung": {
+        "kosten": "keine",
+        "riskClass": null,
+        "aenderbar": "jederzeit",
+        "text": "Keine Wirkung auf die Zentrale; er nennt, welche Organisation die Datei beschreibt."
+      }
+    },
+    "konten": {
+      "description": "Die Konten der Organisation, je Konto der Quelle eines in deren Reihenfolge und zuletzt der synthetische Stream Lead. Die Wurzel schreibt je Eintrag dieselben vier Objekte wie für keycloak.abnahme: Benutzer im Realm fabrik, genau seine Mitgliedschaften (exhaustive), Container fabrik/<factory>/<zelle>/abnahme/<name> und dessen Passwort-Version aus keycloak.organisation.version. Die Datei nennt keine Factory: Die Rollen und Gruppen eines Kontos (<factory> unten) liegen in jeder Factory aus keycloak.organisation.factories der Eingabe der Cell (Spec 11, Keine gebundenen Namen). Kein Mensch nutzt diese Konten. Kein Default.",
+      "type": "array",
+      "uniqueItems": true,
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "factoryRollen", "streamRollen", "freigabe"],
+        "properties": {
+          "name": {
+            "description": "Benutzername in Keycloak: abnahme-su-<nnnn> für das Konto k-<nnnn> der Quelle, abnahme-su-lead für den synthetischen Stream Lead. Je Datei eindeutig und in keiner Liste keycloak.abnahme. Kein Default.",
+            "type": "string",
+            "pattern": "^abnahme-su-([0-9]{4}|lead)$",
+            "x-wirkung": {
+              "kosten": "ein Secret im Secrets Manager, rund 0,40 USD im Monat (Vorschlag)",
+              "riskClass": 2,
+              "aenderbar": "nie",
+              "text": "Ein anderer Name ist ein anderes Konto: Der Plan löschte das alte, und der Plan-Guard lehnt jedes Löschen ab, bis Root es freigibt."
+            }
+          },
+          "factoryRollen": {
+            "description": "Factory-Rollen des Kontos, je Rolle die Blattgruppe /fabrik/<factory>/<rolle>. Erlaubt ist nur die Basismitgliedschaft; sie schreibt nichts. Kein Default.",
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": ["mitglied"]
+            },
+            "x-wirkung": {
+              "kosten": "keine",
+              "riskClass": 2,
+              "aenderbar": "jederzeit",
+              "text": "Der nächste Apply trägt das Konto in genau diese Gruppen ein und aus jeder anderen aus. Eine Rolle außerhalb von x-ohne-freigabe der Eingabe der Cell verweigert der Plan-Guard."
+            }
+          },
+          "streamRollen": {
+            "description": "Je Stream (Schlüssel) die Stream-Rollen des Kontos, je Rolle die Blattgruppe /fabrik/<factory>/stream/<stream>/<rolle>. Erlaubt sind engineer und lead; der Plan-Guard nimmt nur den Stream aus keycloak.organisation an und lead an höchstens einem Konto. Leer heißt: keine Stream-Rolle.",
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9-]{0,55}$"
+            },
+            "additionalProperties": {
+              "type": "array",
+              "uniqueItems": true,
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "enum": ["engineer", "lead"]
+              }
+            },
+            "x-wirkung": {
+              "kosten": "keine",
+              "riskClass": 2,
+              "aenderbar": "jederzeit",
+              "text": "Das Konto hält in diesem Stream die Rechte der Rolle aus der Matrix der Factory API, auch die schreibenden."
+            }
+          },
+          "gruppen": {
+            "description": "Freie Gruppen der Factory, in denen das Konto Mitglied ist, je Name die Gruppe /fabrik/<factory>/gruppe/<name>; die Gruppen des Kontos aus der Quelle, unverändert, und nur Namen aus keycloak.factories.<factory>.gruppen. Eine freie Gruppe gilt in der ganzen Factory: Nennt eine Capability sie als Bearbeitung oder Beteiligte, hält das Konto dort deren Zeile. Default: keine.",
+            "type": "array",
+            "uniqueItems": true,
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,55}$"
+            },
+            "x-optional": true,
+            "x-wirkung": {
+              "kosten": "keine",
+              "riskClass": 2,
+              "aenderbar": "jederzeit",
+              "text": "Der nächste Apply trägt das Konto in genau diese Gruppen ein und aus jeder anderen freien Gruppe aus (exhaustive)."
+            }
+          },
+          "forgejo": {
+            "description": "true: das Konto ist zusätzlich Mitglied der Gruppe /forgejo und darf sich bei Forgejo anmelden; das Werkzeug setzt es für Engineers und den Stream Lead. Was es dort darf, entscheiden allein die Teams aus infra/forgejo-bau/eingabe.json nach seinen Gruppenpfaden. Default: nicht gesetzt, kein Login bei Forgejo.",
+            "type": "boolean",
+            "enum": [true],
+            "x-optional": true,
+            "x-wirkung": {
+              "kosten": "keine",
+              "riskClass": 2,
+              "aenderbar": "jederzeit",
+              "text": "Der nächste Apply trägt das Konto in /forgejo ein; ohne das Feld trägt er es aus, der nächste Login bei Forgejo scheitert dann."
+            }
+          },
+          "freigabe": {
+            "description": "Kennung des Decision Record, der die Konten der Organisation erlaubt, als E-<nummer>; aus der Quelle übernommen. Kein Default.",
+            "type": "string",
+            "pattern": "^E-[1-9][0-9]{0,4}$",
+            "x-wirkung": {
+              "kosten": "keine",
+              "riskClass": 2,
+              "aenderbar": "jederzeit",
+              "text": "Ohne das Feld verweigert der Plan-Guard jeden Plan der Wurzel."
+            }
+          },
+          "person": {
+            "description": "Schlüssel der erfundenen Person des Kontos, p-<nnnn> aus der Quelle; je Datei an höchstens einem Konto. Die Wurzel schreibt ihn als Benutzerattribut person, Keycloak gibt ihn als Claim person ins Access-Token (Spec 24, Claim person). Er nennt keinen Menschen. Default: nicht gesetzt, kein Attribut und kein Claim.",
+            "type": "string",
+            "pattern": "^p-[0-9]{4}$",
+            "x-optional": true,
+            "x-wirkung": {
+              "kosten": "keine",
+              "riskClass": 2,
+              "aenderbar": "jederzeit",
+              "text": "Die Factory API rechnet die Zeilen eines Datensatzes für diese Person; ein anderer Wert zeigt dem Konto die Zeilen einer anderen erfundenen Person."
+            }
+          }
+        }
+      },
+      "x-wirkung": {
+        "kosten": "je Konto ein Secret im Secrets Manager, rund 0,40 USD im Monat (Vorschlag)",
+        "riskClass": 2,
+        "aenderbar": "jederzeit",
+        "text": "Je Konto entstehen Benutzer, Mitgliedschaften, Container und Passwort-Version. Ein Eintrag weniger löscht Benutzer und Container: Der Plan-Guard lehnt jedes Löschen ab, bis Root es freigibt."
+      }
+    }
+  }
+}

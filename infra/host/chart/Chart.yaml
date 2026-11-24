@@ -1,0 +1,5 @@
+apiVersion: v2
+name: cell-host
+description: Objects of a Cell that belong to no Factory (Spec 11, Verzeichnis der Cell als Render, E23.321)
+type: application
+version: 0.1.0

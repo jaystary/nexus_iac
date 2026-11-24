@@ -1,0 +1,167 @@
+{{- $peers := .Values.apiPeers | default dict }}
+{{- if $peers.enabled }}
+{{- if ne .Release.Namespace "zentrale" }}{{ fail "API peer reconciler requires zentrale namespace" }}{{- end }}
+{{- $image := required "API peers requires verified bootstrapImage" .Values.bootstrapImage }}
+{{- if not (regexMatch (printf "^%s/eigenbau/zentrale-bootstrap@sha256:[0-9a-f]{64}$" (regexQuoteMeta .Values.registry)) $image) }}{{ fail "API peers requires own ECR bootstrap digest" }}{{- end }}
+{{- $config := required "API peers requires protected config" $peers.config }}
+{{- /* The API endpoints lie in the Cell's network, spec.netz.cidr of its manifest (review 18.11., L6). */}}
+{{- $netz := required "API peers requires apiPeers.netzCIDR, the Cell's spec.netz.cidr" $peers.netzCIDR }}
+{{- if not (regexMatch "^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$" $netz) }}{{ fail "apiPeers.netzCIDR is no CIDR" }}{{- end }}
+{{- $targets := dict "kube-system" (list "platform-coredns" "platform-ebs-controller" "platform-ebs-node") "cert-manager" (list "platform-cert-controller" "platform-cert-cainjector" "platform-cert-webhook") "zentrale" (list "platform-cnpg" "platform-postgres") }}
+{{- if not (kindIs "bool" $config.argocd) }}{{ fail "API peers requires explicit Argo installation state" }}{{- end }}
+{{- $count := 8 }}
+{{- if $config.argocd }}
+{{- $_ := set $targets "argocd" (list "argocd-application-controller-bounded" "argocd-applicationset-controller-bounded" "argocd-redis-bounded") }}
+{{- $count = 11 }}
+{{- end }}
+{{- if or (not (regexMatch "^[a-z0-9]+(-[a-z0-9]+)+$" (toString $config.cell))) (not $config.serviceUID) (ne (len $config.policyUIDs) $count) }}{{ fail "API peers requires the Cell's name and exact metadata UID bindings" }}{{- end }}
+{{- /* E23.342: the reconciler takes the Cell's network from its config, not from a constant of Cell 01. */}}
+{{- $config = merge (dict "netzCIDR" $netz) $config }}
+{{- if not (regexMatch "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$" (toString $config.serviceIP)) }}{{ fail "API peers requires the read-back API Service IP" }}{{- end }}
+{{- range $namespace, $names := $targets }}
+{{- range $name := $names }}
+{{- if not (index $config.policyUIDs (printf "%s/%s" $namespace $name)) }}{{ fail "API peers requires every named policy UID" }}{{- end }}
+{{- end }}
+{{- end }}
+{{- $json := toJson $config }}
+{{- $configName := printf "api-peers-%s" (sha256sum $json) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $configName }}
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+immutable: true
+data:
+  config.json: {{ $json | quote }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: api-peers
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: api-peers-discovery, namespace: default}
+rules:
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [kubernetes]
+    verbs: [get]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    resourceNames: [kubernetes]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: api-peers-discovery, namespace: default}
+subjects: [{kind: ServiceAccount, name: api-peers, namespace: zentrale}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: api-peers-discovery}
+{{- range $namespace, $names := $targets }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: api-peers, namespace: {{ $namespace }}}
+rules:
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    resourceNames: {{ toJson $names }}
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: api-peers, namespace: {{ $namespace }}}
+subjects: [{kind: ServiceAccount, name: api-peers, namespace: zentrale}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: api-peers}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-peers
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: api-peers}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - ipBlock: {cidr: {{ printf "%s/32" $config.serviceIP }}}
+        - ipBlock: {cidr: {{ $netz }}}
+      ports: [{protocol: TCP, port: 443}]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: api-peers
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 30
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 50
+      ttlSecondsAfterFinished: 300
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: api-peers
+            {{- include "zentrale.labels" . | nindent 12 }}
+        spec:
+          serviceAccountName: api-peers
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: api-peers
+              image: {{ $image | quote }}
+              args: [api-peers]
+              env:
+                {{- range $key := list "factory" "stream" "task" "agent" }}
+                - name: {{ upper $key }}
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.labels['fabrik.example.org/{{ $key }}']
+                {{- end }}
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {cpu: 100m, memory: 64Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              volumeMounts:
+                - {name: config, mountPath: /run/api-peers, readOnly: true}
+                - {name: api, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+          volumes:
+            - name: config
+              configMap: {name: {{ $configName }}}
+            - name: api
+              projected:
+                defaultMode: 0444
+                sources:
+                  - serviceAccountToken: {path: token, expirationSeconds: 600}
+                  - configMap:
+                      name: kube-root-ca.crt
+                      items: [{key: ca.crt, path: ca.crt}]
+                  - downwardAPI:
+                      items:
+                        - path: namespace
+                          fieldRef: {fieldPath: metadata.namespace}
+{{- end }}

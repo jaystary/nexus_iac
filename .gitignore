@@ -1,0 +1,10 @@
+# OpenTofu: providers, local state, saved plans; .terraform.lock.hcl is committed
+.terraform/
+terraform.tfstate.d/
+terraform.tfstate
+terraform.tfstate.backup
+.terraform.tfstate.lock.info
+*.tfplan
+# results of the runner and the comparison
+.artifacts/
+__pycache__/

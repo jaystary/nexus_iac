@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "Eingabe des Forgejo-Bootstraps der Zentrale (infra/forgejo-bau/bootstrap.py, Spec 48 Abschnitte 2 und 5.2)",
+  "description": "Organisation, Repository, Schutz von main, Teams, technische Konten, Saat-Hook und die Webhooks der ci-bridge. bootstrap.py prüft dieselben Regeln selbst (pruefe) und bricht mit Exit 2 ab; dieses Schema erklärt sie dem Admin. Jedes pattern gilt für die ganze Zeichenkette: (?!\\n) nach $ schließt den letzten Zeilenumbruch aus, den $ in Python sonst zulässt; Leerraum und leere Werte passen nie.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["zelle", "organisation", "repository", "eigentuemer_gruppe", "post_receive", "ci_bridge", "teams", "schutz", "konten"],
+  "properties": {
+    "zelle": {"type": "string", "pattern": "^(bau|exp|prod)-[a-z]{2}(-[a-z]+)+-[0-9]+-[0-9]{2}$(?!\\n)", "description": "Cell, deren Zentrale dieser Forgejo ist, und zugleich der kubectl-Kontext. bootstrap.py nimmt nur eine dauerhafte Cell aus infra/zellen (ohne wiederaufbauVon), mit einer Cell des Laufs genau diese; jede andere wird vor dem ersten Aufruf abgelehnt. Die Datei der Cell ist eingabe/<cell>.json, für die Cell mit namen.eingabeOhneCell eingabe.json (Spec 11, Eingabe je Cell).", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}},
+    "organisation": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}$(?!\\n)", "description": "Organisation des Repositorys der Fabrik, privat.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "mit-neuaufbau"}},
+    "repository": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}$(?!\\n)", "description": "Repository der Fabrik in der Organisation, privat; <organisation>/<repository> muss unter ci_bridge.repositories stehen.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "mit-neuaufbau"}},
+    "organisationen": {"type": "array", "uniqueItems": true, "default": [], "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}$(?!\\n)"}, "description": "Organisationen außer organisation, die dieser Bootstrap anlegt, wenn sie fehlen, privat: jede die Organisation eines Repositorys mit anlegen aus weitere_repositories, nie die eigene. In einer weiteren Cell die Organisation der Factory (probe), damit ihre Repositories genau einen Schreiber haben (Spec 29, E23.321); in Cell 01 fehlt das Feld, dort legten die Jobs forgejo-referenz und forgejo-kontext pilot an. Eine Organisation, die hier wegfällt, löscht der Bootstrap nie.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+    "eigentuemer_gruppe": {"type": "string", "pattern": "^(/[a-z][a-z0-9-]*)+$(?!\\n)", "description": "Keycloak-Gruppe mit vollem Pfad (die gruppe eines Teams der Organisation, ohne repository), deren Mitglieder beim Login zusätzlich ins eingebaute Team Owners kommen.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+    "post_receive": {"type": "string", "pattern": "^[a-z0-9-]+\\.sh$(?!\\n)", "description": "Datei neben bootstrap.py, deren Inhalt der post-receive-Hook des Repositorys wird (Saat, Spec 51).", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+    "ci_bridge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "namespace", "konto", "repositories"],
+      "description": "Webhooks an die ci-bridge (Spec 48 Abschnitt 5.2, AK-48-09, AK-48-38): je Repository genau ein Webhook (push, pull_request, Typ forgejo, HMAC-SHA256) mit eigenem Secret. Fehlt ein Secret, erzeugt der Bootstrap ein zufälliges, legt es ab und gibt es erst dann Forgejo; ein vorhandenes bleibt, damit die laufende Bridge weiter prüft. Der Wert wird nie gedruckt und nie in eine Datei geschrieben.",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"},
+      "properties": {
+        "url": {"type": "string", "pattern": "^https?://[a-z0-9.-]+(:[0-9]+)?/[a-z0-9/-]*$(?!\\n)", "description": "URL des Webhook-Empfängers der Bridge im Cluster; gleich für alle Repositories.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+        "namespace": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}$(?!\\n)", "description": "Namespace der Webhook-Secrets (der Bridge). Fehlt er, meldet der Lauf open und legt keinen Webhook an.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "mit-neuaufbau"}},
+        "konto": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}$(?!\\n)", "description": "Konto der Bridge (bau-status). Es bekommt an jedem Repository unter repositories außer dem eigenen Schreibrecht als Collaborator, damit die Bridge dort Status und Kommentar setzt; ein Konto, das konten nur lesend führt, wird abgelehnt.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+        "repositories": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"pattern": "^[a-z][a-z0-9-]{1,38}/[a-z][a-z0-9-]{1,38}$(?!\\n)"},
+          "additionalProperties": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}$(?!\\n)"},
+          "description": "Repository <org>/<repo> → Name des Secrets im namespace (Schlüssel token) mit dem HMAC-Secret seines Webhooks; jedes Secret höchstens einmal, das eigene Repository muss darunter sein. Muss gleich bridge.repositories (repository → webhook_secret_name) in infra/bau-ci/plattform/eingabe.json sein (ein Test hält beide gleich). Ein Repository außer dem eigenen legt dieser Bootstrap nie an (pilot/referenz: infra/zentrale); fehlt es, meldet der Lauf open. Einen Webhook eines Repositorys, das hier wegfällt, entfernt der Bootstrap nicht.",
+          "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+        }
+      }
+    },
+    "weitere_repositories": {
+      "type": "object",
+      "default": {},
+      "propertyNames": {"pattern": "^[a-z][a-z0-9-]{1,38}/[a-z][a-z0-9-]{1,38}$(?!\\n)"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "if": {"required": ["anlegen"]},
+        "then": {"dependentRequired": {"pflicht_kontexte": ["lead_teams"], "ungeschuetzte_dateien": ["lead_teams"]},
+                 "if": {"required": ["ungeschuetzte_dateien"]}, "then": {"properties": {"fremde_teams": false, "startdateien": false, "lead_teams": {"minItems": 1}}}},
+        "dependentRequired": {"fremde_teams": ["anlegen", "lead_teams"], "startdateien": ["anlegen", "lead_teams"]},
+        "properties": {
+          "anlegen": {"const": true, "description": "Dieses Repository legt der Bootstrap selbst an, privat, in einer Organisation, die ein anderer Seeder angelegt hat. Allein: leer und ohne geschützten Zweig (pilot/abnahme-graph: der synthetische Arbeitsgraph der Abnahme, Spec 12 E19.65). Mit lead_teams: das Repository eines Streams (pilot/unternehmen, Spec 48 Abschnitt 2, E23.22), angelegt mit einem Initial-Commit auf main; der Bootstrap schreibt dort alle Regeln (main, task/*-pin-*, task/*, **) und ist ihr einziger Schreiber; pflicht_kontexte ist dann erlaubt. Mit lead_teams (mindestens einem) und ungeschuetzte_dateien, ohne fremde_teams und startdateien: das Kontext-Repository der Factory in einer weiteren Cell (probe/kontext, Spec 29): ein Initial-Commit auf main, die Regel main wie oben samt ungeschuetzte_dateien, die Regel ** mit den Konten dieses Repositorys mit zweige ** als einzigen auf der Push-Liste, die Tag-Regel * mit lead_teams als einzigen; keine Labels der Task Bridge. Fehlt die Organisation oder lehnt Forgejo ab, meldet der Lauf open und scheitert nicht. Der Bootstrap löscht das Repository nie, auch nicht, wenn der Eintrag wegfällt."},
+          "lead_teams": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}$(?!\\n)"}, "description": "Teams aus teams, die auf main dieses Repositorys freigeben und mergen (die Rolle des Stream Lead). Jedes muss dieses Repository als repository nennen und dort write auf repo.code halten: Forgejo führt einen Merge als Push des mergenden Kontos aus. Neben anlegen (Repository eines Streams): Merge- und Freigabeliste von main sind genau diese Teams, und nur sie schieben auf Zweige unter der Regel **. Ohne anlegen (Repository eines anderen Seeders, pilot/kontext: Spec 29): der Bootstrap schreibt an der Regel main nur merge_whitelist_teams und approvals_whitelist_teams (ein PATCH mit genau diesen zwei Feldern, Rücklesen); die Listen der Benutzer bleiben beim Seeder. [] leert beide Listen; ohne das Feld bleiben sie unberührt. Kein Default. Wirkung: Ein Mitglied eines dieser Teams kann jeden PR auf main mergen, der die Regel erfüllt, und hat Code-Schreibrecht am ganzen Repository (Status setzen, ungeschütztes Dateimuster); Forgejo trennt das nicht nach Pfad."},
+          "fremde_teams": {"type": "object", "propertyNames": {"pattern": "^[a-z][a-z0-9-]{1,38}$(?!\\n)"}, "additionalProperties": {"type": "object", "minProperties": 1, "propertyNames": {"enum": ["repo.code", "repo.issues", "repo.pulls", "repo.releases", "repo.wiki", "repo.projects", "repo.packages", "repo.actions"]}, "additionalProperties": {"enum": ["read", "write"]}}, "description": "Nur am Repository eines Streams (anlegen und lead_teams): Team, das ein anderer Seeder in der Organisation des Repositorys angelegt hat (nie eines aus teams) → die Einheiten, die es halten muss (Einheit → read oder write). Der Bootstrap gibt dem Team dieses Repository (PUT /repos/<repository>/teams/<team>) und liest nach; am Team ändert er nichts, Einheiten und Mitglieder bleiben beim Seeder. Fehlt das Team, meldet der Lauf open. Weichen seine Einheiten ab, gilt es für alle Repositories oder ist es admin oder owner, endet der Lauf mit Exit 1, ohne das Repository zu geben. Fällt ein Eintrag weg, bleibt das Team am Repository. pilot/unternehmen: task-bridge von forgejo-referenz, das Team des Kontos task-bridge-pilot der Forge-Bridge (Spec 48 Abschnitt 2, Spec 43, E23.141). Wirkung: Jedes Mitglied des Teams hält diese Einheiten auch an diesem Repository."},
+          "startdateien": {"type": "string", "pattern": "^startdateien/[a-z][a-z0-9-]{1,38}$(?!\\n)", "description": "Nur am Repository eines Streams (anlegen und lead_teams): Ordner neben bootstrap.py, dessen Dateien der erste Stand von main sind, je unter ihrem Pfad im Ordner (pilot/unternehmen: .fabrik/pruefung.sh, .fabrik/canary.yaml und die Tests des Prüfvertrags, Spec 48 Abschnitt 2, E23.173). Der Bootstrap schreibt nur die fehlenden Dateien, in einem Commit, und nur solange main allein den Commit trägt, mit dem Forgejo das Repository angelegt hat; dafür öffnet er main für genau diesen Commit seinem eigenen Admin-Konto und schließt es danach mit der Regel main, auch wenn der Commit scheitert. Eine Datei auf main vergleicht und schreibt er nie wieder; fehlt eine, nachdem main weitere Commits hat, meldet der Lauf open. Ein leerer Ordner, ein Link und ein anderer Ort werden verweigert. Wirkung: Der Prüfvertrag und die erklärte Analyse des Streams stehen auf main, bevor der erste PR läuft; danach ändert sie nur ein PR (Klasse 2)."},
+          "pflicht_kontexte": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]*/[a-z][a-z0-9-]*$(?!\\n)"}, "description": "Status-Kontexte, die die Regel main dieses Repositorys verlangt (enable_status_check true, status_check_contexts genau diese Liste in dieser Reihenfolge). [] erklärt ausdrücklich keinen Pflicht-Kontext: der Bootstrap schreibt enable_status_check false und status_check_contexts []. So bleibt pilot/referenz mergebar, solange niemand Nachweise der Klasse 1 erzeugt (Versuch 11 vor dem Gate-Beweis, Spec 43 „Gate-Passage“)."},
+          "ungeschuetzte_dateien": {"enum": [[], ["streams/*/shared/**"]], "description": "Ungeschütztes Dateimuster der Regel main (unprotected_file_patterns): Forgejo nimmt auf main einen Commit eines Kontos mit Code-Schreibrecht an, der nur Dateien unter dem Muster berührt, ohne PR; user_can_push bleibt false. Erlaubt ist nur das Muster des Geteilten im Kontext-Repository (pilot/kontext: der Writer PublishShared des TaskWorkflow, Spec 46 Abschnitt 3.3, E-236 Punkt 5); jedes breitere oder andere Muster öffnete main für mehr als das Geteilte und wird verweigert. Forgejo kennt das Muster nur je Regel: Jedes Konto mit Code-Schreibrecht am Repository kann darunter schreiben. [] schaltet das Muster ab; ohne das Feld bleibt es beim Seeder."}
+        }
+      },
+      "description": "Repositories außer dem eigenen, die ein anderer Seeder anlegt (pilot/referenz: Modus forgejo-referenz von infra/zentrale/bootstrap), → pflicht_kontexte, ungeschuetzte_dateien, lead_teams. Der Bootstrap schreibt dort an der Regel main nur enable_status_check und status_check_contexts (PATCH mit genau diesen zwei Feldern, Rücklesen), unprotected_file_patterns (PATCH mit genau diesem Feld, Rücklesen) und die zwei Team-Listen aus lead_teams und legt weder Repository noch Regel an; fehlt eines, meldet der Lauf open. Ein Konto mit repository gleich einem dieser Repositories bekommt nur dort sein Recht. Default {}: kein weiteres Repository. Fällt ein Eintrag weg, ändert der Bootstrap an dessen Regel nichts, auch keinen Pflicht-Kontext; abschalten nur mit pflicht_kontexte []. Ein Eintrag ohne beide Felder ({}) erlaubt dort nur Konten und lässt die Regel main ganz ihrem Seeder; pilot/kontext trägt ungeschuetzte_dateien und lead_teams, keine pflicht_kontexte (forgejo-kontext setzt seine Status-Kontexte selbst, Spec 32 E22.35). Das eigene Repository ist hier nicht erlaubt (Spec 51 E13.26). Ein Eintrag mit anlegen ist die eine Ausnahme von „ein anderer Seeder“: dieses Repository legt der Bootstrap an, mit lead_teams samt allen seinen Regeln.",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+    },
+    "teams": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"pattern": "^[a-z][a-z0-9-]{1,38}$(?!\\n)"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["gruppe", "recht"],
+        "allOf": [
+          {"if": {"required": ["repository"]}, "then": {"required": ["einheiten"], "properties": {"recht": {"enum": ["read", "write"]}}}},
+          {"if": {"required": ["einheiten"]}, "then": {"required": ["repository"]}}
+        ],
+        "properties": {
+          "gruppe": {"type": "string", "pattern": "^(/[a-z][a-z0-9-]*)+$(?!\\n)", "description": "Keycloak-Gruppe mit vollem Pfad, wie der Claim group_paths der OIDC-Quelle sie nennt (/engineer, /fabrik/pilot/stream/referenz/engineer). Ein Blattname allein ist kein Pfad: unter ihm fielen die Rollen aller Streams zusammen (Spec 12, E19.94)."},
+          "recht": {"enum": ["read", "write", "admin"]},
+          "repository": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}/[a-z][a-z0-9-]{1,38}$(?!\\n)", "description": "Nur dieses Repository, eines aus weitere_repositories: das Team steht in dessen Organisation, mit includes_all_repositories false und genau diesem Repository. Fehlt das Feld, steht das Team in organisation und gilt für alle ihre Repositories. Fehlt das Repository in Forgejo, meldet der Lauf open."},
+          "einheiten": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["repo.code", "repo.issues", "repo.pulls", "repo.releases", "repo.wiki", "repo.projects", "repo.packages", "repo.actions"]}, "description": "Nur mit repository: die Einheiten, die das Team dort mit recht hält; jede andere hat es nicht (referenz-engineer: nur repo.issues, also Issues, Labels und Milestones, kein Code und keine Pull Requests)."}
+        }
+      },
+      "description": "Team → gruppe (Keycloak-Gruppe mit vollem Pfad) und recht, optional nur an einem weiteren Repository (repository, einheiten). In organisation existieren nur diese Teams und Owners; ein Team, dessen Eintrag fehlt, wird gelöscht. In einer anderen Organisation löscht der Bootstrap nur eigene Teams (Beschreibung „Keycloak group …“), nie die anderer Seeder. Mitglieder legt der Bootstrap nie an; sie setzt die Gruppen-Team-Abbildung beim Login.",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+    },
+    "schutz": {
+      "type": "object",
+      "required": ["review_team", "merge_team"],
+      "description": "Schutz von main: kein Push, Merge nur per PR durch merge_team nach einem Review aus review_team, Pflicht-Checks aus pflicht-checks.json.",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"},
+      "properties": {
+        "review_team": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}$(?!\\n)", "description": "Team aus teams, dessen Review zählt.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+        "merge_team": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}$(?!\\n)", "description": "Team aus teams, das mergen darf.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+        "geschuetzte_dateien": {"type": "array", "items": {"type": "string", "pattern": "^[^;\\s]+$(?!\\n)"}, "default": [], "description": "Muster geschützter Dateien (ohne Semikolon und ohne Leerraum); eine Änderung daran braucht das merge_team.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}}
+      }
+    },
+    "konten": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z][a-z0-9-]{1,38}$(?!\\n)"},
+      "additionalProperties": {
+        "type": "object",
+        "required": ["recht", "scopes", "ablage"],
+        "properties": {
+          "zweck": {"type": "string"},
+          "repository": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}/[a-z][a-z0-9-]{1,38}$(?!\\n)", "description": "Repository <org>/<repo>, an dem das Konto recht als Collaborator bekommt, und nur dort: das eigene <organisation>/<repository> (Default, wenn das Feld fehlt) oder eines aus weitere_repositories. Fehlt es in Forgejo, legt der Lauf das Konto nicht an und meldet das Repository als open."},
+          "recht": {"enum": ["read", "write"]},
+          "zweige": {"type": "string", "pattern": "^[a-z0-9/._-]*\\*[a-z0-9/*._-]*$(?!\\n)", "description": "Zweigmuster mit mindestens einem *, etwa task/*-pin-* für das Konto des Pin-PR (Spec 56 Abschnitt 13.2): Das Konto darf in seinem repository nur auf Zweige dieses Musters schieben. Der Bootstrap legt dafür genau eine Schutzregel mit diesem Namen an, mit dem Konto als einzigem auf der Push-Liste und leerer Merge-Liste. Forgejo wendet von den Musterregeln die zuerst angelegte an; die Regeln des Seeders des Repositorys (task/*, **) sind älter und griffen zuerst. Der Bootstrap legt deshalb jede ältere Musterregel unverändert und in ihrer Reihenfolge neu an, mit gut einer Sekunde Abstand, und prüft danach Inhalt und Reihenfolge. Zwischen Löschen und Anlegen einer Regel fallen ihre Zweige unter die nächste Regel. Nur für ein Konto mit recht write an einem Repository aus weitere_repositories. Kein Default: ohne das Feld ändert der Bootstrap keine Schutzregel für das Konto. Auf allen anderen Zweigen sperren das Konto die Regeln des Seeders (main ohne Push, task/* und ** mit eigener Push-Liste). Im Kontext-Repository, das der Bootstrap selbst anlegt (anlegen mit ungeschuetzte_dateien), ist nur ** erlaubt: das Konto steht auf der Push-Liste der Regel ** (hold-writer-<factory>, Spec 29). Im Repository eines Streams, das der Bootstrap selbst anlegt (anlegen mit lead_teams), sind nur task/*-pin-* und task/* erlaubt: Beide Regeln bestehen dort von Anfang an in dieser Reihenfolge, das Konto kommt nur auf die Push-Liste seiner Regel, und keine Regel wird dafür gelöscht. task/* hat das Konto, das die Zweige der Tasks schiebt und von dort PRs öffnet, ohne Freigaberecht (Spec 48 Abschnitt 2, E23.149).", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+          "lesen": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}/[a-z][a-z0-9-]{1,38}$(?!\\n)"}, "description": "Weitere Repositories aus weitere_repositories, nie das eigene repository des Kontos, an denen es zusätzlich read als Collaborator bekommt: die Quelle dessen, was es in seinem repository schreibt (Konto teilen-pilot liest pilot/referenz, Spec 46 Abschnitt 3.3, Stand E22.61). Ein fehlendes Repository ist open und bekommt nichts. Kein Default: ohne das Feld nur das eine repository. Ein Eintrag, der wegfällt, nimmt das Recht nicht zurück.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+          "scopes": {"type": "array", "minItems": 1, "items": {"enum": ["read:issue", "write:issue", "read:repository", "write:repository"]}},
+          "ablage": {"type": "object"}
+        }
+      },
+      "description": "Technisches Konto → zweck, repository (Default das eigene), recht an diesem Repository, scopes des Tokens und ablage des Tokens (secret, schluesselbund oder secretsmanager); Einzelheiten im README. Ein Token wird nur ausgestellt, wenn seine Ablage bereit ist, und nie gedruckt.",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+    },
+    "entfernt": {
+      "type": "array",
+      "default": [],
+      "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,38}$(?!\\n)"},
+      "description": "Zurückgezogene technische Konten: Der Bootstrap löscht genau diese Konten in Forgejo (DELETE /admin/users/<konto>, nie mit purge) und nichts sonst. Ein Konto, das es nicht mehr gibt, ist erledigt. Ein Admin-Konto oder eines, das noch ein Repository besitzt oder Mitglied einer Organisation ist, lässt den Lauf vor dem ersten Löschen mit Exit 1 scheitern und nennt Konto und Grund. Ein Name darf nicht zugleich in konten stehen und nicht das Konto von ci_bridge sein (Exit 2). Ein technisches Konto (Adresse unter fabrik.invalid), das weder in konten noch hier steht, bleibt und erscheint als open in der Schlusszeile. Der Token-Container in Secrets Manager gehört infra/external-secrets und wird dort entfernt.",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+    },
+    "projektraeume": {
+      "type": "object",
+      "default": {},
+      "propertyNames": {
+        "pattern": "^(?!sp-cell-rds$)sp-[a-z0-9](?:[a-z0-9-]{0,35}[a-z0-9])?$(?!\\n)"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repositories", "teams"],
+        "properties": {
+          "repositories": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,38}[a-z0-9]$(?!\\n)"},
+            "description": "Private Repositories dieses Projektraums mit geschütztem main; Entzug von Rechten löscht nie Repositories oder Commit-Historie (Invariante 4)."
+          },
+          "teams": {
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": {"enum": ["technisches-eigentum", "space-lead", "space-dev", "space-reader"]},
+            "properties": {
+              "space-reader": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["gruppe", "recht"],
+                "properties": {
+                  "gruppe": {"type": "string", "pattern": "^(/[a-z][a-z0-9-]*)+$(?!\\n)"},
+                  "recht": {"const": "read"}
+                }
+              }
+            },
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["gruppe", "recht"],
+              "properties": {
+                "gruppe": {"type": "string", "pattern": "^(/[a-z][a-z0-9-]*)+$(?!\\n)"},
+                "recht": {"enum": ["read", "write"]}
+              }
+            },
+            "description": "Die vier getrennten Projektraum-Teams ohne Owners-Zuweisung und ohne admin-Recht; space-reader trägt ausschließlich read (Spec 64, AK-64-12)."
+          },
+          "mitglieder": {
+            "type": "object",
+            "default": {},
+            "propertyNames": {"enum": ["technisches-eigentum", "space-lead", "space-dev", "space-reader"]},
+            "additionalProperties": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$(?!\\n)"}
+            },
+            "description": "Deklarative Team-Mitgliedschaften je Projektraum-Team (inklusive ziffernführender Keycloak-UUIDs); fehlende Teams lassen bestehende OIDC-Mitglieder unberührt, explizit entfernte Einträge werden idempotent aus dem Team entfernt, ohne Repositories oder Historie anzutasten."
+          }
+        }
+      },
+      "description": "Optionale Projekträume (ProjectSpaces, Spec 64 Abschnitt 5, AK-64-12): <sp-org> → private Repositories, vier getrennte Teams ohne Owners-Zuweisung und optionale Mitgliederlisten. Fehlt das Feld, bleibt das bestehende Verhalten unverändert.",
+      "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+    }
+  }
+}

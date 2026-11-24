@@ -1,0 +1,594 @@
+{{- /* spireSchluessel disk (infra/zellen/cell.schema.json): no root seeder, so neither its ServiceAccount, NetworkPolicy and
+     root ConfigMap nor the seeder server's configuration; the end of this file carries its own server. */ -}}
+{{- $disk := eq (toString .Values.cell.spireSchluessel) "disk" -}}
+# SPIRE in Cell 01, phase prepare of infra/spire/render.sh: namespace, identities, RBAC, configuration, Service and
+# network rules; also what the root seeder Job (infra/spire/bootstrap/seed.sh) needs. Rendered from infra/spire,
+# without the empty NetworkPolicy lists the API server drops (Spec 51, E14.14h).
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1101-spire
+  name: spire
+---
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  name: spiffe-csi-driver
+  namespace: spire
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spire-agent
+  namespace: spire
+{{- if not $disk }}
+---
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  name: spire-root-bootstrap
+  namespace: spire
+{{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: spire-server
+  namespace: spire
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spire-server
+  namespace: spire
+rules:
+- apiGroups:
+  - ''
+  resourceNames:
+  - spire-bundle
+  - spire-jwt-bundle
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spire-bundle-publisher
+  namespace: stellwerk
+rules:
+- apiGroups:
+  - ''
+  resourceNames:
+  - spire-jwt-bundle
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: spire-agent
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - nodes/pods
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: spire-server
+rules:
+- apiGroups:
+  - authentication.k8s.io
+  resources:
+  - tokenreviews
+  verbs:
+  - create
+- apiGroups:
+  - ''
+  resources:
+  - nodes
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spire-server
+  namespace: spire
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: spire-server
+subjects:
+- kind: ServiceAccount
+  name: spire-server
+  namespace: spire
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spire-bundle-publisher
+  namespace: stellwerk
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: spire-bundle-publisher
+subjects:
+- kind: ServiceAccount
+  name: spire-server
+  namespace: spire
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: spire-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: spire-agent
+subjects:
+- kind: ServiceAccount
+  name: spire-agent
+  namespace: spire
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: spire-server
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: spire-server
+subjects:
+- kind: ServiceAccount
+  name: spire-server
+  namespace: spire
+---
+apiVersion: v1
+data:
+  agent.conf: "agent {\n  trust_domain = \"{{ .Values.cell.trustDomain }}\"\n  server_address = \"spire-server.spire.svc.cluster.local\"\n  server_port\
+    \ = \"8081\"\n  data_dir = \"/opt/spire/data/agent\"\n  socket_path = \"/run/spire/agent-sockets/api.sock\"\n  trust_bundle_path\
+    \ = \"/run/spire/bundle/bundle.crt\"\n  insecure_bootstrap = false\n  rebootstrap_mode = \"never\"\n  disable_sds_api\
+    \ = true\n  log_format = \"json\"\n  log_level = \"INFO\"\n  log_selectors = [\"k8s:pod-uid\", \"k8s:container-name\"\
+    ]\n}\n\nplugins {\n  KeyManager \"disk\" {\n    plugin_data {\n      directory = \"/opt/spire/data/agent\"\n    }\n  }\n\
+    \  NodeAttestor \"k8s_psat\" {\n    plugin_data {\n      cluster = \"{{ .Values.cell.name }}\"\n      token_path = \"/var/run/secrets/tokens/spire-agent\"\
+    \n    }\n  }\n  WorkloadAttestor \"k8s\" {\n    plugin_data {\n      node_name_env = \"MY_NODE_NAME\"\n      kubelet_secure_port\
+    \ = \"10250\"\n      kubelet_ca_path = \"/var/run/secrets/kubernetes.io/serviceaccount/ca.crt\"\n      skip_kubelet_verification\
+    \ = false\n      use_new_container_locator = true\n    }\n  }\n}\n"
+kind: ConfigMap
+metadata:
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1101-spire
+  name: spire-agent-config-tht98gtt72
+  namespace: spire
+{{- /* The Amazon root only the seeder's server reads (UpstreamAuthority awssecret). */}}
+{{- if not $disk }}
+---
+apiVersion: v1
+data:
+  aws-ca.pem: '-----BEGIN CERTIFICATE-----
+
+    MIIDQTCCAimgAwIBAgITBmyfz5m/jAo54vB4ikPmljZbyjANBgkqhkiG9w0BAQsF
+
+    ADA5MQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRkwFwYDVQQDExBBbWF6
+
+    b24gUm9vdCBDQSAxMB4XDTE1MDUyNjAwMDAwMFoXDTM4MDExNzAwMDAwMFowOTEL
+
+    MAkGA1UEBhMCVVMxDzANBgNVBAoTBkFtYXpvbjEZMBcGA1UEAxMQQW1hem9uIFJv
+
+    b3QgQ0EgMTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALJ4gHHKeNXj
+
+    ca9HgFB0fW7Y14h29Jlo91ghYPl0hAEvrAIthtOgQ3pOsqTQNroBvo3bSMgHFzZM
+
+    9O6II8c+6zf1tRn4SWiw3te5djgdYZ6k/oI2peVKVuRF4fn9tBb6dNqcmzU5L/qw
+
+    IFAGbHrQgLKm+a/sRxmPUDgH3KKHOVj4utWp+UhnMJbulHheb4mjUcAwhmahRWa6
+
+    VOujw5H5SNz/0egwLX0tdHA114gk957EWW67c4cX8jJGKLhD+rcdqsq08p8kDi1L
+
+    93FcXmn/6pUCyziKrlA4b9v7LWIbxcceVOF34GfID5yHI9Y/QCB/IIDEgEw+OyQm
+
+    jgSubJrIqg0CAwEAAaNCMEAwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMC
+
+    AYYwHQYDVR0OBBYEFIQYzIU07LwMlJQuCFmcx7IQTgoIMA0GCSqGSIb3DQEBCwUA
+
+    A4IBAQCY8jdaQZChGsV2USggNiMOruYou6r4lK5IpDB/G/wkjUu0yKGX9rbxenDI
+
+    U5PMCCjjmCXPI6T53iHTfIUJrU6adTrCC2qJeHZERxhlbI1Bjjt/msv0tadQ1wUs
+
+    N+gDS63pYaACbvXy8MWy7Vu33PqUXHeeE6V/Uq2V8viTO96LXFvKWlJbYK8U90vv
+
+    o/ufQJVtMVT8QtPHRh8jrdkPSHCa2XV4cdFyQzR1bldZwgJcJmApzyMZFo6IQ6XU
+
+    5MsI+yMRQ+hDKXJioaldXgjUkK642M4UwtBV8ob2xJNDd2ZhwLnoQdeXeGADbkpy
+
+    rqXRfboQnoZsG4q5WTP468SQvvG5
+
+    -----END CERTIFICATE-----
+
+    '
+kind: ConfigMap
+metadata:
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1101-spire
+  name: spire-aws-roots-87d9h876t2
+  namespace: spire
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spire-bundle
+  namespace: spire
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spire-jwt-bundle
+  namespace: spire
+{{- if not $disk }}
+---
+apiVersion: v1
+data:
+  ROOT_CERT_ARN: arn:aws:secretsmanager:{{ .Values.cell.region }}:{{ .Values.cell.konto }}:secret:fabrik/{{ .Values.cell.spireScope }}/root-cert-{{ .Values.rueck.spireWurzelZertifikatSuffix }}
+  ROOT_GENERATION: {{ .Values.cell.spireGeneration }}
+  ROOT_KEY_ARN: arn:aws:secretsmanager:{{ .Values.cell.region }}:{{ .Values.cell.konto }}:secret:fabrik/{{ .Values.cell.spireScope }}/root-key-{{ .Values.rueck.spireWurzelSchluesselSuffix }}
+  ROOT_KMS_ARN: arn:aws:kms:{{ .Values.cell.region }}:{{ .Values.cell.konto }}:key/{{ .Values.rueck.spireWurzelKmsSchluessel }}
+immutable: true
+kind: ConfigMap
+metadata:
+  name: spire-root-config
+  namespace: spire
+---
+apiVersion: v1
+data:
+  server.conf: "server {\n  bind_address = \"0.0.0.0\"\n  bind_port = \"8081\"\n  trust_domain = \"{{ .Values.cell.trustDomain }}\"\n  data_dir\
+    \ = \"/opt/spire/data/server\"\n  socket_path = \"/run/spire/server/api.sock\"\n  log_format = \"json\"\n  log_level =\
+    \ \"INFO\"\n}\n\nplugins {\n  DataStore \"sql\" {\n    plugin_data {\n      database_type = \"sqlite3\"\n      connection_string\
+    \ = \"/opt/spire/data/server/datastore.sqlite3\"\n    }\n  }\n  KeyManager \"disk\" {\n    plugin_data {\n      keys_path\
+    \ = \"/opt/spire/data/server/keys.json\"\n    }\n  }\n  UpstreamAuthority \"awssecret\" {\n    plugin_data {\n      region\
+    \ = \"{{ .Values.cell.region }}\"\n      cert_file_arn = \"${ROOT_CERT_ARN}\"\n      key_file_arn = \"${ROOT_KEY_ARN}\"\n    }\n  }\n\
+    \  NodeAttestor \"k8s_psat\" {\n    plugin_data {\n      clusters = {\n        \"{{ .Values.cell.name }}\" = {\n         \
+    \ service_account_allow_list = [\"spire:spire-agent\"]\n          audience = [\"spire-server\"]\n        }\n      }\n\
+    \    }\n  }\n  BundlePublisher \"k8s_configmap\" {\n    plugin_data {\n      clusters = {\n        \"agent\" = {\n   \
+    \       configmap_name = \"spire-bundle\"\n          configmap_key = \"bundle.crt\"\n          namespace = \"spire\"\n\
+    \          format = \"pem\"\n        }\n        \"broker\" = {\n          configmap_name = \"spire-jwt-bundle\"\n    \
+    \      configmap_key = \"bundle.json\"\n          namespace = \"spire\"\n          format = \"jwks\"\n        }\n    \
+    \    \"stellwerk\" = {\n          configmap_name = \"spire-jwt-bundle\"\n          configmap_key = \"bundle.json\"\n \
+    \         namespace = \"stellwerk\"\n          format = \"jwks\"\n        }\n      }\n    }\n  }\n}\n"
+kind: ConfigMap
+metadata:
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1101-spire
+  name: spire-server-config-t2t56tgktk
+  namespace: spire
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: spire-jwt-bundle
+  namespace: stellwerk
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spire-server
+  namespace: spire
+spec:
+  ports:
+  - name: grpc
+    port: 8081
+    targetPort: 8081
+  selector:
+    app.kubernetes.io/name: spire-server
+  type: ClusterIP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: spiffe-csi-driver
+  namespace: spire
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: spiffe-csi-driver
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: spire-agent
+  namespace: spire
+spec:
+  egress:
+  - ports:
+    - port: 8081
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: spire-server
+  - ports:
+    - port: 443
+      protocol: TCP
+    - port: 10250
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: {{ .Values.cell.vpcCidr }}
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: spire-agent
+  policyTypes:
+  - Ingress
+  - Egress
+{{- if not $disk }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: spire-root-bootstrap
+  namespace: spire
+spec:
+  egress:
+  - ports:
+    - port: 80
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 169.254.170.23/32
+  - ports:
+    - port: 443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: spire-root-bootstrap
+  policyTypes:
+  - Ingress
+  - Egress
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: spire-server
+  namespace: spire
+spec:
+  egress:
+  - ports:
+    - port: 80
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 169.254.170.23/32
+  - ports:
+    - port: 443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: spire-agent
+    ports:
+    - port: 8081
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: spire-server
+  policyTypes:
+  - Ingress
+  - Egress
+{{- /* The server of a Cell with spireSchluessel disk: its keys live on its volume data (templates/_spire-server.tpl). No
+     seeder, no root secret, no AWS role and no init check. Cell 01 (seeder) keeps its hand-rendered server.yaml. */}}
+{{- if $disk }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.cell.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1101-spire
+  name: spire-server-config
+  namespace: spire
+data:
+  server.conf: |
+{{ include "cell-host.spire-server" . | indent 4 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: spire-server
+  namespace: spire
+spec:
+  replicas: 1
+  serviceName: spire-server
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: spire-server
+  template:
+    metadata:
+      annotations:
+        fabrik.example.org/config-sha256: {{ include "cell-host.spire-server" . | sha256sum }}
+      labels:
+        app.kubernetes.io/name: spire-server
+        fabrik.example.org/agent: bootstrap
+        fabrik.example.org/factory: {{ .Values.cell.factory }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1101-spire
+    spec:
+      serviceAccountName: spire-server
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        # A fresh gp3 volume belongs to root; the server writes its datastore there.
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: server
+        image: {{ .Values.cell.registry }}/spiegel/ghcr.io/spiffe/spire-server@sha256:a728418a76e5054e977680a7c70a291f93389294e4bef00e2aaad65324f39357
+        command:
+        - /opt/spire/bin/spire-server
+        args:
+        - run
+        - -config
+        - /run/spire/config/server.conf
+        env:
+        # Only the Kubernetes API (BundlePublisher, k8s_psat); the image's own store stays empty (Spec 10).
+        - name: SSL_CERT_FILE
+          value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        - name: SSL_CERT_DIR
+          value: /run/spire/empty-ca
+        ports:
+        - containerPort: 8081
+          name: grpc
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        # shortcut: Cell 01's requests, replace after measured steady-state usage.
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            memory: 384Mi
+        startupProbe:
+          exec:
+            command: [/opt/spire/bin/spire-server, healthcheck, -socketPath, /run/spire/server/api.sock]
+          periodSeconds: 5
+          failureThreshold: 60
+        readinessProbe:
+          exec:
+            command: [/opt/spire/bin/spire-server, healthcheck, -socketPath, /run/spire/server/api.sock]
+          periodSeconds: 10
+        livenessProbe:
+          exec:
+            command: [/opt/spire/bin/spire-server, healthcheck, -shallow, -socketPath, /run/spire/server/api.sock]
+          periodSeconds: 30
+        volumeMounts:
+        - name: config
+          mountPath: /run/spire/config
+          readOnly: true
+        - name: data
+          mountPath: /opt/spire/data/server
+        - name: admin-socket
+          mountPath: /run/spire/server
+        - name: empty-ca
+          mountPath: /run/spire/empty-ca
+          readOnly: true
+        - name: empty-ca
+          mountPath: /etc/ssl/certs
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: spire-server-config
+      - name: admin-socket
+        emptyDir: {}
+      - name: empty-ca
+        emptyDir: {}
+  # Spelled as the API server stores it, so Argo CD's diff of this atomic list stays in sync (see Cell 01's server.yaml).
+  volumeClaimTemplates:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      labels:
+        fabrik.example.org/agent: bootstrap
+        fabrik.example.org/factory: {{ .Values.cell.factory }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1101-spire
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 1Gi
+      storageClassName: gp3
+      volumeMode: Filesystem
+    status:
+      phase: Pending
+{{- end }}

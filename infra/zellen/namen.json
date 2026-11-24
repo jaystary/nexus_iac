@@ -1,0 +1,6 @@
+{
+  "leaseTabelle": "leases-<praefix>",
+  "memory": "mem_<praefix>",
+  "ownerMemory": "<praefix>-nia-owner-memory",
+  "spireWurzel": "fabrik/<praefix>"
+}

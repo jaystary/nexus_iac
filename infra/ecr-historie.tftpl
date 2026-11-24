@@ -1,0 +1,51 @@
+${jsonencode({
+  # Spec 11, ECR-Historie. One text for every root that declares an eigenbau/, spiegel/ or mocks/ repository; spec is the
+  # Cell manifest's spec. ECR counts an image a higher rule matched in a lower rule's count but never expires it there.
+  rules = [{
+    rulePriority = 1
+    description  = "never expire images tagged keep-running-*"
+    selection    = { tagStatus = "tagged", tagPatternList = ["keep-running-*"], countType = "imageCountMoreThan", countNumber = 9999 }
+    action       = { type = "expire" }
+    }, {
+    rulePriority = 2
+    description  = "never expire images tagged keep-inuse-*"
+    selection    = { tagStatus = "tagged", tagPatternList = ["keep-inuse-*"], countType = "imageCountMoreThan", countNumber = 9999 }
+    action       = { type = "expire" }
+    }, {
+    rulePriority = 3
+    description  = "never expire images tagged keep-stand-*"
+    selection    = { tagStatus = "tagged", tagPatternList = ["keep-stand-*"], countType = "imageCountMoreThan", countNumber = 9999 }
+    action       = { type = "expire" }
+    }, {
+    rulePriority = 4
+    description  = "expire keep-build-* 14 days after push"
+    selection    = { tagStatus = "tagged", tagPatternList = ["keep-build-*"], countType = "sinceImagePushed", countUnit = "days", countNumber = 14 }
+    action       = { type = "expire" }
+    }, {
+    rulePriority = 5
+    description  = "expire sha256-* SBOM and signature tags 35 days after push"
+    selection    = { tagStatus = "tagged", tagPatternList = ["sha256-*"], countType = "sinceImagePushed", countUnit = "days", countNumber = 35 }
+    action       = { type = "expire" }
+    }, {
+    rulePriority = 6
+    description  = "keep the newest single-platform builds, one git-*-amd64 image each"
+    selection    = { tagStatus = "tagged", tagPatternList = ["git-*-amd64"], countType = "imageCountMoreThan", countNumber = try(spec.ecrHistorie, 10) }
+    action       = { type = "expire" }
+    }, {
+    # A multi-platform build tags three images (index, -arm64, -amd64-cross), and this rule counts all of them.
+    rulePriority = 7
+    description  = "keep the newest multi-platform builds, three git-* images each"
+    selection    = { tagStatus = "tagged", tagPatternList = ["git-*"], countType = "imageCountMoreThan", countNumber = 3 * try(spec.ecrHistorie, 10) }
+    action       = { type = "expire" }
+    }, {
+    rulePriority = 8
+    description  = "keep the newest os-patch-* builds"
+    selection    = { tagStatus = "tagged", tagPatternList = ["os-patch-*"], countType = "imageCountMoreThan", countNumber = try(spec.ecrHistorie, 10) }
+    action       = { type = "expire" }
+    }, {
+    rulePriority = 9
+    description  = "keep the newest tagged images of any other tag"
+    selection    = { tagStatus = "tagged", tagPatternList = ["*"], countType = "imageCountMoreThan", countNumber = try(spec.ecrHistorie, 10) }
+    action       = { type = "expire" }
+  }]
+})}

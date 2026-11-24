@@ -1,0 +1,110 @@
+{{- if .Values.enableRuntime }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: observability-selfsigned
+  namespace: observability
+  labels:
+    {{- include "obs.labels" . | nindent 4 }}
+spec: {selfSigned: {}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: observability-ca
+  namespace: observability
+  labels:
+    {{- include "obs.labels" . | nindent 4 }}
+spec:
+  isCA: true
+  commonName: observability-test-ca
+  secretName: observability-ca
+  duration: 2160h
+  renewBefore: 360h
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  issuerRef: {name: observability-selfsigned, kind: Issuer}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: observability-ca
+  namespace: observability
+  labels:
+    {{- include "obs.labels" . | nindent 4 }}
+spec:
+  ca: {secretName: observability-ca}
+{{- $root := . }}
+{{- range $component := list "collector" "mimir" "loki" "tempo" "grafana" }}
+{{- $name := include "obs.name" $component }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-tls
+  namespace: observability
+  labels:
+    {{- include "obs.labels" $root | nindent 4 }}
+spec:
+  secretName: {{ $name }}-tls
+  duration: 24h
+  renewBefore: 8h
+  dnsNames: [{{ printf "%s.observability.svc.cluster.local" $name | quote }}]
+  usages: [digital signature, server auth]
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  issuerRef: {name: observability-ca, kind: Issuer}
+{{- end }}
+{{- end }}
+{{- if and .Values.enableRuntime .Values.bauLanes .Values.bauLanes.enabled }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: bau-lanes-selfsigned
+  namespace: observability
+  labels:
+    {{- include "obs.labels" . | nindent 4 }}
+spec: {selfSigned: {}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: bau-lanes-ca
+  namespace: observability
+  labels:
+    {{- include "obs.labels" . | nindent 4 }}
+spec:
+  isCA: true
+  commonName: bau-lanes-client-ca
+  secretName: bau-lanes-ca
+  duration: 2160h
+  renewBefore: 360h
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  issuerRef: {name: bau-lanes-selfsigned, kind: Issuer}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: bau-lanes-ca
+  namespace: observability
+  labels:
+    {{- include "obs.labels" . | nindent 4 }}
+spec:
+  ca: {secretName: bau-lanes-ca}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: bau-lanes-client-tls
+  namespace: observability
+  labels:
+    {{- include "obs.labels" . | nindent 4 }}
+spec:
+  secretName: bau-lanes-client-tls
+  commonName: bau-lanes-client
+  dnsNames: ["bau-lanes-client.observability.svc.cluster.local"]
+  duration: 168h
+  renewBefore: 48h
+  usages: [digital signature, client auth]
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  issuerRef: {name: bau-lanes-ca, kind: Issuer}
+{{- end }}

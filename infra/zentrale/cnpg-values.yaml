@@ -1,0 +1,18 @@
+replicaCount: 1
+fullnameOverride: cnpg
+image:
+  tag: 1.30.1@sha256:923c267ec29636db3bee20f993d0ec4973fa22998e1adad37da79e4d32b5bc07
+config:
+  clusterWide: false
+  data:
+    INHERITED_LABELS: fabrik.example.org/*
+podLabels:
+  fabrik.example.org/factory: pilot
+  fabrik.example.org/stream: plattform
+  fabrik.example.org/task: t-1031-zentrale
+  fabrik.example.org/agent: bootstrap
+resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {memory: 512Mi}
+monitoring:
+  podMonitorEnabled: false

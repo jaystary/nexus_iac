@@ -1,0 +1,198 @@
+{{- /* LOGIN and password of the role temporal on the Zentrale's RDS as a Job instead of Root's one-off pod (spec 51, E23.321). */}}
+{{- $r := .Values.temporalRolle | default dict }}
+{{- if and (eq .Values.phase "applications") $r.modus }}
+{{- if ne .Release.Namespace "zentrale" }}{{ fail "temporal-rolle is fixed to the zentrale namespace" }}{{- end }}
+{{- if not (has $r.modus (list "pruefen" "schreiben")) }}{{ fail "temporalRolle.modus is pruefen or schreiben" }}{{- end }}
+{{- $account := regexFind "^[0-9]{12}" .Values.registry }}
+{{- if not (regexMatch (printf "^arn:aws:secretsmanager:eu-central-1:%s:secret:rds!db-[0-9a-f-]+-[A-Za-z0-9]{6}$" $account) ($r.masterSecretARN | default "")) }}
+{{- fail "temporalRolle.masterSecretARN is the RDS-managed master secret of this account (database.master_secret of the rds module)" }}
+{{- end }}
+{{- if not (regexMatch "^fabrik/[a-z0-9-]+/[a-z0-9-]+/zentrale/temporal-sql$" ($r.sqlSecretName | default "")) }}{{ fail "temporalRolle.sqlSecretName is fabrik/<factory>/<cell>/zentrale/temporal-sql" }}{{- end }}
+{{- if not (regexMatch "^[a-z0-9-]+\\.[a-z0-9]+\\.eu-central-1\\.rds\\.amazonaws\\.com$" ($r.host | default "")) }}{{ fail "temporalRolle.host is the address of the RDS instance" }}{{- end }}
+{{- if not (regexMatch "^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$" ($r.netzCIDR | default "")) }}{{ fail "temporalRolle.netzCIDR is spec.netz.cidr of the cell manifest" }}{{- end }}
+{{- if not (regexMatch "^(-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?)+$" ($r.rdsCaPEM | default "")) }}{{ fail "temporalRolle.rdsCaPEM must hold certificates only" }}{{- end }}
+{{- $sql := required "temporalRolle.rolleSQL is infra/temporal/rolle.sql" $r.rolleSQL }}
+{{- /* Values reach the script only as shell words the patterns above allow; secrets only as mounted files. */}}
+{{- $script := printf `set -euo pipefail
+umask 077
+r=/run/temporal-rolle
+t=/tmp
+host=%s
+modus=%s
+# A backslash or colon ends a pgpass field; the master password may hold both, the password of temporal is alphanumeric.
+maskiert() { sed 's/[\\:]/\\&/g' "$1"; }
+printf '%%s:5432:temporal:temporal:%%s\n%%s:5432:postgres:%%s:%%s\n' "$host" "$(maskiert "$r/passwort/password")" \
+  "$host" "$(maskiert "$r/master/username")" "$(maskiert "$r/master/password")" >"$t/pgpass"
+export PGPASSFILE="$t/pgpass" PGSSLMODE=verify-full PGSSLROOTCERT="$r/sql/rds-ca.pem" PGCONNECT_TIMEOUT=10
+# temporal logs in with its own password: the role is in place, nothing is written. Only a refused login is drift; any other
+# error (network, TLS, a missing database) cannot be checked and ends red. psql's message never holds a password, and only a fixed line is printed.
+if fehler=$(psql -X -At -h "$host" -p 5432 -d temporal -U temporal -c 'SELECT 1' 2>&1 >/dev/null); then
+  echo 'rolle ok|temporal|unveraendert'
+  exit 0
+fi
+case "$fehler" in
+  *'password authentication failed for user "temporal"'*|*'role "temporal" is not permitted to log in'*) ;;
+  *) echo 'rolle unbekannt|temporal|nicht pruefbar' >&2; exit 1 ;;
+esac
+if test "$modus" = pruefen; then
+  echo 'rolle drift|temporal|login'
+  exit 0
+fi
+# rolle.sql reads the password twice from stdin (\password without a terminal); it never stands in a statement or an argument.
+printf '%%s\n%%s\n' "$(cat "$r/passwort/password")" "$(cat "$r/passwort/password")" |
+  psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/rolle.sql"
+` $r.host $r.modus }}
+{{- /* shortcut: the name does not follow the version of the password in temporal-sql; rotation is not designed (the root writes
+   secret_string_wo_version = 1), so a rotated password would not run the Job again. When the root rotates it, hash its version in. */}}
+{{- $job := printf "temporal-rolle-%s" (sha256sum (printf "%s\n%s\n%s\n%s\n%s" $script $sql $r.rdsCaPEM $r.masterSecretARN $r.sqlSecretName) | trunc 12) }}
+---
+# The RDS-managed master login (manage_master_user_password); ESO reads it by ARN with the ReadRdsMaster grant of
+# infra/external-secrets. The value never passes through this chart. The Secret lives only while the switch is set (spec 51: removed
+# after "rolle ok"); Delete drops it as soon as the source is gone too.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: temporal-rolle-master
+  namespace: zentrale
+  labels:
+    app.kubernetes.io/name: temporal-rolle
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target: {name: temporal-rolle-master, creationPolicy: Owner, deletionPolicy: Delete}
+  data:
+    - secretKey: username
+      remoteRef: {key: {{ $r.masterSecretARN | quote }}, property: username}
+    - secretKey: password
+      remoteRef: {key: {{ $r.masterSecretARN | quote }}, property: password}
+---
+# The password of temporal from the Zentrale root's container; a Secret of its own, because temporal-sql belongs to the release temporal.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: temporal-rolle-passwort
+  namespace: zentrale
+  labels:
+    app.kubernetes.io/name: temporal-rolle
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target: {name: temporal-rolle-passwort, creationPolicy: Owner, deletionPolicy: Retain}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ $r.sqlSecretName | quote }}, property: password}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $job }}
+  namespace: zentrale
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+immutable: true
+data:
+  rolle.sql: {{ $sql | quote }}
+  rds-ca.pem: {{ $r.rdsCaPEM | quote }}
+---
+# Writer of LOGIN and password of temporal (spec 51 E23.321); the name follows script, SQL, CA and both entries, so a change runs it again.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $job }}
+  namespace: zentrale
+  labels:
+    app.kubernetes.io/name: temporal-rolle
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: temporal-rolle
+        {{- include "zentrale.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      nodeSelector: {kubernetes.io/arch: arm64}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 26
+        runAsGroup: 26
+        fsGroup: 26
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: rolle
+          image: {{ include "zentrale.image" (dict "root" . "image" .Values.images.postgres) | quote }}
+          command: [/bin/bash, -c]
+          args:
+            - {{ $script | quote }}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: sql, mountPath: /run/temporal-rolle/sql, readOnly: true}
+            - {name: master, mountPath: /run/temporal-rolle/master, readOnly: true}
+            - {name: passwort, mountPath: /run/temporal-rolle/passwort, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: sql
+          configMap: {name: {{ $job }}, defaultMode: 0444}
+        - name: master
+          secret:
+            secretName: temporal-rolle-master
+            defaultMode: 0440
+            items: [{key: username, path: username}, {key: password, path: password}]
+        - name: passwort
+          secret:
+            secretName: temporal-rolle-passwort
+            defaultMode: 0440
+            items: [{key: password, path: password}]
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: temporal-rolle
+  namespace: zentrale
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: temporal-rolle}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    # The RDS instance lies in the cell's private subnets; the root takes the network from spec.netz.cidr of the cell manifest.
+    - to:
+        - ipBlock: {cidr: {{ $r.netzCIDR }}}
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: temporal-rolle-dns
+  namespace: kube-system
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector: {matchLabels: {k8s-app: kube-dns}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: zentrale}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: temporal-rolle}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+{{- end }}
