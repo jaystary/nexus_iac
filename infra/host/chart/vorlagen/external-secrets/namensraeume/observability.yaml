@@ -51,23 +51,10 @@ spec:
         jwt:
           serviceAccountRef:
             name: external-secrets
-# Grafana's secret_key, made in the cluster like the Zentrale's Secrets: the PushSecret draws it from its Password generator and
-# writes it once into Secrets Manager; IfNotExists never overwrites the entry, so a rebuilt cluster gets the key Grafana's
-# stored secrets need. Deletion policy None never deletes one; the role may only create.
+# Each PushSecret copies its running Secret once into Secrets Manager, all keys as one
+# JSON object in one call. IfNotExists never overwrites an entry, deletion policy None never deletes one; the role may only create.
 {{- /* In an installation with an end (wegwerf) deletion policy Delete removes the entry without recovery
      window when the cascade of the Application host deletes the PushSecret, before the SecretStore and its access (waves by kind, templates/_welle.tpl). */}}
----
-apiVersion: generators.external-secrets.io/v1alpha1
-kind: Password
-metadata:
-  name: grafana-encryption
-  namespace: observability
-spec:
-  length: 43
-  symbols: 0
-  noUpper: false
-  allowRepeat: true
-  secretKeys: [secret-key]
 ---
 apiVersion: external-secrets.io/v1alpha1
 kind: PushSecret
@@ -82,9 +69,7 @@ spec:
     - kind: SecretStore
       name: secrets-manager
   selector:
-    generatorRef:
-      apiVersion: generators.external-secrets.io/v1alpha1
-      kind: Password
+    secret:
       name: grafana-encryption
   dataTo:
     - storeRef:
@@ -92,7 +77,8 @@ spec:
         kind: SecretStore
       remoteKey: {{ .Values.installation.secretPraefix }}/observability/grafana-encryption
       conversionStrategy: None
-# The ExternalSecret reads the entry back into the Secret Grafana mounts.
+# Each ExternalSecret reads the entry its PushSecret wrote, one property per key;
+# type, labels and immutability match the running Secret, so ESO takes it over without a change of its data.
 ---
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret

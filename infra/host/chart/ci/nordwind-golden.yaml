@@ -68794,22 +68794,6 @@ kind: Password
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
-  name: grafana-encryption
-  namespace: observability
-spec:
-  allowRepeat: true
-  length: 43
-  noUpper: false
-  secretKeys:
-  - secret-key
-  symbols: 0
----
-# Source: host-chart/templates/host.yaml
-apiVersion: generators.external-secrets.io/v1alpha1
-kind: Password
-metadata:
-  annotations:
-    argocd.argoproj.io/sync-wave: "-1"
   name: keycloak-db
   namespace: zentrale
 spec:
@@ -68899,9 +68883,7 @@ spec:
   - kind: SecretStore
     name: secrets-manager
   selector:
-    generatorRef:
-      apiVersion: generators.external-secrets.io/v1alpha1
-      kind: Password
+    secret:
       name: grafana-encryption
   updatePolicy: IfNotExists
 ---
