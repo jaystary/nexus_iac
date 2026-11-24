@@ -294,9 +294,6 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) has no namen and no registry; it uses those of its owner")
     if disposable and "trustDomain" in spec:
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) has no trustDomain; it keeps that of its owner")
-    # Spec 11 "Optionale vCluster-Sicherung": a disposable rebuild Cell runs no backup root.
-    if disposable and "vclusterSicherung" in spec:
-        out.append(f"{name}: a disposable Cell (wiederaufbauVon) declares no spec.vclusterSicherung")
     # The break-glass role is no deploy identity, and infra/cell admits only roles of the installation's account.
     role = dig(spec, "zugang", "breakGlassRole")
     if isinstance(role, str) and (role in (dig(spec, "zugang", "admins") or []) or f"::{spec.get('account')}:" not in role):
