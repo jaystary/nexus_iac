@@ -106,6 +106,15 @@ class Zentrale(unittest.TestCase):
                                 for f in found), found)
             self.assertEqual(check.manifest_findings_of(doc, "nordwind.yaml"), [], keys)
 
+    def test_backups_cannot_be_turned_off(self):
+        self.assertEqual(findings(lambda spec: spec["datenbank"].pop("sicherungTage")), [])  # default 7
+        one(self, lambda spec: spec["datenbank"].update(sicherungTage=0), "$.spec.datenbank.sicherungTage")
+
+    def test_a_restored_instance_carries_the_installations_name(self):
+        self.assertEqual(findings(lambda spec: spec["datenbank"].update(endpunkt="nordwind-zentrale-r1")), [])
+        one(self, lambda spec: spec["datenbank"].update(endpunkt="other-zentrale-r1"), "spec.datenbank.endpunkt")
+        one(self, lambda spec: spec["datenbank"].update(endpunkt="nordwind-zentrale-r1-"),"$.spec.datenbank.endpunkt")
+
     def test_every_required_field_names_a_key_of_the_example(self):
         example = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
         for keys in check.ZENTRALE_PFLICHT:

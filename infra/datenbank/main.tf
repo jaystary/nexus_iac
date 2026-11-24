@@ -35,6 +35,8 @@ locals {
   konto = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml")).spec
   db    = local.spec.datenbank
   major = split(".", local.db.version)[0]
+  # Days of automated backups, the window of a point-in-time restore (SPEC 6.7).
+  tage = try(local.db.sicherungTage, 7)
 }
 
 provider "aws" {
@@ -63,6 +65,11 @@ data "aws_vpc" "cell" {
     precondition {
       condition     = can(regex("^db\\.t4g\\.(micro|small|medium)$", local.db.klasse)) && can(regex("^[0-9]+\\.[0-9]+$", local.db.version))
       error_message = "spec.datenbank.klasse is db.t4g.micro, small or medium; spec.datenbank.version is <major>.<minor>."
+    }
+    # 0 would turn automated backups and point-in-time restore off.
+    precondition {
+      condition     = local.tage >= 1 && local.tage <= 35
+      error_message = "spec.datenbank.sicherungTage is 1 to 35 days."
     }
   }
 }
@@ -147,7 +154,7 @@ resource "aws_db_instance" "zentrale" {
   parameter_group_name        = aws_db_parameter_group.zentrale.name
   username                    = "fabrik_admin"
   manage_master_user_password = true
-  backup_retention_period     = local.db.sicherungTage
+  backup_retention_period     = local.tage
   copy_tags_to_snapshot       = true
   deletion_protection         = !var.endet
   skip_final_snapshot         = var.endet
