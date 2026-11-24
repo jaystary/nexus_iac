@@ -1,0 +1,76 @@
+"""Offline checks of fetch.py: a download with the wrong sha256 and an archive member that leaves its directory are refused."""
+
+import hashlib
+import importlib.util
+import io
+import os
+import pathlib
+import tarfile
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def load(cache):
+    os.environ["NEXUS_IAC_CACHE"] = str(cache)
+    spec = importlib.util.spec_from_file_location("fetch", HERE / "fetch.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def archive(members):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+class Fetch(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.fetch = load(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def cached(self, tool, data, sha256):
+        """A tool whose download already lies in the cache, so nothing goes to the network."""
+        entry = {"url": "https://example.org/x.tar.gz", "sha256": sha256, "member": "pkg/"}
+        path = self.fetch.CACHE / "downloads" / f"{tool['name']}-{tool['version']}-test-x.tar.gz"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(data)
+        return entry
+
+    def test_a_checksum_mismatch_is_refused(self):
+        tool = {"name": "t", "version": "1"}
+        entry = self.cached(tool, b"changed", hashlib.sha256(b"pinned").hexdigest())
+        with self.assertRaisesRegex(self.fetch.Failed, "has sha256"):
+            self.fetch.download(tool, "test", entry)
+
+    def test_a_member_that_leaves_its_directory_is_refused(self):
+        data = archive({"pkg/ok.py": b"x", "pkg/../../evil.py": b"y"})
+        tool = {"name": "t", "version": "1"}
+        entry = self.cached(tool, data, hashlib.sha256(data).hexdigest())
+        with self.assertRaisesRegex(self.fetch.Failed, "leaves its directory"):
+            self.fetch.members(tool, entry, self.fetch.download(tool, "test", entry))
+
+    def test_a_target_outside_the_directory_is_refused(self):
+        base = pathlib.Path(self.tmp.name) / "toolchain"
+        with self.assertRaisesRegex(self.fetch.Failed, "resolves outside"):
+            self.fetch.inside(base, pathlib.PurePosixPath("python/../../evil"))
+
+    def test_versions_json_needs_https_and_a_digest(self):
+        tool = {"name": "t", "version": "1", "released": "2026-01-01", "source": "s", "checksums": "c"}
+        with self.assertRaisesRegex(self.fetch.Failed, "https"):
+            self.fetch.tools({"tools": [dict(tool, platforms={"any": {"url": "http://x", "sha256": "0" * 64}})]})
+        with self.assertRaisesRegex(self.fetch.Failed, "64 lowercase hex"):
+            self.fetch.tools({"tools": [dict(tool, platforms={"any": {"url": "https://x", "sha256": "abc"}})]})
+
+
+if __name__ == "__main__":
+    unittest.main()
