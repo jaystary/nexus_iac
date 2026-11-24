@@ -61,16 +61,10 @@ terraform {
   }
 }
 
-# Lifts prevent_destroy of the installation's ECR repositories (spiegel.tf) only while a throw-away installation is torn down
-# (root.hcl, abbau); every other run writes the literal true again.
+# Nothing of this root is lifted at a teardown any more (the ECR repositories carry no prevent_destroy, spiegel.tf); the file
+# stays generated, empty, so an abbau_override.tf an earlier run left in the unit cannot put prevent_destroy back.
 generate "abbau" {
   path      = "abbau_override.tf"
   if_exists = "overwrite_terragrunt"
-  contents  = <<-EOF
-    resource "aws_ecr_repository" "spiegel" {
-      lifecycle {
-        prevent_destroy = ${!include.root.locals.abbau}
-      }
-    }
-  EOF
+  contents  = "# Empty: infra/cell has no prevent_destroy to lift (terragrunt.hcl).\n"
 }

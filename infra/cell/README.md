@@ -35,9 +35,10 @@ The workspace is the installation's name; every value comes from its manifest
   and snapshots that carry the installation tag.
 - **Registry** (`spiegel.tf`): with `spec.registry.art: eigen`, one repository `<pfad>spiegel/<image>` per line of
   [`infra/spiegel/images.txt`](../spiegel/images.txt), `<pfad>paket/host-chart` and `<pfad>paket/observability`, tags immutable. The output
-  `registry` is the ECR host with `spec.registry.pfad` (a throw-away rebuild takes its owner's path). Every repository
-  carries `prevent_destroy`; the unit lifts it only while a throw-away installation is torn down, which then deletes
-  the repositories with their images.
+  `registry` is the ECR host with `spec.registry.pfad` (a throw-away rebuild takes its owner's path). The repositories
+  carry no `prevent_destroy`, so a line retired from the mirror list is an ordinary plan and apply. An installation
+  with an end deletes them with their images (`force_delete`); for a permanent one AWS refuses to delete a repository
+  that still holds images, which a person deletes first ([A1 step 8](../../tools/ausrollen/ausserhalb-iac.md)).
 - **Cost export** (`kosten.tf`): a CUR 2.0 export of this installation's lines into its own bucket; none in an account
   whose file says `kontoObjekte: vorhanden`, where the cost report belongs to another repository.
 

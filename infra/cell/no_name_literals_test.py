@@ -82,5 +82,36 @@ class NoNameLiterals(unittest.TestCase):
         self.assertEqual(findings(re.compile(r'"strict"', re.IGNORECASE)), [])
 
 
+def resource_blocks():
+    """{(type, name): code of the block} of every resource in the .tf files, comments removed."""
+    blocks, current = {}, None
+    for p in tf_files():
+        for _, code in code_lines(p):
+            start = re.match(r'resource "([a-z0-9_]+)" "([a-z0-9_]+)" \{', code)
+            if start:
+                current = start.groups()
+                blocks[current] = ""
+            elif current and code.startswith("}"):
+                current = None
+            elif current:
+                blocks[current] += code + "\n"
+    return blocks
+
+
+class MirrorRetirement(unittest.TestCase):
+    """A line retired from infra/spiegel/images.txt is an ordinary plan: no resource whose for_each follows the mirror list
+    carries prevent_destroy, in its .tf file or in an override the unit generates (spiegel.tf)."""
+
+    def test_no_prevent_destroy_on_mirror_list_resources(self):
+        blocks = resource_blocks()
+        follows = re.compile(r"for_each\s*=.*\b(?:local\.(?:spiegel|spiegel_repos|ecr_repos)\b|aws_ecr_repository\.spiegel\b)")
+        mirror = {k for k, code in blocks.items() if follows.search(code)}
+        self.assertIn(("aws_ecr_repository", "spiegel"), mirror)
+        self.assertIn(("aws_ecr_lifecycle_policy", "history"), mirror)
+        self.assertEqual(sorted(k for k in mirror if re.search(r"prevent_destroy\s*=\s*true", blocks[k])), [])
+        unit = "\n".join(code for _, code in code_lines(HERE / "terragrunt.hcl"))
+        self.assertEqual(sorted(k for k in mirror if f'resource "{k[0]}" "{k[1]}"' in unit), [])
+
+
 if __name__ == "__main__":
     unittest.main()
