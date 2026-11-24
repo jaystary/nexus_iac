@@ -66,6 +66,12 @@ class NoNameLiterals(unittest.TestCase):
         # The account comes from spec.account of the manifest.
         self.assertEqual(findings(ACCOUNT), [])
 
+    def test_no_installation_name_is_a_literal_string(self):
+        # The installations of infra/installationen (metadata.name): a root takes its name from the workspace, never a literal.
+        names = sorted({m[1] for p in INSTALLATIONEN.glob("*.yaml") for m in re.finditer(r"(?m)^  name: *([a-z0-9-]+)$", p.read_text(encoding="utf-8").split("\nspec:")[0])})
+        self.assertTrue(names)
+        self.assertEqual(findings(re.compile(r'"(?:' + "|".join(map(re.escape, names)) + r')"')), [])
+
     def test_no_factory_name_is_a_literal_string(self):
         names = sorted({m[1] for p in INSTALLATIONEN.glob("*.yaml") for m in re.finditer(r"(?m)^  factory: *([a-z0-9-]+)", p.read_text(encoding="utf-8"))})
         self.assertTrue(names)
