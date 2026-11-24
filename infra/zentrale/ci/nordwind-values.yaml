@@ -2,7 +2,6 @@
 # carries a path (spec.registry.pfad nordwind/) so the render covers an installation that owns its registry under a path;
 # render_test.py checks the values the root passes for the example manifest.
 registry: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind
-bootstrapImage: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/eigenbau/zentrale-bootstrap@sha256:1f66b8f94470261c6ca582363b640f2c68908055700de0ef4f5312cdfea362fe
 factory: werk
 identity:
   realm: nordwind

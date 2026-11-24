@@ -35,7 +35,6 @@ def values(name):
         "phase": "applications",
         "registry": registry,
         "factory": spec["factory"],
-        "bootstrapImage": f"{registry}/{eingabe['bootstrapImage']}",
         "identity": {"realm": spec["identity"]["realm"], "host": spec["eintritt"]["identityHost"]},
         "forgejoWebhookHosts": [f"workspace-controller.{spec['workspaces']['controller']['namespace']}.svc.cluster.local"],
         "controllerNamespace": spec["workspaces"]["controller"]["namespace"],
@@ -61,8 +60,7 @@ def values(name):
         out["speicherklasse"] = {"kmsKeyId": f"arn:aws:kms:{spec['region']}:{spec['account']}:key/abcdefab-abcd-4abc-8abc-abcdefabcdef",
                                  "wegwerf": False}
     if eingabe.get("forgejoAdmin"):
-        out["forgejoAdmin"] = {"enabled": True, "apiServiceIP": spec["netz"]["serviceCidr"].split("/")[0].rsplit(".", 1)[0] + ".1",
-                               "netzCIDR": spec["netz"]["cidr"]}
+        out["forgejoAdmin"] = {"enabled": True, "netzCIDR": spec["netz"]["cidr"]}
     return out
 
 
@@ -107,10 +105,10 @@ class Render(unittest.TestCase):
             self.assertRegex(keycloak[0], r"(?m)^      automountServiceAccountToken: false$")
             self.assertRegex(keycloak[0], r"maxSurge: 0")
 
-    def test_only_the_secret_bootstrap_holds_a_service_account_token(self):
-        # Every pod template says false, except the allowlist: the bootstrap Job (mounted, creates Secrets) and forgejo-admin
-        # (a projected token of its own audience). A template without the field mounts one by default and fails here.
-        erlaubt = {("Job", "zentrale-bootstrap"), ("Job", "forgejo-admin")}
+    def test_only_forgejo_admin_holds_a_service_account_token(self):
+        # Every pod template says false, except forgejo-admin (a projected token; it writes its one Secret). A template without
+        # the field mounts one by default and fails here. The Secrets themselves come from the host chart's generators.
+        erlaubt = {("Job", "forgejo-admin")}
         for name, docs in self.docs.items():
             pods = [d for d in docs if kind_name(d)[0] in ("Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "Pod")]
             self.assertTrue(pods, name)
@@ -179,7 +177,7 @@ class Render(unittest.TestCase):
     def test_only_identity_git_and_their_database_roles_are_rendered(self):
         # An allowlist: an object of the Factory model (its Management Plane, its workflow engine, a database operator's
         # Cluster) has none of these names, and the issue's grep over this directory stays empty.
-        ours = re.compile(r"^(keycloak|forgejo|datenbank-rollen|deklaration|rds-ca|gp3|zentrale-(bootstrap|ca|selfsigned|keycloak|grundlage-[a-z]+))(-[0-9a-f]{12}|-tls|-realm|-config|-data|-db|-master|-admin|-repo)?$")
+        ours = re.compile(r"^(keycloak|forgejo|datenbank-rollen|deklaration|rds-ca|gp3|zentrale-(ca|selfsigned|keycloak|grundlage-[a-z]+))(-[0-9a-f]{12}|-tls|-realm|-config|-data|-db|-master|-admin|-admin-api|-repo)?$")
         for name, docs in self.docs.items():
             self.assertEqual([kind_name(d) for d in docs if not ours.match(kind_name(d)[1])], [], name)
             self.assertEqual([kind_name(d) for d in docs if kind_name(d)[0] in ("Cluster", "Database", "Pooler")], [], name)
@@ -187,11 +185,21 @@ class Render(unittest.TestCase):
     def test_images_come_from_the_registry_path(self):
         for name in self.names:
             registry = values(name)["registry"].split("/")[0] + "/nordwind"
-            docs = render(name, registry=registry, bootstrapImage=values(name)["bootstrapImage"].replace(values(name)["registry"], registry, 1))
+            docs = render(name, registry=registry)
             images = re.findall(r"(?m)^\s*image: \"?([^\"\s]+)", "\n".join(docs))
             self.assertTrue(images, name)
             self.assertEqual([i for i in images if not i.startswith(f"{registry}/")], [], name)
             self.assertIn(f"{registry}/spiegel/quay.io/keycloak/keycloak:", "\n".join(images))
+
+    def test_forgejo_admin_runs_the_forgejo_image_and_reaches_the_api_by_entity(self):
+        for name, docs in self.docs.items():
+            job = [d for d in docs if kind_name(d) == ("Job", "forgejo-admin")]
+            self.assertEqual(len(job), 1, name)
+            self.assertIn("/spiegel/codeberg.org/forgejo/forgejo:", job[0])
+            api = [d for d in docs if kind_name(d) == ("CiliumNetworkPolicy", "forgejo-admin-api")]
+            self.assertEqual(len(api), 1, name)
+            self.assertIn("- kube-apiserver", api[0])
+            self.assertNotIn("443", [d for d in docs if kind_name(d) == ("NetworkPolicy", "forgejo-admin")][0].replace("5432", ""))
 
     def test_database_is_the_rds_instance(self):
         for name, docs in self.docs.items():

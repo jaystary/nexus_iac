@@ -1,6 +1,4 @@
-# Zentrale of the example installation (schema: infra/zentrale/eingabe/zentrale.schema.json). Every value is invented; the
-# digest of the bootstrap image comes from its build outside this repository.
+# Zentrale of the example installation (schema: infra/zentrale/eingabe/zentrale.schema.json). Every value is invented.
 installation: nordwind
-bootstrapImage: eigenbau/zentrale-bootstrap@sha256:1f66b8f94470261c6ca582363b640f2c68908055700de0ef4f5312cdfea362fe
 # The Job forgejo-admin of the release writes bau-admin and zentrale/forgejo-bau-admin, which the bootstrap step reads.
 forgejoAdmin: true

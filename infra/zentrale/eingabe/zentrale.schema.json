@@ -5,8 +5,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "installation",
-    "bootstrapImage"
+    "installation"
   ],
   "properties": {
     "installation": {
@@ -14,12 +13,6 @@
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$",
       "x-wirkung": "Binds the state (installations/<installation>/zentrale.tfstate) and the cluster to the installation."
-    },
-    "bootstrapImage": {
-      "description": "Image of the secret bootstrap, without registry; the root puts the installation's ECR registry in front. Its pre-install hook creates the Secrets of a new release (keycloak-db, forgejo-db, keycloak-bootstrap, forgejo-oidc, forgejo-security), and the Job forgejo-admin runs it. The image is built outside this repository (docs/origin.md); SPEC 6.8 replaces it by ESO generators.",
-      "type": "string",
-      "pattern": "^eigenbau/zentrale-bootstrap@sha256:[0-9a-f]{64}$",
-      "x-wirkung": "Required: without it the release has no Secrets."
     },
     "datenknoten": {
       "description": "Forgejo runs on the installation's data node, the pool zentrale-daten. true needs spec.datenKnoten: 1 in the manifest; a precondition of the root stops the plan while no node of the pool is Ready.",

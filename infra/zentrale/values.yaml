@@ -1,7 +1,6 @@
-# No credentials belong in values. The pre-install hook generates the Secrets in the cluster.
+# No credentials belong in values. The host chart generates the Secrets (External Secrets, vorlagen/external-secrets/namensraeume/zentrale.yaml).
 phase: applications
 registry: ""
-bootstrapImage: ""
 # The root passes spec.factory of the manifest; the chart has no default for it.
 factory: ""
 stream: plattform
@@ -28,10 +27,9 @@ datenbank:
   caPEM: ""
   rollenSQL: ""
 # The Job forgejo-admin creates the standing site administrator bau-admin and its token Secret forgejo-bau-admin, each only if
-# missing. The root sets all three fields from forgejoAdmin of its input and the manifest.
+# missing. The root sets both fields from forgejoAdmin of its input and spec.netz.cidr of the manifest.
 forgejoAdmin:
   enabled: false
-  apiServiceIP: ""
   netzCIDR: ""
 # The declaration repository (spec.git.declarationRepo): its organisation for the team mapping of the login, and Argo CD's
 # read access (templates/argocd-deklaration.yaml): clone URL, region and Secrets Manager entry of the read token.

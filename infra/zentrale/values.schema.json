@@ -119,10 +119,26 @@
       "additionalProperties": false,
       "description": "The declaration repository spec.git.declarationRepo: organisation for the login's team mapping, and Argo CD's read access to it.",
       "properties": {
-        "organisation": {"type": "string", "pattern": "^([a-z0-9][a-z0-9-]{0,38})?$", "description": "Owner part of spec.git.declarationRepo."},
-        "url": {"type": "string", "pattern": "^(https://forgejo\\.zentrale\\.svc\\.cluster\\.local:8444/[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9._-]{0,98}\\.git)?$", "description": "Clone URL of the declaration repository under Forgejo's Service name."},
-        "region": {"type": "string", "pattern": "^([a-z]{2}(-[a-z]+)+-[0-9])?$", "description": "spec.region of the manifest: the region of Secrets Manager."},
-        "secret": {"type": "string", "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/argocd/argocd-deklaration)?$", "description": "Secrets Manager entry of the read token, the container argocd/argocd-deklaration of infra/external-secrets."}
+        "organisation": {
+          "type": "string",
+          "pattern": "^([a-z0-9][a-z0-9-]{0,38})?$",
+          "description": "Owner part of spec.git.declarationRepo."
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^(https://forgejo\\.zentrale\\.svc\\.cluster\\.local:8444/[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9._-]{0,98}\\.git)?$",
+          "description": "Clone URL of the declaration repository under Forgejo's Service name."
+        },
+        "region": {
+          "type": "string",
+          "pattern": "^([a-z]{2}(-[a-z]+)+-[0-9])?$",
+          "description": "spec.region of the manifest: the region of Secrets Manager."
+        },
+        "secret": {
+          "type": "string",
+          "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/argocd/argocd-deklaration)?$",
+          "description": "Secrets Manager entry of the read token, the container argocd/argocd-deklaration of infra/external-secrets."
+        }
       }
     },
     "forgejoWebhookHosts": {
@@ -140,7 +156,7 @@
       "type": "object",
       "additionalProperties": false,
       "x-optional": true,
-      "description": "Job forgejo-admin (Spec 51, E23.321): legt bau-admin an, wenn es fehlt, und sein Token im Secret forgejo-bau-admin, wenn das Secret fehlt. Die Wurzel der Zentrale setzt alle drei Felder aus forgejoAdmin der Eingabe und spec.netz des Cell-Manifests.",
+      "description": "Job forgejo-admin: legt bau-admin an, wenn es fehlt, und sein Token im Secret forgejo-bau-admin, wenn das Secret fehlt, mit der Forgejo-CLI des gepinnten Images. Die Wurzel der Zentrale setzt beide Felder aus forgejoAdmin der Eingabe und spec.netz.cidr des Manifests.",
       "x-wirkung": {
         "kosten": "ein Job je Install und Update",
         "riskClass": 2,
@@ -157,22 +173,11 @@
             "aenderbar": "jederzeit"
           }
         },
-        "apiServiceIP": {
-          "type": "string",
-          "default": "",
-          "pattern": "^([0-9]{1,3}(\\.[0-9]{1,3}){3})?$",
-          "description": "ClusterIP von default/kubernetes, erste Adresse von spec.netz.serviceCidr.",
-          "x-wirkung": {
-            "kosten": "keine",
-            "riskClass": 2,
-            "aenderbar": "jederzeit"
-          }
-        },
         "netzCIDR": {
           "type": "string",
           "default": "",
           "pattern": "^([0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2})?$",
-          "description": "Netz der Cell (spec.netz.cidr) mit den Endpunkten der API.",
+          "description": "Netz der Installation (spec.netz.cidr) mit der RDS-Instanz; die API erreicht der Job über die Entität kube-apiserver von Cilium.",
           "x-wirkung": {
             "kosten": "keine",
             "riskClass": 2,
@@ -249,20 +254,10 @@
         }
       }
     },
-    "bootstrapImage": {
-      "type": "string",
-      "default": "",
-      "description": "Image of the secret bootstrap with registry and digest; its pre-install hook creates the Secrets of a new release, and the Job forgejo-admin runs it."
-    },
     "storageClass": {
       "type": "string",
       "default": "gp3",
       "description": "StorageClass of the claim forgejo-data."
-    },
-    "apiPeers": {
-      "type": "object",
-      "default": {},
-      "description": "The API peer reconciler (templates/api-peers.yaml); stays disabled, no root sets it."
     },
     "images": {
       "type": "object",

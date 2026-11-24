@@ -33,14 +33,10 @@ variable "eingabe" {
   description = "Path of this root's input file infra/zentrale/eingabe/<installation>.yaml; zentrale.schema.json next to it explains every field."
   validation {
     condition = can(yamldecode(file(var.eingabe))) && try(
-      length(setsubtract(keys(yamldecode(file(var.eingabe))), ["installation", "datenknoten", "bootstrapImage", "forgejoAdmin"])) == 0 &&
-      length(setsubtract(["installation", "bootstrapImage"], keys(yamldecode(file(var.eingabe))))) == 0,
+      length(setsubtract(keys(yamldecode(file(var.eingabe))), ["installation", "datenknoten", "forgejoAdmin"])) == 0 &&
+      contains(keys(yamldecode(file(var.eingabe))), "installation"),
     false)
-    error_message = "The input has exactly the fields of zentrale.schema.json: installation, bootstrapImage and optionally datenknoten, forgejoAdmin."
-  }
-  validation {
-    condition     = try(can(regex("^eigenbau/zentrale-bootstrap@sha256:[0-9a-f]{64}$", yamldecode(file(var.eingabe)).bootstrapImage)), false)
-    error_message = "bootstrapImage is eigenbau/zentrale-bootstrap@sha256:<64 hex>, without the registry."
+    error_message = "The input has exactly the fields of zentrale.schema.json: installation and optionally datenknoten, forgejoAdmin."
   }
 }
 
@@ -62,11 +58,10 @@ locals {
   # One document per concern: an absent switch leaves its key out.
   zentrale_values = concat(
     [yamlencode({
-      phase          = "applications"
-      registry       = local.ecr
-      factory        = local.spec.factory
-      bootstrapImage = "${local.ecr}/${local.eingabe.bootstrapImage}"
-      identity       = { realm = local.spec.identity.realm, host = local.spec.eintritt.identityHost }
+      phase    = "applications"
+      registry = local.ecr
+      factory  = local.spec.factory
+      identity = { realm = local.spec.identity.realm, host = local.spec.eintritt.identityHost }
       # Forgejo delivers webhooks only to listed hosts: the Service workspace-controller of the layer's chart.
       forgejoWebhookHosts = ["workspace-controller.${local.spec.workspaces.controller.namespace}.svc.cluster.local"]
       controllerNamespace = local.spec.workspaces.controller.namespace
@@ -93,11 +88,10 @@ locals {
     var.endet ? [yamlencode({ wegwerf = true })] : [],
     # The release's policies are the first in such an installation that select kube-dns, Keycloak and Forgejo (templates/grundlage-netz.yaml).
     local.grundlage_vor_forgejo ? [yamlencode({ grundlageNetz = true })] : [],
-    # The Job's API egress: the Service IP of default/kubernetes is the first host of the installation's service network (spec.netz).
+    # The Job reaches RDS in the installation's network (spec.netz.cidr); the API server by Cilium's entity.
     try(local.eingabe.forgejoAdmin, false) ? [yamlencode({ forgejoAdmin = {
-      enabled      = true
-      apiServiceIP = try(cidrhost(local.spec.netz.serviceCidr, 1), "")
-      netzCIDR     = local.spec.netz.cidr
+      enabled  = true
+      netzCIDR = local.spec.netz.cidr
     } })] : [],
   )
 }
