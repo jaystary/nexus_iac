@@ -257,7 +257,7 @@
           "default": [],
           "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9/._-]*/$"},
           "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
-          "description": "Präfixe des State-Buckets, die stand-writer allein auflistet. Leer (kontoweite Cell) listet er den ganzen Bucket; eine weitere Cell darf nur ihre eigenen Präfixe installations/<installation>/ und installations/<installation>/ lesen (infra/saat, E23.342)."
+          "description": "Präfixe des State-Buckets, die stand-writer allein auflistet. Leer (kontoweite Cell) listet er den ganzen Bucket; eine weitere Cell darf nur ihr eigenes Präfix installations/<installation>/ lesen (infra/saat, E23.342)."
         },
         "sicherungBucket": {
           "type": "string",

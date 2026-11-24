@@ -114,10 +114,6 @@ This repository must end with none.
 
 | Read in the Factory repository | Files here that still carry it | Removed by |
 |---|---|---|
-| `stellwerk/kapazitaet.yaml`, `stellwerk/kapazitaet.py` (capacity limits) | `infra/cell/main.tf` line 61 reads the file; the root does not validate without it | A0 |
-| `go.mod`, `go.sum` (`go tool crane`) | `infra/spiegel.sh` | A0 |
-| `Makefile` of the Factory repository (`ausrollen`, `ausrollen-plan`, `abbauen`, `abbauen-plan`, `spiegel`) | not in the package; `tools/ausrollen/ausserhalb-iac.md` calls the targets | A0 |
-| `infra/context/memory`, `infra/fabriken` and the comparison checks of roots that were not copied | `infra/cell-addons/terragrunt.hcl` (dependency), `infra/cell-addons/main.tf` (module `fabriken`), `infra/ausrollen-vergleich.yaml`, `infra/root.hcl` (`exclude_from_copy`) | A0 |
 | `infra/spire/bootstrap/` (seeder image) | `infra/cell/eigenbau.tf`, `infra/installationen/check.py`, `infra/installationen/installation.schema.json`, `infra/spire/aws/main.tf`, `infra/host/chart/values.yaml`, `infra/host/chart/vorlagen/addons/spire/grundlage.yaml` | A1 (`infra/cell`, schema), A3 (chart), B2 (`infra/spire/aws`) |
 | `infra/build/` (image round: digests of `eigenbau/*` images and the Keycloak provider) | `infra/cell/eigenbau.tf`, `infra/zentrale/eingabe/*.yaml`, `infra/zentrale/wurzel/lesen.tf` (provider jar from the build result), `infra/zentrale/templates/{management-plane,native-*,fleet-client,forgejo-kontext}.yaml`, `infra/external-secrets/` | A1 (repositories), A5 (Zentrale) |
 | `tools/cell_host/`, `tools/factory_host/`, `blaupause/cell-host/`, `infra/cell-addons/kontext.py`, `bau_passage.py`, `ontologie/aktionen/`, `blaupause/factories/` (render of the Cell directory) | `infra/cell-addons/cell_host.tf`, `infra/cell-addons/factory-host.json`, `infra/installationen/ruecklesung/`, `infra/host/chart/values.yaml`, `infra/host/chart/values.schema.json`, `tools/ausrollen/ausserhalb-iac.md` | A3 |
@@ -128,3 +124,15 @@ This repository must end with none.
 | `infra/temporal/` (role, values) | `infra/zentrale/wurzel/main.tf` lines 393 and 965, `infra/zentrale/templates/temporal-rolle.yaml`, `infra/zentrale/rds/` | A5 |
 | `blaupause/factories/<factory>.yaml`, `blaupause/factories/<factory>/charters/`, `cmd/gate-service/` | `infra/zentrale/wurzel/charter.tf`, `infra/installationen/check.py`, `tools/ausrollen/ausserhalb-iac.md` | A5 (root), B7 (order of hand steps) |
 | `stellwerk/*.cel.yaml`, `infra/context/lakehouse/` | none: their roots were not copied | – |
+
+Removed by A0: the capacity limits are `spec.kapazitaet` of the account file (schema in `infra/konten/konto.schema.json`,
+checked by `infra/konten/check.py`, enforced by the module `infra/cell/kapazitaet` and its offline `tofu test`);
+`infra/spiegel.sh` and `infra/spiegel/chart-oci.sh` put the pinned tools of `make toolchain` first on `PATH`; the
+Makefile has `ausrollen`, `ausrollen-plan`, `abbauen`, `abbauen-plan` and `spiegel`; `infra/cell-addons` reads the
+Factories from `keycloak.factories` of its Zentrale input in place of module `fabriken`, no longer reads the state of
+`infra/context/memory` (the host values lose `memoryId` and `adressen.agentcore`), and reads the host chart's schema from
+`infra/host/chart/`; `infra/ausrollen-vergleich.yaml` has no check of a root that is not here; `exclude_from_copy` names
+`docs/` and `tools/` only; `infra/cell/no_name_literals_test.py` reads the installation and Factory names from the
+example installations; `infra/cell-addons/factory-host.json` is empty, so no input names the Cell model's running Cell;
+the host chart lost its unused `release` values (keys of the Factory's `fabrik-cell`, among them a provenance string
+of `stellwerk/rbac-matrix.yaml`), whose template was left out.

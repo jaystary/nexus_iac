@@ -1,0 +1,44 @@
+# Example values of the installation nordwind for make pre-ci (helm lint and template); infra/cell-addons/cell_host.tf
+# passes the real ones from the manifest, the account file and the read-backs of the roots before it.
+installation:
+  name: nordwind
+  konto: "999988887777"
+  region: eu-central-1
+  typ: bau
+  factory: werk
+  registry: 999988887777.dkr.ecr.eu-central-1.amazonaws.com
+  secretPraefix: fabrik/werk/nordwind
+  vpcCidr: 10.61.0.0/16
+  serviceCidr: 172.20.0.0/16
+  kubernetesApi: 10.61.0.10
+  kubeDns: 172.20.0.10
+  trustDomain: nordwind.example.org
+  spireScope: werk/nordwind/spire
+  spireSchluessel: disk
+  spireGeneration: a1a1a1a1-b2b2-4c3c-8d4d-e5e5e5e5e5e1
+  factoryKnoten: 2
+  wegwerf: false
+# Placeholder PEMs, so the pod-log files render too.
+rueck:
+  ebsSchluessel: a1a1a1a1-b2b2-4c3c-8d4d-e5e5e5e5e5e2
+  efsDateisystem: fs-0123456789abcdef0
+  karpenterSicherheitsgruppe: sg-0123456789abcdef0
+  karpenterSubnetz: subnet-0123456789abcdef0
+  knotenCa: |
+    -----BEGIN CERTIFICATE-----
+    ZXhhbXBsZSBvbmx5
+    -----END CERTIFICATE-----
+  observabilityCa: |
+    -----BEGIN CERTIFICATE-----
+    ZXhhbXBsZSBvbmx5
+    -----END CERTIFICATE-----
+  spireWurzelKmsSchluessel: a1a1a1a1-b2b2-4c3c-8d4d-e5e5e5e5e5e3
+  spireWurzelSchluesselSuffix: AbCdEf
+  spireWurzelZertifikatSuffix: GhIjKl
+agentApi:
+  eingabe: agent-api-eingabe-werk
+  forgejo: agent-api-forgejo-werk
+  app: agent-api-werk
+gruppen:
+  - /fabrik/werk/lead
+graphQuellen: []

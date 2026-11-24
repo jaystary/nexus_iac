@@ -1,0 +1,74 @@
+{
+  "tools": [
+    {
+      "name": "tofu",
+      "version": "1.11.7",
+      "released": "2026-05-11",
+      "source": "https://github.com/opentofu/opentofu/releases/tag/v1.11.7",
+      "checksums": "https://github.com/opentofu/opentofu/releases/download/v1.11.7/tofu_1.11.7_SHA256SUMS",
+      "platforms": {
+        "linux_amd64": {"url": "https://github.com/opentofu/opentofu/releases/download/v1.11.7/tofu_1.11.7_linux_amd64.tar.gz", "member": "tofu", "sha256": "ed10a0aa2624c87138464f22eda3de13ba0f118fc8677b977fec4318949fddd0"},
+        "linux_arm64": {"url": "https://github.com/opentofu/opentofu/releases/download/v1.11.7/tofu_1.11.7_linux_arm64.tar.gz", "member": "tofu", "sha256": "ba60522d74e2d31b01f2d4bc663b328c4894b1d0d94c6074ec06dd4dd87e8d4e"},
+        "darwin_arm64": {"url": "https://github.com/opentofu/opentofu/releases/download/v1.11.7/tofu_1.11.7_darwin_arm64.tar.gz", "member": "tofu", "sha256": "c4eae8c8eaa3ccc3e85245736159cc96e35d5f4c3dd609393673eefd932cb198"}
+      }
+    },
+    {
+      "name": "terragrunt",
+      "version": "1.2.1",
+      "released": "2026-10-23",
+      "source": "https://github.com/gruntwork-io/terragrunt/releases/tag/v1.2.1",
+      "checksums": "https://github.com/gruntwork-io/terragrunt/releases/download/v1.2.1/SHA256SUMS",
+      "platforms": {
+        "linux_amd64": {"url": "https://github.com/gruntwork-io/terragrunt/releases/download/v1.2.1/terragrunt_linux_amd64", "sha256": "f2f6238ad2348855a4e876b90fd31f3f5d106bb234794202a00b2bcc139fa753"},
+        "linux_arm64": {"url": "https://github.com/gruntwork-io/terragrunt/releases/download/v1.2.1/terragrunt_linux_arm64", "sha256": "01c0768aab01e0c183209ba7edce9d2ebc8f8a7690763bb52f1b8900aec224bc"},
+        "darwin_arm64": {"url": "https://github.com/gruntwork-io/terragrunt/releases/download/v1.2.1/terragrunt_darwin_arm64", "sha256": "54007138efec39b52c1ba987e1211ab8fd8d0a6c361468d1de26327fe52d9541"}
+      }
+    },
+    {
+      "name": "helm",
+      "version": "4.0.4",
+      "released": "2025-12-13",
+      "source": "https://github.com/helm/helm/releases/tag/v4.0.4",
+      "checksums": "https://get.helm.sh/helm-v4.0.4-<platform>.tar.gz.sha256sum",
+      "platforms": {
+        "linux_amd64": {"url": "https://get.helm.sh/helm-v4.0.4-linux-amd64.tar.gz", "member": "linux-amd64/helm", "sha256": "29454bc351f4433e66c00f5d37841627cbbcc02e4c70a6d796529d355237671c"},
+        "linux_arm64": {"url": "https://get.helm.sh/helm-v4.0.4-linux-arm64.tar.gz", "member": "linux-arm64/helm", "sha256": "16b88acc6503d646b7537a298e7389bef469c5cc9ebadf727547abe9f6a35903"},
+        "darwin_arm64": {"url": "https://get.helm.sh/helm-v4.0.4-darwin-arm64.tar.gz", "member": "darwin-arm64/helm", "sha256": "a7ea99937a9679b3935fa0a2b70e577aa1ea84e5856e7c0821ca6ffa064ea976"}
+      }
+    },
+    {
+      "name": "kubectl",
+      "version": "1.37.1",
+      "released": "2026-09-23",
+      "source": "https://github.com/kubernetes/kubernetes/releases/tag/v1.37.1",
+      "checksums": "https://dl.k8s.io/release/v1.37.1/bin/<os>/<arch>/kubectl.sha256",
+      "platforms": {
+        "linux_amd64": {"url": "https://dl.k8s.io/release/v1.37.1/bin/linux/amd64/kubectl", "sha256": "65691ff77eb6fa44c908b77a1082c9f092c3b9733b5cefabec0d1104890e21a8"},
+        "linux_arm64": {"url": "https://dl.k8s.io/release/v1.37.1/bin/linux/arm64/kubectl", "sha256": "ff749f4b78d9c4f1ec87307df9b50119ed819e2094aa9810cb9acffc3286c8c7"},
+        "darwin_arm64": {"url": "https://dl.k8s.io/release/v1.37.1/bin/darwin/arm64/kubectl", "sha256": "fd65982c97ddad3106754b69ffa196d0e543aa591930ae52aed1adfb92f8c77f"}
+      }
+    },
+    {
+      "name": "crane",
+      "version": "0.22.1",
+      "released": "2026-09-04",
+      "source": "https://github.com/google/go-containerregistry/releases/tag/v0.22.1",
+      "checksums": "https://github.com/google/go-containerregistry/releases/download/v0.22.1/checksums.txt",
+      "platforms": {
+        "linux_amd64": {"url": "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz", "member": "crane", "sha256": "0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0"},
+        "linux_arm64": {"url": "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_arm64.tar.gz", "member": "crane", "sha256": "898c0cff975f898a33e8c4580bdafb0e7c02c7faa33374e946762f97c4ab7110"},
+        "darwin_arm64": {"url": "https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Darwin_arm64.tar.gz", "member": "crane", "sha256": "2231fc8df8806d20d680ff1225db44e095a55dd6ac1ae8eced4faf4b278b78fb"}
+      }
+    },
+    {
+      "name": "pyyaml",
+      "version": "6.0.3",
+      "released": "2025-09-25",
+      "source": "https://pypi.org/project/PyYAML/6.0.3/",
+      "checksums": "https://pypi.org/pypi/PyYAML/6.0.3/json",
+      "platforms": {
+        "any": {"url": "https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz", "member": "pyyaml-6.0.3/lib/yaml/", "sha256": "d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f"}
+      }
+    }
+  ]
+}

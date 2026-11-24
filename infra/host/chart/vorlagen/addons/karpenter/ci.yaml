@@ -1,6 +1,6 @@
 # NodePool and EC2NodeClass ci of Cell 01, the one pool of all CI (E23.185, Spec 60 section 5): Forgejo CI on amd64, the
-# workshop runners on arm64 (c7g, c8g), each pod with its own arch selector. Limits and instance size follow the E-89 rule in
-# stellwerk/kapazitaet.yaml (karpenter.ci: 64 vCPU, 4 instances; exactly 16 vCPU each, 32 GiB for c*, 64 GiB for m*, so two m nodes fill
+# workshop runners on arm64 (c7g, c8g), each pod with its own arch selector. Limits and instance size follow the E-89 rule of
+# the Cell model's capacity file (karpenter.ci: 64 vCPU, 4 instances; exactly 16 vCPU each, 32 GiB for c*, 64 GiB for m*, so two m nodes fill
 # the 128 GiB), Spot only and 128 GiB (E-395), amd64 families widened by E23.313 (Vorschlag), as
 # infra/ci/render.py renders them (Spec 51, E14.14h).
 apiVersion: karpenter.k8s.aws/v1

@@ -23,7 +23,7 @@ Einzige Eingabe ist die Account-Datei [`infra/konten/<account>.yaml`](../konten/
 | `spec.budgetDeckel.periodeAb` | bestehender Periodenbeginn, UTC-Mitternacht | gültiges `YYYY-MM-DD` | nie | `2026-10-01` |
 | `spec.budgetDeckel.schwellenProzent` | ACTUAL-Warnungen bei GREATER_THAN | 1–5 verschiedene Zahlen > 0 und ≤ 100 | jederzeit | 50, 80, 100; unverändert |
 | `spec.budgetDeckel.empfaengerSecret` | Secrets-Manager-Name, `x-secret-ref`; reine Adresse in SecretString | Name, keine Adresse/kein ARN | jederzeit | `fabrik/pilot/budget-empfaenger` *(Vorschlag)*; Admin muss Secret erst anlegen |
-| `spec.budgetDeckel.cells` | erfasste Cell- und EKS-Cluster-Tags, Tax ausgeschlossen | nichtleere eindeutige Liste von Cell-Namen | jederzeit | je erfasster Cell `<installation>` |
+| `spec.budgetDeckel.installationen` | erfasste Cell- und EKS-Cluster-Tags, Tax ausgeschlossen | nichtleere eindeutige Liste von Cell-Namen | jederzeit | je erfasster Cell `<installation>` |
 | `spec.budgetDeckel.uebernehmen` | vorhandenes Monatsbudget importieren | `true`, `false` (Default) | jederzeit | `true` |
 | `spec.costAllocationTags.{factory,installation,stream,task,agent,eksCluster}.schluessel` | exakt sechs bekannte Kostentags | `fabrik.example.org/{factory,installation,stream,task,agent}`, `aws:eks:cluster-name` | jederzeit | bisherige Aktivierungsliste |
 | `spec.costAllocationTags.<eintrag>.uebernehmen` | genau diesen Tag importieren | `true`, `false` (Default) | jederzeit | je Eintrag `true` |

@@ -116,7 +116,7 @@
       ],
       "ablage": {
         "art": "schluesselbund",
-        "dienst": "forgejo-z21-bau-treiber"
+        "dienst": "forgejo-nordwind-bau-treiber"
       }
     },
     "bau-status": {
@@ -238,7 +238,7 @@
       ],
       "ablage": {
         "art": "schluesselbund",
-        "dienst": "forgejo-z21-abnahme-graph-saat"
+        "dienst": "forgejo-nordwind-abnahme-graph-saat"
       }
     },
     "gate-status-unternehmen": {
@@ -286,7 +286,7 @@
       ],
       "ablage": {
         "art": "schluesselbund",
-        "dienst": "forgejo-z21-ergebnis-leser-unternehmen"
+        "dienst": "forgejo-nordwind-ergebnis-leser-unternehmen"
       }
     },
     "kontext-leser-unternehmen": {
@@ -298,7 +298,7 @@
       ],
       "ablage": {
         "art": "schluesselbund",
-        "dienst": "forgejo-z21-kontext-leser-unternehmen"
+        "dienst": "forgejo-nordwind-kontext-leser-unternehmen"
       }
     },
     "gate-register-unternehmen": {
@@ -336,7 +336,7 @@
       ],
       "ablage": {
         "art": "schluesselbund",
-        "dienst": "forgejo-z21-task-ci-unternehmen"
+        "dienst": "forgejo-nordwind-task-ci-unternehmen"
       }
     },
     "argocd-leser-unternehmen": {

@@ -7,12 +7,12 @@ include "root" {
 
 # The add-ons need the Cell's cluster; Terragrunt applies them after infra/cell and destroys them before it, while the
 # cluster still answers (spec 11, E5.1i).
-# They also read the memory state of context/memory and the Forgejo CA the Zentrale writes, so both come first. The roles of
+# They also read the Forgejo CA the Zentrale writes, so it comes first. The roles of
 # infra/external-secrets come first and go last: the PushSecrets of a Cell with an end delete their entries with them while
 # the bootstrap's cascade runs (spec 11, "Abbau einer Cell"). The STS and Secrets Manager endpoints go after the cascade
 # too, so ESO and Karpenter never see their private DNS names switch to the public ones while they still act.
 dependencies {
-  paths = ["../cell", "../context/memory", "../zentrale/wurzel", "../external-secrets", "../spire/aws", "../gateways/endpoints"]
+  paths = ["../cell", "../zentrale/wurzel", "../external-secrets", "../spire/aws", "../gateways/endpoints"]
 }
 
 locals {

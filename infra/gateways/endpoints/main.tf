@@ -23,7 +23,7 @@ variable "installation" {
   description = "Cell whose manifest infra/installationen/<installation>.yaml names account, region, Factory and the prefix of the account-wide names (spec 11, Kontoweite Namen)."
   validation {
     condition     = can(regex("^[a-z][a-z0-9-]{0,19}[a-z0-9]$", var.installation))
-    error_message = "cell must be a Cell name <typ>-<region>-<nn>."
+    error_message = "installation must be an installation name: 2 to 21 characters, lowercase letters, digits and hyphens, starting with a letter."
   }
 }
 

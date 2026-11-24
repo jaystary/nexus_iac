@@ -8,17 +8,13 @@
   "infra/zentrale/README.md": 2,
   "infra/zentrale/values.yaml": 1
  },
- "cell-name": {
-  "infra/cell-addons/factory-host.json": 1
- },
  "factory-name": {
   "infra/ausrollen-vergleich.schema.json": 1,
   "infra/ausrollen-vergleich.yaml": 1,
   "infra/cell-addons/README.md": 15,
   "infra/cell-addons/cell_host.tf": 7,
-  "infra/cell-addons/factory-host.json": 1,
   "infra/cell-addons/factory-host.schema.json": 3,
-  "infra/cell-addons/main.tf": 28,
+  "infra/cell-addons/main.tf": 27,
   "infra/cell-addons/scad_probe.tf": 6,
   "infra/cell-addons/terragrunt.hcl": 6,
   "infra/cell/ack.tf": 1,
@@ -34,7 +30,6 @@
   "infra/forgejo-bau/eingabe.schema.json": 15,
   "infra/forgejo-bau/startdateien/unternehmen/.fabrik/pruefung.sh": 1,
   "infra/forgejo-sicherung/README.md": 4,
-  "infra/host/chart/values.yaml": 1,
   "infra/host/chart/vorlagen/addons/karpenter/controller.yaml": 2,
   "infra/host/chart/vorlagen/addons/kata/kata.yaml": 5,
   "infra/host/chart/vorlagen/addons/observability/metering.yaml": 2,
@@ -79,7 +74,6 @@
   "infra/forgejo-bau/README.md": 13,
   "infra/forgejo-bau/bau-status-pre-receive.sh": 1,
   "infra/forgejo-bau/eingabe/nordwind.json": 6,
-  "infra/host/chart/values.yaml": 1,
   "infra/host/chart/vorlagen/addons/observability/application.yaml": 1,
   "infra/installationen/README.md": 2,
   "infra/zentrale/keycloak/README.md": 1,

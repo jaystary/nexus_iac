@@ -8,7 +8,7 @@ OpenTofu-Wurzel nach [Spec 51, Secrets aus Secrets Manager](../../docs/specs/51-
 - mit `rdsMaster: true` für `zentrale` die Statements `ReadRdsMaster` (`GetSecretValue`, `DescribeSecret` genau auf dem von RDS verwalteten Master-Secret der Instanz `<installation>-zentrale`) und `DecryptRdsMaster` (`kms:Decrypt` genau auf dessen Schlüssel, nur über Secrets Manager und nur für dieses Secret), für den Job `temporal-rolle` der Zentrale ([Spec 51](../../docs/specs/51-revision-1-zustand.md#rolle-von-temporal-als-job-e23321), E23.321). ARN und Schlüssel liest die Wurzel frisch von der Instanz; der Schalter kommt erst nach dem Apply der Zentrale mit `rds`;
 - für die Namespaces unter `ecr` (heute nur `argocd` mit `spiegel` und `eigenbau/blaupause`) zusätzlich `ecr:GetAuthorizationToken` und Lesen nur auf `repository/<präfix>` und `repository/<präfix>/*`, für die Credential-Templates von Argo CD.
 
-ServiceAccount, Role, `SecretStore`, Generator und `ExternalSecret`s der Namespaces liegen in `blaupause/installations/<installation>/addons/external-secrets/README.md` und kommen über Argo CD; den Operator legt [`infra/cell-addons`](../cell-addons/README.md) an (E-124 Punkt 2).
+ServiceAccount, Role, `SecretStore`, Generator und `ExternalSecret`s der Namespaces liegen in `blaupause/cells/<installation>/addons/external-secrets/README.md` und kommen über Argo CD; den Operator legt [`infra/cell-addons`](../cell-addons/README.md) an (E-124 Punkt 2).
 
 ## Start
 
@@ -39,11 +39,11 @@ Den Container `werkstatt-runner/github-app` (GitHub App der Werkstatt-Runner, [S
 
 ## Konfiguration
 
-Einzige Variable `eingabe`: `eingabe/<installation>.yaml` mit `installation`, `namensraeume`, `uebernahme`, `ecr` und `rdsMaster`, beschrieben in [`eingabe/external-secrets.schema.json`](eingabe/external-secrets.schema.json) und geprüft von `tools/eingaben/lint.py`. `installation` muss gleich dem Workspace sein (State `installations/<installation>/external-secrets.tfstate`). Ein Namespace kommt dazu, indem er in `namensraeume` eingetragen wird und im selben PR seine Datei unter `blaupause/installations/<installation>/addons/external-secrets/namensraeume/` bekommt; `external_secrets_test.py` prüft, dass beide übereinstimmen.
+Einzige Variable `eingabe`: `eingabe/<installation>.yaml` mit `installation`, `namensraeume`, `uebernahme`, `ecr` und `rdsMaster`, beschrieben in [`eingabe/external-secrets.schema.json`](eingabe/external-secrets.schema.json) und geprüft von `tools/eingaben/lint.py`. `installation` muss gleich dem Workspace sein (State `installations/<installation>/external-secrets.tfstate`). Ein Namespace kommt dazu, indem er in `namensraeume` eingetragen wird und im selben PR seine Datei unter `blaupause/cells/<installation>/addons/external-secrets/namensraeume/` bekommt; `external_secrets_test.py` prüft, dass beide übereinstimmen.
 
 ## Übernahme laufender Secrets (E14.14k)
 
-Ein Name in `uebernahme` ist ein laufendes Kubernetes Secret, das ESO einmal nach Secrets Manager kopiert, mit dem `PushSecret` gleichen Namens in `blaupause/installations/<installation>/addons/external-secrets/README.md` (`updatePolicy: IfNotExists`, `deletionPolicy: None`). Ein Name steht nie zugleich in `namensraeume`; die Wurzel verweigert sonst den Plan. Ablauf, Rücklesungen und Abbau stehen in [Spec 51, Reihenfolge je Secret](../../docs/specs/51-revision-1-zustand.md#reihenfolge-je-secret-e1414k); kein Schritt liest einen Wert. Kurz:
+Ein Name in `uebernahme` ist ein laufendes Kubernetes Secret, das ESO einmal nach Secrets Manager kopiert, mit dem `PushSecret` gleichen Namens in `blaupause/cells/<installation>/addons/external-secrets/README.md` (`updatePolicy: IfNotExists`, `deletionPolicy: None`). Ein Name steht nie zugleich in `namensraeume`; die Wurzel verweigert sonst den Plan. Ablauf, Rücklesungen und Abbau stehen in [Spec 51, Reihenfolge je Secret](../../docs/specs/51-revision-1-zustand.md#reihenfolge-je-secret-e1414k); kein Schritt liest einen Wert. Kurz:
 
 1. Apply dieser Wurzel (Plan `6 to add, 1 to change, 0 to destroy`), dann `infra/cell-addons` (PushSecret an), dann Merge und Push der `PushSecret`s. Rücklesung je Eintrag: `aws secretsmanager describe-secret --secret-id <eintrag> --query '{v:VersionIdsToStages,t:Tags}'` zeigt genau eine Version `AWSCURRENT` und den Tag `managed-by: external-secrets`.
 2. Danach übernehmen die `ExternalSecret`s die Secrets; zuletzt fallen in einem späteren Commit die `PushSecret`s, `TakeOver` und die PushSecret-Schalter, und die Namen wandern mit je einem `import`-Block nach `namensraeume`.

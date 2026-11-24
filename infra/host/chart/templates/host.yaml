@@ -1,4 +1,4 @@
-{{- /* Every file under vorlagen/ once for the Cell. Each file is the template of the same path under blaupause/installations/<installation>/. */ -}}
+{{- /* Every file under vorlagen/ once for the Cell. Each file is the template of the same path under blaupause/cells/<installation>/. */ -}}
 {{- if not .Values.golden }}
 {{- /* Objects only: a file with another suffix (gate-evidence.pem) is an input of a generator and no manifest. */ -}}
 {{- range $path, $_ := .Files.Glob "vorlagen/**.yaml" }}

@@ -1,16 +1,94 @@
-# The one command a change must pass before review, the same on a laptop and in CI.
-# Today it needs Python 3, make and git, and nothing else: the runner has no tofu, terragrunt or pip yet.
-# Issue A0 pins the toolchain and adds tofu fmt and validate, the Terragrunt render and helm template here.
+# The one command a change must pass before review, the same on a laptop and in CI, and the targets that roll an
+# installation out and tear it down. It needs Python 3, make, git and network for the first make toolchain; every other
+# tool comes pinned from tools/toolchain/versions.json into a cache outside the checkout.
 
 # Leave no bytecode in the checkout.
 export PYTHONDONTWRITEBYTECODE = 1
 PYTHON ?= python3
+TOOLCHAIN := $(shell $(PYTHON) tools/toolchain/fetch.py --dir)
+$(if $(TOOLCHAIN),,$(error tools/toolchain/fetch.py --dir printed no directory))
+CACHE := $(patsubst %/,%,$(dir $(TOOLCHAIN)))
+export PATH := $(TOOLCHAIN)/bin:$(PATH)
+export PYTHONPATH := $(TOOLCHAIN)/python
+export TF_PLUGIN_CACHE_DIR := $(CACHE)/plugins
+export INSTALLATION
 
-.PHONY: pre-ci
-pre-ci:
+# Every OpenTofu root and module: each directory with a .tf file in Git, at any depth.
+ROOTS := $(patsubst %/,%,$(sort $(dir $(shell git ls-files --cached --others --exclude-standard '*.tf'))))
+# What pre-ci writes per checkout (data directories, render output): ignored by Git, removed by git clean. Only the
+# downloads, the toolchain and the provider plugin cache are shared between checkouts.
+WORK := $(CURDIR)/.pre-ci
+# Roots that cannot validate yet, each with the package that makes it validate (root:package). This list only shrinks.
+NOCH_NICHT_VALIDE :=
+# The example installation the offline checks render and validate against.
+BEISPIEL := nordwind
+# Charts with their namespace; each renders with <chart>/ci/$(BEISPIEL)-values.yaml, the observability chart with the
+# values the host chart passes it. pre-ci fails on a Chart.yaml not listed.
+CHARTS := infra/host/chart:host infra/host/observability:observability infra/zentrale:zentrale infra/cell-addons/bootstrap:argocd
+# At most this many units at once (proposal: all of them together time out starting their providers on a loaded machine).
+PARALLELITAET ?= 4
+
+.PHONY: toolchain pre-ci ausrollen-plan ausrollen abbauen-plan abbauen spiegel
+toolchain:
+	$(PYTHON) tools/toolchain/fetch.py
+	mkdir -p "$(TF_PLUGIN_CACHE_DIR)"
+
+pre-ci: toolchain
 	$(PYTHON) tools/guard/guard.py
 	$(PYTHON) -m unittest discover -s tools/guard
 	$(PYTHON) infra/cell/no_name_literals_test.py
 	$(PYTHON) infra/zentrale/wurzel/keycloak_proxy_test.py
 	$(PYTHON) infra/installationen/check.py
 	$(PYTHON) infra/konten/check.py
+	$(PYTHON) tools/ausrollen/vergleich.py --check
+	$(PYTHON) tools/toolchain/fetch_test.py
+	$(PYTHON) infra/spiegel/age.py infra/spiegel/images.txt >/dev/null
+	tofu fmt -check -recursive $(ROOTS)
+	@set -e; for r in $(filter-out $(foreach x,$(NOCH_NICHT_VALIDE),$(firstword $(subst :, ,$(x)))),$(ROOTS)); do \
+	  echo "validate $$r"; \
+	  export TF_DATA_DIR="$(WORK)/data/$$(echo $$r | tr / _)"; \
+	  tofu -chdir=$$r init -backend=false -input=false -lockfile=readonly -no-color >/dev/null; \
+	  TF_WORKSPACE=$(BEISPIEL) tofu -chdir=$$r validate -no-color; \
+	  if ls $$r/*.tftest.hcl >/dev/null 2>&1; then tofu -chdir=$$r test -no-color; fi; \
+	done
+	@# Every root with a backend is a Terragrunt unit, and Terragrunt finds exactly those units.
+	@want=$$(for r in $(ROOTS); do grep -lq 'backend "s3"' $$r/*.tf && echo $$r; done | sort); \
+	  got=$$(terragrunt find --no-tips | sort); \
+	  [ "$$want" = "$$got" ] || { echo "roots with a backend: $$want"; echo "units Terragrunt finds: $$got"; exit 1; }
+	@# The render reads every unit and root.hcl offline: no kubeconfig, so a unit's kubectl read fails closed to its fallback.
+	@mkdir -p "$(WORK)"
+	KUBECONFIG=/dev/null INSTALLATION=$(BEISPIEL) terragrunt render --all --json --non-interactive --no-tips >"$(WORK)/render.json" 2>"$(WORK)/render.log" \
+	  || { cat "$(WORK)/render.log"; exit 1; }
+	@set -e; for f in $$(git ls-files --cached --others --exclude-standard '*Chart.yaml'); do d=$${f%/Chart.yaml}; \
+	  case " $(CHARTS) " in *" $$d:"*) ;; *) echo "$$d is not in CHARTS of the Makefile"; exit 1;; esac; done
+	@# The observability chart takes the values the host chart's Application passes it, so a renamed key shows here.
+	helm template t --namespace host infra/host/chart -f infra/host/chart/ci/$(BEISPIEL)-values.yaml \
+	  | $(PYTHON) tools/ausrollen/valuesobject.py observability >"$(WORK)/infra_host_observability.yaml"
+	@set -e; for c in $(CHARTS); do p=$${c%%:*}; n=$${c##*:}; \
+	  v=$$p/ci/$(BEISPIEL)-values.yaml; [ -f $$v ] || v="$(WORK)/$$(echo $$p | tr / _).yaml"; \
+	  helm lint --quiet --namespace $$n $$p -f $$v; \
+	  helm template t --namespace $$n $$p -f $$v >/dev/null; \
+	  echo "helm $$p: lint and template ok"; \
+	done
+
+# Each is one terragrunt run --all over every unit of the installation INSTALLATION.
+TERRAGRUNT_ALLE = @test -n "$(INSTALLATION)" || { echo "usage: make $@ INSTALLATION=<installation>" >&2; exit 2; }; \
+	terragrunt run --all --non-interactive --parallelism $(PARALLELITAET)
+ausrollen-plan: toolchain
+	$(TERRAGRUNT_ALLE) -- plan -lock=false
+
+ausrollen: toolchain
+	$(TERRAGRUNT_ALLE) -- apply
+
+abbauen-plan: toolchain
+	$(TERRAGRUNT_ALLE) -- plan -destroy -lock=false
+
+abbauen: toolchain
+	$(TERRAGRUNT_ALLE) -- destroy
+
+# Copies the images of infra/spiegel/images.txt into the installation's ECR, after infra/cell is applied.
+spiegel: toolchain
+	@test -n "$(INSTALLATION)" || { echo "usage: make $@ INSTALLATION=<installation>" >&2; exit 2; }
+	@set -eu; registry=$$(cd infra/cell && terragrunt output -raw registry); \
+	  region=$$($(PYTHON) -c 'import sys; sys.path.insert(0, "infra/installationen"); import check; print(check.parse_yaml(open(sys.argv[1]).read())["spec"]["region"])' "infra/installationen/$(INSTALLATION).yaml"); \
+	  infra/spiegel.sh "$$registry" "$$region"

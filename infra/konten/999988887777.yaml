@@ -10,6 +10,19 @@ spec:
   quote:
     vcpuOnDemand: 16
     vcpuSpot: 8
+  # Proposal: the smallest installation, within quote.vcpuOnDemand.
+  kapazitaet:
+    vcpuJeInstanz: 4
+    instanzen: 6
+    vcpuGesamt: 16
+    vcpu:
+      t4g.nano: 2
+      t4g.micro: 2
+      t4g.small: 2
+      t4g.medium: 2
+      t4g.large: 2
+      m7g.xlarge: 4
+      m7i.xlarge: 4
   scad: resource-requests
   budgetDeckel:
     installationDatei: ../installationen/nordwind.yaml

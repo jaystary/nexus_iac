@@ -80,11 +80,6 @@ pruefungen:
         wert: werkstatt-runner
         muster: '^aws_(iam_policy|iam_role|iam_role_policy_attachment)\.leser\["werkstatt-runner"\]$|^aws_secretsmanager_secret\.container\["werkstatt-runner/[a-z0-9-]+"\]$'
         grund: "Reader role and secret containers of werkstatt-runner, which only the input of infra/external-secrets of the account's own Cell names."
-  - id: zustand-saat
-    schritt: saat
-    befehl: [tofu, -chdir=infra/saat, state, list]
-    beziehung: gleich-nach-namen
-    weglassen: []
   # The three runs of the Zentrale share one root: the whole state, then the parts of run 2 (realm) and run 3 (Temporal).
   - id: zustand-zentrale
     schritt: zentrale
@@ -111,40 +106,10 @@ pruefungen:
     befehl: [tofu, -chdir=infra/cell-addons, state, list]
     beziehung: gleich-nach-namen
     weglassen: []
-  - id: zustand-hold
-    schritt: hold
-    befehl: [tofu, -chdir=infra/hold, state, list]
-    beziehung: gleich-nach-namen
-    weglassen: []
-  - id: zustand-ledger
-    schritt: ledger
-    befehl: [tofu, -chdir=infra/ledger, state, list]
-    beziehung: gleich-nach-namen
-    weglassen: []
-    erklaert:
-      - merkmal: registry
-        wert: eigen
-        muster: '^aws_ecr_(repository|lifecycle_policy)\.ledger$'
-        grund: "eigenbau/ledger and its lifecycle exist only in the Cell owning the registry (infra/ledger main.tf, ecr.tf)."
-  - id: zustand-fragen
-    schritt: fragen
-    befehl: [tofu, -chdir=infra/fragen, state, list]
-    beziehung: gleich-nach-namen
-    weglassen: []
-  - id: zustand-lease
-    schritt: lease
-    befehl: [tofu, -chdir=infra/lease, state, list]
-    beziehung: gleich-nach-namen
-    weglassen: []
-  - id: zustand-context-memory
-    schritt: context-memory
-    befehl: [tofu, -chdir=infra/context/memory, state, list]
-    beziehung: gleich-nach-namen
-    weglassen: []
-  # Pod Identity associations of the roots cell to context-memory, the last of them in the order; the list form names no
+  # Pod Identity associations of the roots cell to gateway-endpoints, the last of them in the order; the list form names no
   # role (open in spec 11), a role of the other Cell shows only through a name in namespace or service account.
   - id: pod-identitaet
-    schritt: context-memory
+    schritt: gateway-endpoints
     befehl: [aws, eks, list-pod-identity-associations, --cluster-name, <installation>, --region, <region>, --query, 'associations[].[namespace,serviceAccount]', --output, text]
     beziehung: gleich-nach-namen
     weglassen: []
@@ -153,7 +118,7 @@ pruefungen:
     befehl: [tofu, -chdir=infra/gateways/endpoints, state, list]
     beziehung: gleich-nach-namen
     weglassen: []
-  # What Argo CD syncs from blaupause/installations/<installation>/ once bootstrap is Synced and Healthy.
+  # What Argo CD syncs from blaupause/cells/<installation>/ once bootstrap is Synced and Healthy.
   - id: namensraeume
     schritt: bootstrap-sync
     befehl: [kubectl, --context, <installation>, get, namespaces, -o, 'jsonpath={range .items[*]}{.metadata.name} {.metadata.labels.pod-security\.kubernetes\.io/enforce}{"\n"}{end}']

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Packs a chart without OCI upstream (temporal, vcluster) as an OCI chart and copies it into the mirror (E14.10).
-# usage: infra/spiegel/chart-oci.sh <registry> temporal|vcluster   (Root, from the repository root; needs helm 4, go, aws, curl, python3)
+# usage: infra/spiegel/chart-oci.sh <registry> temporal|vcluster   (Root, from the repository root; needs helm 4, crane, aws, curl, python3)
 # The catalog pins the manifest digest. helm derives the manifest from the archive and its mtime, so the archive is
 # checked by SHA-256, its mtime and TZ are fixed, the result is built in a throwaway local registry and must match
 # the catalog digest before anything reaches ECR (tags there are immutable).
 set -euo pipefail
+# The pinned crane and helm of make toolchain, also when the script runs without make.
+PATH="$(python3 "$(dirname "$0")/../../tools/toolchain/fetch.py" --dir)/bin:$PATH"
 if [[ $# != 2 || ! $1 =~ ^[0-9]{12}\.dkr\.ecr\.eu-central-1\.amazonaws\.com$ ]]; then
   echo 'usage: chart-oci.sh <registry> temporal|vcluster' >&2
   exit 2
@@ -57,7 +59,7 @@ actual=$(shasum -a 256 "$work/pack/$name-$version.tgz")
 TZ=UTC touch -t "$mtime" "$work/pack/$name-$version.tgz"
 
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-go tool crane registry serve --address "127.0.0.1:$port" >"$work/registry.log" 2>&1 &
+crane registry serve --address "127.0.0.1:$port" >"$work/registry.log" 2>&1 &
 server=$!
 for _ in $(seq 1 50); do
   if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then break; fi
@@ -65,9 +67,9 @@ for _ in $(seq 1 50); do
 done
 TZ=UTC helm push "$work/pack/$name-$version.tgz" "oci://127.0.0.1:$port/pack" --plain-http >/dev/null
 local_ref="127.0.0.1:$port/pack/$name:$version"
-[[ $(go tool crane digest "$local_ref") == "$digest" ]] || { echo "chart-oci: built digest differs from the catalog pin $digest; stopping" >&2; exit 1; }
+[[ $(crane digest "$local_ref") == "$digest" ]] || { echo "chart-oci: built digest differs from the catalog pin $digest; stopping" >&2; exit 1; }
 
-aws ecr get-login-password --region eu-central-1 | go tool crane auth login "$registry" -u AWS --password-stdin >/dev/null 2>&1
-if [[ $(go tool crane digest "$dst" 2>/dev/null || true) != "$digest" ]]; then go tool crane copy "$local_ref" "$dst"; fi
-[[ $(go tool crane digest "$dst") == "$digest" ]] || { echo "chart-oci: digest mismatch for $dst" >&2; exit 1; }
+aws ecr get-login-password --region eu-central-1 | crane auth login "$registry" -u AWS --password-stdin >/dev/null 2>&1
+if [[ $(crane digest "$dst" 2>/dev/null || true) != "$digest" ]]; then crane copy "$local_ref" "$dst"; fi
+[[ $(crane digest "$dst") == "$digest" ]] || { echo "chart-oci: digest mismatch for $dst" >&2; exit 1; }
 echo "mirrored $dst@$digest"

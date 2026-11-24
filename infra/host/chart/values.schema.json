@@ -33,36 +33,6 @@
       },
       "x-optional": true
     },
-    "release": {
-      "type": "object",
-      "description": "Schlüssel von fabrik-cell, die in jeder Cell desselben Release gleich sind (Spec 11, Cell als Terragrunt-Unit): blaupause (Pin des Blaupause-Charts, ohne ihn kein GitOpsSynced), ontologyCore und rollenBaseline.<factory>. Steht in values.yaml des Charts; die Pin-Runde tauscht blaupause hier und in der Datei der Cell 01 in einem Zug, render.py --check verweigert eine Abweichung der Cell 01.",
-      "properties": {
-        "blaupause": {
-          "type": "string",
-          "pattern": "^[0-9A-Za-z.+-]+=sha256:[0-9a-f]{64}$",
-          "description": "Pin des Blaupause-Charts, <version>=sha256:<hex>; ohne ihn setzt der Factory Operator kein GitOpsSynced (Spec 20, GitOps-Renderschicht). Die Pin-Runde setzt ihn.",
-          "x-optional": true,
-          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}
-        },
-        "ontologyCore": {
-          "type": "string",
-          "pattern": "^[a-z0-9-]+@[0-9a-f]{40}:[^@\\s]+@sha256:[0-9a-f]{64}$",
-          "description": "Pin des Ontologie-Kerns, <repo>@<commit>:<pfad>@sha256:<hex> (Spec 20).",
-          "x-optional": true,
-          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}
-        }
-      },
-      "patternProperties": {
-        "^rollenBaseline\\.[a-z]([-a-z0-9]{0,28}[a-z0-9])?$": {"type": "string"}
-      },
-      "additionalProperties": false,
-      "x-wirkung": {
-        "kosten": "keine",
-        "riskClass": 2,
-        "aenderbar": "jederzeit"
-      },
-      "x-optional": true
-    },
     "installation": {
       "type": "object",
       "description": "Abgeleitet aus der Cell-Eingabe und einer Namensregel.",

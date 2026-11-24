@@ -1,0 +1,2 @@
+# Example values of the installation nordwind for make pre-ci (helm lint and template, namespace zentrale).
+registry: 999988887777.dkr.ecr.eu-central-1.amazonaws.com

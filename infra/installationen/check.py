@@ -92,7 +92,8 @@ def parse_yaml(text):
         out = {}
         while i < len(rows) and rows[i][1] == indent:
             n, _, body = rows[i]
-            m = re.fullmatch(r"([A-Za-z][A-Za-z0-9]*):(?:\s+(.*))?", body)
+            # A key may hold dots and hyphens: instance types such as t4g.large or m7i-flex.large name the entries of spec.kapazitaet.vcpu.
+            m = re.fullmatch(r"([A-Za-z][A-Za-z0-9.-]*):(?:\s+(.*))?", body)
             if not m or body.startswith("- "):
                 raise YamlError(f"line {n}: not 'key: value'")
             if m[1] in out:
@@ -153,6 +154,8 @@ def validate(value, schema, path="$"):
                 out += validate(v, props[k], f"{path}.{k}")
             elif schema.get("additionalProperties") is False:
                 out.append(f"{path}: unknown field {k}")
+            elif isinstance(schema.get("additionalProperties"), dict):
+                out += validate(v, schema["additionalProperties"], f"{path}.{k}")
     if isinstance(value, list):
         if len(value) < schema.get("minItems", 0):
             out.append(f"{path}: fewer than {schema['minItems']} items")
@@ -440,7 +443,7 @@ def further_factories(path, spec):
 
 
 def further_factory_findings(paths):
-    """Review 18.11. (A3): a further Factory's lease table leases-<f> and memory mem_<f> (infra/lease, infra/context/memory)
+    """Review 18.11. (A3): a further Factory's lease table leases-<f> and memory mem_<f> (roots of the Factory model)
     carry no Cell prefix. Per account they must differ from every name each Cell takes by namen.json from its prefix and
     from those of another Cell's further Factories."""
     taken, further, flow = {}, [], []

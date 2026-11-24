@@ -36,7 +36,7 @@ git archive "$new" infra/forgejo-bau infra/installationen | tar -xf - -C "$tmp/g
 boot=$tmp/gepusht/infra/forgejo-bau
 eingabe=$boot/eingabe/$cell.json
 # By name, not only by a missing file: a commit that carried eingabe/<that Cell>.json must not move its main (review of E23.350, C1).
-[[ $(jq -er .installation "$boot/eingabe.json") != "$cell" ]] || die "$cell is the Cell of infra/forgejo-bau/eingabe.json; its main moves only with root_push.sh"
+[[ ! -f $boot/eingabe.json ]] || [[ $(jq -er .installation "$boot/eingabe.json") != "$cell" ]] || die "$cell is the Cell of infra/forgejo-bau/eingabe.json; its main moves only with root_push.sh"
 [[ -f $eingabe ]] || die "$new has no infra/forgejo-bau/eingabe/$cell.json; the Cell of eingabe.json moves only with root_push.sh"
 [[ $(jq -er .installation "$eingabe") == "$cell" ]] || die "infra/forgejo-bau/eingabe/$cell.json of $new names another Cell"
 org=$(jq -er .organisation "$eingabe")
