@@ -18,8 +18,9 @@ to `installation`. Every root validates offline (`make pre-ci`).
 
 - **OpenTofu roots** (`infra/<root>`, one Terragrunt unit each, shared `infra/root.hcl`) write everything in AWS and
   bring up the cluster: the account objects (`infra/konto`), network, EKS, node pools, keys and ECR (`infra/cell`), the
-  database (`infra/datenbank`, to come), Cilium, Argo CD and External Secrets (`infra/cell-addons`), Keycloak and
-  Forgejo (`infra/zentrale/wurzel`), the realm (`infra/zentrale/keycloak`).
+  Cilium, Argo CD and External Secrets (`infra/cell-addons`), the database on RDS (`infra/datenbank`), Keycloak and
+  Forgejo (`infra/zentrale/wurzel`), the realm (`infra/zentrale/keycloak`, a second step through a port-forward), in that
+  order.
 - **Argo CD** then installs the **host chart** (`infra/host/chart`) from the installation's ECR, pinned by version and
   digest: SPIRE, Karpenter, Kata, storage classes, observability, the entry Gateway, base policies.
 - **One output-only root** (`infra/installation`, to come) computes **`installation.yaml`**, the one file the
@@ -45,7 +46,8 @@ infra/konto/                 account: state bucket, budget, cost tags
 infra/cell/                  network, EKS, node pools, keys, registry, storage
 infra/cell-addons/           Argo CD, External Secrets, the Application of the host chart
 infra/host/chart/            the host chart; infra/host/observability/ its metrics stack
-infra/zentrale/              Keycloak and Forgejo: chart, root (wurzel/), realm (keycloak/), RDS module (rds/)
+infra/datenbank/             the RDS instance of the Zentrale
+infra/zentrale/              Keycloak and Forgejo: chart, root (wurzel/), realm (keycloak/)
 infra/spiegel/               the mirror list (images and charts by digest) and the copy step
 infra/external-secrets/, infra/forgejo-bau/, infra/forgejo-sicherung/, infra/spire/aws/, ledger/aws/
 tools/ausrollen/             the hand steps in order, and the read-only comparison
