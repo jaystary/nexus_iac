@@ -272,9 +272,21 @@ def _duration_seconds(value):
     return None
 
 
-def manifest_findings_of(doc, name, konto=None):
-    """Rules of one manifest the schema subset cannot say; konto is its parsed account file, if there is one."""
+# What the roots of the Zentrale (infra/datenbank, infra/zentrale/wurzel, infra/zentrale/keycloak) read from the manifest
+# of an installation with a Zentrale input: optional in the schema, required here, so a gap stops the lint, not the plan.
+ZENTRALE_PFLICHT = [("datenbank",), ("eintritt", "identityHost"), ("identity", "realm"), ("identity", "groupScheme"),
+                    ("identity", "controllerClientId"), ("git", "declarationRepo"), ("git", "statusContext"),
+                    ("workspaces", "labelPrefix"), ("workspaces", "controller", "namespace"),
+                    ("workspaces", "controller", "serviceAccount"), ("workspaces", "controller", "webhookSecretName")]
+
+
+def manifest_findings_of(doc, name, konto=None, zentrale=False):
+    """Rules of one manifest the schema subset cannot say; konto is its parsed account file, if there is one; zentrale: the
+    installation has infra/zentrale/eingabe/<name>."""
     out, spec = [], doc.get("spec", {})
+    if zentrale:
+        out += [f"{name}: spec.{'.'.join(k)} is required with a Zentrale (infra/zentrale/eingabe/{name})"
+                for k in ZENTRALE_PFLICHT if dig(spec, *k) is None]
     disposable = "wiederaufbauVon" in spec
     if disposable and spec.get("betrieb") not in (None, "wach"):
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) stays wach, as infra/cell/identity.tf requires")
@@ -354,7 +366,7 @@ def manifest_findings(paths, schema):
                        "throw-away is decided at birth (spec 11)")
         if name != path.stem:
             out.append(f"{path.name}: metadata.name {name!r} must equal the file name")
-        out += manifest_findings_of(doc, path.name, konto)
+        out += manifest_findings_of(doc, path.name, konto, (path.parent.parent / "zentrale" / "eingabe" / path.name).is_file())
         if port is not None:
             if port in ports:
                 out.append(f"{path.name}: tunnelPort {port} is also used by {ports[port]}")
@@ -382,75 +394,7 @@ def manifest_findings(paths, schema):
                 out.append(f"{path.name}: namen.praefix {praefix} is also used by {prefixes[account, praefix]} in account {account}")
             prefixes.setdefault((account, praefix), path.name)
     out += [f"{n}: registry {where} is vorhanden, but no Cell owns it (art: eigen)" for n, where in users if where not in owners]
-    return out + further_factory_findings(paths)
-
-
-def further_factories(path, spec):
-    """The further Factories of a Cell: the keys of keycloak.factories in infra/zentrale/eingabe/<installation>.yaml but spec.factory,
-    read line by line (the input has flow lists, which parse_yaml does not read) at the indentation their first key sets, comments
-    dropped, and None when keycloak or its factories stand in flow style or in a form this scan does not read (review 18.11.,
-    L8, N2 c); an empty "factories: {}" is no Factory."""
-    eingabe = path.parent.parent / "zentrale" / "eingabe" / path.name
-    # Indentation of keycloak's keys and of the Factory keys, set by their first line (-1 until then); None outside.
-    names, keycloak, factories = [], None, None
-    for line in eingabe.read_text(encoding="utf-8").splitlines() if eingabe.is_file() else []:
-        line = re.sub(r"(^|\s)#.*$", "", line).rstrip()  # a comment, also after a key (review 18.11., N2 c)
-        if not line:
-            continue
-        indent, key = len(line) - len(line.lstrip(" ")), re.fullmatch(r"([A-Za-z][A-Za-z0-9_-]*):(?: +(.*))?", line.strip())
-        if indent == 0:
-            keycloak = factories = None
-            if key and key.group(1) == "keycloak":
-                if key.group(2):
-                    return None
-                keycloak = -1
-        elif keycloak is not None:
-            keycloak = indent if keycloak == -1 else keycloak
-            if indent < keycloak:
-                return None
-            if indent == keycloak:
-                factories = None
-                if not key:
-                    return None
-                if key.group(1) == "factories" and key.group(2) not in (None, "{}"):
-                    return None
-                factories = -1 if key.group(1) == "factories" and key.group(2) is None else None
-            elif factories is not None:
-                factories = indent if factories == -1 else factories
-                if indent < factories:
-                    return None
-                if indent == factories:
-                    if not key or key.group(2) or not re.fullmatch(r"[a-z][a-z0-9-]*", key.group(1)):
-                        return None
-                    names.append(key.group(1))
-    return [f for f in names if f != spec.get("factory")]
-
-
-def further_factory_findings(paths):
-    """Review 18.11. (A3): a further Factory's lease table leases-<f> and memory mem_<f> (roots of the Factory model)
-    carry no Cell prefix. Per account they must differ from every name each Cell takes by namen.json from its prefix and
-    from those of another Cell's further Factories."""
-    taken, further, flow = {}, [], []
-    for path in paths:
-        try:
-            spec = parse_yaml(path.read_text(encoding="utf-8")).get("spec") or {}
-        except (OSError, YamlError):
-            continue
-        if dig(spec, "namen", "praefix") is not None:
-            for name in namen({"spec": spec}).values():
-                taken.setdefault((spec.get("account"), name), (path.name, f"namen.praefix {spec['namen']['praefix']}"))
-        found = further_factories(path, spec)
-        if found is None:
-            flow.append(f"{path.name}: keycloak.factories of infra/zentrale/eingabe/{path.name} is in flow style; write it block style, "
-                        "one key per line")
-            continue
-        further += [(spec.get("account"), path.name, f) for f in found]
-    for account, cell, f in further:
-        for name in (f"leases-{f}", f"mem_{f.replace('-', '_')}"):
-            taken.setdefault((account, name), (cell, f"its further Factory {f}"))
-    return flow + [f"{cell}: further Factory {f} names {name}, which {taken[account, name][0]} names by {taken[account, name][1]}"
-            for account, cell, f in further for name in (f"leases-{f}", f"mem_{f.replace('-', '_')}")
-            if taken[account, name] != (cell, f"its further Factory {f}")]
+    return out
 
 
 def main(argv):
