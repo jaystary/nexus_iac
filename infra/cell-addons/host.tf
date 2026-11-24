@@ -248,5 +248,5 @@ resource "helm_release" "host" {
     }
   }
 
-  depends_on = [helm_release.project, helm_release.argocd_registry]
+  depends_on = [helm_release.cilium, helm_release.project, helm_release.argocd_registry]
 }
