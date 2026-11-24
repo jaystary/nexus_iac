@@ -87,7 +87,7 @@ output "cell_identity" {
   # The VPC CNI is the IP manager and Cilium is chained to it; Cilium in ENI mode would need its own operator, IAM and startup
   # taint, which nothing here builds, and without them the nodes would join without a CNI.
   precondition {
-    condition     = try(local.spec.netz.cni, "chained") == "chained"
+    condition     = coalesce(try(local.spec.netz.cni, null), "chained") == "chained"
     error_message = "spec.netz.cni eni is not built: infra/cell creates the VPC CNI and Cilium is chained to it (docs/SPEC.md 4.2); leave the key out or set chained."
   }
 
