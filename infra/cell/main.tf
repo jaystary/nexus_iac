@@ -58,7 +58,7 @@ output "cluster" {
 
 module "kapazitaet" {
   source     = "./kapazitaet"
-  kapazitaet = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml")).spec.kapazitaet
+  kapazitaet = local.konto.spec.kapazitaet
   rechner    = local.rechner
 }
 

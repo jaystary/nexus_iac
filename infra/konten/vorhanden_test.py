@@ -2,9 +2,10 @@
 
 An account whose account-wide objects another repository wrote (state bucket, budget, cost tags, cost report) carries
 kontoObjekte: vorhanden. Then the units infra/konto and ledger/aws are excluded from every run of every installation of
-that account, so nothing here plans a change to those objects. The test asks the real Terragrunt for the units of the
+that account, and infra/cell makes no cost bucket and no cost report, so nothing here plans a change to those objects.
+The test asks the real Terragrunt for the units and the real OpenTofu for infra/cell's switch of the cost report, for the
 example installation, once in the example account and once in the same account with kontoObjekte: vorhanden. It reads
-files only and reaches no AWS."""
+files only and reaches no AWS: OpenTofu runs with a local backend and without credentials."""
 
 import importlib.util
 import json
@@ -32,6 +33,24 @@ def units(tree, command):
         ["terragrunt", "find", "--json", "--exclude", "--queue-construct-as", command, "--no-color"],
         cwd=tree, env={**os.environ, "INSTALLATION": "nordwind"}, check=True, capture_output=True, text=True).stdout
     return {unit["path"] for unit in json.loads(out)}
+
+
+def console(tree, data, expression):
+    """What OpenTofu evaluates for expression in infra/cell of this tree for the example installation: a local backend, the
+    data directory data, no AWS credentials or profile, so a provider that wanted AWS would fail the test."""
+    cell = tree / "infra" / "cell"
+    (cell / "backend_override.tf").write_text('terraform {\n  backend "local" {}\n}\n', encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AWS_", "TF_")) or k == "TF_PLUGIN_CACHE_DIR"}
+    env.update(TF_DATA_DIR=str(data), TF_IN_AUTOMATION="1", AWS_CONFIG_FILE=os.devnull, AWS_SHARED_CREDENTIALS_FILE=os.devnull)
+
+    def tofu(*args, given=None):
+        return subprocess.run(["tofu", f"-chdir={cell}", *args], env=env, input=given, check=True,
+                              capture_output=True, text=True).stdout
+
+    if not (data / "providers").is_dir():
+        tofu("init", "-input=false", "-lockfile=readonly", "-no-color")
+        tofu("workspace", "new", "nordwind")
+    return tofu("console", "-no-color", given=expression).strip()
 
 
 class Vorhanden(unittest.TestCase):
@@ -77,6 +96,19 @@ class Vorhanden(unittest.TestCase):
             found = units(self.tree, command)
             self.assertIn("infra/cell", found, command)
             self.assertEqual(found & UNITS, set(), command)
+
+    def test_no_cost_report_in_such_an_account(self):
+        # Every resource of kosten.tf is switched by local.kosten, which OpenTofu evaluates from the inputs alone.
+        kosten = (ROOT / "infra" / "cell" / "kosten.tf").read_text(encoding="utf-8")
+        self.assertEqual(kosten.count("\nresource "), kosten.count("enabled = local.kosten"))
+        data = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, data, True)
+        self.assertEqual(console(self.tree, data, "local.kosten"), "false")
+        # The control: in the example account the same evaluation is true, so it is the key that drops the report.
+        vorhanden = (self.tree / ACCOUNT).read_text(encoding="utf-8")
+        self.addCleanup((self.tree / ACCOUNT).write_text, vorhanden, encoding="utf-8")
+        shutil.copyfile(ROOT / ACCOUNT, self.tree / ACCOUNT)
+        self.assertEqual(console(self.tree, data, "local.kosten"), "true")
 
     def test_the_example_account_runs_them(self):
         # The control: without the key both units run, so it is the key that excludes them.

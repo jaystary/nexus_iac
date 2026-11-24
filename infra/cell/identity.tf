@@ -12,6 +12,9 @@ locals {
   # The image registry is an input: eigen creates spiegel/* and paket/* under its pfad, vorhanden uses those of another
   # installation of the account and creates none; a disposable installation never creates them.
   ecr_praefix = try(local.spec.registry.pfad, "")
+  # With kontoObjekte vorhanden another repository owns the account-wide objects, the cost report among them (konto.schema.json).
+  konto       = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml"))
+  konto_eigen = lookup(local.konto.spec, "kontoObjekte", "eigen") == "eigen"
 
   disposable_installation = contains(keys(local.spec), "wiederaufbauVon")
   owns_shared_resources   = !local.disposable_installation
