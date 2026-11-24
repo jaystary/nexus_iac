@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Idempotent bootstrap of the Forgejo of a Cell's Zentrale (Spec 48 section 2, task E7.3).
 
-    bootstrap.py [--eingabe FILE] [--dry-run] [--connect 127.0.0.1:PORT] [INSTALLATION]
+    bootstrap.py [--eingabe FILE] [--dry-run] [--rotate] [--connect 127.0.0.1:PORT] [INSTALLATION]
 
 Without --eingabe the input is the Cell's file by the rule of infra/installationen/check.py (spec 11, "Eingabe je Cell"):
 eingabe/<INSTALLATION>.json; without an installation, eingabe.json.
@@ -27,7 +27,9 @@ the layer's part: the organisation and the private repository of spec.git.declar
 then the protection of main (no push; the status <spec.git.statusContext>/check once main holds installation.yaml), the team
 the Keycloak group /forgejo maps to, Argo CD's read-only account with its token in Secrets Manager, and the webhook for push,
 pull request and review to the layer's controller Service (WEBHOOK), signed with the key infra/external-secrets generated in
-Secrets Manager. A missing container or an unreadable value there fails the run.
+Secrets Manager. A missing container or an unreadable value there fails the run. --rotate (docs/SPEC.md 6.8) deletes each of
+these technical accounts with all its tokens, makes it again with one new token in Secrets Manager, and writes the webhook's
+key again from Secrets Manager.
 The admin token and the CA come from Kubernetes Secrets at run time, never from a file or an argument (Invariant 3);
 no secret value is ever printed. Exit 0 done, 1 Forgejo or cluster failed, 2 input refused.
 """
@@ -523,8 +525,8 @@ class Kube:
 
 
 class Bootstrap:
-    def __init__(self, e, api, umgebung, dry):
-        self.e, self.api, self.umg, self.dry = e, api, umgebung, dry
+    def __init__(self, e, api, umgebung, dry, rotate=False):
+        self.e, self.api, self.umg, self.dry, self.rotate = e, api, umgebung, dry, rotate
         self.org, self.repo = e["organisation"], e["repository"]
         self.factory = factory_von(e["installation"])
         self.offen = []
@@ -884,7 +886,7 @@ class Bootstrap:
 
     def token(self, name, k):
         a = k["ablage"]
-        if self.umg.ablage_da(a):
+        if self.umg.ablage_da(a) and not self.rotate:
             return
         if not self.umg.ablage_bereit(a):  # a token without a place to go would be lost, it is shown only once
             self.offen.append(name)
@@ -1154,6 +1156,15 @@ class Bootstrap:
         for name, k in e["konten"].items():
             if not self.dry and not self.umg.ablage_bereit(k["ablage"]):
                 raise Fehler(f"{k['ablage']['name']}: no container in Secrets Manager for the token of {name}; apply infra/external-secrets first")
+        if self.rotate:
+            # Forgejo deletes a token only with basic auth, which is off (routers/api/v1/api.go, /users/{username}/tokens/{id});
+            # deleting the account takes all of its tokens, and konten() makes it again with one new token.
+            for name in e["konten"]:
+                u = self.lies(f"/users/{name}")
+                if u is not None and u.get("is_admin"):
+                    raise Fehler(f"technical account {name} must not be an admin")
+                if u is not None:
+                    self.schreibe("DELETE", f"/admin/users/{name}")
         self.konten()
         self.schicht_hook(repo)
 
@@ -1176,7 +1187,7 @@ class Bootstrap:
         events = ["pull_request", "pull_request_review", "push"]
         cur = next((h for h in self.liste(path) if (h.get("config") or {}).get("url") == e["webhook"]), None)
         if cur is not None and all(cur.get(k) == v for k, v in want.items()) and (cur.get("config") or {}).get("content_type") == "json" \
-                and all(any(x == ev or x.startswith(f"{ev}_") for x in cur.get("events") or []) for ev in events):
+                and all(any(x == ev or x.startswith(f"{ev}_") for x in cur.get("events") or []) for ev in events) and not self.rotate:
             return
         methode, ziel = ("POST", path) if cur is None else ("PATCH", f"{path}/{cur['id']}")
         if self.dry:
@@ -1255,6 +1266,7 @@ def main(argv=None, umgebung=None, api=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--eingabe")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--rotate", action="store_true", help="new tokens and webhook key for the layer's part (docs/SPEC.md 6.8)")
     p.add_argument("--connect")
     p.add_argument("cell", nargs="?")
     a = p.parse_args(argv)
@@ -1263,6 +1275,8 @@ def main(argv=None, umgebung=None, api=None):
             raise Eingabefehler(f"{a.cell} is not a permanent Cell of infra/installationen")
         spec = installation(a.cell) if a.cell else None
         schicht = bool(spec and "git" in spec and not a.eingabe)
+        if a.rotate and not schicht:
+            raise Eingabefehler("--rotate is for the layer's part of an installation with spec.git only")
         try:
             if schicht:
                 e = schicht_eingabe(a.cell, spec)
@@ -1276,7 +1290,7 @@ def main(argv=None, umgebung=None, api=None):
         with weiterleitung(e["installation"]) if eigene else contextlib.nullcontext(connect) as connect:
             umgebung = umgebung or Kube(e["installation"], f"https://{HOST}:{PORT}/{e['organisation']}/{e['repository']}.git", factory_von(e["installation"]))
             api = api or Forgejo(umgebung.secret(*ADMIN), umgebung.secret(*CA), connect)
-            b = Bootstrap(e, api, umgebung, a.dry_run)
+            b = Bootstrap(e, api, umgebung, a.dry_run, a.rotate)
             b.schicht() if schicht else b.lauf()
     except Eingabefehler as err:
         print(f"refused: {err}", file=sys.stderr)

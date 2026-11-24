@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The layer's part of bootstrap.py against a Forgejo that only remembers: the seed before the rule of main, the status
 required once main holds installation.yaml, the team of /forgejo, Argo CD's reading account with its token in Secrets
-Manager, the webhook signed with the key of Secrets Manager, repairs of drift, failures of Secrets Manager, and a second run
-that writes nothing. Standard library only."""
+Manager, the webhook signed with the key of Secrets Manager, repairs of drift, failures of Secrets Manager, a second run
+that writes nothing, and a rotation. Standard library only."""
 import base64
 import importlib.util
 import io
@@ -52,6 +52,8 @@ class Forgejo:
             self.listen.setdefault(path, []).append(dict(body, id=7))
         elif teile[1] == "repos" and teile[4] == "teams":
             self.listen.setdefault("/teams/7/repos", []).append({"full_name": f"{teile[2]}/{teile[3]}"})
+        elif method == "DELETE" and path.startswith("/admin/users/"):
+            self.da = {k: v for k, v in self.da.items() if k != f"/users/{teile[3]}" and f"/collaborators/{teile[3]}/" not in k}
         elif path == "/admin/users":
             self.da[f"/users/{body['username']}"] = {"login": body["username"], "id": 11}
         elif "/collaborators/" in path:
@@ -78,7 +80,8 @@ class Umgebung:
 
     def token_ausstellen(self, konto, scopes):
         self.scopes = scopes
-        return "a" * 40
+        self.ausgestellt = getattr(self, "ausgestellt", 0) + 1
+        return f"{self.ausgestellt:x}" * 40
 
     def ablegen(self, a, konto, wert, repo=None):
         self.abgelegt[a["name"]] = wert
@@ -164,6 +167,29 @@ class Schicht(unittest.TestCase):
                 self.assertEqual(lauf(name, api, umgebung), 1, umgebung.antwort)
                 repo = bootstrap.installation(name)["git"]["declarationRepo"]
                 self.assertNotIn(f"/repos/{repo}/hooks", api.listen)
+
+    def test_rotate_replaces_tokens_and_the_webhook_key(self):
+        for name in NAMES:
+            spec, api, umgebung = bootstrap.installation(name), Forgejo(), Umgebung()
+            lauf(name, api, umgebung)
+            repo, ablage = spec["git"]["declarationRepo"], f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"
+            alt = umgebung.abgelegt[ablage]
+            umgebung.antwort = {"SecretString": json.dumps({"current": "n" * 40})}
+            written = len(api.writes)
+            self.assertEqual(lauf(name, api, umgebung, "--rotate"), 0)
+            self.assertIn(("DELETE", "/admin/users/argocd-deklaration", None), api.writes[written:])
+            self.assertNotEqual(umgebung.abgelegt[ablage], alt)
+            self.assertEqual(api.da[f"/repos/{repo}/collaborators/argocd-deklaration/permission"], {"permission": "read"})
+            self.assertEqual(api.listen[f"/repos/{repo}/hooks"][0]["config"]["secret"], "n" * 40)
+
+    def test_rotate_refuses_a_technical_account_that_is_an_admin(self):
+        for name in NAMES:
+            api, umgebung = Forgejo(), Umgebung()
+            lauf(name, api, umgebung)
+            api.da["/users/argocd-deklaration"]["is_admin"] = True
+            written = len(api.writes)
+            self.assertEqual(lauf(name, api, umgebung, "--rotate"), 1)
+            self.assertEqual([w for w in api.writes[written:] if w[0] == "DELETE"], [])
 
     def test_dry_run_writes_nothing(self):
         for name in NAMES:
