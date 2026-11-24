@@ -215,6 +215,8 @@ Application `spire` of the hardened chart: trust domain from `spec.trustDomain`,
 
 Added by digest (Z10): vCluster chart and images 0.37.7 (the layer's pin), `ghcr.io/loft-sh/kubernetes` v1.36.6 and v1.35.10, coredns 1.15.0, the layer's installation and boundary charts and controller image, Cilium 1.20.5, Gateway API CRDs v1.7.0, agentgateway v1.7.0, SPIRE 1.16.0 with the `spire` chart 0.31.0, spiffe-csi-driver 0.3.0, spire-controller-manager 0.8.1, Argo CD 3.6.1, ESO 2.15.0, Keycloak 26.8.2, Forgejo 15.0.12, Prometheus Operator CRDs. ECR prefix `paket/` for the host chart in `infra/cell/spiegel.tf`: the repository `paket/host-chart`, with immutable tags and the history rule of the mirror repositories.
 
+**An installation owns its registry under its own path** (owner, 2026-11-24). `spec.registry.pfad` is a real prefix, for example `<installation>/`: with `art: eigen`, `infra/cell` creates every repository as `<pfad>spiegel/…` and `<pfad>paket/…`, and its output `registry` is the base `<account>.dkr.ecr.<region>.amazonaws.com/<pfad without the last slash>` that every image and chart reference starts with (`make spiegel`, the roots after `infra/cell`, the host chart, the ECR pull policies of `infra/external-secrets`). In an account whose account-wide objects belong to another repository (`kontoObjekte: vorhanden`), `art: eigen` with an empty `pfad` is refused by `infra/installationen/check.py`: its `spiegel/*` would collide with the repositories of the other installations there. The repositories are the installation's own, not state and not keys: the teardown of a throw-away installation deletes them with their images (`force_delete`); a permanent installation never deletes a repository that still holds images.
+
 ### 4.10 Metrics (host chart)
 
 Prometheus Operator CRDs (`PrometheusRule` only), and a sync of `PrometheusRule` objects into the Mimir ruler by Grafana Alloy's `mimir.rules.kubernetes` component (generally available; Alloy v1.22.0 of 2026-11-13, Grafana Labs; <https://grafana.com/docs/alloy/latest/reference/components/mimir/mimir.rules.kubernetes/>) (H23, C7). Output `metrics_query_url` = Mimir's Prometheus-compatible query base: the prefix `/prometheus` is Mimir's default, and a query needs the header `X-Scope-OrgID` unless multi-tenancy is off (<https://grafana.com/docs/mimir/latest/references/http-api/>) (C6).
@@ -232,6 +234,7 @@ New or changed keys of the installation manifest (today `infra/zellen/<cell>.yam
 | `spec.kubernetes.minor` | enum `1.34`, `1.35`, `1.36` | `infra/cell` |
 | `spec.kubernetes.addons.<add-on>`, `spec.kubernetes.nodeRelease` | optional; `v<x.y.z>-eksbuild.<n>` for `vpcCni`, `kubeProxy`, `coredns`, `podIdentity`, `ebsCsi`, `snapshotController`, `certManager`; `<Kubernetes version>-<date>` of the minor | `infra/cell` |
 | `spec.kontoObjekte` (account file) | enum `eigen`, `vorhanden` *(proposal)*; default `eigen`. With `vorhanden` the account-wide objects belong to another repository: the units `infra/konto` and `ledger/aws` are excluded from every run, and the file carries the state bucket, the region and `kapazitaet` but no `kontoweiteInstallation`, `scad`, `budgetDeckel`, `costAllocationTags` or `loeschschutzAufgehoben` | `infra/root.hcl`, `infra/konto`, `infra/konten/check.py` |
+| `spec.registry.pfad` | prefix, empty or segments each ending in `/`; not empty for `art: eigen` in a `vorhanden` account (4.9) | `infra/cell`, `infra/cell-addons`, `infra/zentrale/wurzel`, `infra/external-secrets` |
 | `spec.zugang.breakGlassRole` | IAM role ARN, optional | `infra/cell` |
 | `spec.knoten.steuerung`, `.shared`, `.podPidsLimit` | `{typ, min, max}`; `{limits: {cpu, memory}}`; integer 1 to 4096 | `infra/cell`, host chart |
 | `spec.host.chart` | `{version, digest}` | `infra/cell-addons` |
@@ -322,7 +325,7 @@ One generator: the output-only root `infra/installation`. Its `dependency` block
 ### 6.4 Registry (ECR)
 - **Today:** ECR `spiegel/*`, immutable tags, scan on push; filled by `make spiegel` (a script outside IaC).
 - **Target and solution:** the same, plus `paket/` for the host chart; copy by digest with `crane` v0.22.1 (google/go-containerregistry, 2026-09-04, <https://github.com/google/go-containerregistry/releases>) pinned by checksum in this repository.
-- **Availability and data:** AWS-managed; repositories stay after teardown (P `README.md` "What stays").
+- **Availability and data:** AWS-managed; the repositories of a throw-away installation go with its teardown, those of a permanent one stay (4.9).
 - **Backup:** none; every artifact is re-copied from upstream by its pin.
 - **Secrets:** IAM only; node role pulls; Argo CD by ESO token.
 - **Upgrade:** a new pin line and `make spiegel`.

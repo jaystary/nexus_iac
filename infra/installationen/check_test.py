@@ -12,10 +12,10 @@ SCHEMA = json.loads(check.SCHEMA.read_text(encoding="utf-8"))
 ADMIN = "arn:aws:iam::999988887777:user/fabrik-admin"
 
 
-def findings(change):
+def findings(change, konto=None):
     doc = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
     change(doc["spec"])
-    return check.validate(copy.deepcopy(doc), SCHEMA) + check.manifest_findings_of(doc, "nordwind.yaml")
+    return check.validate(copy.deepcopy(doc), SCHEMA) + check.manifest_findings_of(doc, "nordwind.yaml", konto)
 
 
 def one(testcase, change, text):
@@ -58,6 +58,15 @@ class HostKeys(unittest.TestCase):
         one(self, lambda spec: spec["zugang"].update(breakGlassRole=role.replace(":role/", ":user/")), "$.spec.zugang.breakGlassRole")
         one(self, lambda spec: spec["zugang"].update(breakGlassRole=role, admins=[ADMIN, role]), "spec.zugang.breakGlassRole")
         one(self, lambda spec: spec["zugang"].update(breakGlassRole=role.replace("999988887777", "9" * 12)), "spec.zugang.breakGlassRole")
+
+    def test_an_own_registry_without_a_path_in_a_shared_account(self):
+        shared = {"spec": {"kontoObjekte": "vorhanden"}}
+        self.assertEqual(findings(lambda spec: None, shared), [])
+        self.assertEqual(findings(lambda spec: spec["registry"].update(pfad="")), [])
+        self.assertEqual(findings(lambda spec: spec["registry"].update(pfad="", art="vorhanden"), shared), [])
+        found = findings(lambda spec: spec["registry"].update(pfad=""), shared)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("spec.registry.pfad", found[0])
 
     def test_keys_of_the_factory_model_are_gone(self):
         one(self, lambda spec: spec.update(factoryKnoten=1), "unknown field factoryKnoten")

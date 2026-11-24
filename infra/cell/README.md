@@ -24,8 +24,10 @@ The workspace is the installation's name; every value comes from its manifest
   the `EC2NodeClass` objects come from the host chart.
 - **Storage** (`speicher.tf`): the installation's KMS key and the EBS CSI role with its boundary, limited to volumes
   and snapshots that carry the installation tag.
-- **Registry** (`spiegel.tf`): with `spec.registry.art: eigen`, one repository `spiegel/<image>` per line of
-  [`infra/spiegel/images.txt`](../spiegel/images.txt) and `paket/host-chart`, tags immutable.
+- **Registry** (`spiegel.tf`): with `spec.registry.art: eigen`, one repository `<pfad>spiegel/<image>` per line of
+  [`infra/spiegel/images.txt`](../spiegel/images.txt) and `<pfad>paket/host-chart`, tags immutable. The output
+  `registry` is the ECR host with `spec.registry.pfad`. A throw-away installation deletes its repositories with their
+  images at its teardown; a permanent one never deletes a repository that still holds images.
 - **Cost export** (`kosten.tf`): a CUR 2.0 export of this installation's lines into its own bucket.
 
 ## Start

@@ -9,15 +9,17 @@ locals {
   # regex fails the plan on a line without tag and digest, so nothing unpinned gets a repository.
   spiegel_repos = toset([for i in local.spiegel : "spiegel/${regex("^([^@]+):[^:/@]+@sha256:[0-9a-f]{64}$", i)[0]}"])
   ecr_repos     = setunion(local.spiegel_repos, ["paket/host-chart"])
-  registry      = "${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com"
+  # The base every image and chart reference starts with: the ECR host and the installation's pfad, without a trailing slash.
+  registry = trimsuffix("${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com/${local.ecr_praefix}", "/")
 }
 
 resource "aws_ecr_repository" "spiegel" {
   for_each             = local.registry_eigen ? local.ecr_repos : toset([])
   name                 = "${local.ecr_praefix}${each.key}"
   image_tag_mutability = "IMMUTABLE"
-  # Shared mirrors remain in the state of the Cell that owns the registry; other Cells never manage them.
-  force_delete = true
+  # The repositories are the installation's own (pfad): a throw-away one deletes them with their images at its teardown, a
+  # permanent one never deletes a repository that still holds images.
+  force_delete = local.endet
   image_scanning_configuration {
     scan_on_push = true
   }

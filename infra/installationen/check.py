@@ -265,8 +265,8 @@ def _duration_seconds(value):
     return None
 
 
-def manifest_findings_of(doc, name):
-    """Rules of one manifest the schema subset cannot say."""
+def manifest_findings_of(doc, name, konto=None):
+    """Rules of one manifest the schema subset cannot say; konto is its parsed account file, if there is one."""
     out, spec = [], doc.get("spec", {})
     disposable = "wiederaufbauVon" in spec
     if disposable and spec.get("betrieb") not in (None, "wach"):
@@ -300,10 +300,11 @@ def manifest_findings_of(doc, name):
     registry = spec.get("registry")
     if isinstance(registry, dict) and (registry.get("account"), registry.get("region")) != (spec.get("account"), spec.get("region")):
         out.append(f"{name}: a registry in another account or region needs a digest-equal copy step, which is not built (spec 11)")
-    # The repositories carry pfad (infra/cell-module/identity.tf), their consumers do not yet: refused until they do.
-    if isinstance(registry, dict) and registry.get("pfad"):
-        out.append(f"{name}: registry.pfad {registry['pfad']} is not carried by infra/spiegel.sh, the add-on registry and "
-                   "infra/build/run.sh; leave it empty (spec 11)")
+    # In an account other installations share, spiegel/* without a path of its own collides with theirs (docs/SPEC.md 4.9).
+    if isinstance(registry, dict) and registry.get("art") == "eigen" and not registry.get("pfad") and \
+            dig(konto, "spec", "kontoObjekte") == "vorhanden":
+        out.append(f"{name}: spec.registry.pfad is empty with art eigen in account {spec.get('account')}, whose account file says "
+                   "kontoObjekte: vorhanden; name a path of its own, such as <installation>/")
     argocd = spec.get("argocd")
     if isinstance(argocd, dict) and isinstance(argocd.get("reconciliationJitter"), str):
         timeout_raw = argocd.get("reconciliationTimeout", "60s")
@@ -329,13 +330,13 @@ def manifest_findings(paths, schema):
             out.append(f'{path.name}: the line of lebensdauer is "  lebensdauer: <date or dauerhaft>", nothing after it')
         name, port = dig(doc, "metadata", "name"), dig(doc, "spec", "zugang", "tunnelPort")
         account_file = path.parent.parent / "konten" / f"{dig(doc, 'spec', 'account')}.yaml"
-        if dig(doc, "spec", "lebensdauer") != "dauerhaft" and account_file.is_file() and \
-                dig(parse_yaml(account_file.read_text(encoding="utf-8")), "spec", "kontoweiteInstallation") == name:
+        konto = parse_yaml(account_file.read_text(encoding="utf-8")) if account_file.is_file() else None
+        if dig(doc, "spec", "lebensdauer") != "dauerhaft" and dig(konto, "spec", "kontoweiteInstallation") == name:
             out.append(f"{path.name}: the kontoweiteInstallation of account {dig(doc, 'spec', 'account')} keeps lebensdauer dauerhaft; "
                        "throw-away is decided at birth (spec 11)")
         if name != path.stem:
             out.append(f"{path.name}: metadata.name {name!r} must equal the file name")
-        out += manifest_findings_of(doc, path.name)
+        out += manifest_findings_of(doc, path.name, konto)
         if port is not None:
             if port in ports:
                 out.append(f"{path.name}: tunnelPort {port} is also used by {ports[port]}")

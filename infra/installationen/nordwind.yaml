@@ -36,7 +36,7 @@ spec:
   registry:
     account: "999988887777"
     region: eu-central-1
-    pfad: ""
+    pfad: nordwind/
     art: eigen
   netz:
     cidr: 10.61.0.0/16

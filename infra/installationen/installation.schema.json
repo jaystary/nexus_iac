@@ -237,7 +237,7 @@
               "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "mit-neuaufbau"}
             },
             "pfad": {
-              "description": "Pfadpräfix vor eigenbau/, spiegel/ und mocks/: leer oder Segmente mit abschließendem Schrägstrich (etwa <installation>/ für eine zweite eigene Registry im selben Account).",
+              "description": "Path prefix of the installation's repositories, before spiegel/ and paket/: empty, or segments each ending in a slash, such as <installation>/. The output registry of infra/cell is the ECR host with this path, and every image and chart reference starts with it. Not empty for art eigen in an account whose file says kontoObjekte: vorhanden (infra/installationen/check.py), so the repositories never collide with those of another installation there.",
               "type": "string",
               "pattern": "^([a-z0-9][a-z0-9._-]*/)*$",
               "x-wirkung": {"kosten": "keine; ein Wechsel ersetzt jedes Repository und löscht seine Images", "riskClass": 3, "aenderbar": "mit-neuaufbau"}
