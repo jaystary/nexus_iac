@@ -23,12 +23,6 @@ tolerations:
 {{- end -}}
 {{- printf "%s/spiegel/%s" $registry .image -}}
 {{- end -}}
-{{- define "zentrale.bootstrapHook" -}}
-helm.sh/hook: pre-install
-helm.sh/hook-weight: {{ . | quote }}
-{{- /* A failed Job stays for its log; the next install removes it first. */}}
-helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
-{{- end -}}
 {{- define "zentrale.keycloakURL" -}}
 https://keycloak.{{ .Release.Namespace }}.svc.cluster.local:8443
 {{- end -}}

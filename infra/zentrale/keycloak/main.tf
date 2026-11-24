@@ -160,7 +160,7 @@ locals {
 
 # The provider logs in as Keycloak's bootstrap admin from its Secrets Manager entry, read as an ephemeral value at plan and
 # again at apply; it reaches neither state, plan file nor a person's environment. The PushSecret keycloak-bootstrap of the
-# namespace zentrale makes the entry from the Secret the release's pre-install hook created.
+# namespace zentrale makes the entry once from its Password generator (host chart).
 ephemeral "aws_secretsmanager_secret_version" "keycloak_admin" {
   secret_id = local.admin_secret
 }

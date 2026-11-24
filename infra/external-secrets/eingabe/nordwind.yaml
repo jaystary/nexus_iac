@@ -12,7 +12,8 @@ namensraeume:
 # The role of zentrale reads the RDS-managed master login for the Job datenbank-rollen of the release zentrale, found by its
 # tag; infra/datenbank comes after this root.
 rdsMaster: true
-# Running secrets that ESO takes over once per PushSecret into Secrets Manager; the role of the namespace may create exactly
+# Entries a PushSecret of the namespace writes once into Secrets Manager (a running Secret, or for zentrale a Password
+# generator of the host chart); the role of the namespace may create exactly
 # these entries.
 uebernahme:
   observability:
@@ -20,7 +21,6 @@ uebernahme:
   zentrale:
     - keycloak-db
     - forgejo-db
-    - sicherung-db
     - keycloak-bootstrap
     - forgejo-oidc
     - forgejo-security

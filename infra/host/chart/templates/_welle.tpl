@@ -3,14 +3,14 @@
      is part of the same sync); the cascade of an installation with an end deletes the highest wave first and the next only
      once it is gone, so it removes what an operator acts on before what the operator needs. -3: namespaces and network policies, last of all and whatever wave an object names (a
      deleted allow policy cuts an operator off while a deny policy still stands); -2: what an operator runs with (CRDs,
-     ServiceAccount, RBAC, ConfigMaps, Secrets, Services, classes); -1: admission (before its param ConfigMap) and secret
-     stores (before their ServiceAccount, after their PushSecrets). Workloads and custom resources keep wave 0 or their own:
+     ServiceAccount, RBAC, ConfigMaps, Secrets, Services, classes); -1: admission (before its param ConfigMap), secret
+     stores and Password generators (before their ServiceAccount, after their PushSecrets). Workloads and custom resources keep wave 0 or their own:
      a workload in a lower wave would hold the first sync until it is healthy. */ -}}
 {{- define "welle.art" -}}
 {{- $k := .kind | default "" -}}
 {{- if or (eq $k "Namespace") (hasSuffix "NetworkPolicy" $k) -}}-3
 {{- else if has $k (list "CustomResourceDefinition" "ServiceAccount" "ClusterRole" "ClusterRoleBinding" "Role" "RoleBinding" "ConfigMap" "Secret" "Service" "StorageClass" "VolumeSnapshotClass" "PriorityClass" "RuntimeClass" "CSIDriver" "PodDisruptionBudget" "ResourceQuota" "LimitRange") -}}-2
-{{- else if has $k (list "ValidatingAdmissionPolicy" "ValidatingAdmissionPolicyBinding" "MutatingAdmissionPolicy" "MutatingAdmissionPolicyBinding" "ValidatingWebhookConfiguration" "MutatingWebhookConfiguration" "SecretStore" "ClusterSecretStore") -}}-1
+{{- else if has $k (list "ValidatingAdmissionPolicy" "ValidatingAdmissionPolicyBinding" "MutatingAdmissionPolicy" "MutatingAdmissionPolicyBinding" "ValidatingWebhookConfiguration" "MutatingWebhookConfiguration" "SecretStore" "ClusterSecretStore" "Password") -}}-1
 {{- end -}}
 {{- end -}}
 {{- /* The text of one rendered file, each object with the wave of its kind. */ -}}

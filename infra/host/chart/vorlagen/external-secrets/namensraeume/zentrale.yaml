@@ -43,7 +43,7 @@ spec:
   provider:
     aws:
       service: SecretsManager
-{{- if include "eintrag.speicherLoescht" (list . "zentrale" "keycloak-db" "forgejo-db" "sicherung-db" "keycloak-bootstrap" "forgejo-oidc" "forgejo-security") }}
+{{- if include "eintrag.speicherLoescht" (list . "zentrale" "keycloak-db" "forgejo-db" "keycloak-bootstrap" "forgejo-oidc" "forgejo-security") }}
       secretsManager: {forceDeleteWithoutRecovery: true}
 {{- end }}
       region: {{ .Values.installation.region }}
@@ -51,10 +51,24 @@ spec:
         jwt:
           serviceAccountRef:
             name: external-secrets
-# Each PushSecret copies its running Secret once into Secrets Manager, all keys as one
-# JSON object in one call. IfNotExists never overwrites an entry, deletion policy None never deletes one; the role may only create.
+# The five Secrets of the Zentrale. Each PushSecret draws its values from its Password generator (43 letters and digits, so
+# jwt-secret also reads as 32 bytes base64url) and writes them once into Secrets Manager, all keys as one JSON object in one
+# call; IfNotExists never overwrites an entry, so a later draw is dropped and a rebuilt cluster gets the values its
+# databases already hold. Deletion policy None never deletes one; the role may only create. Each ExternalSecret below reads
+# the entry back into the Secret the Zentrale's pods mount.
 {{- /* In an installation with an end (wegwerf) deletion policy Delete removes the entry without recovery
      window when the cascade of the Application host deletes the PushSecret, before the SecretStore and its access (waves by kind, templates/_welle.tpl). */}}
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: keycloak-db
+  namespace: zentrale
+spec:
+  length: 43
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
 ---
 apiVersion: external-secrets.io/v1alpha1
 kind: PushSecret
@@ -69,14 +83,32 @@ spec:
     - kind: SecretStore
       name: secrets-manager
   selector:
-    secret:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
       name: keycloak-db
+  template:
+    engineVersion: v2
+    data:
+      username: keycloak
+      password: '{{ `{{ .password }}` }}'
   dataTo:
     - storeRef:
         name: secrets-manager
         kind: SecretStore
       remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/keycloak-db
       conversionStrategy: None
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: forgejo-db
+  namespace: zentrale
+spec:
+  length: 43
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
 ---
 apiVersion: external-secrets.io/v1alpha1
 kind: PushSecret
@@ -91,8 +123,15 @@ spec:
     - kind: SecretStore
       name: secrets-manager
   selector:
-    secret:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
       name: forgejo-db
+  template:
+    engineVersion: v2
+    data:
+      username: forgejo
+      password: '{{ `{{ .password }}` }}'
   dataTo:
     - storeRef:
         name: secrets-manager
@@ -100,27 +139,16 @@ spec:
       remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-db
       conversionStrategy: None
 ---
-apiVersion: external-secrets.io/v1alpha1
-kind: PushSecret
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
 metadata:
-  name: sicherung-db
+  name: keycloak-bootstrap
   namespace: zentrale
 spec:
-  refreshInterval: 1h
-  updatePolicy: IfNotExists
-  deletionPolicy: {{ include "eintrag.loeschen" (list . "zentrale" "sicherung-db") }}
-  secretStoreRefs:
-    - kind: SecretStore
-      name: secrets-manager
-  selector:
-    secret:
-      name: sicherung-db
-  dataTo:
-    - storeRef:
-        name: secrets-manager
-        kind: SecretStore
-      remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/sicherung-db
-      conversionStrategy: None
+  length: 43
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
 ---
 apiVersion: external-secrets.io/v1alpha1
 kind: PushSecret
@@ -135,14 +163,33 @@ spec:
     - kind: SecretStore
       name: secrets-manager
   selector:
-    secret:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
       name: keycloak-bootstrap
+  template:
+    engineVersion: v2
+    data:
+      username: bootstrap
+      password: '{{ `{{ .password }}` }}'
   dataTo:
     - storeRef:
         name: secrets-manager
         kind: SecretStore
       remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/keycloak-bootstrap
       conversionStrategy: None
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: forgejo-oidc
+  namespace: zentrale
+spec:
+  length: 43
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+  secretKeys: [client-secret]
 ---
 apiVersion: external-secrets.io/v1alpha1
 kind: PushSecret
@@ -157,7 +204,9 @@ spec:
     - kind: SecretStore
       name: secrets-manager
   selector:
-    secret:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
       name: forgejo-oidc
   dataTo:
     - storeRef:
@@ -165,6 +214,18 @@ spec:
         kind: SecretStore
       remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-oidc
       conversionStrategy: None
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: forgejo-security
+  namespace: zentrale
+spec:
+  length: 43
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+  secretKeys: [secret-key, internal-token, jwt-secret]
 ---
 apiVersion: external-secrets.io/v1alpha1
 kind: PushSecret
@@ -179,7 +240,9 @@ spec:
     - kind: SecretStore
       name: secrets-manager
   selector:
-    secret:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
       name: forgejo-security
   dataTo:
     - storeRef:
@@ -187,8 +250,7 @@ spec:
         kind: SecretStore
       remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-security
       conversionStrategy: None
-# The six Secrets of the Zentrale's pre-install hook, taken over after step 5; type, labels and keys match the running
-# Secrets, so ESO takes them over without a change of their data.
+
 ---
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
@@ -262,43 +324,6 @@ spec:
     - secretKey: password
       remoteRef:
         key: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-db
-        property: password
----
-apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata:
-  name: sicherung-db
-  namespace: zentrale
-  labels:
-    fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.installation.factory }}
-    fabrik.example.org/stream: plattform
-    fabrik.example.org/task: t-1031-zentrale
-spec:
-  refreshInterval: 1h
-  secretStoreRef:
-    kind: SecretStore
-    name: secrets-manager
-  target:
-    name: sicherung-db
-    creationPolicy: Owner
-    deletionPolicy: Retain
-    template:
-      type: kubernetes.io/basic-auth
-      metadata:
-        labels:
-          fabrik.example.org/agent: bootstrap
-          fabrik.example.org/factory: {{ .Values.installation.factory }}
-          fabrik.example.org/stream: plattform
-          fabrik.example.org/task: t-1031-zentrale
-  data:
-    - secretKey: username
-      remoteRef:
-        key: {{ .Values.installation.secretPraefix }}/zentrale/sicherung-db
-        property: username
-    - secretKey: password
-      remoteRef:
-        key: {{ .Values.installation.secretPraefix }}/zentrale/sicherung-db
         property: password
 ---
 apiVersion: external-secrets.io/v1

@@ -1,5 +1,6 @@
 {{- /* Databases and owner roles keycloak and forgejo on the installation's RDS instance (SPEC 6.7), written by a Job that logs
-   in as the RDS master. Everything the Job needs is a pre-install and pre-upgrade hook after the Secret bootstrap (weight 0),
+   in as the RDS master. Everything the Job needs is a pre-install and pre-upgrade hook (the role passwords in keycloak-db and
+   forgejo-db come from the host chart's generators),
    so the roles exist before Keycloak and Forgejo start, and Helm deletes the hooks once all of the phase succeeded: the
    master login is in the cluster only while the Job runs. Its ExternalSecret also goes when the Job fails; the failed Job
    stays for its log until the next run replaces it. */}}
@@ -32,8 +33,8 @@ for rolle in keycloak forgejo; do
 done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/bootstrap.sql"
 echo 'datenbank-rollen ok'
 ` $d.host }}
-{{- /* shortcut: the name does not follow the passwords in keycloak-db and forgejo-db; they are made once by the pre-install hook
-   and never rotated here. When rotation comes (SPEC 6.8), hash their versions in. */}}
+{{- /* shortcut: the name does not follow the passwords in keycloak-db and forgejo-db; the host chart makes them once (Password generators)
+   and never rotates them here. When rotation comes (SPEC 6.8), hash their versions in. */}}
 {{- $job := printf "datenbank-rollen-%s" (sha256sum (printf "%s\n%s\n%s\n%s" $script $sql $d.caPEM $d.masterSecretARN) | trunc 12) }}
 # The public certificate bundle of RDS in the region; Keycloak, Forgejo and the Jobs verify the database with it.
 apiVersion: v1
