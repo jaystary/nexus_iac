@@ -43,22 +43,22 @@ output "cluster" {
   }
 
   # E-89 (spec 11, E6.12): the compute this root may run, node groups at max_size and the NAT instance, stays within the
-  # owner's limits of stellwerk/kapazitaet.yaml; a larger footprint needs his go as a new limit there.
+  # limits of spec.kapazitaet of the account file; a larger footprint needs a higher limit there.
   # shortcut: counts this root's instances only; the account's other instances are bounded by spec.quote of the account file
   # (infra/konto) and Karpenter's pools by their NodePool limits; count them here once a live inventory is wanted at plan time.
   precondition {
     condition = try(
-      alltrue([for r in local.rechner : alltrue([for t in r.typen : lookup(local.kapazitaet.vcpu, t, local.kapazitaet.grenzen.vcpuJeInstanz + 1) <= local.kapazitaet.grenzen.vcpuJeInstanz])]) &&
-      sum(concat([0], [for r in local.rechner : r.anzahl])) <= local.kapazitaet.grenzen.instanzen &&
-      sum(concat([0], [for r in local.rechner : r.anzahl * max([for t in r.typen : local.kapazitaet.vcpu[t]]...)])) <= local.kapazitaet.grenzen.vcpuGesamt,
+      alltrue([for r in local.rechner : alltrue([for t in r.typen : lookup(local.kapazitaet.vcpu, t, local.kapazitaet.vcpuJeInstanz + 1) <= local.kapazitaet.vcpuJeInstanz])]) &&
+      sum(concat([0], [for r in local.rechner : r.anzahl])) <= local.kapazitaet.instanzen &&
+      sum(concat([0], [for r in local.rechner : r.anzahl * max([for t in r.typen : local.kapazitaet.vcpu[t]]...)])) <= local.kapazitaet.vcpuGesamt,
       false
     )
-    error_message = "The Cell's node groups and NAT instance exceed the capacity limits of stellwerk/kapazitaet.yaml (E-89): an instance type without vcpu entry or above vcpuJeInstanz, or more than instanzen or vcpuGesamt."
+    error_message = "The Cell's node groups and NAT instance exceed spec.kapazitaet of the account file: an instance type without vcpu entry or above vcpuJeInstanz, or more than instanzen or vcpuGesamt."
   }
 }
 
 locals {
-  kapazitaet = yamldecode(file("${path.module}/../../stellwerk/kapazitaet.yaml"))
+  kapazitaet = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml")).spec.kapazitaet
   rechner = concat(
     [for g in concat([aws_eks_node_group.system], aws_eks_node_group.daten, aws_eks_node_group.m1_pilot) : { typen = g.instance_types, anzahl = g.scaling_config[0].max_size }],
     [{ typen = [aws_instance.nat.instance_type], anzahl = 1 }],

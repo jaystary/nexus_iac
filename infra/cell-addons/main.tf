@@ -137,11 +137,11 @@ locals {
   # What the Factory Operator's ApplicationSet of a Factory names: the blueprint chart from the Cell's ECR and the Factory's
   # vCluster (Spec 20 "Was die Cell dafür braucht", Spec 51 E14.14w).
   blueprint = "oci://${local.ecr}/eigenbau/blaupause"
-  vclusters = [for f in module.fabriken.namen : { server = "https://fab-${f}.fab-${f}.svc:443", namespace = "*" }]
+  vclusters = [for f in local.fabrik_namen : { server = "https://fab-${f}.fab-${f}.svc:443", namespace = "*" }]
   # Exactly the kinds the Cell directory and its Applications write (E14.14l), derived and checked by cell_content_test.py:
   # delete only for the cert-manager hooks Argo CD removes after success and for configmaps (the superseded hookd
   # declaration it prunes, E14.30), bind and escalate only on roles, nothing on "*";
-  # Each declared Factory (module fabriken) is a vCluster the project admits as destination.
+  # Each declared Factory (local.fabrik_namen) is a vCluster the project admits as destination.
   rights = jsondecode(file("${path.module}/rechte.json"))
   # bootstrap and every Application of factory-host sync the same revision with the same policy. Self-heal reverts drift. A
   # file leaving Git must never delete a CRD or namespace with its data, so Prune=false is the default of every object; prune
@@ -222,18 +222,16 @@ locals {
   ]
 }
 
-# The declared Factories of the Cell (E23.316): each is a vCluster the project admits, and each with hostAusChart gets its
-# host objects from the chart through the ApplicationSet factory-host.
-module "fabriken" {
-  source       = "../fabriken"
-  installation = var.installation
-}
-
+# The declared Factories of the installation: the keys of keycloak.factories of its Zentrale input, each with its Streams.
+# Each is a vCluster the project admits, and each with hostAusChart gets its host objects through the ApplicationSet
+# factory-host. No try(): an input that does not parse must stop the plan, never shrink the list.
 locals {
+  fabriken     = fileexists(local.zentrale_eingabe) ? yamldecode(file(local.zentrale_eingabe)).keycloak.factories : {}
+  fabrik_namen = sort(keys(local.fabriken))
   # Switches per Cell and Factory from factory-host.json (schema beside it); a Factory it does not name takes the defaults.
   factory_host_input = jsondecode(file("${path.module}/factory-host.json"))
-  factory_host       = { for f in module.fabriken.namen : f => merge({ hostAusChart = true, bestand = false }, lookup(lookup(local.factory_host_input, var.installation, {}), f, {})) }
-  host_factories     = [for f in module.fabriken.namen : f if local.factory_host[f].hostAusChart]
+  factory_host       = { for f in local.fabrik_namen : f => merge({ hostAusChart = true, bestand = false }, lookup(lookup(local.factory_host_input, var.installation, {}), f, {})) }
+  host_factories     = [for f in local.fabrik_namen : f if local.factory_host[f].hostAusChart]
   # The argo-cd chart passes extraObjects through tpl, so each Go template of the ApplicationSet is escaped once for Helm;
   # a cellHost-chart Cell hands it to the chart cell-host as a value, which no tpl reads.
   appset = local.cell_host ? { factory = "{{ .factory }}", values = "{{ .values }}" } : { factory = "{{ \"{{\" }} .factory }}", values = "{{ \"{{\" }} .values }}" }
@@ -249,10 +247,9 @@ locals {
   # The chart's values per Factory, in this one place (blaupause/factory-host/values.schema.json); the Cell's values come
   # from the chart's own zellen/<installation>.yaml.
   host_values = { for f in local.host_factories : f => merge({
-    factory  = f
-    streams  = module.fabriken.streams[f]
-    bestand  = local.factory_host[f].bestand
-    memoryId = data.terraform_remote_state.memory[0].outputs.memory[f].memory_id
+    factory = f
+    streams = try(local.fabriken[f].streams, [])
+    bestand = local.factory_host[f].bestand
   }, { for k, v in { cell = local.host_cell, tenantCa = try(one(data.kubernetes_resources.tenant_ca[f].objects).data["ca.crt"], null), hookdClientCa = f == local.spec.factory ? try(local.ca.hookdClientCa, null) : null } : k => v if local.cell_host && v != null }) }
 }
 
@@ -264,21 +261,6 @@ data "kubernetes_resources" "tenant_ca" {
   kind           = "ConfigMap"
   namespace      = "fab-${each.key}"
   field_selector = "metadata.name=kube-root-ca.crt-x-kube-system-x-fab-${each.key}"
-}
-
-# The AgentCore memory of each Factory (infra/context/memory, applied before this root); read only while a Factory takes its
-# host objects from the chart, so a Cell without one reads no foreign state. Its state lies where tools/ausrollen runs it (E23.342):
-# the account's state bucket, the Cell's own workspace; the state without workspace for a rebuild probe, which reads its owner's.
-data "terraform_remote_state" "memory" {
-  count     = length(local.host_factories) > 0 ? 1 : 0
-  backend   = "s3"
-  workspace = local.pilot ? var.installation : "default"
-  config = {
-    bucket               = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml")).spec.stateBucket.name
-    key                  = "context-memory.tfstate"
-    workspace_key_prefix = "installations"
-    region               = local.spec.region
-  }
 }
 
 provider "aws" {
@@ -296,7 +278,7 @@ data "aws_eks_cluster" "cell" {
     }
     precondition {
       condition = alltrue([for f, v in lookup(local.factory_host_input, var.installation, {}) :
-      contains(module.fabriken.namen, f) && length(setsubtract(keys(v), ["hostAusChart", "bestand"])) == 0 && alltrue([for x in values(v) : x == true || x == false]) && (lookup(v, "bestand", false) == false || f == local.spec.factory)])
+      contains(local.fabrik_namen, f) && length(setsubtract(keys(v), ["hostAusChart", "bestand"])) == 0 && alltrue([for x in values(v) : x == true || x == false]) && (lookup(v, "bestand", false) == false || f == local.spec.factory)])
       error_message = "factory-host.json names only declared Factories of this Cell, each with the booleans hostAusChart and bestand; bestand, the names from before the chart, only for the Cell's own Factory (spec.factory)."
     }
     precondition {

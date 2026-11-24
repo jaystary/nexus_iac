@@ -1,5 +1,5 @@
 """Spec 11 "VPC CNI" and "Cell als Eingabe" (E23.342, decision of the coordinator 18.11.2026), written by the test author
-before the fix: no .tf file of infra/cell or infra/cell-module names a Cell, Factory or account as a literal outside
+before the fix: no .tf file of infra/cell names a Cell, Factory or account as a literal outside
 comments, so nothing a Cell does depends on its name, and no Cell renders the Strict network policy mode before the Strict
 acceptance of Spec 11. Reads files only."""
 
@@ -8,12 +8,12 @@ import re
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
-ROOTS = (HERE, HERE.parent / "cell-module")
 # The form of a Cell name of the Cell model, the names the starting material carried; a regex for it inside a .tf file is
 # no literal name and does not match.
 CELL_NAME = re.compile(r"(?<![a-z0-9-])(?:bau|exp|prod)-[a-z]{2}(?:-[a-z]+)+-[0-9]+-[0-9]{2}(?![0-9])")
 ACCOUNT = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
-FACTORIES = HERE.parents[1] / "blaupause" / "factories"
+# The Factories the example installations name (spec.factory).
+INSTALLATIONEN = HERE.parent / "installationen"
 
 
 def code_lines(path):
@@ -39,8 +39,7 @@ def code_lines(path):
 
 
 def tf_files():
-    # infra/cell-module links most files to infra/cell; a link is checked once, through its target.
-    return sorted({p.resolve() for root in ROOTS if root.is_dir() for p in root.glob("*.tf")})
+    return sorted(HERE.glob("*.tf"))
 
 
 def findings(pattern):
@@ -68,9 +67,8 @@ class NoNameLiterals(unittest.TestCase):
         self.assertEqual(findings(ACCOUNT), [])
 
     def test_no_factory_name_is_a_literal_string(self):
-        names = sorted(p.stem for p in FACTORIES.glob("*.yaml")) if FACTORIES.is_dir() else []
-        if not names:
-            self.skipTest("no Factory manifests beside this tree")
+        names = sorted({m[1] for p in INSTALLATIONEN.glob("*.yaml") for m in re.finditer(r"(?m)^  factory: *([a-z0-9-]+)", p.read_text(encoding="utf-8"))})
+        self.assertTrue(names)
         self.assertEqual(findings(re.compile(r'"(?:' + "|".join(map(re.escape, names)) + r')"')), [])
 
     def test_no_cell_renders_the_strict_network_policy_mode(self):

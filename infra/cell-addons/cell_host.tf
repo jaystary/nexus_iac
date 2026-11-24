@@ -26,10 +26,10 @@ locals {
     try(yamldecode(file(local.zentrale_eingabe)).uebernahme.zentrale, true) ? [] : ["zentrale/keycloak-bootstrap"],
   )))
 
-  # The values of the Cell (values.schema.json of the chart): every property of cell there that is named like a field of the
+  # The values of the installation (infra/host/chart/values.schema.json): every property of installation there that is named like a field of the
   # Cell manifest or an output of infra/spire/aws comes from there as it is, so a new one needs no line here; the others
   # follow from the inputs by the naming rule spec 11 gives them, and win.
-  cell_schema = keys(jsondecode(file("${path.module}/../../blaupause/cell-host/values.schema.json")).properties.cell.properties)
+  cell_schema = keys(jsondecode(file("${path.module}/../host/chart/values.schema.json")).properties.installation.properties)
   cell_values = merge(
     { for k, v in local.spec : k => v if contains(local.cell_schema, k) },
     { for k, v in merge({}, one(data.terraform_remote_state.spire_aws[*].outputs)) : k => v if contains(local.cell_schema, k) },
@@ -55,7 +55,7 @@ locals {
       # Without it the chart lays SPIRE out for a seeder; infra/spire/aws resolves default and owner (spec 51 Grundsatz 6).
       spireSchluessel = try(one(data.terraform_remote_state.spire_aws[*].outputs).spire_server.schluessel, try(local.spec.spireSchluessel, "disk"))
     },
-    anytrue([for f in module.fabriken.namen : local.factory_host[f].bestand]) ? { bestand = local.spec.factory } : {},
+    anytrue([for f in local.fabrik_namen : local.factory_host[f].bestand]) ? { bestand = local.spec.factory } : {},
     try(local.spec.grundlageVorForgejo, false) ? { grundlageVorForgejo = true } : {},
     local.eso_ns == null ? {} : { esoNamensraeume = sort(local.eso_ns) },
     # The workshop runners (Spec 60) only in a Cell with their input; Argo CD fails to compare their Application without it.
@@ -64,7 +64,7 @@ locals {
   )
 }
 
-# The outputs of the roots before this one (their states, as data.terraform_remote_state.memory in main.tf).
+# The outputs of the roots before this one (their states).
 data "terraform_remote_state" "cell" {
   count     = local.cell_host ? 1 : 0
   backend   = "s3"
@@ -276,7 +276,6 @@ locals {
       kubernetesApi = local.cell_values.kubernetesApi
       kubeDns       = local.cell_values.kubeDns
       postgresRw    = lookup(local.dienste, "postgres-rw", null)
-      agentcore     = try(data.terraform_remote_state.memory[0].outputs.memory[local.spec.factory].endpoint_ip, null)
       keycloak      = lookup(local.dienste, "keycloak", null)
       forgejo       = lookup(local.dienste, "forgejo", null)
     }

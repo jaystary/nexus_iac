@@ -92,7 +92,8 @@ def parse_yaml(text):
         out = {}
         while i < len(rows) and rows[i][1] == indent:
             n, _, body = rows[i]
-            m = re.fullmatch(r"([A-Za-z][A-Za-z0-9]*):(?:\s+(.*))?", body)
+            # A key may hold dots: instance types such as t4g.large name the entries of spec.kapazitaet.vcpu.
+            m = re.fullmatch(r"([A-Za-z][A-Za-z0-9.]*):(?:\s+(.*))?", body)
             if not m or body.startswith("- "):
                 raise YamlError(f"line {n}: not 'key: value'")
             if m[1] in out:
@@ -153,6 +154,8 @@ def validate(value, schema, path="$"):
                 out += validate(v, props[k], f"{path}.{k}")
             elif schema.get("additionalProperties") is False:
                 out.append(f"{path}: unknown field {k}")
+            elif isinstance(schema.get("additionalProperties"), dict):
+                out += validate(v, schema["additionalProperties"], f"{path}.{k}")
     if isinstance(value, list):
         if len(value) < schema.get("minItems", 0):
             out.append(f"{path}: fewer than {schema['minItems']} items")

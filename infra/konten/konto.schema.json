@@ -36,7 +36,7 @@
       "description": "Gewünschter Zustand des Accounts.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["region", "kontoweiteInstallation", "stateBucket", "quote", "scad", "budgetDeckel", "costAllocationTags"],
+      "required": ["region", "kontoweiteInstallation", "stateBucket", "quote", "kapazitaet", "scad", "budgetDeckel", "costAllocationTags"],
       "x-wirkung": {"kosten": "siehe die Felder", "riskClass": null, "aenderbar": "jederzeit"},
       "properties": {
         "region": {
@@ -70,6 +70,19 @@
               "default": false,
               "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
             }
+          }
+        },
+        "kapazitaet": {
+          "description": "Obergrenze der Rechenleistung, die die Wurzel infra/cell einer Installation in diesem Account anlegen darf: Knotengruppen mit max_size und die NAT-Instanz. Die Vorbedingung des Outputs cluster in infra/cell/main.tf bricht den Plan ab, wenn ein Typ ohne Eintrag in vcpu, ein Typ über vcpuJeInstanz oder mehr als instanzen oder vcpuGesamt verlangt wird. Die Werte des Beispiels sind ein Vorschlag (die kleinste Variante innerhalb von quote.vcpuOnDemand).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["vcpuJeInstanz", "instanzen", "vcpuGesamt", "vcpu"],
+          "x-wirkung": {"kosten": "keine; die Grenze ist eine Obergrenze, kein Verbrauch", "riskClass": null, "aenderbar": "jederzeit"},
+          "properties": {
+            "vcpuJeInstanz": {"description": "Höchste vCPU-Zahl eines einzelnen Instanztyps.", "type": "integer", "minimum": 1, "x-wirkung": {"kosten": "keine; eine höhere Grenze erlaubt mehr Instanzen und damit mehr Kosten", "riskClass": null, "aenderbar": "jederzeit"}},
+            "instanzen": {"description": "Höchste Zahl der Instanzen zusammen, Knotengruppen mit max_size gezählt, die NAT-Instanz mit 1.", "type": "integer", "minimum": 1, "x-wirkung": {"kosten": "keine; eine höhere Grenze erlaubt mehr Instanzen und damit mehr Kosten", "riskClass": null, "aenderbar": "jederzeit"}},
+            "vcpuGesamt": {"description": "Höchste vCPU-Summe aller Instanzen zusammen; je Gruppe max_size mal die vCPU ihres größten Typs.", "type": "integer", "minimum": 1, "x-wirkung": {"kosten": "keine; eine höhere Grenze erlaubt mehr Instanzen und damit mehr Kosten", "riskClass": null, "aenderbar": "jederzeit"}},
+            "vcpu": {"description": "vCPU je Instanztyp, den eine Installation nutzen darf (Typname wie t4g.large); ein Typ ohne Eintrag ist nicht erlaubt.", "type": "object", "additionalProperties": {"type": "integer", "minimum": 1}, "x-wirkung": {"kosten": "keine; ein Eintrag erlaubt den Typ", "riskClass": null, "aenderbar": "jederzeit"}}
           }
         },
         "quote": {

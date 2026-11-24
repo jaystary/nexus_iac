@@ -18,7 +18,7 @@
   "infra/cell-addons/cell_host.tf": 7,
   "infra/cell-addons/factory-host.json": 1,
   "infra/cell-addons/factory-host.schema.json": 3,
-  "infra/cell-addons/main.tf": 28,
+  "infra/cell-addons/main.tf": 27,
   "infra/cell-addons/scad_probe.tf": 6,
   "infra/cell-addons/terragrunt.hcl": 6,
   "infra/cell/ack.tf": 1,
