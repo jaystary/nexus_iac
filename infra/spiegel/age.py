@@ -15,8 +15,6 @@ CHART_MIN_AGE = datetime.timedelta(days=7)
 CHART_RELEASES = {
     "ghcr.io/argoproj/argo-helm/argo-cd:10.18.0@sha256:b9e529e96ae02d215dd4a3d354a40f7f393f4a3379337114de5926f99b7ac52e":
         datetime.datetime(2026, 11, 11, 15, 5, 40, tzinfo=datetime.timezone.utc),
-    "ghcr.io/cloudnative-pg/charts/cloudnative-pg:0.29.1@sha256:3245fa051bb21d0dd9246272f57a2760b4234817a164a3167d2a1e7fb9f63fd9":
-        datetime.datetime(2026, 9, 23, 16, 56, 39, tzinfo=datetime.timezone.utc),
     "go.temporal.io/helm-charts/temporal:1.7.0@sha256:b8e8cdbed004ff49390abe59eb64f463e372f68e6547fe3d92f213e987e53ac6":
         datetime.datetime(2026, 9, 12, 1, 21, 5, tzinfo=datetime.timezone.utc),
     "registry.k8s.io/kueue/charts/kueue:0.20.4@sha256:f583edffec554671dba5c0d4df0676b35984b7c678b0f722298a53db562bfd8b":
@@ -36,7 +34,7 @@ CHART_RELEASES = {
     "quay.io/cilium/charts/cilium:1.20.5@sha256:873a782bf1064b08fbb05f64c4ed50fcb66d6f05f981f817bddd91f038b69935":
         datetime.datetime(2026, 11, 17, 9, 53, 42, tzinfo=datetime.timezone.utc),
 }
-CHART_REPOSITORIES = ("ghcr.io/argoproj/argo-helm/", "ghcr.io/cloudnative-pg/charts/", "go.temporal.io/helm-charts/", "charts.loft.sh/", "registry.k8s.io/kueue/charts/", "ghcr.io/external-secrets/charts/", "quay.io/jetstack/charts/",
+CHART_REPOSITORIES = ("ghcr.io/argoproj/argo-helm/", "go.temporal.io/helm-charts/", "charts.loft.sh/", "registry.k8s.io/kueue/charts/", "ghcr.io/external-secrets/charts/", "quay.io/jetstack/charts/",
                       "ghcr.io/actions/actions-runner-controller-charts/", "quay.io/cilium/charts/")
 # The hardened SPIRE chart of the host chart's Application spire; chart-oci.sh packs its release archive.
 CHART_REPOSITORIES += ("spiffe.github.io/helm-charts-hardened/",)
