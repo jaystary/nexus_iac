@@ -86,13 +86,13 @@
     fi
     source_id=$(printf '%s\n' "$sources" | awk '$2 == "keycloak" {print $1}')
     # Forgejo 15.0.11 takes the client secret only as the argument --secret (cmd/admin_auth_oauth.go), so it stands in this
-    # init container's argv exactly once, when the source is made; an update leaves the stored secret alone. The value never
-    # changes: Keycloak's realm import, the only other holder, sets it once too.
+    # init container's argv at every start: a restart after a rotation (SPEC 6.8) brings the value of forgejo-oidc to the source.
     if [ -n "$source_id" ]; then
       set -- update-oauth --id "$source_id"
     else
-      set -- add-oauth --secret "$(cat /var/run/oidc/client-secret)"
+      set -- add-oauth
     fi
+    set -- "$@" --secret "$(cat /var/run/oidc/client-secret)"
     # Login needs the group /forgejo; group_paths is the full-path mapper of the client in the chart's realm import
     # (templates/keycloak.yaml). A member lands in the team deklaration of the declaration repository's organisation (write
     # on code and pull requests, made by infra/forgejo-bau) and leaves it with the group. Keycloak names itself by the identity host (KC_HOSTNAME), so discovery asks under that name.
@@ -155,6 +155,8 @@ spec:
     metadata:
       annotations:
         fabrik.example.org/forgejo-config-sha256: {{ $config | sha256sum | quote }}
+        # Forgejo reads its Secrets only at start: a rotation (SPEC 6.8) restarts it after the Job datenbank-rollen.
+        fabrik.example.org/rotation: {{ int .Values.rotation | quote }}
       labels:
         app.kubernetes.io/name: forgejo
         {{- include "zentrale.labels" . | nindent 8 }}

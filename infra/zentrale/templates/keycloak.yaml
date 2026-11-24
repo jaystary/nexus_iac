@@ -73,6 +73,9 @@ spec:
     matchLabels: {app.kubernetes.io/name: keycloak}
   template:
     metadata:
+      # Keycloak reads its Secrets only at start: a rotation (SPEC 6.8) restarts it after the Job datenbank-rollen.
+      annotations:
+        fabrik.example.org/rotation: {{ int .Values.rotation | quote }}
       labels:
         app.kubernetes.io/name: keycloak
         {{- include "zentrale.labels" . | nindent 8 }}
