@@ -48,24 +48,6 @@
     "wegwerf": {
       "description": "The installation has an end: the claims go with the Application.",
       "type": "boolean"
-    },
-    "bauLanes": {
-      "description": "Optional second OTLP receiver with its own client CA; off unless enabled.",
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean"
-        },
-        "port": {
-          "type": "integer"
-        },
-        "clientNamespace": {
-          "type": "string"
-        },
-        "clientPodLabels": {
-          "type": "object"
-        }
-      }
     }
   }
 }

@@ -1,39 +1,13 @@
-# Input of the root infra/external-secrets for the example Cell (schema: infra/external-secrets/eingabe/external-secrets.schema.json).
+# Input of the root infra/external-secrets for the example installation (schema: infra/external-secrets/eingabe/external-secrets.schema.json).
 # Every value is invented; the Secrets Manager entries are fabrik/<factory>/<installation>/<namespace>/<name>, one role per namespace.
 installation: nordwind
 namensraeume:
   argocd: []
-  bau-ci:
-    - argo-server-sso
-    - bau-pin-unternehmen
-  eso-probe:
-    - probe
-  fab-werk:
-    - teilen-forgejo-token
-  fabrik-system:
-    - factory-operator-keycloak
-  kontext-werk: []
   observability: []
-  stellwerk:
-    - forgejo-token
-    - gate-forgejo-token
-    - gate-register-unternehmen-forgejo-token
-    - gate-revision-forgejo-token
-    - gate-revision-unternehmen-forgejo-token
-    - gate-service-keycloak
-    - gate-unternehmen-forgejo-token
-    - hold-forgejo-token
-    - keycloak-members
-    - kontext-forgejo-token
-    - kontext-gateway-token
-    - vorschlag-forgejo-token
   zentrale: []
 # Running secrets that ESO takes over once per PushSecret into Secrets Manager; the role of the namespace may create exactly
 # these entries.
 uebernahme:
-  kontext-werk:
-    - context-reader-db
-    - context-writer-db
   observability:
     - grafana-encryption
   zentrale:
@@ -43,9 +17,7 @@ uebernahme:
     - keycloak-bootstrap
     - forgejo-oidc
     - forgejo-security
-    - context-reader-db
-    - context-writer-db
-# Namespace -> repository prefixes in the Cell's ECR that its role may read (credential template of Argo CD).
+# Namespace -> repository prefixes in the installation's ECR that its role may read (credential template of Argo CD).
 ecr:
   argocd:
     - spiegel

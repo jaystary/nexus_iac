@@ -1,5 +1,4 @@
-# Karpenter 1.15.0 CRDs in Cell 01, from the chart render of infra/ci/render.py as live (readback 09.11.2026).
-# Argo CD writes them; the bootstrap Application never prunes (Spec 51, E14.14h).
+# The CRDs of Karpenter 1.15.0, rendered from its chart. Argo CD writes them with the Application host, which never prunes.
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:

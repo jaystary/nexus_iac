@@ -19,8 +19,8 @@ data:
   ca.crt: |
 {{ .Values.rueck.knotenCa | trim | indent 4 }}
 ---
-# Reviewed public copy of the CA certificate observability/observability-ca from its current CertificateRequest (runtime.md,
-# Pod-Logs nach Loki); a placeholder until the second push, and TestAK4823 refuses a link of this file before.
+# Public copy of the CA certificate observability/observability-ca from its current CertificateRequest, read by
+# infra/cell-addons; until it exists this file waits for the next apply.
 apiVersion: v1
 kind: ConfigMap
 metadata:

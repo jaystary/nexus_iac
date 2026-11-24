@@ -31,9 +31,6 @@ compactor:
   delete_request_store: filesystem
 limits_config:
   retention_period: 24h
-  # Logs of the checks over Forgejo stay a week (proposal); everything else keeps 24 h.
-  retention_stream:
-    - {selector: '{factory="bau"}', priority: 1, period: 168h}
   allow_structured_metadata: true
   discover_service_name: []
   otlp_config:

@@ -43,7 +43,7 @@ spec:
   provider:
     aws:
       service: SecretsManager
-{{- if include "eintrag.speicherLoescht" (list . "zentrale" "keycloak-db" "forgejo-db" "sicherung-db" "keycloak-bootstrap" "forgejo-oidc" "forgejo-security" "context-reader-db" "context-writer-db") }}
+{{- if include "eintrag.speicherLoescht" (list . "zentrale" "keycloak-db" "forgejo-db" "sicherung-db" "keycloak-bootstrap" "forgejo-oidc" "forgejo-security") }}
       secretsManager: {forceDeleteWithoutRecovery: true}
 {{- end }}
       region: {{ .Values.installation.region }}
@@ -187,138 +187,8 @@ spec:
         kind: SecretStore
       remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/forgejo-security
       conversionStrategy: None
----
-apiVersion: external-secrets.io/v1alpha1
-kind: PushSecret
-metadata:
-  name: context-reader-db
-  namespace: zentrale
-spec:
-  refreshInterval: 1h
-  updatePolicy: IfNotExists
-  deletionPolicy: {{ include "eintrag.loeschen" (list . "zentrale" "context-reader-db") }}
-  secretStoreRefs:
-    - kind: SecretStore
-      name: secrets-manager
-  selector:
-    secret:
-      name: context-reader-db
-  dataTo:
-    - storeRef:
-        name: secrets-manager
-        kind: SecretStore
-      remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/context-reader-db
-      conversionStrategy: None
----
-apiVersion: external-secrets.io/v1alpha1
-kind: PushSecret
-metadata:
-  name: context-writer-db
-  namespace: zentrale
-spec:
-  refreshInterval: 1h
-  updatePolicy: IfNotExists
-  deletionPolicy: {{ include "eintrag.loeschen" (list . "zentrale" "context-writer-db") }}
-  secretStoreRefs:
-    - kind: SecretStore
-      name: secrets-manager
-  selector:
-    secret:
-      name: context-writer-db
-  dataTo:
-    - storeRef:
-        name: secrets-manager
-        kind: SecretStore
-      remoteKey: {{ .Values.installation.secretPraefix }}/zentrale/context-writer-db
-      conversionStrategy: None
-# Each ExternalSecret reads the entry its PushSecret wrote, one property per key;
-# type, labels and immutability match the running Secret, so ESO takes it over without a change of its data.
----
-apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata:
-  name: context-reader-db
-  namespace: zentrale
-  labels:
-    fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.installation.factory }}
-    fabrik.example.org/stream: plattform
-    fabrik.example.org/task: t-1103-context
-spec:
-  refreshInterval: 1h
-  secretStoreRef:
-    kind: SecretStore
-    name: secrets-manager
-  target:
-    name: context-reader-db
-    creationPolicy: Owner
-    deletionPolicy: Retain
-    immutable: true
-    template:
-      type: kubernetes.io/basic-auth
-      metadata:
-        labels:
-          fabrik.example.org/agent: bootstrap
-          fabrik.example.org/factory: {{ .Values.installation.factory }}
-          fabrik.example.org/stream: plattform
-          fabrik.example.org/task: t-1103-context
-  data:
-    - secretKey: username
-      remoteRef:
-        key: {{ .Values.installation.secretPraefix }}/zentrale/context-reader-db
-        property: username
-    - secretKey: password
-      remoteRef:
-        key: {{ .Values.installation.secretPraefix }}/zentrale/context-reader-db
-        property: password
-    - secretKey: pgpass
-      remoteRef:
-        key: {{ .Values.installation.secretPraefix }}/zentrale/context-reader-db
-        property: pgpass
----
-apiVersion: external-secrets.io/v1
-kind: ExternalSecret
-metadata:
-  name: context-writer-db
-  namespace: zentrale
-  labels:
-    fabrik.example.org/agent: bootstrap
-    fabrik.example.org/factory: {{ .Values.installation.factory }}
-    fabrik.example.org/stream: plattform
-    fabrik.example.org/task: t-1103-context
-spec:
-  refreshInterval: 1h
-  secretStoreRef:
-    kind: SecretStore
-    name: secrets-manager
-  target:
-    name: context-writer-db
-    creationPolicy: Owner
-    deletionPolicy: Retain
-    immutable: true
-    template:
-      type: kubernetes.io/basic-auth
-      metadata:
-        labels:
-          fabrik.example.org/agent: bootstrap
-          fabrik.example.org/factory: {{ .Values.installation.factory }}
-          fabrik.example.org/stream: plattform
-          fabrik.example.org/task: t-1103-context
-  data:
-    - secretKey: username
-      remoteRef:
-        key: {{ .Values.installation.secretPraefix }}/zentrale/context-writer-db
-        property: username
-    - secretKey: password
-      remoteRef:
-        key: {{ .Values.installation.secretPraefix }}/zentrale/context-writer-db
-        property: password
-    - secretKey: pgpass
-      remoteRef:
-        key: {{ .Values.installation.secretPraefix }}/zentrale/context-writer-db
-        property: pgpass
-# The six Secrets of the Zentrale's pre-install hook, taken over after step 5;
-# type, labels and keys match the running Secrets, so ESO takes them over without a change of their data.
+# The six Secrets of the Zentrale's pre-install hook, taken over after step 5; type, labels and keys match the running
+# Secrets, so ESO takes them over without a change of their data.
 ---
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret

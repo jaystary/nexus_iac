@@ -61,9 +61,6 @@ spec:
             limits: {cpu: {{ $spec.limitCPU | quote }}, memory: {{ $spec.limitMemory | quote }}}
           ports:
             - {name: https, containerPort: {{ $spec.port }}}
-            {{- if and (eq $component "collector") $root.Values.bauLanes $root.Values.bauLanes.enabled }}
-            - {name: bau-lanes, containerPort: {{ $root.Values.bauLanes.port | default 4319 }}}
-            {{- end }}
           {{- if eq $component "collector" }}
           readinessProbe: {tcpSocket: {port: https}, periodSeconds: 5}
           {{- else }}
@@ -88,11 +85,6 @@ spec:
             {{- if ne $component "collector" }}
             - {name: data, mountPath: /var/lib/observability}
             {{- end }}
-            {{- if eq $component "collector" }}
-            {{- if and $root.Values.bauLanes $root.Values.bauLanes.enabled }}
-            - {name: bau-lanes-client-ca, mountPath: /run/bau-lanes-client-ca, readOnly: true}
-            {{- end }}
-            {{- end }}
             {{- if eq $component "grafana" }}
             - {name: encryption, mountPath: /run/grafana-secret, readOnly: true}
             - {name: provisioning, mountPath: /etc/grafana/provisioning, readOnly: true}
@@ -108,15 +100,6 @@ spec:
         {{- if ne $component "collector" }}
         - name: data
           persistentVolumeClaim: {claimName: {{ $name }}-data}
-        {{- end }}
-        {{- if eq $component "collector" }}
-        {{- if and $root.Values.bauLanes $root.Values.bauLanes.enabled }}
-        - name: bau-lanes-client-ca
-          secret:
-            secretName: bau-lanes-ca
-            defaultMode: 0444
-            items: [{key: ca.crt, path: ca.crt}]
-        {{- end }}
         {{- end }}
         {{- if eq $component "grafana" }}
         - name: encryption
@@ -146,9 +129,6 @@ spec:
   selector: {app.kubernetes.io/name: {{ $name }}}
   ports:
     - {name: https, port: {{ $spec.port }}, targetPort: https}
-    {{- if and (eq $component "collector") $root.Values.bauLanes $root.Values.bauLanes.enabled }}
-    - {name: bau-lanes, port: {{ $root.Values.bauLanes.port | default 4319 }}, targetPort: bau-lanes}
-    {{- end }}
     {{- if eq $component "tempo" }}
     - {name: otlp-https, port: 4318, targetPort: 4318}
     {{- end }}
