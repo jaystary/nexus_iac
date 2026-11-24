@@ -70,6 +70,14 @@ locals {
       # Forgejo delivers webhooks only to listed hosts: the Service workspace-controller of the layer's chart.
       forgejoWebhookHosts = ["workspace-controller.${local.spec.workspaces.controller.namespace}.svc.cluster.local"]
       controllerNamespace = local.spec.workspaces.controller.namespace
+      labelPrefix         = local.spec.workspaces.labelPrefix
+      deklaration = {
+        organisation = split("/", local.spec.git.declarationRepo)[0]
+        url          = "${local.forgejo_url}/${local.spec.git.declarationRepo}.git"
+        region       = local.spec.region
+        # The container of infra/external-secrets (namensraeume.argocd) the Forgejo bootstrap fills (infra/forgejo-bau, SCHICHT_LESER).
+        secret = "fabrik/${local.spec.factory}/${local.name}/argocd/argocd-deklaration"
+      }
       datenbank = {
         host            = data.aws_db_instance.zentrale.address
         masterSecretARN = data.aws_db_instance.zentrale.master_user_secret[0].secret_arn

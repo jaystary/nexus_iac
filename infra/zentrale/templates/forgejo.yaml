@@ -85,18 +85,23 @@
       exit 1
     fi
     source_id=$(printf '%s\n' "$sources" | awk '$2 == "keycloak" {print $1}')
+    # Forgejo 15.0.11 takes the client secret only as the argument --secret (cmd/admin_auth_oauth.go), so it stands in this
+    # init container's argv exactly once, when the source is made; an update leaves the stored secret alone. The value never
+    # changes: Keycloak's realm import, the only other holder, sets it once too.
     if [ -n "$source_id" ]; then
       set -- update-oauth --id "$source_id"
     else
-      set -- add-oauth
+      set -- add-oauth --secret "$(cat /var/run/oidc/client-secret)"
     fi
-    # The secret is read only inside this trusted service container, never by the caller.
-    # Login needs the group /forgejo; group_paths is the full-path mapper of the client (infra/zentrale/keycloak). Keycloak names
-    # itself by the identity host (KC_HOSTNAME), so discovery asks under that name, the Service's own.
+    # Login needs the group /forgejo; group_paths is the full-path mapper of the client in the chart's realm import
+    # (templates/keycloak.yaml). A member lands in the team deklaration of the declaration repository's organisation (write
+    # on code and pull requests, made by infra/forgejo-bau) and leaves it with the group. Keycloak names itself by the identity host (KC_HOSTNAME), so discovery asks under that name.
     if ! cli admin auth "$@" --name keycloak --provider openidConnect \
-      --key forgejo --secret "$(cat /var/run/oidc/client-secret)" \
+      --key forgejo \
       --auto-discover-url 'https://{{ required "identity.host is spec.eintritt.identityHost of the manifest" .Values.identity.host }}:8443/realms/{{ required "identity.realm is spec.identity.realm of the manifest" .Values.identity.realm }}/.well-known/openid-configuration' \
-      --scopes profile --scopes email --required-claim-name group_paths --required-claim-value /forgejo >/dev/null 2>&1; then
+      --scopes profile --scopes email --required-claim-name group_paths --required-claim-value /forgejo \
+      --group-claim-name group_paths --group-team-map {{ printf "{%q:{%q:[%q]}}" "/forgejo" (required "deklaration.organisation is the owner of spec.git.declarationRepo" .Values.deklaration.organisation) "deklaration" | squote }} \
+      --group-team-map-removal >/dev/null 2>&1; then
       echo 'Forgejo OIDC source initialization failed' >&2
       exit 1
     fi

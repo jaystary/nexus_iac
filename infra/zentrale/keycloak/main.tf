@@ -46,8 +46,9 @@ locals {
   )]]))
   # shortcut: three levels, the form /{factory}/{stream}/{role} of the layer's example; a scheme of another depth needs a
   # level of groups here, and the precondition on the realm refuses it until then.
-  ebene1 = toset([for p in local.blaetter : split("/", p)[0]])
-  ebene2 = toset([for p in local.blaetter : join("/", slice(split("/", p), 0, 2))])
+  schema_probe = trimprefix(replace(replace(replace(local.identity.groupScheme, "{factory}", "f"), "{stream}", "s"), "{role}", "r"), "/")
+  ebene1       = toset([for p in local.blaetter : split("/", p)[0]])
+  ebene2       = toset([for p in local.blaetter : join("/", slice(split("/", p), 0, 2))])
 
   # Only a throw-away installation has the probe user; never a real person.
   probe          = var.endet ? try(local.identity.probeUser, null) : null
@@ -83,9 +84,16 @@ data "aws_eks_cluster" "cell" {
       condition     = var.endet || !contains(keys(local.identity), "probeUser")
       error_message = "spec.identity.probeUser is for a throw-away installation only; this installation has no end."
     }
+    # Checked on a substitution of its own, so a scheme is refused also while spec.identity.streams is empty.
     precondition {
-      condition     = alltrue([for p in local.blaetter : length(split("/", p)) == 3 && !strcontains(p, "{")])
+      condition = length(split("/", local.schema_probe)) == 3 && !strcontains(local.schema_probe, "{") && alltrue([
+        for t in ["{factory}", "{stream}", "{role}"] : strcontains(local.identity.groupScheme, t)
+      ])
       error_message = "spec.identity.groupScheme must give three levels from {factory}, {stream} and {role}, like /{factory}/{stream}/{role}."
+    }
+    precondition {
+      condition     = local.probe == null || length(setsubtract(toset(try(local.probe.groups, [])), toset(concat([for p in local.blaetter : "/${p}"], ["/forgejo"])))) == 0
+      error_message = "spec.identity.probeUser.groups names only /forgejo and groups of spec.identity.groupScheme for spec.identity.streams."
     }
   }
 }
@@ -118,19 +126,35 @@ data "kubernetes_resources" "zertifikat" {
   }
 }
 
+locals {
+  # The Certificate's identity and current revision; null while cert-manager has not issued it yet.
+  zertifikat = try({
+    uid      = data.kubernetes_resources.zertifikat.objects[0].metadata.uid
+    revision = tostring(data.kubernetes_resources.zertifikat.objects[0].status.revision)
+  }, null)
+}
+
 data "kubernetes_resources" "zertifikatsanfrage" {
   api_version = "cert-manager.io/v1"
   kind        = "CertificateRequest"
   namespace   = "zentrale"
+  lifecycle {
+    # Before the provider below dials Keycloak with it: exactly one issued request of the current revision.
+    postcondition {
+      condition = local.zertifikat != null && length([
+        for r in coalesce(self.objects, []) : r
+        if try(r.metadata.ownerReferences[0].uid == local.zertifikat.uid && r.metadata.annotations["cert-manager.io/certificate-revision"] == local.zertifikat.revision && r.status.ca != "", false)
+      ]) == 1
+      error_message = "The Certificate keycloak-tls in zentrale has no issued CertificateRequest of its current revision yet: wait for cert-manager (kubectl -n zentrale get certificate keycloak-tls), then run again."
+    }
+  }
 }
 
 locals {
-  # can() only sets aside requests of other owners and requests not yet issued.
+  # try() only sets aside requests of other owners and requests not yet issued; the postcondition above holds the count.
   keycloak_ca = one([
-    for r in [for r in coalesce(data.kubernetes_resources.zertifikatsanfrage.objects, []) : r if can(r.metadata.ownerReferences[0].uid) && can(r.metadata.annotations["cert-manager.io/certificate-revision"]) && can(r.status.ca)] :
-    base64decode(r.status.ca)
-    if r.metadata.ownerReferences[0].uid == data.kubernetes_resources.zertifikat.objects[0].metadata.uid &&
-    r.metadata.annotations["cert-manager.io/certificate-revision"] == tostring(data.kubernetes_resources.zertifikat.objects[0].status.revision)
+    for r in coalesce(data.kubernetes_resources.zertifikatsanfrage.objects, []) : base64decode(r.status.ca)
+    if try(r.metadata.ownerReferences[0].uid == local.zertifikat.uid && r.metadata.annotations["cert-manager.io/certificate-revision"] == local.zertifikat.revision && r.status.ca != "", false)
   ])
 }
 
@@ -154,8 +178,9 @@ locals {
 
 # admin-cli in realm master with the bootstrap admin's username and password from the entry above.
 provider "keycloak" {
-  # The installation's own forward (spec.zugang.keycloakPort): a fixed 8443 reached whichever installation held that forward.
-  url                 = "https://keycloak.zentrale.svc.cluster.local:${try(local.spec.zugang.keycloakPort, 8443)}"
+  # Always the Service's own name and port: the proxy of ../wurzel/keycloak_proxy.py admits exactly that CONNECT target and
+  # carries it to the installation's own forward (spec.zugang.keycloakPort, its local port argument).
+  url                 = local.base_url
   root_ca_certificate = local.keycloak_ca
   initial_login       = false
   client_id           = "admin-cli"
@@ -181,6 +206,13 @@ resource "keycloak_realm" "realm" {
   login_with_email_allowed = true
   security_defenses {
     brute_force_detection {}
+  }
+  # The controller holds manage-clients and no manage-realm; Keycloak 26.8.2 lets such an administrator write only the mapper
+  # types this attribute lists (ProtocolMappersResource.requireManageProtocolMappers, Constants
+  # ALLOWED_PROTOCOL_MAPPER_TYPES_FOR_CLIENT_ADMINISTRATORS): the three of its stream-<name>-login client. The provider sends
+  # and reads back only the keys named here.
+  attributes = {
+    allowedProtocolMapperTypesForClientAdministrators = "oidc-audience-mapper,oidc-group-membership-mapper,oidc-hardcoded-claim-mapper"
   }
   lifecycle {
     # The Keycloak version that created the realm sets these; the provider would send its own empty defaults instead.
@@ -211,30 +243,16 @@ resource "keycloak_group" "blatt" {
 }
 
 # Forgejo's login: only members of /forgejo sign in (required claim of its login source, templates/forgejo.yaml). The client
-# itself stays the chart's realm import's.
+# and its group_paths mapper stay the chart's realm import's: the provider's client data source would read the client's
+# secret into the state (keycloak/openid_client.go, GetOpenidClientByClientId).
 resource "keycloak_group" "forgejo" {
   realm_id = keycloak_realm.realm.id
   name     = "forgejo"
 }
 
-data "keycloak_openid_client" "forgejo" {
-  realm_id  = keycloak_realm.realm.id
-  client_id = "forgejo"
-}
-
-resource "keycloak_openid_group_membership_protocol_mapper" "forgejo" {
-  realm_id            = keycloak_realm.realm.id
-  client_id           = data.keycloak_openid_client.forgejo.id
-  name                = "group_paths"
-  claim_name          = "group_paths"
-  full_path           = true
-  add_to_id_token     = true
-  add_to_userinfo     = true
-  add_to_access_token = false
-}
-
-# The host cluster as an identity provider: Keycloak verifies a service account token of the cluster against the cluster's
-# own keys, which it reads with its pod's token (automountServiceAccountToken of the Keycloak pod).
+# The host cluster as an identity provider: Keycloak verifies a service account token of the cluster against the keys the
+# public EKS issuer publishes. The Keycloak pod mounts no token, so it asks the issuer without one (templates/keycloak.yaml,
+# keycloak/keycloak#54193).
 resource "keycloak_kubernetes_identity_provider" "host" {
   realm   = keycloak_realm.realm.id
   alias   = "host-kubernetes"
@@ -242,9 +260,18 @@ resource "keycloak_kubernetes_identity_provider" "host" {
   enabled = true
 }
 
-# The layer's controller: no secret, no flow of its own. It signs in with a fresh token of its service account as client
-# assertion (RFC 7523); Keycloak accepts exactly that subject from the provider above.
+# Keycloak gives every confidential client a secret (RepresentationToModel, generateSecret) and the provider would read it
+# into the state. A write-only random one takes its place: the state keeps only its version, nobody ever learns the value,
+# and the authenticator below never asks for it.
+ephemeral "aws_secretsmanager_random_password" "controller" {
+  password_length = 64
+}
+
+# The layer's controller: no usable secret, no flow of its own. It signs in with a fresh token of its service account as
+# client assertion (RFC 7523); Keycloak accepts exactly that subject from the provider above.
 resource "keycloak_openid_client" "controller" {
+  client_secret_wo             = ephemeral.aws_secretsmanager_random_password.controller.random_password
+  client_secret_wo_version     = "1"
   realm_id                     = keycloak_realm.realm.id
   client_id                    = local.identity.controllerClientId
   access_type                  = "CONFIDENTIAL"
@@ -303,8 +330,16 @@ resource "keycloak_openid_client_optional_scopes" "controller" {
   optional_scopes = [keycloak_openid_client_scope.admin_api.name]
 }
 
-# The synthetic user of a probe: its password is drawn by Secrets Manager during the apply and written write-only to
-# Keycloak and to the entry below, so it is in no state, plan or file.
+# Exhaustive too: a token of the controller carries its roles and the basic claims, none of the realm's profile scopes.
+resource "keycloak_openid_client_default_scopes" "controller" {
+  realm_id       = keycloak_realm.realm.id
+  client_id      = keycloak_openid_client.controller.id
+  default_scopes = ["basic", "roles"]
+}
+
+# The synthetic user of a probe: its password is drawn by Secrets Manager during the apply and written write-only to the
+# entry below; the user takes it back from that entry, so the two cannot disagree after a failed apply. In no state, plan
+# or file.
 ephemeral "aws_secretsmanager_random_password" "probe" {
   count = local.probe == null ? 0 : 1
   # Alphanumeric only: the value is typed into a login form.
@@ -324,7 +359,7 @@ resource "keycloak_user" "probe" {
   email          = "${local.probe.name}@example.invalid"
   email_verified = true
   initial_password {
-    value_wo         = ephemeral.aws_secretsmanager_random_password.probe[0].random_password
+    value_wo         = jsondecode(ephemeral.aws_secretsmanager_secret_version.probe[0].secret_string).password
     value_wo_version = 1
     temporary        = false
   }
@@ -345,8 +380,6 @@ resource "aws_secretsmanager_secret" "probe" {
   name                    = local.probe_secret
   description             = "Password of the synthetic probe user ${local.probe.name}; read only by the login check of the live proof"
   recovery_window_in_days = 0
-  # With the user: the identity is planned whole or not at all.
-  depends_on = [keycloak_user.probe]
 }
 
 resource "aws_secretsmanager_secret_version" "probe" {
@@ -354,8 +387,13 @@ resource "aws_secretsmanager_secret_version" "probe" {
   secret_id                = aws_secretsmanager_secret.probe[0].id
   secret_string_wo         = jsonencode({ password = ephemeral.aws_secretsmanager_random_password.probe[0].random_password })
   secret_string_wo_version = 1
-  # After the user: if Keycloak refuses the password, the container keeps none and both still agree.
-  depends_on = [keycloak_user.probe]
+}
+
+# The stored value, read back for the user above.
+ephemeral "aws_secretsmanager_secret_version" "probe" {
+  count      = local.probe == null ? 0 : 1
+  secret_id  = aws_secretsmanager_secret_version.probe[0].secret_id
+  version_id = aws_secretsmanager_secret_version.probe[0].version_id
 }
 
 output "issuer" {

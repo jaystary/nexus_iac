@@ -1,62 +1,8 @@
-{{- /* Admission of the foundation in an installation with spec.grundlageVorForgejo: this release's own policies are the first
-   that select kube-dns, Keycloak and Forgejo there, and would shut out every pod they do not name. This release is their one
-   writer, ingress only and per pod. cert-manager is the EKS add-on there (infra/cell/cert-manager.tf): name and component, no
-   instance. Argo CD of cell-addons resolves names and reads Forgejo on 8444 before its first sync, so this release admits it too. */ -}}
+{{- /* Admission of Forgejo in an installation with spec.grundlageVorForgejo: this release's policy is the first that selects
+   Forgejo there and would shut out every pod it does not name. Argo CD of cell-addons reads Forgejo on 8444 before its first
+   sync, so this release admits it. No policy here selects CoreDNS: it serves every pod, and each client keeps its own egress
+   rule to it. Keycloak's own policy follows below for every installation. */ -}}
 {{- if .Values.grundlageNetz }}
-{{- $ns := .Release.Namespace }}
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: zentrale-grundlage-dns
-  namespace: kube-system
-  labels:
-    {{- include "zentrale.labels" . | nindent 4 }}
-spec:
-  podSelector: {matchLabels: {k8s-app: kube-dns}}
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
-          podSelector: {matchLabels: {app.kubernetes.io/name: aws-ebs-csi-driver, app.kubernetes.io/component: csi-driver, app: ebs-csi-controller}}
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
-          podSelector: {matchLabels: {app.kubernetes.io/name: aws-ebs-csi-driver, app.kubernetes.io/component: csi-driver, app: ebs-csi-node}}
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: cert-manager}}
-          podSelector: {matchLabels: {app.kubernetes.io/name: cert-manager, app.kubernetes.io/component: controller}}
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: cert-manager}}
-          podSelector: {matchLabels: {app.kubernetes.io/name: cainjector, app.kubernetes.io/component: cainjector}}
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: cert-manager}}
-          podSelector: {matchLabels: {app.kubernetes.io/name: webhook, app.kubernetes.io/component: webhook}}
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: spire}}
-          podSelector:
-            matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [spire-server, spire-agent, spire-root-bootstrap]}]
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $ns }}}}
-          podSelector:
-            matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [keycloak, forgejo]}]
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: argocd}}
-          podSelector:
-            matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [argocd-application-controller, argocd-applicationset-controller, argocd-repo-server, argocd-redis-secret-init]}]
-      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: zentrale-grundlage-keycloak
-  labels:
-    {{- include "zentrale.labels" . | nindent 4 }}
-spec:
-  podSelector: {matchLabels: {app.kubernetes.io/name: keycloak}}
-  policyTypes: [Ingress]
-  ingress:
-    # The identity service of the installation: every Stream's API server reads its discovery and keys, the layer's controller
-    # calls its token endpoint and admin API, workloads trade their tokens here, so every namespace of the cluster is admitted.
-    - from:
-        - namespaceSelector: {}
-      ports: [{protocol: TCP, port: 8443}]
-    # The two pods of the cache cluster among themselves: JGroups data and failure detection (https://www.keycloak.org/server/caching).
-    - from:
-        - podSelector: {matchLabels: {app.kubernetes.io/name: keycloak}}
-      ports: [{protocol: TCP, port: 7800}, {protocol: TCP, port: 57800}]
----
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -75,4 +21,38 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ . | quote }}}}
         {{- end }}
       ports: [{protocol: TCP, port: 8444}]
+{{- end }}
+{{- /* Keycloak in every installation, whatever grundlageNetz says: 8443 only from the namespaces that use the identity
+   service, the cache ports only between its own pods. */}}
+{{- if eq .Values.phase "applications" }}
+{{- $prefix := required "labelPrefix is spec.workspaces.labelPrefix of the manifest" .Values.labelPrefix }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zentrale-keycloak
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: keycloak}}
+  policyTypes: [Ingress]
+  ingress:
+    # This namespace (Forgejo's login, Keycloak itself), Argo CD, the layer's controller (token endpoint and admin API) and the
+    # API server of each Stream (the vCluster pods in a namespace the layer labels <labelPrefix>/stream), which reads the
+    # issuer's discovery and keys. A workload of a Stream has no path here (SPEC 4.7).
+    - from:
+        - podSelector: {}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: argocd}}
+        {{- with .Values.controllerNamespace }}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ . | quote }}}}
+        {{- end }}
+        - namespaceSelector: {matchExpressions: [{key: {{ printf "%s/stream" $prefix | quote }}, operator: Exists}]}
+          podSelector:
+            matchLabels: {app: vcluster}
+            matchExpressions: [{key: vcluster.loft.sh/managed-by, operator: DoesNotExist}]
+      ports: [{protocol: TCP, port: 8443}]
+    # The two pods of the cache cluster among themselves: JGroups data and failure detection (https://www.keycloak.org/server/caching).
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: keycloak}}
+      ports: [{protocol: TCP, port: 7800}, {protocol: TCP, port: 57800}]
 {{- end }}

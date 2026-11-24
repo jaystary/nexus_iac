@@ -26,7 +26,7 @@
       "type": "boolean",
       "default": false,
       "x-wirkung": {
-        "kosten": "keine; den Knoten bezahlt spec.datenKnoten des Cell-Manifests (4,69 USD am Tag). true: Forgejo fragt 2 CPU an, PostgreSQL 500m, beide ohne CPU-Limit; false: 100m und 250m auf dem Systempool. Jeder Wechsel ist ein Update des Release zentrale, das die drei Pods neu startet und ihre Volumes umhängt: Forgejo ist 5 bis 10 Minuten weg, PostgreSQL 4 bis 6 Minuten (Vorschlag, nicht gemessen). Zurück: erst hier false und anwenden, dann spec.datenKnoten: 0",
+        "kosten": "keine; den Knoten bezahlt spec.datenKnoten des Cell-Manifests (4,69 USD am Tag). true: Forgejo fragt 2 CPU an, ohne CPU-Limit; false: 100m auf dem Systempool. Die Datenbank liegt auf RDS (infra/datenbank). Jeder Wechsel ist ein Update des Release zentrale, das Forgejo neu startet und sein Volume umhängt: Forgejo ist 5 bis 10 Minuten weg (Vorschlag, nicht gemessen). Zurück: erst hier false und anwenden, dann spec.datenKnoten: 0",
         "riskClass": null,
         "aenderbar": "jederzeit"
       }

@@ -8,7 +8,7 @@ One OpenTofu root for the Helm release `zentrale` (chart [`..`](../README.md)). 
 
 ## Start
 
-Before it: `infra/cell` (with cert-manager), `infra/datenbank`, `infra/external-secrets` with `rdsMaster: true`, the External Secrets Operator with the SecretStore `secrets-manager` in `zentrale`, the images of `infra/spiegel/images.txt` and the bootstrap image in the account's ECR. `infra/tunnel.sh <installation>` runs in its own terminal.
+Before it, by the unit's dependencies: `infra/cell` (with cert-manager), `infra/cell-addons` (Cilium, the External Secrets Operator, the host chart with the namespace `zentrale` and its SecretStore `secrets-manager`), `infra/datenbank`; `infra/external-secrets` with `rdsMaster: true` comes before `infra/cell-addons`. Also the images of `infra/spiegel/images.txt` and the bootstrap image in the account's ECR. `infra/tunnel.sh <installation>` runs in its own terminal.
 
 ```bash
 export INSTALLATION=<installation>

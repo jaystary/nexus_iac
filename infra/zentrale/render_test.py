@@ -26,12 +26,12 @@ def _check():
 
 
 def values(name):
-    """The values of local.zentrale_values in wurzel/main.tf for the manifest of the installation."""
+    """The values of local.zentrale_values in wurzel/main.tf for the manifest and Zentrale input of the installation."""
     check = _check()
     spec = check.parse_yaml((ROOT / "infra" / "installationen" / f"{name}.yaml").read_text(encoding="utf-8"))["spec"]
     eingabe = check.parse_yaml((CHART / "eingabe" / f"{name}.yaml").read_text(encoding="utf-8"))
     registry = f"{spec['account']}.dkr.ecr.{spec['region']}.amazonaws.com/{spec.get('registry', {}).get('pfad', '')}".rstrip("/")
-    return {
+    out = {
         "phase": "applications",
         "registry": registry,
         "factory": spec["factory"],
@@ -39,6 +39,13 @@ def values(name):
         "identity": {"realm": spec["identity"]["realm"], "host": spec["eintritt"]["identityHost"]},
         "forgejoWebhookHosts": [f"workspace-controller.{spec['workspaces']['controller']['namespace']}.svc.cluster.local"],
         "controllerNamespace": spec["workspaces"]["controller"]["namespace"],
+        "labelPrefix": spec["workspaces"]["labelPrefix"],
+        "deklaration": {
+            "organisation": spec["git"]["declarationRepo"].split("/")[0],
+            "url": f"https://forgejo.zentrale.svc.cluster.local:8444/{spec['git']['declarationRepo']}.git",
+            "region": spec["region"],
+            "secret": f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration",
+        },
         "datenbank": {
             "host": f"{name}-zentrale.abcdefghijkl.{spec['region']}.rds.amazonaws.com",
             "masterSecretARN": f"arn:aws:secretsmanager:{spec['region']}:{spec['account']}:secret:rds!db-abcdefab-abcd-4abc-8abc-abcdefabcdef-AbCdEf",
@@ -46,15 +53,27 @@ def values(name):
             "caPEM": (ROOT / "infra" / "datenbank" / "rds-ca" / f"{spec['region']}-bundle.pem").read_text(encoding="utf-8"),
             "rollenSQL": (ROOT / "infra" / "datenbank" / "bootstrap.sql").read_text(encoding="utf-8"),
         },
-        "grundlageNetz": True,
-        "forgejoAdmin": {"enabled": True, "apiServiceIP": spec["netz"]["serviceCidr"].split("/")[0].rsplit(".", 1)[0] + ".1", "netzCIDR": spec["netz"]["cidr"]},
     }
+    if eingabe.get("datenknoten"):
+        out["datenPool"] = "zentrale-daten"
+    if spec.get("grundlageVorForgejo"):
+        out["grundlageNetz"] = True
+        out["speicherklasse"] = {"kmsKeyId": f"arn:aws:kms:{spec['region']}:{spec['account']}:key/abcdefab-abcd-4abc-8abc-abcdefabcdef",
+                                 "wegwerf": False}
+    if eingabe.get("forgejoAdmin"):
+        out["forgejoAdmin"] = {"enabled": True, "apiServiceIP": spec["netz"]["serviceCidr"].split("/")[0].rsplit(".", 1)[0] + ".1",
+                               "netzCIDR": spec["netz"]["cidr"]}
+    return out
 
 
 def render(name, **override):
+    return render_values(dict(values(name), **override))
+
+
+def render_values(v):
     with tempfile.TemporaryDirectory() as tmp:
         path = pathlib.Path(tmp) / "values.json"
-        path.write_text(json.dumps(dict(values(name), **override)), encoding="utf-8")
+        path.write_text(json.dumps(v), encoding="utf-8")
         done = subprocess.run(["helm", "template", "zentrale", str(CHART), "--namespace", "zentrale", "--values", str(path)],
                               capture_output=True, text=True, check=False)
     if done.returncode != 0:
@@ -85,24 +104,82 @@ class Render(unittest.TestCase):
             self.assertRegex(keycloak[0], r"(?m)^  replicas: 2$")
             self.assertIn("{name: KC_CACHE, value: ispn}", keycloak[0])
             self.assertIn(f'{{name: KC_HOSTNAME, value: "https://{host}:8443"}}', keycloak[0])
-            self.assertRegex(keycloak[0], r"(?m)^      automountServiceAccountToken: true$")
+            self.assertRegex(keycloak[0], r"(?m)^      automountServiceAccountToken: false$")
+            self.assertRegex(keycloak[0], r"maxSurge: 0")
 
-    def test_only_keycloak_mounts_a_service_account_token_by_default(self):
+    def test_only_the_secret_bootstrap_holds_a_service_account_token(self):
+        # Every pod template says false, except the allowlist: the bootstrap Job (mounted, creates Secrets) and forgejo-admin
+        # (a projected token of its own audience). A template without the field mounts one by default and fails here.
+        erlaubt = {("Job", "zentrale-bootstrap"), ("Job", "forgejo-admin")}
         for name, docs in self.docs.items():
-            mounting = [kind_name(d) for d in docs if re.search(r"(?m)^\s*automountServiceAccountToken: true$", d)]
-            self.assertEqual(mounting, [("Deployment", "keycloak")], name)
+            pods = [d for d in docs if kind_name(d)[0] in ("Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "Pod")]
+            self.assertTrue(pods, name)
+            tragen = [kind_name(d) for d in pods
+                      if not re.search(r"(?m)^\s*automountServiceAccountToken: false$", d) or "serviceAccountToken:" in d]
+            self.assertEqual(sorted(set(tragen) - erlaubt), [], name)
 
-    def test_the_certificate_carries_identity_host_and_service_name(self):
+    def test_the_certificate_carries_the_service_name_and_a_distinct_identity_host(self):
+        service = "keycloak.zentrale.svc.cluster.local"
         for name, docs in self.docs.items():
             tls = [d for d in docs if kind_name(d) == ("Certificate", "keycloak-tls")]
             self.assertEqual(len(tls), 1, name)
-            self.assertIn("    - keycloak.zentrale.svc.cluster.local\n", tls[0])
-            self.assertIn(f"    - {values(name)['identity']['host']}\n", tls[0])
+            self.assertEqual(tls[0].count(f"    - {service}\n"), 1, name)
+            other = dict(values(name)["identity"], host="id.example.org")
+            tls = [d for d in render(name, identity=other) if kind_name(d) == ("Certificate", "keycloak-tls")][0]
+            self.assertIn(f"    - {service}\n", tls)
+            self.assertIn("    - id.example.org\n", tls)
+
+    def test_keycloak_admits_8443_only_from_its_users(self):
+        for name, docs in self.docs.items():
+            pol = [d for d in docs if kind_name(d) == ("NetworkPolicy", "zentrale-keycloak")]
+            self.assertEqual(len(pol), 1, name)
+            self.assertNotIn("namespaceSelector: {}", pol[0])
+            self.assertIn(f'key: "{values(name)["labelPrefix"]}/stream", operator: Exists', pol[0])
+            self.assertIn(f'kubernetes.io/metadata.name: "{values(name)["controllerNamespace"]}"', pol[0])
+            # Without the foundation switch the policy stays: the cache ports and the 8443 rule hold in every installation.
+            plain = {k: v for k, v in values(name).items() if k not in ("grundlageNetz", "speicherklasse")}
+            docs2 = render_values(plain)
+            self.assertEqual(len([d for d in docs2 if kind_name(d) == ("NetworkPolicy", "zentrale-keycloak")]), 1, name)
+
+    def test_argo_cd_reads_the_declaration_repository_with_its_token(self):
+        for name, docs in self.docs.items():
+            es = [d for d in docs if kind_name(d) == ("ExternalSecret", "deklaration-repo")]
+            self.assertEqual(len(es), 1, name)
+            self.assertIn("argocd.argoproj.io/secret-type: repository", es[0])
+            self.assertIn(f'url: "{values(name)["deklaration"]["url"]}"', es[0])
+            forgejo = "\n".join(d for d in docs if kind_name(d) == ("ConfigMap", "forgejo-init") or "initialize.sh" in d)
+            org = values(name)["deklaration"]["organisation"]
+            self.assertIn(f"""--group-team-map '{{"/forgejo":{{"{org}":["deklaration"]}}}}'""", forgejo)
+
+    def test_the_master_login_lives_only_in_hooks(self):
+        for name, docs in self.docs.items():
+            for d in docs:
+                if kind_name(d)[1].startswith("datenbank-rollen"):
+                    self.assertIn("helm.sh/hook: pre-install,pre-upgrade", d, kind_name(d))
+            es = [d for d in docs if kind_name(d) == ("ExternalSecret", "datenbank-rollen-master")][0]
+            self.assertIn("hook-succeeded,hook-failed", es)
+            self.assertIn("creationPolicy: Owner", es)
+
+    def test_a_throw_away_installation_lets_its_claim_and_volumes_go(self):
+        for name, docs in self.docs.items():
+            keep = [d for d in docs if kind_name(d) == ("PersistentVolumeClaim", "forgejo-data")][0]
+            self.assertIn("helm.sh/resource-policy: keep", keep)
+            v = values(name)
+            over = {"wegwerf": True}
+            if "speicherklasse" in v:
+                over["speicherklasse"] = dict(v["speicherklasse"], wegwerf=True)
+            gone = render(name, **over)
+            self.assertNotIn("helm.sh/resource-policy: keep", [d for d in gone if kind_name(d) == ("PersistentVolumeClaim", "forgejo-data")][0])
+            if "speicherklasse" in v:
+                sc = [d for d in gone if kind_name(d)[0] == "StorageClass"]
+                self.assertEqual(len(sc), 1, name)
+                self.assertIn("reclaimPolicy: Delete", sc[0])
+                self.assertIn("reclaimPolicy: Retain", [d for d in docs if kind_name(d)[0] == "StorageClass"][0])
 
     def test_only_identity_git_and_their_database_roles_are_rendered(self):
         # An allowlist: an object of the Factory model (its Management Plane, its workflow engine, a database operator's
         # Cluster) has none of these names, and the issue's grep over this directory stays empty.
-        ours = re.compile(r"^(keycloak|forgejo|datenbank-rollen|rds-ca|zentrale)(-|$)")
+        ours = re.compile(r"^(keycloak|forgejo|datenbank-rollen|deklaration|rds-ca|gp3|zentrale-(bootstrap|ca|selfsigned|keycloak|grundlage-[a-z]+))(-[0-9a-f]{12}|-tls|-realm|-config|-data|-db|-master|-admin|-repo)?$")
         for name, docs in self.docs.items():
             self.assertEqual([kind_name(d) for d in docs if not ours.match(kind_name(d)[1])], [], name)
             self.assertEqual([kind_name(d) for d in docs if kind_name(d)[0] in ("Cluster", "Database", "Pooler")], [], name)

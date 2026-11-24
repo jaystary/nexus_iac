@@ -18,6 +18,8 @@ identity:
   host: ""
 # Namespace of the layer's controller (spec.workspaces.controller.namespace), admitted to Forgejo; empty admits none.
 controllerNamespace: ""
+# spec.workspaces.labelPrefix: the API server of each Stream (namespace label <labelPrefix>/stream) is admitted to Keycloak.
+labelPrefix: ""
 # The RDS instance of infra/datenbank, read back by the root; the Job datenbank-rollen writes databases and owner roles.
 datenbank:
   host: ""
@@ -31,6 +33,13 @@ forgejoAdmin:
   enabled: false
   apiServiceIP: ""
   netzCIDR: ""
+# The declaration repository (spec.git.declarationRepo): its organisation for the team mapping of the login, and Argo CD's
+# read access (templates/argocd-deklaration.yaml): clone URL, region and Secrets Manager entry of the read token.
+deklaration:
+  organisation: ""
+  url: ""
+  region: ""
+  secret: ""
 # Hosts Forgejo may deliver webhooks to; Forgejo refuses cluster-internal addresses unless they are listed.
 forgejoWebhookHosts: []
 images:

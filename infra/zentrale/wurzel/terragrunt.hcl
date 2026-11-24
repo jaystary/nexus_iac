@@ -9,11 +9,11 @@ locals {
   endet        = include.root.locals.endet
 }
 
-# The Zentrale runs in the Cell's cluster: applied after infra/cell, destroyed before it, while the cluster and its CSI driver
-# still delete the volumes its release leaves (spec 11 "Abbau einer Cell"). After infra/cell-addons: its pods start under
-# Cilium, and the host chart writes its namespace.
+# The Zentrale runs in the installation's cluster on its database: applied after infra/cell, infra/cell-addons (its pods
+# start under Cilium; the host chart writes its namespace and the SecretStore its Job datenbank-rollen reads) and
+# infra/datenbank, destroyed before them, while the cluster and its CSI driver still delete the volumes its release leaves.
 dependencies {
-  paths = ["../../cell", "../../cell-addons"]
+  paths = ["../../cell", "../../cell-addons", "../../datenbank"]
 }
 
 # Only an installation with an end is ever destroyed.

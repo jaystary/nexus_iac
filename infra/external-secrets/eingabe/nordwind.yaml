@@ -2,12 +2,15 @@
 # Every value is invented; the Secrets Manager entries are fabrik/<factory>/<installation>/<namespace>/<name>, one role per namespace.
 installation: nordwind
 namensraeume:
-  argocd: []
+  # Argo CD's read token of the declaration repository, filled by the Forgejo bootstrap (infra/forgejo-bau, schicht).
+  argocd:
+    - argocd-deklaration
   observability: []
   # Namespace of the layer's controller (spec.workspaces.controller.namespace of the manifest).
   ws-ctrl: []
   zentrale: []
-# The role of zentrale reads the RDS-managed master login for the Job datenbank-rollen of the release zentrale.
+# The role of zentrale reads the RDS-managed master login for the Job datenbank-rollen of the release zentrale, found by its
+# tag; infra/datenbank comes after this root.
 rdsMaster: true
 # Running secrets that ESO takes over once per PushSecret into Secrets Manager; the role of the namespace may create exactly
 # these entries.

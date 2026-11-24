@@ -61,18 +61,18 @@
         "kosten": "keine",
         "riskClass": 2,
         "aenderbar": "mit-neuaufbau",
-        "text": "true löscht beim Abbau die Daten von Forgejo und PostgreSQL; nur für eine Cell mit Ende."
+        "text": "true löscht beim Abbau das Volume von Forgejo; die Datenbank auf RDS geht mit infra/datenbank. Nur für eine Cell mit Ende."
       }
     },
     "grundlageNetz": {
       "type": "boolean",
       "default": false,
-      "description": "true for an installation with spec.grundlageVorForgejo: the release admits the foundation (EBS CSI, cert-manager, Keycloak, Forgejo, SPIRE, Argo CD) to kube-dns, and the clients of Keycloak and Forgejo to them (templates/grundlage-netz.yaml).",
+      "description": "true for an installation with spec.grundlageVorForgejo: the release admits Argo CD and the layer's controller to Forgejo (templates/grundlage-netz.yaml). Keycloak's policy holds in every installation; no policy of the release selects CoreDNS.",
       "x-wirkung": {
         "kosten": "keine",
         "riskClass": null,
         "aenderbar": "mit-neuaufbau",
-        "text": "Nur mit spec.grundlageVorForgejo, vor dem ersten Apply; ohne den Wert schließen die Policies des Releases in einer leeren Cell DNS und Datenbank für jeden Pod, den sie nicht nennen."
+        "text": "Nur mit spec.grundlageVorForgejo, vor dem ersten Apply."
       }
     },
     "speicherklasse": {
@@ -112,6 +112,17 @@
         "riskClass": null,
         "aenderbar": "mit-neuaufbau",
         "text": "Änderbar nur vor dem ersten Apply der Zentrale; danach hätte gp3 zwei Schreiber."
+      }
+    },
+    "deklaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The declaration repository spec.git.declarationRepo: organisation for the login's team mapping, and Argo CD's read access to it.",
+      "properties": {
+        "organisation": {"type": "string", "pattern": "^([a-z0-9][a-z0-9-]{0,38})?$", "description": "Owner part of spec.git.declarationRepo."},
+        "url": {"type": "string", "pattern": "^(https://forgejo\\.zentrale\\.svc\\.cluster\\.local:8444/[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9._-]{0,98}\\.git)?$", "description": "Clone URL of the declaration repository under Forgejo's Service name."},
+        "region": {"type": "string", "pattern": "^([a-z]{2}(-[a-z]+)+-[0-9])?$", "description": "spec.region of the manifest: the region of Secrets Manager."},
+        "secret": {"type": "string", "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/argocd/argocd-deklaration)?$", "description": "Secrets Manager entry of the read token, the container argocd/argocd-deklaration of infra/external-secrets."}
       }
     },
     "forgejoWebhookHosts": {
@@ -195,7 +206,14 @@
       "type": "string",
       "default": "",
       "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$",
-      "description": "spec.workspaces.controller.namespace: the namespace of the layer's controller, admitted to Forgejo on 8444; empty admits none."
+      "description": "spec.workspaces.controller.namespace: the namespace of the layer's controller, admitted to Forgejo on 8444 and to Keycloak on 8443; empty admits none."
+    },
+    "labelPrefix": {
+      "type": "string",
+      "default": "",
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$",
+      "maxLength": 253,
+      "description": "spec.workspaces.labelPrefix: the layer labels each Stream namespace <labelPrefix>/stream; the vCluster pods there reach Keycloak on 8443."
     },
     "datenbank": {
       "type": "object",

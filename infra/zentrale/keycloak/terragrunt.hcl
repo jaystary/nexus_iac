@@ -19,6 +19,27 @@ dependencies {
   paths = ["../wurzel"]
 }
 
+# The second step of a rollout (tools/ausrollen/ausserhalb-iac.md, A5.2): the provider reaches Keycloak only through the
+# port-forward on the Service keycloak and ../wurzel/keycloak_proxy.py, which exist after infra/zentrale/wurzel. A run
+# without KEYCLOAK_PROXY (the proxy's address, http://127.0.0.1:<port>) leaves this unit out, so the first make ausrollen
+# goes through the release; a teardown never leaves it out, and stops here without the proxy, before the release goes.
+exclude {
+  if                   = get_env("KEYCLOAK_PROXY", "") == "" && !include.root.locals.zerstoeren
+  actions              = ["all"]
+  exclude_dependencies = false
+}
+
+terraform {
+  # Only this unit goes through the proxy, and only towards Keycloak: AWS and the tunnel to the API server go direct.
+  extra_arguments "proxy" {
+    commands = ["plan", "apply", "destroy", "refresh", "import", "output", "show", "state", "console"]
+    env_vars = {
+      HTTPS_PROXY = get_env("KEYCLOAK_PROXY", "")
+      NO_PROXY    = "amazonaws.com,127.0.0.1,localhost"
+    }
+  }
+}
+
 # Only an installation with an end is ever destroyed.
 prevent_destroy = !local.endet
 

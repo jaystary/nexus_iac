@@ -2,8 +2,10 @@
 {{- $realm := required "identity.realm is spec.identity.realm of the manifest" .Values.identity.realm }}
 {{- $host := required "identity.host is spec.eintritt.identityHost of the manifest" .Values.identity.host }}
 {{- $db := required "datenbank.host is the address of the RDS instance" .Values.datenbank.host }}
-# The token lets the identity provider of type kubernetes read the cluster's discovery and key endpoints (SPEC 4.7); it carries
-# no role. Keycloak is the only pod of this release that mounts one by default.
+# No token: the identity provider of type kubernetes reads the public discovery and keys of the EKS issuer. Keycloak 26.8.2
+# sends its mounted token to the issuer whenever the token's issuer is the configured one (KubernetesJwksEndpointLoader,
+# KubernetesUtils.getServiceAccountToken), and the public EKS endpoint refuses that header (keycloak/keycloak#54193); without
+# a token file it sends none.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -35,7 +37,12 @@ data:
         "directAccessGrantsEnabled": false, "serviceAccountsEnabled": false,
         "redirectUris": ["{{ include "zentrale.forgejoURL" . }}/user/oauth2/keycloak/callback"],
         "webOrigins": ["{{ include "zentrale.forgejoURL" . }}"],
-        "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email"]
+        "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email"],
+        "protocolMappers": [{
+          "name": "group_paths", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper",
+          "config": {"claim.name": "group_paths", "full.path": "true", "id.token.claim": "true", "userinfo.token.claim": "true",
+                     "access.token.claim": "false"}
+        }]
       }]
     }
 ---
@@ -58,6 +65,10 @@ metadata:
 spec:
   # Two pods form one cache cluster: ispn with the default jdbc-ping stack finds the other pod through the database (SPEC 6.1).
   replicas: 2
+  # The XS system pool has no room for a third pod: one pod at a time is replaced.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
   selector:
     matchLabels: {app.kubernetes.io/name: keycloak}
   template:
@@ -67,7 +78,7 @@ spec:
         {{- include "zentrale.labels" . | nindent 8 }}
     spec:
       serviceAccountName: keycloak
-      automountServiceAccountToken: true
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000

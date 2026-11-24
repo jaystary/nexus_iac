@@ -8,6 +8,12 @@ identity:
   realm: nordwind
   host: keycloak.zentrale.svc.cluster.local
 controllerNamespace: ws-ctrl
+labelPrefix: workspace.example.org
+deklaration:
+  organisation: nordwind
+  url: https://forgejo.zentrale.svc.cluster.local:8444/nordwind/declarations.git
+  region: eu-central-1
+  secret: fabrik/werk/nordwind/argocd/argocd-deklaration
 forgejoWebhookHosts: [workspace-controller.ws-ctrl.svc.cluster.local]
 datenbank:
   host: nordwind-zentrale.abcdefghijkl.eu-central-1.rds.amazonaws.com

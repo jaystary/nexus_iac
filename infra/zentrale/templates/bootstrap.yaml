@@ -54,6 +54,8 @@ spec:
         {{- include "zentrale.labels" $ | nindent 8 }}
     spec:
       serviceAccountName: zentrale-bootstrap
+      # It creates the Secrets through the API (Role above, create only); the one pod of this release with a mounted token.
+      automountServiceAccountToken: true
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true
