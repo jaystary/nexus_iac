@@ -1,34 +1,23 @@
-# Pods carry task labels; workload images come from the cell's ECR by digest (spec 05 Schritt 3).
-# The registry comes from ConfigMap kube-system/fabrik-cell, synced by the Bootstrap-Application (blaupause/cell-host; make basis retired under E14.18).
+# Pods run images from the installation's registry, pinned by digest. Two kinds of namespaces are left out: those of the
+# EKS add-ons, whose images AWS owns (kube-system, cert-manager), and those of a Stream, which the workspace layer's own
+# admission rules bind.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: images-aus-ecr
 spec:
   failurePolicy: Fail
-  paramKind:
-    apiVersion: v1
-    kind: ConfigMap
   matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - {key: kubernetes.io/metadata.name, operator: NotIn, values: [kube-system, cert-manager]}
+        - {key: {{ .Values.installation.labelPrefix }}/stream, operator: DoesNotExist}
     resourceRules:
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
         resources: [pods, pods/ephemeralcontainers]
   variables:
-    - name: labels
-      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
-    - name: task
-      expression: >-
-        'fabrik.example.org/task' in variables.labels ? variables.labels['fabrik.example.org/task'] : ''
-    - name: oldLabels
-      expression: "oldObject != null && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
-    # A Capability container pod, before or after the request (Spec 56 section 13.3).
-    - name: capabilityPod
-      expression: >-
-        [variables.labels, variables.oldLabels].exists(l,
-          ('fabrik.example.org/agent' in l && l['fabrik.example.org/agent'] == 'capability-container')
-          || 'fabrik.example.org/capability' in l || 'fabrik.example.org/capability-version' in l)
     - name: images
       expression: >-
         object.spec.containers.map(c, c.image)
@@ -36,55 +25,11 @@ spec:
         + (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers.map(c, c.image) : [])
     - name: rejected
       expression: >-
-        variables.images.filter(i, !i.startsWith(params.data.registry + '/') || !i.matches('@sha256:[0-9a-f]{64}$'))
+        variables.images.filter(i, !i.startsWith('{{ .Values.installation.registry }}/') || !i.matches('@sha256:[0-9a-f]{64}$'))
   validations:
-    - expression: >-
-        ['factory', 'stream', 'task', 'agent'].all(k, 'fabrik.example.org/' + k in variables.labels)
-        && ['factory', 'stream', 'task'].all(k, variables.labels['fabrik.example.org/' + k] != '')
-        && (variables.labels['fabrik.example.org/agent'] != ''
-          || (object.metadata.namespace == 'kube-system' && variables.task == 'betrieb'))
-      message: >-
-        pods must carry factory, stream, task and agent labels under fabrik.example.org;
-        labels must be nonempty except agent for task betrieb in kube-system
-      reason: Forbidden
-    # c-<capability> is the standing Task of a Capability: its container pods carry it anywhere, and in stellwerk the Job that
-    # prepares the receipt aktion-<session> of its ausfuehrer (agent provider-bootstrap; Spec 56 section 13.3, E-261 Punkt 2, E23.169).
-    # The vCluster syncer writes the session and supervisor pods of that action round (agent ausfuehrer) into fab-<factory>;
-    # only there, with the stream label set, the syncer's object-namespace annotation naming stream-<stream>, and only from
-    # the syncer itself, ServiceAccount vc-<ns> in the request's namespace (Spec 56 sections 11.1 and 13.3, E-471, E23.303).
-    - expression: >-
-        variables.task == 'betrieb'
-        || (size(variables.task) <= 40 && variables.task.matches('^t-(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])-[a-z0-9]+(-[a-z0-9]+)*$'))
-        || (size(variables.task) <= 40 && variables.task.matches('^c-[a-z]([a-z0-9-]*[a-z0-9])?$')
-          && 'fabrik.example.org/agent' in variables.labels
-          && (variables.labels['fabrik.example.org/agent'] == 'capability-container'
-            || (variables.labels['fabrik.example.org/agent'] == 'provider-bootstrap' && object.metadata.namespace == 'stellwerk')
-            || (variables.labels['fabrik.example.org/agent'] == 'ausfuehrer'
-              && 'fabrik.example.org/factory' in variables.labels
-              && 'fabrik.example.org/stream' in variables.labels
-              && variables.labels['fabrik.example.org/stream'] != ''
-              && object.metadata.namespace == 'fab-' + variables.labels['fabrik.example.org/factory']
-              && has(object.metadata.annotations)
-              && 'vcluster.loft.sh/object-namespace' in object.metadata.annotations
-              && object.metadata.annotations['vcluster.loft.sh/object-namespace']
-                == 'stream-' + variables.labels['fabrik.example.org/stream']
-              && request.userInfo.username == 'system:serviceaccount:' + request.namespace + ':vc-' + request.namespace)))
-      message: >-
-        task label must be betrieb, t-<MMDD>-<slug> or c-<capability> with at most 40 characters;
-        c-<capability> only on agent capability-container, on agent provider-bootstrap in stellwerk,
-        or on agent ausfuehrer in fab-<factory> with annotation vcluster.loft.sh/object-namespace stream-<stream>
-        from the vCluster syncer system:serviceaccount:fab-<factory>:vc-fab-<factory>
-      reason: Forbidden
-    # runtime-identity admits a container pod at CREATE only; a later label could select it into a policy that opens traffic,
-    # or turn another pod into a container pod (E-267 Punkt 5).
-    - expression: >-
-        request.operation != 'UPDATE' || !variables.capabilityPod || variables.labels == variables.oldLabels
-      message: the labels of a capability container pod do not change after it is created
-      reason: Forbidden
-    # EKS add-ons use AWS-owned ECR images, but still need task labels.
-    - expression: object.metadata.namespace == 'kube-system' || size(variables.rejected) == 0
+    - expression: size(variables.rejected) == 0
       messageExpression: >-
-        'images must come from ' + params.data.registry + ' and be pinned by digest: ' + variables.rejected.join(', ')
+        'images must come from {{ .Values.installation.registry }} and be pinned by digest: ' + variables.rejected.join(', ')
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -94,8 +39,3 @@ metadata:
 spec:
   policyName: images-aus-ecr
   validationActions: [Deny]
-  paramRef:
-    name: fabrik-cell
-    namespace: kube-system
-    # Missing parameters block instead of letting everything through (invariant 4).
-    parameterNotFoundAction: Deny

@@ -1,44 +1,21 @@
-# Example values of the installation nordwind for make pre-ci (helm lint and template); infra/cell-addons/cell_host.tf
-# passes the real ones from the manifest, the account file and the read-backs of the roots before it.
-installation:
-  name: nordwind
-  konto: "999988887777"
-  region: eu-central-1
-  typ: bau
-  factory: werk
-  registry: 999988887777.dkr.ecr.eu-central-1.amazonaws.com
-  secretPraefix: fabrik/werk/nordwind
-  vpcCidr: 10.61.0.0/16
+# What infra/cell-addons computes for the example installation, beside its manifest infra/installationen/nordwind.yaml
+# (make pre-ci renders the chart with both). Every value is invented.
+derived:
+  registry: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind
   serviceCidr: 172.20.0.0/16
-  kubernetesApi: 10.61.0.10
+  kubernetesApi: 172.20.0.1
   kubeDns: 172.20.0.10
-  trustDomain: nordwind.example.org
-  spireScope: werk/nordwind/spire
-  spireSchluessel: disk
-  spireGeneration: a1a1a1a1-b2b2-4c3c-8d4d-e5e5e5e5e5e1
-  factoryKnoten: 2
   wegwerf: false
-# Placeholder PEMs, so the pod-log files render too.
+  wurzelEintraege: []
 rueck:
-  ebsSchluessel: a1a1a1a1-b2b2-4c3c-8d4d-e5e5e5e5e5e2
-  efsDateisystem: fs-0123456789abcdef0
+  ebsSchluessel: 1a2b3c4d-1111-2222-3333-a1b2c3d4e5f6
   karpenterSicherheitsgruppe: sg-0123456789abcdef0
   karpenterSubnetz: subnet-0123456789abcdef0
   knotenCa: |
     -----BEGIN CERTIFICATE-----
-    ZXhhbXBsZSBvbmx5
+    ZXhhbXBsZQ==
     -----END CERTIFICATE-----
   observabilityCa: |
     -----BEGIN CERTIFICATE-----
-    ZXhhbXBsZSBvbmx5
+    ZXhhbXBsZQ==
     -----END CERTIFICATE-----
-  spireWurzelKmsSchluessel: a1a1a1a1-b2b2-4c3c-8d4d-e5e5e5e5e5e3
-  spireWurzelSchluesselSuffix: AbCdEf
-  spireWurzelZertifikatSuffix: GhIjKl
-agentApi:
-  eingabe: agent-api-eingabe-werk
-  forgejo: agent-api-forgejo-werk
-  app: agent-api-werk
-gruppen:
-  - /fabrik/werk/lead
-graphQuellen: []

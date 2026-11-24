@@ -1,0 +1,45 @@
+# Observability stack of the installation: Mimir, Loki, Tempo, Grafana and the stack Collector from the chart
+# infra/host/observability, which travels inside this chart's OCI artifact; images by digest from the mirror
+# (infra/host/observability/upstream.json). Its Certificate otel-collector-tls is what the node Collector next to this file
+# (metering.yaml) mounts.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: observability
+  namespace: argocd
+{{- if .Values.installation.wegwerf }}
+  # Deleting this Application deletes what it holds, not only the Application.
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+{{- end }}
+spec:
+  project: default
+  source:
+    repoURL: oci://{{ .Values.installation.registry }}/paket/host-chart
+    targetRevision: {{ .Values.installation.chart.version | quote }}
+    path: observability
+    helm:
+      valuesObject:
+        enableRuntime: true
+        installation: {{ .Values.installation.name }}
+        factory: {{ .Values.installation.factory }}
+        registry: {{ .Values.installation.registry }}
+        serviceCidr: {{ .Values.installation.serviceCidr }}
+        storageClass: gp3-retain
+{{- if .Values.installation.wegwerf }}
+        # The claims go with the Application.
+        wegwerf: true
+{{- end }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: observability
+  syncPolicy:
+    automated:
+      # Four retained PVCs hold the telemetry; a file dropped from the chart must not delete them.
+      prune: false
+      selfHeal: true
+    syncOptions:
+      # Takes over objects another writer created before, field by field, without a last-applied annotation.
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff: { duration: 30s, factor: 2, maxDuration: 10m }

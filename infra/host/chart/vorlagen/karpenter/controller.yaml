@@ -1,0 +1,737 @@
+# Karpenter 1.15.0 controller: namespace, RBAC, Service, Deployment (image by digest from the mirror, the index of both
+# architectures), PDB and network rule. It runs on the node group of infra/cell, never on a node it started itself.
+apiVersion: v1
+kind: Namespace
+metadata:
+  annotations:
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.37
+  name: karpenter
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  annotations:
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/version: 1.15.0
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    helm.sh/chart: karpenter-1.15.0
+  name: karpenter
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: karpenter
+subjects:
+- kind: ServiceAccount
+  name: karpenter
+  namespace: karpenter
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  annotations:
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/version: 1.15.0
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    helm.sh/chart: karpenter-1.15.0
+  name: karpenter-core
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: karpenter-core
+subjects:
+- kind: ServiceAccount
+  name: karpenter
+  namespace: karpenter
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  annotations:
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/version: 1.15.0
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    helm.sh/chart: karpenter-1.15.0
+  name: karpenter
+rules:
+- apiGroups:
+  - karpenter.k8s.aws
+  resources:
+  - ec2nodeclasses
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - karpenter.k8s.aws
+  resources:
+  - ec2nodeclasses
+  - ec2nodeclasses/status
+  verbs:
+  - patch
+  - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  annotations:
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/version: 1.15.0
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    helm.sh/chart: karpenter-1.15.0
+    rbac.authorization.k8s.io/aggregate-to-admin: 'true'
+  name: karpenter-admin
+rules:
+- apiGroups:
+  - karpenter.sh
+  resources:
+  - nodepools
+  - nodepools/status
+  - nodeclaims
+  - nodeclaims/status
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - delete
+  - patch
+- apiGroups:
+  - karpenter.k8s.aws
+  resources:
+  - ec2nodeclasses
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - delete
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  annotations:
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/version: 1.15.0
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    helm.sh/chart: karpenter-1.15.0
+  name: karpenter-core
+rules:
+- apiGroups:
+  - karpenter.sh
+  resources:
+  - nodepools
+  - nodepools/status
+  - nodeclaims
+  - nodeclaims/status
+  - nodeoverlays
+  - nodeoverlays/status
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - autoscaling.x-k8s.io
+  resources:
+  - capacitybuffers
+  - capacitybuffers/status
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ''
+  resources:
+  - podtemplates
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  - nodes
+  - persistentvolumes
+  - persistentvolumeclaims
+  - replicationcontrollers
+  - namespaces
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - storage.k8s.io
+  resources:
+  - storageclasses
+  - csinodes
+  - volumeattachments
+  verbs:
+  - get
+  - watch
+  - list
+- apiGroups:
+  - apps
+  resources:
+  - daemonsets
+  - deployments
+  - replicasets
+  - statefulsets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - autoscaling.k8s.io
+  resources:
+  - verticalpodautoscalers
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - policy
+  resources:
+  - poddisruptionbudgets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ''
+  resources:
+  - events
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - resource.k8s.io
+  resources:
+  - deviceclasses
+  - resourceclaims
+  - resourceslices
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - karpenter.sh
+  resources:
+  - nodeclaims
+  - nodeclaims/status
+  verbs:
+  - create
+  - delete
+  - update
+  - patch
+- apiGroups:
+  - karpenter.sh
+  resources:
+  - nodepools
+  - nodepools/status
+  - nodeoverlays/status
+  verbs:
+  - update
+  - patch
+- apiGroups:
+  - autoscaling.x-k8s.io
+  resources:
+  - capacitybuffers/status
+  verbs:
+  - update
+  - patch
+- apiGroups:
+  - ''
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - ''
+  resources:
+  - nodes
+  verbs:
+  - patch
+  - delete
+  - update
+- apiGroups:
+  - ''
+  resources:
+  - pods/eviction
+  verbs:
+  - create
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  verbs:
+  - delete
+---
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.installation.konto }}:role/{{ .Values.installation.name }}-karpenter
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/version: 1.15.0
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    helm.sh/chart: karpenter-1.15.0
+  name: karpenter
+  namespace: karpenter
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/version: 1.15.0
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    helm.sh/chart: karpenter-1.15.0
+  name: karpenter
+  namespace: karpenter
+spec:
+  ports:
+  - name: http-metrics
+    port: 8080
+    protocol: TCP
+    targetPort: http-metrics
+  selector:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/name: karpenter
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+{{- if .Values.installation.wegwerf }}
+    # The one operator of the chart that acts on its objects' finalizers (NodePool, NodeClaim, EC2NodeClass): it goes after
+    # them and before its means (templates/_welle.tpl).
+    argocd.argoproj.io/sync-wave: "-1"
+{{- end }}
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/version: 1.15.0
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    helm.sh/chart: karpenter-1.15.0
+  name: karpenter
+  namespace: karpenter
+spec:
+  replicas: 1
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: karpenter
+      app.kubernetes.io/name: karpenter
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      annotations:
+        fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+        fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+        fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+        fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+      labels:
+        app.kubernetes.io/instance: karpenter
+        app.kubernetes.io/name: karpenter
+        fabrik.example.org/agent: karpenter
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1104-ci
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: karpenter.sh/nodepool
+                operator: DoesNotExist
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app.kubernetes.io/instance: karpenter
+                app.kubernetes.io/name: karpenter
+            topologyKey: kubernetes.io/hostname
+      automountServiceAccountToken: true
+      containers:
+      - env:
+        - name: KUBERNETES_MIN_VERSION
+          value: 1.19.0-0
+        - name: KARPENTER_SERVICE
+          value: karpenter
+        - name: LOG_LEVEL
+          value: info
+        - name: LOG_OUTPUT_PATHS
+          value: stdout
+        - name: LOG_ERROR_OUTPUT_PATHS
+          value: stderr
+        - name: METRICS_PORT
+          value: '8080'
+        - name: HEALTH_PROBE_PORT
+          value: '8081'
+        - name: SYSTEM_NAMESPACE
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.namespace
+        - name: CPU_REQUESTS
+          valueFrom:
+            resourceFieldRef:
+              containerName: controller
+              divisor: 1m
+              resource: requests.cpu
+        - name: MEMORY_LIMIT
+          valueFrom:
+            resourceFieldRef:
+              containerName: controller
+              divisor: '0'
+              resource: limits.memory
+        - name: FEATURE_GATES
+          value: ReservedCapacity=true,SpotToSpotConsolidation=false,NodeRepair=false,NodeOverlay=false,StaticCapacity=false,CapacityBuffer=false,TerminateFirstDrift=false,TerminateFirstRepair=false,PodDeletionCostManagement=false
+        - name: AWS_FEATURE_GATES
+          value: NodeClassCEL=false,DRANVIDIAGPU=false,DRAEFA=false,RebootForRepair=false
+        - name: BATCH_MAX_DURATION
+          value: 10s
+        - name: BATCH_IDLE_DURATION
+          value: 1s
+        - name: PREFERENCE_POLICY
+          value: Respect
+        - name: MIN_VALUES_POLICY
+          value: Strict
+        - name: CLUSTER_NAME
+          value: {{ .Values.installation.name }}
+        - name: VM_MEMORY_OVERHEAD_PERCENT
+          value: '0.075'
+        - name: RESERVED_ENIS
+          value: '0'
+        - name: IGNORE_DRA_REQUESTS
+          value: 'true'
+        - name: AMI_REFRESH_INTERVAL
+          value: 1m
+        - name: SUBNET_REFRESH_INTERVAL
+          value: 1m
+        - name: SECURITY_GROUP_REFRESH_INTERVAL
+          value: 1m
+        - name: AWS_REGION
+          value: {{ .Values.installation.region }}
+        image: {{ .Values.installation.registry }}/spiegel/public.ecr.aws/karpenter/controller@sha256:ab0f953e1460c61566d48209b517734ba79fe2105f335af1ff85faa8b6baf157
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 30
+          timeoutSeconds: 30
+        name: controller
+        ports:
+        - containerPort: 8080
+          name: http-metrics
+          protocol: TCP
+        - containerPort: 8081
+          name: http
+          protocol: TCP
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http
+          initialDelaySeconds: 5
+          timeoutSeconds: 30
+        resources:
+          limits:
+            memory: 1Gi
+          requests:
+            cpu: 50m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: true
+          runAsGroup: 65532
+          runAsNonRoot: true
+          runAsUser: 65532
+      dnsPolicy: Default
+      nodeSelector:
+        kubernetes.io/os: linux
+      schedulerName: default-scheduler
+      securityContext:
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: karpenter
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  annotations:
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+  name: default-deny-ingress
+  namespace: karpenter
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  annotations:
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/version: 1.15.0
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    helm.sh/chart: karpenter-1.15.0
+  name: karpenter
+  namespace: karpenter
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: karpenter
+      app.kubernetes.io/name: karpenter
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  annotations:
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/version: 1.15.0
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    helm.sh/chart: karpenter-1.15.0
+  name: karpenter
+  namespace: karpenter
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: karpenter
+subjects:
+- kind: ServiceAccount
+  name: karpenter
+  namespace: karpenter
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  annotations:
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/version: 1.15.0
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    helm.sh/chart: karpenter-1.15.0
+  name: karpenter
+  namespace: karpenter
+rules:
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - get
+  - watch
+- apiGroups:
+  - coordination.k8s.io
+  resourceNames:
+  - karpenter-leader-election
+  resources:
+  - leases
+  verbs:
+  - patch
+  - update
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  annotations:
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/version: 1.15.0
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    helm.sh/chart: karpenter-1.15.0
+  name: karpenter-dns
+  namespace: kube-system
+rules:
+- apiGroups:
+  - ''
+  resourceNames:
+  - kube-dns
+  resources:
+  - services
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  annotations:
+    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
+    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
+    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
+    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
+  labels:
+    app.kubernetes.io/instance: karpenter
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: karpenter
+    app.kubernetes.io/version: 1.15.0
+    fabrik.example.org/agent: karpenter
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1104-ci
+    helm.sh/chart: karpenter-1.15.0
+  name: karpenter-dns
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: karpenter-dns
+subjects:
+- kind: ServiceAccount
+  name: karpenter
+  namespace: karpenter

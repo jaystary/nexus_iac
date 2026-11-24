@@ -35,6 +35,10 @@ CHART_RELEASES = {
 }
 CHART_REPOSITORIES = ("ghcr.io/argoproj/argo-helm/", "ghcr.io/cloudnative-pg/charts/", "go.temporal.io/helm-charts/", "charts.loft.sh/", "registry.k8s.io/kueue/charts/", "ghcr.io/external-secrets/charts/", "quay.io/jetstack/charts/",
                       "ghcr.io/actions/actions-runner-controller-charts/")
+# The hardened SPIRE chart of the host chart's Application spire; chart-oci.sh packs its release archive.
+CHART_REPOSITORIES += ("spiffe.github.io/helm-charts-hardened/",)
+CHART_RELEASES["spiffe.github.io/helm-charts-hardened/spire:0.31.0@sha256:a3e4ac4762c53200e4aa24d94bf5caf6a6c64aff930578147e3be3b5af3d11e9"] = \
+    datetime.datetime(2026, 11, 16, 13, 59, 49, tzinfo=datetime.timezone.utc)
 
 KATA_REPOSITORY = "quay.io/kata-containers/kata-deploy"
 KATA_PIN = KATA_REPOSITORY + ":4.3.1@sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a"

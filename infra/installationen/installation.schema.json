@@ -147,12 +147,33 @@
               }
             },
             "podPidsLimit": {
-              "description": "Kubelet podPidsLimit of every node of the managed node groups, set by an AL2023 NodeConfig in their launch templates. 4096 is the layer's upper bound (host prerequisites 2.2).",
+              "description": "Kubelet podPidsLimit of every node of the managed node groups, set by an AL2023 NodeConfig in their launch templates, and of every node Karpenter starts (the host chart's EC2NodeClass). 4096 is the layer's upper bound (host prerequisites 2.2).",
               "type": "integer",
               "minimum": 1,
               "maximum": 4096,
               "default": 4096,
               "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit", "text": "A change replaces every node of the managed node groups, one after the other."}
+            },
+            "shared": {
+              "description": "The node pool shared, which every Stream without a pool of its own uses.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["limits"],
+              "x-optional": true,
+              "x-wirkung": {"kosten": "the nodes Karpenter starts, up to the limits", "riskClass": 2, "aenderbar": "jederzeit"},
+              "properties": {
+                "limits": {
+                  "description": "Most the pool may hold in total; Karpenter starts no node beyond it.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["cpu", "memory"],
+                  "x-wirkung": {"kosten": "the nodes Karpenter starts, up to the limits", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "properties": {
+                    "cpu": {"description": "vCPU in total, as a Kubernetes quantity written as text.", "type": "string", "pattern": "^[1-9][0-9]*$", "x-wirkung": {"kosten": "the nodes Karpenter starts, up to this limit", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "memory": {"description": "Memory in total, as a Kubernetes quantity.", "type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi)$", "x-wirkung": {"kosten": "the nodes Karpenter starts, up to this limit", "riskClass": 2, "aenderbar": "jederzeit"}}
+                  }
+                }
+              }
             }
           }
         },
@@ -449,6 +470,27 @@
           "type": "object",
           "x-optional": true,
           "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+        },
+        "host": {
+          "description": "The host chart Argo CD installs first (infra/host/chart, delivered as an OCI chart in the installation's registry under paket/host-chart). Required by infra/cell-addons and by the chart itself.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["chart"],
+          "x-optional": true,
+          "x-wirkung": {"kosten": "ECR storage of the chart, a few MB", "riskClass": 2, "aenderbar": "jederzeit"},
+          "properties": {
+            "chart": {
+              "description": "Pin of the host chart: infra/cell-addons refuses the plan when the registry holds another digest under this version.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["version", "digest"],
+              "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+              "properties": {
+                "version": {"description": "Version of infra/host/chart/Chart.yaml, the tag make spiegel pushes.", "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+                "digest": {"description": "Manifest digest make spiegel prints for that version.", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}}
+              }
+            }
+          }
         }
       }
     }

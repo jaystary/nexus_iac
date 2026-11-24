@@ -1,0 +1,55 @@
+# Storage and snapshot classes of the installation, encrypted with its EBS key (output ebs_key_arn of infra/cell). Parameters
+# are immutable, so a new key needs a new class.
+{{- $key := printf "arn:aws:kms:%s:%s:key/%s" .Values.installation.region .Values.installation.konto .Values.rueck.ebsSchluessel }}
+{{- /* With grundlageVorForgejo the release of infra/zentrale/wurzel writes gp3; one writer. */}}
+{{- if not .Values.spec.grundlageVorForgejo }}
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+  kmsKeyId: {{ $key }}
+reclaimPolicy: {{ if .Values.installation.wegwerf }}Delete{{ else }}Retain{{ end }}
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+---
+{{- end }}
+# What must outlive its claim also on a probe, because restore is part of the proof: the trust root, the telemetry, the
+# workspace layer's control planes (storage.controlPlaneClass). A teardown deletes these volumes by the listed hand step.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3-retain
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+  kmsKeyId: {{ $key }}
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+---
+# Throw-away volumes: the volume goes with its claim.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3-wegwerf
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+  kmsKeyId: {{ $key }}
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+---
+# The layer's storage.volumeSnapshotClass; the CRD comes with the EKS add-on snapshot-controller of infra/cell.
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: ebs-delete
+driver: ebs.csi.aws.com
+deletionPolicy: Delete

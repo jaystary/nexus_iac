@@ -5,10 +5,10 @@
         ""
       ],
       "resources": [
-        "limitranges",
+        "configmaps",
         "namespaces",
         "persistentvolumeclaims",
-        "resourcequotas",
+        "serviceaccounts",
         "services"
       ],
       "verbs": [
@@ -25,8 +25,8 @@
         ""
       ],
       "resources": [
-        "configmaps",
-        "serviceaccounts"
+        "pods",
+        "secrets"
       ],
       "verbs": [
         "get",
@@ -40,10 +40,11 @@
     },
     {
       "apiGroups": [
-        "actions.github.com"
+        "admissionregistration.k8s.io"
       ],
       "resources": [
-        "autoscalingrunnersets"
+        "validatingadmissionpolicies",
+        "validatingadmissionpolicybindings"
       ],
       "verbs": [
         "get",
@@ -51,7 +52,8 @@
         "watch",
         "create",
         "update",
-        "patch"
+        "patch",
+        "delete"
       ]
     },
     {
@@ -59,9 +61,6 @@
         "admissionregistration.k8s.io"
       ],
       "resources": [
-        "mutatingwebhookconfigurations",
-        "validatingadmissionpolicies",
-        "validatingadmissionpolicybindings",
         "validatingwebhookconfigurations"
       ],
       "verbs": [
@@ -125,26 +124,11 @@
     },
     {
       "apiGroups": [
-        "batch"
+        "argoproj.io"
       ],
       "resources": [
-        "cronjobs"
-      ],
-      "verbs": [
-        "get",
-        "list",
-        "watch",
-        "create",
-        "update",
-        "patch"
-      ]
-    },
-    {
-      "apiGroups": [
-        "batch"
-      ],
-      "resources": [
-        "jobs"
+        "applicationsets",
+        "appprojects"
       ],
       "verbs": [
         "get",
@@ -175,6 +159,23 @@
     },
     {
       "apiGroups": [
+        "cilium.io"
+      ],
+      "resources": [
+        "ciliumnetworkpolicies"
+      ],
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "apiGroups": [
         "external-secrets.io"
       ],
       "resources": [
@@ -193,10 +194,11 @@
     },
     {
       "apiGroups": [
-        "fabrik.example.org"
+        "flowcontrol.apiserver.k8s.io"
       ],
       "resources": [
-        "factories"
+        "flowschemas",
+        "prioritylevelconfigurations"
       ],
       "verbs": [
         "get",
@@ -204,15 +206,16 @@
         "watch",
         "create",
         "update",
-        "patch"
+        "patch",
+        "delete"
       ]
     },
     {
       "apiGroups": [
-        "generators.external-secrets.io"
+        "gateway.networking.k8s.io"
       ],
       "resources": [
-        "ecrauthorizationtokens"
+        "tlsroutes"
       ],
       "verbs": [
         "get",
@@ -220,7 +223,8 @@
         "watch",
         "create",
         "update",
-        "patch"
+        "patch",
+        "delete"
       ]
     },
     {
@@ -252,7 +256,25 @@
         "watch",
         "create",
         "update",
-        "patch"
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "apiGroups": [
+        "monitoring.coreos.com"
+      ],
+      "resources": [
+        "prometheusrules"
+      ],
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
       ]
     },
     {
@@ -305,10 +327,11 @@
     },
     {
       "apiGroups": [
-        "postgresql.cnpg.io"
+        "rbac.authorization.k8s.io"
       ],
       "resources": [
-        "databases"
+        "clusterrolebindings",
+        "rolebindings"
       ],
       "verbs": [
         "get",
@@ -324,23 +347,8 @@
         "rbac.authorization.k8s.io"
       ],
       "resources": [
-        "clusterrolebindings"
-      ],
-      "verbs": [
-        "get",
-        "list",
-        "watch",
-        "create",
-        "update",
-        "patch"
-      ]
-    },
-    {
-      "apiGroups": [
-        "rbac.authorization.k8s.io"
-      ],
-      "resources": [
-        "clusterroles"
+        "clusterroles",
+        "roles"
       ],
       "verbs": [
         "get",
@@ -355,10 +363,10 @@
     },
     {
       "apiGroups": [
-        "rbac.authorization.k8s.io"
+        "scheduling.k8s.io"
       ],
       "resources": [
-        "rolebindings"
+        "priorityclasses"
       ],
       "verbs": [
         "get",
@@ -372,10 +380,26 @@
     },
     {
       "apiGroups": [
-        "rbac.authorization.k8s.io"
+        "snapshot.storage.k8s.io"
       ],
       "resources": [
-        "roles"
+        "volumesnapshotclasses"
+      ],
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch"
+      ]
+    },
+    {
+      "apiGroups": [
+        "snapshot.storage.k8s.io"
+      ],
+      "resources": [
+        "volumesnapshots"
       ],
       "verbs": [
         "get",
@@ -384,9 +408,24 @@
         "create",
         "update",
         "patch",
-        "delete",
-        "bind",
-        "escalate"
+        "delete"
+      ]
+    },
+    {
+      "apiGroups": [
+        "spire.spiffe.io"
+      ],
+      "resources": [
+        "clusterspiffeids"
+      ],
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
       ]
     },
     {
@@ -414,10 +453,6 @@
     },
     {
       "group": "admissionregistration.k8s.io",
-      "kind": "MutatingWebhookConfiguration"
-    },
-    {
-      "group": "admissionregistration.k8s.io",
       "kind": "ValidatingAdmissionPolicy"
     },
     {
@@ -433,8 +468,12 @@
       "kind": "CustomResourceDefinition"
     },
     {
-      "group": "fabrik.example.org",
-      "kind": "Factory"
+      "group": "flowcontrol.apiserver.k8s.io",
+      "kind": "FlowSchema"
+    },
+    {
+      "group": "flowcontrol.apiserver.k8s.io",
+      "kind": "PriorityLevelConfiguration"
     },
     {
       "group": "karpenter.k8s.aws",
@@ -457,6 +496,18 @@
       "kind": "ClusterRoleBinding"
     },
     {
+      "group": "scheduling.k8s.io",
+      "kind": "PriorityClass"
+    },
+    {
+      "group": "snapshot.storage.k8s.io",
+      "kind": "VolumeSnapshotClass"
+    },
+    {
+      "group": "spire.spiffe.io",
+      "kind": "ClusterSPIFFEID"
+    },
+    {
       "group": "storage.k8s.io",
       "kind": "CSIDriver"
     },
@@ -472,15 +523,15 @@
     },
     {
       "group": "",
-      "kind": "LimitRange"
-    },
-    {
-      "group": "",
       "kind": "PersistentVolumeClaim"
     },
     {
       "group": "",
-      "kind": "ResourceQuota"
+      "kind": "Pod"
+    },
+    {
+      "group": "",
+      "kind": "Secret"
     },
     {
       "group": "",
@@ -489,10 +540,6 @@
     {
       "group": "",
       "kind": "ServiceAccount"
-    },
-    {
-      "group": "actions.github.com",
-      "kind": "AutoscalingRunnerSet"
     },
     {
       "group": "apps",
@@ -508,15 +555,15 @@
     },
     {
       "group": "argoproj.io",
+      "kind": "AppProject"
+    },
+    {
+      "group": "argoproj.io",
       "kind": "Application"
     },
     {
-      "group": "batch",
-      "kind": "CronJob"
-    },
-    {
-      "group": "batch",
-      "kind": "Job"
+      "group": "argoproj.io",
+      "kind": "ApplicationSet"
     },
     {
       "group": "cert-manager.io",
@@ -525,6 +572,10 @@
     {
       "group": "cert-manager.io",
       "kind": "Issuer"
+    },
+    {
+      "group": "cilium.io",
+      "kind": "CiliumNetworkPolicy"
     },
     {
       "group": "external-secrets.io",
@@ -539,24 +590,12 @@
       "kind": "SecretStore"
     },
     {
-      "group": "fabrik.example.org",
-      "kind": "Agent"
+      "group": "gateway.networking.k8s.io",
+      "kind": "TLSRoute"
     },
     {
-      "group": "fabrik.example.org",
-      "kind": "Capability"
-    },
-    {
-      "group": "fabrik.example.org",
-      "kind": "Charter"
-    },
-    {
-      "group": "fabrik.example.org",
-      "kind": "Template"
-    },
-    {
-      "group": "generators.external-secrets.io",
-      "kind": "ECRAuthorizationToken"
+      "group": "monitoring.coreos.com",
+      "kind": "PrometheusRule"
     },
     {
       "group": "networking.k8s.io",
@@ -567,21 +606,19 @@
       "kind": "PodDisruptionBudget"
     },
     {
-      "group": "postgresql.cnpg.io",
-      "kind": "Database"
-    },
-    {
       "group": "rbac.authorization.k8s.io",
       "kind": "Role"
     },
     {
       "group": "rbac.authorization.k8s.io",
       "kind": "RoleBinding"
+    },
+    {
+      "group": "snapshot.storage.k8s.io",
+      "kind": "VolumeSnapshot"
     }
   ],
   "ociCharts": [
-    "quay.io/jetstack/charts/cert-manager",
-    "ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller",
-    "ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set"
+    "spiffe.github.io/helm-charts-hardened/spire"
   ]
 }

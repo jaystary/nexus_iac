@@ -25,7 +25,7 @@ spec:
         - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: observability}
           podSelector:
-            matchLabels: {fabrik.example.org/factory: pilot}
+            matchLabels: {fabrik.example.org/factory: {{ .Values.factory }}}
             matchExpressions:
               - key: app.kubernetes.io/name
                 operator: In
@@ -43,7 +43,7 @@ metadata:
     {{- include "obs.labels" . | nindent 4 }}
 spec:
   podSelector:
-    matchLabels: {fabrik.example.org/factory: pilot}
+    matchLabels: {fabrik.example.org/factory: {{ .Values.factory }}}
   policyTypes: [Egress]
   egress:
     - to:
@@ -71,17 +71,7 @@ spec:
   policyTypes: [Ingress, Egress]
   {{- $bauEnabled := and .Values.bauLanes .Values.bauLanes.enabled }}
   ingress:
-    {{- if or .Values.hookdHostNamespace $bauEnabled }}
-    {{- if .Values.hookdHostNamespace }}
-    - from:
-        - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: {{ .Values.hookdHostNamespace | quote }}}
-          podSelector:
-            matchLabels:
-              app.kubernetes.io/name: hookd
-              fabrik.example.org/factory: pilot
-      ports: [{protocol: TCP, port: 4318}]
-    {{- end }}
+    {{- /* Nothing on the host sends to the OTLP port 4318 yet; who does gets a rule here and a certificate of the observability CA. */}}
     {{- if $bauEnabled }}
     - from:
         - namespaceSelector:
@@ -94,7 +84,6 @@ spec:
               app.kubernetes.io/name: bau-lanes-client
               {{- end }}
       ports: [{protocol: TCP, port: {{ .Values.bauLanes.port | default 4319 }}}]
-    {{- end }}
     {{- else }} []
     {{- end }}
   egress:
@@ -110,12 +99,6 @@ spec:
     - to:
         - podSelector: {matchLabels: {app.kubernetes.io/name: grafana}}
       ports: [{protocol: TCP, port: 3000}]
-    - to:
-        - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: fab-pilot}
-          podSelector:
-            matchLabels: {app.kubernetes.io/name: agent-controller}
-      ports: [{protocol: TCP, port: 9090}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

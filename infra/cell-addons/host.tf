@@ -1,0 +1,238 @@
+# The host chart, installed by Argo CD from the installation's registry (infra/host/chart, pushed by make spiegel as
+# paket/host-chart): this root hands the chart the installation manifest and what it computes from the inputs, the outputs of
+# the roots before it and public objects of the running installation. Argo CD needs neither the identity nor the Git service
+# for it.
+locals {
+  konto = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml"))
+  # local.ecr is the complete base of the registry, under which spiegel/ and paket/ lie.
+  paket = "${local.ecr}/paket"
+  # A repository name is the reference without the registry host: everything after the first slash, path prefix included.
+  paket_repository = regex("^[^/]+/(.+)$", "${local.paket}/host-chart")[0]
+  host_chart       = try(local.spec.host.chart, null)
+  service          = try(local.spec.netz.serviceCidr, jsondecode(file("${path.module}/../installationen/installation.schema.json")).properties.spec.properties.netz.properties.serviceCidr.default)
+  # The entries "<namespace>/<name>" whose Secrets Manager container an OpenTofu root declares (infra/external-secrets
+  # containers and erzeugen, the Keycloak login of a Zentrale installed fresh). Their PushSecret keeps deletionPolicy None,
+  # so the root that owns the container, and reads it at its destroy, removes it; one writer each.
+  eso_doc          = try(yamldecode(file("${path.module}/../external-secrets/eingabe/${var.installation}.yaml")), null)
+  zentrale_eingabe = "${path.module}/../zentrale/eingabe/${var.installation}.yaml"
+  wurzel_eintraege = sort(distinct(concat(
+    flatten([for ns, names in try(local.eso_doc.namensraeume, {}) : [for n in names : "${ns}/${n}"]]),
+    flatten([for ns, names in try(local.eso_doc.erzeugen, {}) : [for n, _ in names : "${ns}/${n}"]]),
+    try(yamldecode(file(local.zentrale_eingabe)).uebernahme.zentrale, true) ? [] : ["zentrale/keycloak-bootstrap"],
+  )))
+  # Only a throw-away installation (root.hcl endet, infra/installationen/check.py ende_grund) gives a volume up with its claim.
+  wegwerf = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", try(local.spec.lebensdauer, ""))) && local.standalone && try(local.konto.spec.kontoweiteInstallation, var.installation) != var.installation
+  derived = {
+    registry    = local.ecr
+    serviceCidr = local.service
+    # EKS gives the first address of the service network to kubernetes.default and the tenth to kube-dns.
+    kubernetesApi   = cidrhost(local.service, 1)
+    kubeDns         = cidrhost(local.service, 10)
+    wegwerf         = local.wegwerf
+    wurzelEintraege = local.wurzel_eintraege
+  }
+}
+
+# The outputs of infra/cell, applied before this root.
+data "terraform_remote_state" "cell" {
+  count     = local.standalone ? 1 : 0
+  backend   = "s3"
+  workspace = var.installation
+  config    = { bucket = local.konto.spec.stateBucket.name, key = "cell.tfstate", workspace_key_prefix = "installations", region = local.spec.region }
+}
+
+# What only the running installation has, read from public objects, never a Secret: the CAs in the status of cert-manager's
+# CertificateRequests. An object that is not there yet leaves its file of the chart out until the next apply.
+locals {
+  # Certificate: the public certificate (field) of the request of that Certificate's current revision. Issuer: the CA every
+  # request names that this Issuer signed.
+  zertifikate = { for k, v in {
+    knotenCa        = { namespace = "observability-knoten", art = "certificate", name = "knoten-ca", feld = "certificate" }
+    observabilityCa = { namespace = "observability", art = "issuer", name = "observability-ca", feld = "ca" }
+  } : k => v if local.standalone }
+}
+
+data "kubernetes_resources" "zertifikat" {
+  for_each       = { for k, v in local.zertifikate : k => v if v.art == "certificate" }
+  api_version    = "cert-manager.io/v1"
+  kind           = "Certificate"
+  namespace      = each.value.namespace
+  field_selector = "metadata.name=${each.value.name}"
+}
+
+data "kubernetes_resources" "anfragen" {
+  for_each    = local.zertifikate
+  api_version = "cert-manager.io/v1"
+  kind        = "CertificateRequest"
+  namespace   = each.value.namespace
+}
+
+locals {
+  zertifikat = { for k, v in local.zertifikate : k => try(one(data.kubernetes_resources.zertifikat[k].objects), null) if v.art == "certificate" }
+  # one() refuses two different certificates for one key.
+  ca = { for k, v in local.zertifikate : k => one(distinct([for r in try(concat(data.kubernetes_resources.anfragen[k].objects), []) : trimspace(base64decode(r.status[v.feld]))
+    if try(r.status[v.feld], null) != null && (v.art == "issuer" ? try(r.spec.issuerRef.name, "") == v.name : (
+      try(local.zertifikat[k].metadata.uid, null) != null && anytrue([for o in try(r.metadata.ownerReferences, []) : o.uid == local.zertifikat[k].metadata.uid])
+  && try(r.metadata.annotations["cert-manager.io/certificate-revision"], "") == tostring(try(local.zertifikat[k].status.revision, ""))))])) }
+
+  cell_out = one(data.terraform_remote_state.cell[*].outputs)
+  # Each value of the chart's .Values.rueck: the id part of an ARN the installation's names give (regex refuses another
+  # account or region), or the public value as published; while one does not exist yet, the marker the chart's template
+  # host.yaml leaves its file out for.
+  kms = "^arn:aws:kms:${local.spec.region}:${local.spec.account}:key/([0-9a-f-]{36})$"
+  rueck = { for k, v in local.standalone ? merge({
+    ebsSchluessel              = regex(local.kms, local.cell_out.ebs_key_arn)[0]
+    karpenterSicherheitsgruppe = local.cell_out.cluster.security_group_id
+    karpenterSubnetz           = local.cell_out.karpenter_subnet_id
+  }, local.ca) : {} : k => coalesce(v, "<<rueck:${k}>>") }
+
+  # Argo CD's access to the registry without a static key: a 12 h token for the role of this namespace
+  # (infra/external-secrets, input ecr), written into one credential template per repository prefix.
+  generator = { apiVersion = "generators.external-secrets.io/v1alpha1", kind = "ECRAuthorizationToken", name = "ecr" }
+  registry_objects = concat([
+    {
+      apiVersion                   = "v1"
+      kind                         = "ServiceAccount"
+      metadata                     = { name = "external-secrets", namespace = "argocd", annotations = { "eks.amazonaws.com/role-arn" = "arn:aws:iam::${local.spec.account}:role/${var.installation}-eso-argocd" } }
+      automountServiceAccountToken = false
+    },
+    {
+      # The operator may request a token for this one ServiceAccount (rbac.serviceAccountTokenCreate is off in its chart).
+      apiVersion = "rbac.authorization.k8s.io/v1"
+      kind       = "Role"
+      metadata   = { name = "external-secrets-token", namespace = "argocd" }
+      rules      = [{ apiGroups = [""], resources = ["serviceaccounts/token"], resourceNames = ["external-secrets"], verbs = ["create"] }]
+    },
+    {
+      apiVersion = "rbac.authorization.k8s.io/v1"
+      kind       = "RoleBinding"
+      metadata   = { name = "external-secrets-token", namespace = "argocd" }
+      roleRef    = { apiGroup = "rbac.authorization.k8s.io", kind = "Role", name = "external-secrets-token" }
+      subjects   = [{ kind = "ServiceAccount", name = "external-secrets", namespace = "external-secrets" }]
+    },
+    {
+      apiVersion = local.generator.apiVersion
+      kind       = local.generator.kind
+      metadata   = { name = local.generator.name, namespace = "argocd" }
+      spec       = { region = local.spec.region, auth = { jwt = { serviceAccountRef = { name = "external-secrets" } } } }
+    },
+    ], [for name, url in { spiegel = local.registry, paket = local.paket } : {
+      # Credential template for every source under this prefix; the value exists only in the Secret ESO writes.
+      apiVersion = "external-secrets.io/v1"
+      kind       = "ExternalSecret"
+      metadata   = { name = "${name}-repo-creds", namespace = "argocd" }
+      spec = {
+        # Half the token's lifetime (proposal).
+        refreshInterval = "6h"
+        target = {
+          name           = "${name}-repo-creds"
+          creationPolicy = "Owner"
+          deletionPolicy = "Retain"
+          template = {
+            metadata = { labels = { "argocd.argoproj.io/secret-type" = "repo-creds" } }
+            data     = { type = "oci", url = "oci://${url}", username = "{{ .username }}", password = "{{ .password }}" }
+          }
+        }
+        dataFrom = [{ sourceRef = { generatorRef = local.generator } }]
+      }
+  }])
+
+  # Every object syncs with the rights of rechte.json. Self-heal reverts drift. A file leaving the chart must never delete a
+  # CRD or namespace with its data, so Prune=false is the default of every object; prune only opens the path for an object
+  # that opts in by annotation. Never drop Prune=false here.
+  sync = {
+    automated   = { prune = true, selfHeal = true }
+    syncOptions = ["ServerSideApply=true", "Prune=false"]
+    retry       = { limit = 5, backoff = { duration = "30s", factor = 2, maxDuration = "10m" } }
+  }
+  in_cluster = "https://kubernetes.default.svc"
+}
+
+# The digest the registry holds under the chart's version; make spiegel pushes it.
+data "aws_ecr_image" "host_chart" {
+  count           = local.standalone && local.host_chart != null ? 1 : 0
+  repository_name = local.paket_repository
+  image_tag       = local.host_chart.version
+}
+
+resource "helm_release" "argocd_registry" {
+  count     = local.standalone ? 1 : 0
+  name      = "argocd-registry"
+  namespace = kubernetes_namespace_v1.argocd.metadata[0].name
+  chart     = "${path.module}/objects"
+  values    = [yamlencode({ objects = local.registry_objects })]
+
+  depends_on = [helm_release.external_secrets]
+}
+
+# Argo CD Core has no API server, which is what creates the default project elsewhere. A release of its own, so it comes in
+# the same apply as Argo CD's CRDs and goes after the Application host.
+resource "helm_release" "project" {
+  count     = local.standalone ? 1 : 0
+  name      = "project"
+  namespace = kubernetes_namespace_v1.argocd.metadata[0].name
+  chart     = "${path.module}/objects"
+  values = [yamlencode({ objects = [{
+    apiVersion = "argoproj.io/v1alpha1"
+    kind       = "AppProject"
+    metadata   = { name = "default", namespace = "argocd", labels = local.labels }
+    spec = {
+      # The host chart, and the charts its Applications pull by digest from the mirror; this cluster only.
+      sourceRepos                = concat(["oci://${local.paket}/host-chart"], [for chart in local.rights.ociCharts : "oci://${local.registry}/${chart}"])
+      destinations               = [{ server = local.in_cluster, namespace = "*" }]
+      clusterResourceWhitelist   = local.rights.clusterResourceWhitelist
+      namespaceResourceWhitelist = local.rights.namespaceResourceWhitelist
+    }
+  }] })]
+
+  depends_on = [helm_release.argocd]
+}
+
+# The Application host: its own release, so a destroy of this root removes it first and its finalizer has Argo CD delete
+# every object it synced while the operators still run. A Helm release of a one-template chart, not kubernetes_manifest:
+# that provider needs the CRD at plan, which arrives in this same apply.
+resource "helm_release" "host" {
+  count     = local.standalone ? 1 : 0
+  name      = "host"
+  namespace = kubernetes_namespace_v1.argocd.metadata[0].name
+  chart     = "${path.module}/objects"
+  values = [yamlencode({ objects = [{
+    apiVersion = "argoproj.io/v1alpha1"
+    kind       = "Application"
+    metadata = {
+      name       = "host"
+      namespace  = "argocd"
+      labels     = local.labels
+      finalizers = ["resources-finalizer.argocd.argoproj.io"]
+    }
+    spec = {
+      project = "default"
+      source = {
+        repoURL        = "oci://${local.paket}/host-chart"
+        targetRevision = try(local.host_chart.version, "")
+        path           = "."
+        helm           = { releaseName = "host", values = yamlencode(merge(local.manifest, { derived = local.derived, rueck = local.rueck })) }
+      }
+      destination = { server = local.in_cluster }
+      syncPolicy  = local.sync
+    }
+  }] })]
+
+  # Argo CD deletes the synced objects before the finalizer goes; the uninstall waits for that up to this long: ten minutes
+  # for a running sync to time out (controller.sync.timeout.seconds in main.tf), the rest for the cascade.
+  wait    = true
+  timeout = 1800
+
+  lifecycle {
+    precondition {
+      condition     = local.host_chart != null
+      error_message = "The installation manifest must name spec.host.chart with version and digest (make spiegel prints the digest)."
+    }
+    precondition {
+      condition     = try(one(data.aws_ecr_image.host_chart[*].image_digest) == local.host_chart.digest, false)
+      error_message = "spec.host.chart.digest of the installation manifest is not the digest the registry holds under paket/host-chart at spec.host.chart.version. Run make spiegel and copy the digest it prints into the manifest, or raise the chart's version."
+    }
+  }
+
+  depends_on = [helm_release.project, helm_release.argocd_registry]
+}

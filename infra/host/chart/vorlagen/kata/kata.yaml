@@ -1,0 +1,450 @@
+# Kata 4.3.1 (CLH/runtime-rs) for nodes that carry the label <labelPrefix>/kata=true, which only the node class sandboxed
+# sets. The DaemonSet keeps OnDelete, so a change here never restarts containerd on its own.
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    fabrik.example.org/agent: kata-installer
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1031-cloud-build
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: v1.37
+  name: kata-system
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    fabrik.example.org/agent: kata-installer
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1031-cloud-build
+  name: kata-installer
+  namespace: kata-system
+spec:
+  egress:
+  - ports:
+    - port: 443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: {{ .Values.installation.vpcCidr }}
+    - ipBlock:
+        cidr: {{ .Values.installation.kubernetesApi }}/32
+  - ports:
+    - port: 53
+      protocol: TCP
+    - port: 53
+      protocol: UDP
+    to:
+    - ipBlock:
+        cidr: {{ .Values.installation.kubeDns }}/32
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    fabrik.example.org/agent: kata-installer
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1031-cloud-build
+  name: kata-installer-dns
+  namespace: kube-system
+spec:
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kata-system
+      podSelector:
+        matchLabels:
+          fabrik.example.org/task: t-1031-cloud-build
+          name: kata-deploy
+    ports:
+    - port: 53
+      protocol: TCP
+    - port: 53
+      protocol: UDP
+  podSelector:
+    matchLabels:
+      k8s-app: kube-dns
+  policyTypes:
+  - Ingress
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    fabrik.example.org/agent: kata-installer
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1031-cloud-build
+  name: kata-installer-node-scope
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: request.userInfo.username == 'system:serviceaccount:kata-system:kata-deploy-sa'
+    name: kata-installer
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ''
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - nodes
+  validations:
+  - expression: has(oldObject.metadata.labels) && '{{ .Values.installation.labelPrefix }}/kata' in oldObject.metadata.labels && oldObject.metadata.labels['{{ .Values.installation.labelPrefix }}/kata']
+      == 'true'
+    message: Kata installer may change only nodes labelled for Kata
+  - expression: object.spec == oldObject.spec
+    message: Kata installer may not change a node spec
+  - expression: has(object.metadata.labels) && object.metadata.labels.all(k, (k.startsWith('katacontainers.io/') || k.startsWith('kata-deploy.katacontainers.io/'))
+      || k in oldObject.metadata.labels && oldObject.metadata.labels[k] == object.metadata.labels[k])
+    message: Kata installer may change only Kata labels
+  - expression: oldObject.metadata.labels.all(k, (k.startsWith('katacontainers.io/') || k.startsWith('kata-deploy.katacontainers.io/'))
+      || has(object.metadata.labels) && k in object.metadata.labels)
+    message: Kata installer may remove only Kata labels
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    fabrik.example.org/agent: kata-installer
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1031-cloud-build
+  name: kata-installer-node-scope
+spec:
+  policyName: kata-installer-node-scope
+  validationActions:
+  - Deny
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    fabrik.example.org/agent: kata-installer
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1031-cloud-build
+  name: kata-deploy-sa
+  namespace: kata-system
+---
+apiVersion: v1
+data:
+  dropin-clh-runtime-rs.toml: '[runtime]
+
+    disable_guest_seccomp = false
+
+    '
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/instance: m1-kata
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: kata-deploy
+    fabrik.example.org/agent: kata-installer
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1031-cloud-build
+    helm.sh/chart: kata-deploy-4.3.1
+  name: kata-deploy-custom-configs
+  namespace: kata-system
+---
+apiVersion: v1
+data:
+  deploymentMode: daemonset
+  multiInstallSuffix: ''
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/instance: m1-kata
+    app.kubernetes.io/name: kata-deploy
+    fabrik.example.org/agent: kata-installer
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1031-cloud-build
+  name: m1-kata-kata-deploy-state
+  namespace: kata-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    fabrik.example.org/agent: kata-installer
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1031-cloud-build
+  name: kata-deploy-role
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - nodes
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - apps
+  resources:
+  - daemonsets
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    fabrik.example.org/agent: kata-installer
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1031-cloud-build
+  name: kata-deploy-rb
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kata-deploy-role
+subjects:
+- kind: ServiceAccount
+  name: kata-deploy-sa
+  namespace: kata-system
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  labels:
+    fabrik.example.org/agent: kata-installer
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1031-cloud-build
+  name: kata-deploy
+  namespace: kata-system
+spec:
+  selector:
+    matchLabels:
+      name: kata-deploy
+  template:
+    metadata:
+      annotations:
+        checksum/custom-configs: 3962108bb15f4c77f279ce3d2f2ee6ff455347b7e74a7a63c0674ff78f70dcad
+      labels:
+        fabrik.example.org/agent: kata-installer
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1031-cloud-build
+        name: kata-deploy
+    spec:
+      containers:
+      - command:
+        - /usr/bin/kata-deploy
+        - install
+        env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        - name: DAEMONSET_NAME
+          value: kata-deploy
+        - name: DEBUG
+          value: 'false'
+        - name: SHIMS_X86_64
+          value: clh-runtime-rs
+        - name: DEFAULT_SHIM_X86_64
+          value: clh-runtime-rs
+        - name: INSTALLATION_PREFIX
+          value: ''
+        - name: MULTI_INSTALL_SUFFIX
+          value: ''
+        - name: CONTAINERD_CONFIG_FILE_NAME
+          value: config.toml
+        - name: K8S_DISTRIBUTION
+          value: k8s
+        - name: CONTAINERD_CONFIG_DIR
+          value: /etc/containerd/
+        - name: HEALTH_PORT
+          value: '8090'
+        image: {{ .Values.installation.registry }}/spiegel/quay.io/kata-containers/kata-deploy@sha256:799c17dcbd6f2c93f2c84f69667aa74b250ce91986096cc990a12abfc8871799
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /healthz
+            port: 8090
+          periodSeconds: 30
+          timeoutSeconds: 3
+        name: kube-kata
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /readyz
+            port: 8090
+          periodSeconds: 10
+          timeoutSeconds: 3
+        resources:
+          requests:
+            cpu: 25m
+            memory: 16Mi
+        securityContext:
+          privileged: false
+          readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /readyz
+            port: 8090
+          initialDelaySeconds: 1
+          periodSeconds: 10
+          timeoutSeconds: 3
+        terminationMessagePolicy: FallbackToLogsOnError
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp
+        - mountPath: /etc/crio/
+          name: crio-conf
+        - mountPath: /etc/containerd/
+          name: containerd-conf
+        - mountPath: /opt/kata
+          name: kata-install
+        - mountPath: /etc/systemd/system
+          name: systemd-system
+        - mountPath: /run/systemd/private
+          name: systemd-private
+        - mountPath: /boot
+          name: boot
+          readOnly: true
+        - mountPath: /host-machine-id
+          name: host-machine-id
+          readOnly: true
+        - mountPath: /host-run-lock
+          name: host-run-lock
+        - mountPath: /host-usr/bin
+          name: host-usr-bin
+          readOnly: true
+        - mountPath: /host-usr/sbin
+          name: host-usr-sbin
+          readOnly: true
+        - mountPath: /host-usr-local/bin
+          name: host-usr-local-bin
+          readOnly: true
+        - mountPath: /host-usr-local/sbin
+          name: host-usr-local-sbin
+          readOnly: true
+        - mountPath: /host-bin
+          name: host-bin
+          readOnly: true
+        - mountPath: /host-sbin
+          name: host-sbin
+          readOnly: true
+        - mountPath: /custom-configs/
+          name: custom-configs
+          readOnly: true
+      nodeSelector:
+        {{ .Values.installation.labelPrefix }}/kata: 'true'
+        kubernetes.io/arch: amd64
+      priorityClassName: system-node-critical
+      serviceAccountName: kata-deploy-sa
+      terminationGracePeriodSeconds: 600
+      volumes:
+      - emptyDir: {}
+        name: tmp
+      - hostPath:
+          path: /etc/crio/
+        name: crio-conf
+      - hostPath:
+          path: /etc/containerd/
+        name: containerd-conf
+      - hostPath:
+          path: /opt/kata
+          type: DirectoryOrCreate
+        name: kata-install
+      - hostPath:
+          path: /etc/systemd/system
+          type: DirectoryOrCreate
+        name: systemd-system
+      - hostPath:
+          path: /run/systemd/private
+          type: Socket
+        name: systemd-private
+      - hostPath:
+          path: /boot
+        name: boot
+      - hostPath:
+          path: /etc/machine-id
+          type: File
+        name: host-machine-id
+      - hostPath:
+          path: /run/lock
+          type: DirectoryOrCreate
+        name: host-run-lock
+      - hostPath:
+          path: /usr/bin
+        name: host-usr-bin
+      - hostPath:
+          path: /usr/sbin
+        name: host-usr-sbin
+      - hostPath:
+          path: /usr/local/bin
+        name: host-usr-local-bin
+      - hostPath:
+          path: /usr/local/sbin
+        name: host-usr-local-sbin
+      - hostPath:
+          path: /bin
+        name: host-bin
+      - hostPath:
+          path: /sbin
+        name: host-sbin
+      - configMap:
+          name: kata-deploy-custom-configs
+        name: custom-configs
+  updateStrategy:
+    rollingUpdate:
+      maxUnavailable: 1
+    type: OnDelete
+---
+apiVersion: node.k8s.io/v1
+handler: kata-clh-runtime-rs
+kind: RuntimeClass
+metadata:
+  annotations:
+    katacontainers.io/kata-version: 4.3.1
+  labels:
+    app.kubernetes.io/managed-by: kata-deploy
+    fabrik.example.org/agent: kata-installer
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1031-cloud-build
+    kata-deploy/instance: default
+  name: kata-clh-runtime-rs
+overhead:
+  podFixed:
+    cpu: 250m
+    memory: 130Mi
+scheduling:
+  nodeSelector:
+    {{ .Values.installation.labelPrefix }}/kata: 'true'
+    kata-deploy.katacontainers.io/default: 'true'
+    katacontainers.io/kata-runtime: 'true'
+    kubernetes.io/arch: amd64

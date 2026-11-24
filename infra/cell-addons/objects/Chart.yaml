@@ -1,0 +1,6 @@
+apiVersion: v2
+name: objects
+description: Objects infra/cell-addons builds whole and applies as a Helm release, because their CRDs arrive in the same apply
+type: application
+version: 0.1.0
+appVersion: "source-only"

@@ -1,13 +1,32 @@
-{{- /* Every file under vorlagen/ once for the Cell. Each file is the template of the same path under blaupause/cells/<installation>/. */ -}}
+{{- /* Every file under vorlagen/ once for the installation, rendered from its manifest and what infra/cell-addons computes. */ -}}
+{{- $s := .Values.spec -}}
+{{- /* The pin Argo CD was told to pull must be this chart; a manifest without it renders nothing. */ -}}
+{{- $pin := dig "host" "chart" "version" "" $s -}}
+{{- if ne $pin .Chart.Version }}
+{{- fail (printf "spec.host.chart is required and its version must be %s, the version of this chart; the manifest names %q" .Chart.Version $pin) }}
+{{- end }}
+{{- /* What the templates read as .Values.installation: the manifest under the names the templates always used, plus derived. */ -}}
+{{- $inst := merge (dict
+      "name" .Values.metadata.name
+      "konto" $s.account
+      "region" $s.region
+      "factory" $s.factory
+      "secretPraefix" (printf "fabrik/%s/%s" $s.factory .Values.metadata.name)
+      "vpcCidr" $s.netz.cidr
+      "trustDomain" $s.trustDomain
+      "labelPrefix" $s.workspaces.labelPrefix
+      "knoten" $s.knoten
+      "chart" $s.host.chart) .Values.derived -}}
+{{- $ctx := merge (dict "Values" (merge (dict "installation" $inst) .Values)) . -}}
 {{- if not .Values.golden }}
-{{- /* Objects only: a file with another suffix (gate-evidence.pem) is an input of a generator and no manifest. */ -}}
+{{- /* Objects only: a file with another suffix is an input of a generator and no manifest. */ -}}
 {{- range $path, $_ := .Files.Glob "vorlagen/**.yaml" }}
-{{- $text := tpl ($.Files.Get $path) $ }}
-{{- /* A file that lacks a value of the running Cell (infra/cell-addons writes <<rueck:key>>) or of an input waits for a
-     later apply; Argo CD syncs the others (Spec 11, Cell als Terragrunt-Unit). */ -}}
+{{- $text := tpl ($.Files.Get $path) $ctx }}
+{{- /* A file that lacks a value of the running installation (infra/cell-addons writes <<rueck:key>>) or of an input waits for
+     a later apply; Argo CD syncs the others. */ -}}
 {{- if not (or (contains "<<rueck:" $text) (contains "<<eingabe:" $text)) }}
 ---
-{{ include "welle.dokumente" (dict "text" $text "an" $.Values.installation.wegwerf) }}
+{{ include "welle.dokumente" (dict "text" $text "an" $inst.wegwerf) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -15,7 +34,7 @@
 {{- if .Values.golden }}
 {{- $out := dict }}
 {{- range $path, $_ := .Files.Glob "vorlagen/**" }}
-{{- $x := set $out $path (tpl ($.Files.Get $path) $) }}
+{{- $x := set $out $path (tpl ($.Files.Get $path) $ctx) }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap

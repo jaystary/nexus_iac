@@ -49,4 +49,4 @@ uebernahme:
 ecr:
   argocd:
     - spiegel
-    - eigenbau/blaupause
+    - paket

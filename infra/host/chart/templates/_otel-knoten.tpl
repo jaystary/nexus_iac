@@ -1,13 +1,10 @@
-{{- /* Configuration of the pod log reader otel-knoten (vorlagen/addons/observability/pod-logs.yaml): one text for the
-     ConfigMap and for the hash that restarts the reader, because it names the Cell and its Factory. */ -}}
-{{- define "cell-host.otel-knoten" -}}
+{{- /* Configuration of the pod log reader otel-knoten (vorlagen/observability/pod-logs.yaml): one text for the ConfigMap
+     and for the hash that restarts the reader, because it names the installation. */ -}}
+{{- define "host.otel-knoten" -}}
 receivers:
   filelog:
     include:
-      - /var/log/pods/stellwerk_*/*/*.log
       - /var/log/pods/zentrale_*/*/*.log
-      - /var/log/pods/fab-{{ .Values.installation.factory }}_*/*/*.log
-      - /var/log/pods/bau-ci_*/*/*.log
       - /var/log/pods/argocd_*/*/*.log
       - /var/log/pods/spire_*/*/*.log
     start_at: end

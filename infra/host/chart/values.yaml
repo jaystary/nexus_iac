@@ -1,10 +1,5 @@
-# Defaults of the chart cell-host. cell and rueck come from tools/cell_host/render.py: cell from the Cell input and its account
-# file, rueck from the Cell's read-back file, agentApi, gruppen and kontextRepositoryId from the Cell's other inputs (api there). Digests stay in the templates: they are pins and the same for every Cell.
+# Defaults of the host chart. Argo CD gets the installation manifest (infra/installationen/<name>.yaml: metadata and spec) and
+# what the roots compute (rueck, derived) from infra/cell-addons. Digests stay in the templates: they are pins and the same
+# for every installation.
 golden: false
 rueck: {}
-# Only for a Cell with spireSchluessel seeder (Cell 01): a Cell with disk has no seeder and no root-check (addons/spire/grundlage.yaml).
-# The one declared image of the SPIRE seeder and server of a further Cell (E23.342), without registry; no template renders it, the
-# steps spire-seed and spire-server of tools/ausrollen/ausserhalb-iac.md read it, the registry comes from the Cell's input. Set from
-# spire-image-digest.txt of round runde-20261118-1207-r53 (wait spire-abbild); shortcut: set by hand, the round does not set it
-# yet (pin.py does not write it), replace with the round writing it (E23.348).
-spireBootstrapAbbild: eigenbau/spire-bootstrap@sha256:f3996ca0a6e9379cdb2f80ecdd794d896e0dc8d86801edeb14f0d542a09864e5

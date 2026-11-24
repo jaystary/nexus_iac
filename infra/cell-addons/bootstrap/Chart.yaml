@@ -1,6 +1,0 @@
-apiVersion: v2
-name: bootstrap
-description: The root Application of a Cell whose chart Argo CD renders (spec 11); infra/cell-addons passes it whole
-type: application
-version: 0.1.0
-appVersion: "source-only"

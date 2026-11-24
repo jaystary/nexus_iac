@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["objects"],
+  "additionalProperties": false,
+  "properties": {
+    "objects": {
+      "description": "The objects of one release, as infra/cell-addons builds them from the installation's inputs and the outputs of the roots before it.",
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "object", "required": ["apiVersion", "kind", "metadata"]}
+    }
+  }
+}

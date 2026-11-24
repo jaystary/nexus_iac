@@ -32,6 +32,10 @@ spec:
       min: 1
       max: 1
     podPidsLimit: 4096
+    shared:
+      limits:
+        cpu: "16"
+        memory: 64Gi
   workspaces:
     labelPrefix: ws.nordwind.example.org
   grundlageVorForgejo: true
@@ -57,3 +61,7 @@ spec:
     euroProMonat: 350
   lebensdauer: dauerhaft
   factory: werk
+  host:
+    chart:
+      version: 0.1.0
+      digest: sha256:0000000000000000000000000000000000000000000000000000000000000000

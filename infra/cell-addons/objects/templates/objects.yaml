@@ -1,0 +1,5 @@
+{{- /* The objects as infra/cell-addons builds them; nothing is templated here, so their values keep their own template expressions. */ -}}
+{{- range .Values.objects }}
+---
+{{ toYaml . }}
+{{- end }}

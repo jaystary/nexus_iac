@@ -1,0 +1,5 @@
+# Defaults of the observability chart. installation, factory, registry and storageClass have none: the Application
+# observability of the host chart passes them, and a render without them fails (values.schema.json).
+enableRuntime: false
+task: t-1102-observability
+wegwerf: false

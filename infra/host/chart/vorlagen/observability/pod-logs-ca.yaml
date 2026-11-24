@@ -1,0 +1,275 @@
+# Pod logs to Loki, first step: namespace observability-knoten (privileged, the reader
+# needs hostPath), the reader CA and the certificates on both sides, account, rights and network. Nothing here mounts or
+# runs anything, so its sync leaves no object Degraded; the waves start the CA Issuer only after its CA certificate is
+# Ready and the client certificate only after that Issuer. pod-logs.yaml follows in the second step with the CA copies
+# read from these certificates.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observability-knoten
+  labels:
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: v1.36
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: otel-knoten
+  namespace: observability-knoten
+  labels:
+    app.kubernetes.io/name: otel-knoten
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+---
+# k8sattributes reads the labels of the pods on its own node; nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: observability-otel-knoten
+  labels:
+    app.kubernetes.io/name: otel-knoten
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: observability-otel-knoten
+  labels:
+    app.kubernetes.io/name: otel-knoten
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: observability-otel-knoten
+subjects:
+  - kind: ServiceAccount
+    name: otel-knoten
+    namespace: observability-knoten
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: otel-knoten
+  namespace: observability-knoten
+  labels:
+    app.kubernetes.io/name: otel-knoten
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: observability}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: otel-logs}
+      ports: [{protocol: TCP, port: 4318}]
+    # shortcut: whole VPC and Service CIDR for the API, as otel-node in metering.yaml; narrow when the CNI can select it.
+    - to:
+        - ipBlock: {cidr: {{ .Values.installation.vpcCidr }}}
+        - ipBlock: {cidr: {{ .Values.installation.serviceCidr }}}
+      ports: [{protocol: TCP, port: 443}]
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+        - ipBlock: {cidr: {{ .Values.installation.kubeDns }}/32}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: knoten-selfsigned
+  namespace: observability-knoten
+  labels:
+    app.kubernetes.io/name: otel-knoten
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+spec: {selfSigned: {}}
+---
+# The CA of the reader's client certificate; otel-logs trusts it through the reviewed copy observability/otel-knoten-client-ca.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: knoten-ca
+  namespace: observability-knoten
+  labels:
+    app.kubernetes.io/name: otel-knoten
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+spec:
+  isCA: true
+  commonName: otel-knoten-client-ca
+  secretName: knoten-ca
+  duration: 8760h
+  renewBefore: 720h
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  issuerRef: {name: knoten-selfsigned, kind: Issuer}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: knoten-ca
+  namespace: observability-knoten
+  labels:
+    app.kubernetes.io/name: otel-knoten
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+spec: {ca: {secretName: knoten-ca}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: otel-knoten-client
+  namespace: observability-knoten
+  labels:
+    app.kubernetes.io/name: otel-knoten
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+spec:
+  secretName: otel-knoten-client
+  commonName: otel-knoten
+  duration: 24h
+  renewBefore: 8h
+  usages: [digital signature, client auth]
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  issuerRef: {name: knoten-ca, kind: Issuer}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: otel-logs-tls
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-logs
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+spec:
+  secretName: otel-logs-tls
+  duration: 24h
+  renewBefore: 8h
+  dnsNames: [otel-logs.observability.svc.cluster.local]
+  usages: [digital signature, server auth]
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  issuerRef: {name: observability-ca, kind: Issuer}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: otel-logs
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-logs
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: otel-logs}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: observability-knoten}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: otel-knoten}
+      ports: [{protocol: TCP, port: 4318}]
+  egress:
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: loki}}
+      ports: [{protocol: TCP, port: 3100}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: loki-otel-logs
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-logs
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: loki}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: otel-logs}}
+      ports: [{protocol: TCP, port: 3100}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: observability-pod-logs-coredns
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: otel-knoten
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1110-e7-5e
+    fabrik.example.org/agent: bootstrap
+spec:
+  podSelector:
+    matchLabels: {k8s-app: kube-dns}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: observability-knoten}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: otel-knoten}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: observability}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: otel-logs}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
