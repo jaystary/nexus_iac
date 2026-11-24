@@ -11,3 +11,12 @@ dependencies {
 inputs = {
   installation = include.root.locals.installation
 }
+
+# The teardown never deletes a KMS key nor schedules its deletion: the key of the former bucket, which a state may still
+# hold, stays with its state entry.
+terraform {
+  extra_arguments "kms" {
+    commands  = ["plan", "apply", "destroy"]
+    arguments = include.root.locals.zerstoeren ? ["-exclude=aws_kms_key.sicherung"] : []
+  }
+}

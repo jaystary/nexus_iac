@@ -158,10 +158,54 @@ resource "aws_iam_role_policy" "dlm_delete" {
   }] })
 }
 
-# The key of the former backup bucket (spec.verschluesselung je-dienst only): a state that holds it lets it go without a
-# deletion, so the key stays in the account.
+# The former backup bucket with its settings and key (the key only with spec.verschluesselung je-dienst): a state that
+# holds them lets them go without a deletion, so dumps, their protection and the key stay in the account. tofu destroy
+# ignores removed blocks: the unit keeps the key out of every teardown (terragrunt.hcl), and only a throw-away
+# installation is torn down at all (root.hcl).
 removed {
   from = aws_kms_key.sicherung
+  lifecycle {
+    destroy = false
+  }
+}
+removed {
+  from = aws_s3_bucket.sicherung
+  lifecycle {
+    destroy = false
+  }
+}
+removed {
+  from = aws_s3_bucket_ownership_controls.sicherung
+  lifecycle {
+    destroy = false
+  }
+}
+removed {
+  from = aws_s3_bucket_public_access_block.sicherung
+  lifecycle {
+    destroy = false
+  }
+}
+removed {
+  from = aws_s3_bucket_versioning.sicherung
+  lifecycle {
+    destroy = false
+  }
+}
+removed {
+  from = aws_s3_bucket_server_side_encryption_configuration.sicherung
+  lifecycle {
+    destroy = false
+  }
+}
+removed {
+  from = aws_s3_bucket_lifecycle_configuration.sicherung
+  lifecycle {
+    destroy = false
+  }
+}
+removed {
+  from = aws_s3_bucket_policy.sicherung
   lifecycle {
     destroy = false
   }
