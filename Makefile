@@ -28,6 +28,8 @@ CHARTS := infra/host/chart:host infra/host/observability:observability infra/zen
 # The host chart reads the installation manifest as its values, with what infra/cell-addons computes beside it.
 HOST_VALUES := -f infra/installationen/$(BEISPIEL).yaml -f infra/host/chart/ci/$(BEISPIEL)-values.yaml
 HOST_GOLDEN := infra/host/chart/ci/$(BEISPIEL)-golden.yaml
+# A second invented installation over the example: other names, an end, a value of the running installation missing.
+HOST_SECOND := infra/host/chart/ci/second-values.yaml
 # At most this many units at once (proposal: all of them together time out starting their providers on a loaded machine).
 PARALLELITAET ?= 4
 
@@ -45,7 +47,6 @@ pre-ci: toolchain
 	$(PYTHON) infra/konten/check.py
 	$(PYTHON) infra/installationen/check_test.py
 	$(PYTHON) infra/konten/vorhanden_test.py
-	$(PYTHON) infra/cell-addons/rechte_test.py
 	$(PYTHON) tools/ausrollen/vergleich.py --check
 	$(PYTHON) tools/toolchain/fetch_test.py
 	$(PYTHON) infra/spiegel/age.py infra/spiegel/images.txt >/dev/null
@@ -81,6 +82,15 @@ pre-ci: toolchain
 	@helm template host --namespace argocd infra/host/chart $(HOST_VALUES) | diff -q $(HOST_GOLDEN) - >/dev/null \
 	  || { echo "$(HOST_GOLDEN) differs from the render of infra/host/chart; if the change is meant, run make host-golden" >&2; exit 1; }
 	@echo "$(HOST_GOLDEN): equals the render"
+	@helm template host --namespace argocd infra/host/chart $(HOST_VALUES) -f $(HOST_SECOND) >"$(WORK)/second.yaml"
+	@! grep -n $(BEISPIEL) "$(WORK)/second.yaml" || { echo "the render of $(HOST_SECOND) names the example $(BEISPIEL)" >&2; exit 1; }
+	@# The charts the Applications of the host chart install, rendered with the values they pass (chart archives are cached
+	@# by digest); rights, images and the CoreDNS rule are held to these renders, not to the values.
+	@rm -rf "$(WORK)/children"
+	CHART_CACHE="$(CACHE)/charts" $(PYTHON) tools/ausrollen/children.py $(HOST_GOLDEN) "$(WORK)/children" infra/installationen/$(BEISPIEL).yaml
+	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml $(HOST_GOLDEN) "$(WORK)"/children/*.yaml
+	$(PYTHON) tools/ausrollen/render_check.py $(HOST_SECOND) "$(WORK)/second.yaml"
+	$(PYTHON) infra/cell-addons/rechte_test.py "$(WORK)"/children/*.yaml
 
 # Rewrites the committed render after an intended change of the host chart or of the example inputs.
 host-golden: toolchain

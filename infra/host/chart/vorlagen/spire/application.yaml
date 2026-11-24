@@ -19,6 +19,8 @@ spec:
     path: .
     helm:
       releaseName: spire
+      # The chart's test pods pull a curl image from outside the mirror; Argo CD skips them anyway, this says so.
+      skipTests: true
       valuesObject:
         global:
           # The chart's hook Jobs run a kubectl image; Argo CD applies and deletes the objects itself.
