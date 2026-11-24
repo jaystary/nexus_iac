@@ -83,7 +83,7 @@ class Umgebung:
         self.ausgestellt = getattr(self, "ausgestellt", 0) + 1
         return f"{self.ausgestellt:x}" * 40
 
-    def ablegen(self, a, konto, wert, repo=None):
+    def ablegen(self, a, wert):
         self.abgelegt[a["name"]] = wert
 
 

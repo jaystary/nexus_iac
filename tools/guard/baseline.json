@@ -9,10 +9,6 @@
  "factory-name": {
   "infra/ausrollen-vergleich.schema.json": 1,
   "infra/ausrollen-vergleich.yaml": 1,
-  "infra/forgejo-bau/README.md": 67,
-  "infra/forgejo-bau/bootstrap.py": 3,
-  "infra/forgejo-bau/eingabe.schema.json": 15,
-  "infra/forgejo-bau/startdateien/unternehmen/.fabrik/pruefung.sh": 1,
   "infra/installationen/README.md": 4,
   "infra/installationen/installation.schema.json": 3,
   "infra/installationen/schlaf.py": 1,
@@ -24,9 +20,6 @@
   "tools/ausrollen/vergleich.py": 4
  },
  "repo-name": {
-  "infra/forgejo-bau/README.md": 13,
-  "infra/forgejo-bau/bau-status-pre-receive.sh": 1,
-  "infra/forgejo-bau/eingabe/nordwind.json": 6,
   "infra/installationen/README.md": 2
  }
 }
