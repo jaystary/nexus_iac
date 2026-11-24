@@ -47,6 +47,14 @@ locals {
     # Hubble would add a certificate Helm generates anew on every upgrade; drops and DNS verdicts are read with cilium-dbg monitor.
     hubble = { enabled = false }
   }))]
+
+  # The render, parsed: every image of a container, init container or ephemeral container of every workload, and every
+  # Service that reaches outside the cluster. A document that is not YAML fails the plan.
+  cilium_docs = [for d in split("\n---\n", "\n${data.helm_template.cilium.manifest}\n") : yamldecode(d) if trimspace(replace(d, "/(?m)^#.*$/", "")) != ""]
+  cilium_pods = [for d in local.cilium_docs : try(d.spec.jobTemplate.spec.template.spec, d.spec.template.spec, d.spec)
+  if contains(["Pod", "Deployment", "DaemonSet", "StatefulSet", "ReplicaSet", "ReplicationController", "Job", "CronJob"], try(d.kind, ""))]
+  cilium_rendered = flatten([for p in local.cilium_pods : [for c in concat(try(p.containers, []), try(p.initContainers, []), try(p.ephemeralContainers, [])) : c.image]])
+  cilium_outside  = [for d in local.cilium_docs : d.metadata.name if try(d.kind, "") == "Service" && contains(["LoadBalancer", "NodePort"], try(d.spec.type, "ClusterIP"))]
 }
 
 # The VPC CNI's DaemonSet. Two IP managers on one node break pod networking, so mode eni waits until infra/cell no longer
@@ -58,7 +66,7 @@ data "kubernetes_resources" "aws_node" {
   field_selector = "metadata.name=aws-node"
 }
 
-# The release's render, like data.helm_template.argocd: read at plan and held to the pinned digests from the mirror.
+# The release's render, like data.helm_template.argocd: read at plan; the release below holds it to the pinned digests.
 data "helm_template" "cilium" {
   name         = "cilium"
   namespace    = "kube-system"
@@ -66,13 +74,6 @@ data "helm_template" "cilium" {
   values       = local.cilium_values
   validate     = false
   kube_version = data.aws_eks_cluster.cell.version
-
-  lifecycle {
-    postcondition {
-      condition     = alltrue([for m in regexall(local.bild, self.manifest) : contains(local.cilium_images, m[0])]) && length(regexall(local.aussen, self.manifest)) == 0
-      error_message = "Every Cilium pod runs a pinned digest of infra/spiegel/images.txt from the installation's mirror, and no Service reaches outside the cluster."
-    }
-  }
 }
 
 resource "helm_release" "cilium" {
@@ -88,6 +89,10 @@ resource "helm_release" "cilium" {
     precondition {
       condition     = local.cilium_mode == "chained" || length(coalesce(data.kubernetes_resources.aws_node.objects, [])) == 0
       error_message = "spec.netz.cni eni needs a host without the VPC CNI: the DaemonSet kube-system/aws-node still exists."
+    }
+    precondition {
+      condition     = length(local.cilium_rendered) > 0 && alltrue([for i in local.cilium_rendered : contains(local.cilium_images, i)]) && length(local.cilium_outside) == 0
+      error_message = "Every Cilium container runs a pinned digest of infra/spiegel/images.txt from the installation's mirror, and no Service reaches outside the cluster."
     }
   }
 }
