@@ -3,7 +3,8 @@
 **Current state (this repository).** `make spiegel INSTALLATION=<name>` runs `chart-oci.sh <registry> <chart>` for
 `temporal`, `vcluster`, `spire` (release archives, SHA-256 checked, packed to the catalog digest) and for `host` and
 `observability` (this checkout's charts, pushed to `paket/host-chart` and `paket/observability`; each prints
-`mirrored <ref>@<digest>`, the value of `spec.host.chart.digest` and `spec.host.observability.digest`), then
+`mirrored <ref>@<digest>`, the value of `spec.host.chart.digest` and `spec.host.observability.digest`; the tags are immutable,
+so a change under `infra/host/chart` or `infra/host/observability` raises that chart's `version`), then
 `infra/spiegel.sh` for every line of `images.txt`. `chart-oci.sh --archive=<dir> <chart>` only writes the checked archive
 (used by `make pre-ci` to render the SPIRE chart). The versions in force are the lines of `images.txt` (Argo CD chart
 10.18.0, External Secrets 2.15.0); `age.py` holds charts to `CHART_RELEASES` and the host's images to `IMAGE_RELEASES`.

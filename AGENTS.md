@@ -38,6 +38,8 @@ sections of `docs/SPEC.md` your issue names.
 - No wrapper script around `tofu`. A make target is one `terragrunt run --all`.
 - A step by hand is listed with its exact command in one file: `tools/ausrollen/ausserhalb-iac.md`.
 - Images by digest from the installation's registry mirror; charts by version and digest (`infra/spiegel/images.txt`).
+- A change under `infra/host/chart` or `infra/host/observability` raises that chart's `version` in the same pull request:
+  `chart-oci.sh` publishes it under that version into a repository with immutable tags, which refuses a changed chart under an old version.
 - A release is at least 7 days old before it is pinned, and comes from a maintained project. For a new dependency the
   pull request gives the facts: last release, its date, who maintains it, and what was considered instead.
 - No secret, account number, home path or name of a person in the repository. The placeholder account is
