@@ -41,6 +41,10 @@ spec:
   renewBefore: 360h
   dnsNames:
     - {{ $name }}.{{ $.Release.Namespace }}.svc.cluster.local
+    {{- if eq $name "keycloak" }}
+    # The name Keycloak gives itself (KC_HOSTNAME) and every client of the installation asks under.
+    - {{ required "identity.host is spec.eintritt.identityHost of the manifest" $.Values.identity.host }}
+    {{- end }}
   privateKey:
     algorithm: ECDSA
     size: 256

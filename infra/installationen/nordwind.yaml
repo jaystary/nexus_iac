@@ -38,6 +38,10 @@ spec:
         memory: 64Gi
   workspaces:
     labelPrefix: ws.nordwind.example.org
+    controller:
+      namespace: ws-ctrl
+      serviceAccount: workspace-controller-sa
+      webhookSecretName: git-webhook-hmac
   grundlageVorForgejo: true
   account: "999988887777"
   region: eu-central-1
@@ -69,3 +73,22 @@ spec:
     observability:
       version: 0.1.0
       digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+  # Issue A5: database, identity service and Git of the Zentrale.
+  datenbank:
+    klasse: db.t4g.micro
+    version: "18.6"
+    speicherGb: 20
+    sicherungTage: 7
+  eintritt:
+    identityHost: id.nordwind.example.org
+  identity:
+    realm: nordwind
+    groupClaim: groups
+    groupScheme: /{factory}/{stream}/{role}
+    controllerClientId: workspace-controller
+    streams:
+      - alpha
+  git:
+    declarationRepo: nordwind/declarations
+    statusContext: workspace
+    webhookUrl: http://workspace-controller.ws-ctrl.svc.cluster.local:8080/webhooks/git

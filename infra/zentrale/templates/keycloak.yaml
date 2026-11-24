@@ -1,19 +1,9 @@
 {{- if eq .Values.phase "applications" }}
-{{- $mapperName := include "zentrale.mapperName" . }}
-{{- $rootManaged := .Values.keycloakMapper.rootManaged }}
-{{- if $rootManaged }}
-{{- if not $mapperName }}{{ fail "root-managed Keycloak provider requires a verified JAR" }}{{ end }}
-{{- $mapperName = printf "keycloak-provider-%s" .Values.keycloakMapper.sha256 }}
-{{- end }}
-{{- $issuerCA := .Values.keycloakIssuerTrust.caPEM }}
-{{- $issuerCAHash := .Values.keycloakIssuerTrust.sha256 }}
-{{- $resolverCA := .Values.keycloakRequesterTrust.caPEM }}
-{{- $resolverHash := .Values.keycloakRequesterTrust.sha256 }}
-{{- if or $resolverCA $resolverHash }}
-{{- if or (ne .Release.Namespace "zentrale") (not $mapperName) (not $resolverCA) (ne (sha256sum $resolverCA) $resolverHash) (contains "PRIVATE KEY" $resolverCA) (not (contains "-----BEGIN CERTIFICATE-----" $resolverCA)) }}
-{{- fail "requester resolver requires the pinned delegation mapper and hash-bound public Broker CA in zentrale" }}
-{{- end }}
-{{- if not $rootManaged }}
+{{- $realm := required "identity.realm is spec.identity.realm of the manifest" .Values.identity.realm }}
+{{- $host := required "identity.host is spec.eintritt.identityHost of the manifest" .Values.identity.host }}
+{{- $db := required "datenbank.host is the address of the RDS instance" .Values.datenbank.host }}
+# The token lets the identity provider of type kubernetes read the cluster's discovery and key endpoints (SPEC 4.7); it carries
+# no role. Keycloak is the only pod of this release that mounts one by default.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -25,74 +15,17 @@ automountServiceAccountToken: false
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: keycloak-resolver-ca-{{ $resolverHash }}
-  labels:
-    {{- include "zentrale.labels" . | nindent 4 }}
-immutable: true
-data:
-  ca.pem: {{ $resolverCA | quote }}
----
-{{- end }}
-{{- end }}
-{{- if or $issuerCA $issuerCAHash }}
-{{- if or (not $issuerCA) (not (regexMatch "^[0-9a-f]{64}$" $issuerCAHash)) (ne (sha256sum $issuerCA) $issuerCAHash) (contains "PRIVATE KEY" $issuerCA) (not (contains "-----BEGIN CERTIFICATE-----" $issuerCA)) }}
-{{- fail "native issuer trust requires hash-bound public PEM CA bytes" }}
-{{- end }}
-{{- if not $rootManaged }}
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: keycloak-issuer-ca-{{ $issuerCAHash }}
-  labels:
-    {{- include "zentrale.labels" . | nindent 4 }}
-immutable: true
-data:
-  issuer-ca.pem: {{ $issuerCA | quote }}
----
-{{- end }}
-{{- end }}
-{{- if $mapperName }}
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ $mapperName }}
-  labels:
-    {{- include "zentrale.labels" . | nindent 4 }}
-  annotations:
-    fabrik.example.org/source-commit: {{ .Values.keycloakMapper.sourceCommit | quote }}
-    fabrik.example.org/build-info-sha256: {{ .Values.keycloakMapper.buildInfoSHA256 | quote }}
-immutable: true
-binaryData:
-  sfa-keycloak-delegation.jar: {{ .Values.keycloakMapper.jarBase64 | quote }}
----
-{{- end }}
-apiVersion: v1
-kind: ConfigMap
-metadata:
   name: keycloak-realm
 data:
-  fabrik-realm.json: |
+  realm.json: |
     {
-      "realm": "fabrik",
+      "realm": {{ $realm | quote }},
       "enabled": true,
       "sslRequired": "all",
       "registrationAllowed": false,
       "resetPasswordAllowed": false,
       "accessTokenLifespan": 900,
       "bruteForceProtected": true,
-      "loginTheme": "fabrik",
-      "roles": {"realm": [
-        {"name":"engineer"}, {"name":"stream-lead"}, {"name":"factory-lead"},
-        {"name":"platform-engineer"}, {"name":"gate-owner"}, {"name":"steward"}
-      ]},
-      "groups": [
-        {"name":"engineer", "realmRoles":["engineer"]},
-        {"name":"stream-lead", "realmRoles":["stream-lead"]},
-        {"name":"factory-lead", "realmRoles":["factory-lead"]},
-        {"name":"platform-engineer", "realmRoles":["platform-engineer"]},
-        {"name":"gate-owner", "realmRoles":["gate-owner"]},
-        {"name":"steward", "realmRoles":["steward"]}
-      ],
       "clients": [{
         "clientId": "forgejo", "name": "Forgejo",
         "enabled": true, "protocol": "openid-connect",
@@ -102,12 +35,7 @@ data:
         "directAccessGrantsEnabled": false, "serviceAccountsEnabled": false,
         "redirectUris": ["{{ include "zentrale.forgejoURL" . }}/user/oauth2/keycloak/callback"],
         "webOrigins": ["{{ include "zentrale.forgejoURL" . }}"],
-        "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email"],
-        "protocolMappers": [{
-          "name": "groups", "protocol": "openid-connect",
-          "protocolMapper": "oidc-group-membership-mapper",
-          "config": {"claim.name":"groups", "full.path":"false", "id.token.claim":"true", "access.token.claim":"true", "userinfo.token.claim":"true"}
-        }]
+        "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email"]
       }]
     }
 ---
@@ -128,8 +56,8 @@ kind: Deployment
 metadata:
   name: keycloak
 spec:
-  replicas: 1
-  strategy: {type: Recreate}
+  # Two pods form one cache cluster: ispn with the default jdbc-ping stack finds the other pod through the database (SPEC 6.1).
+  replicas: 2
   selector:
     matchLabels: {app.kubernetes.io/name: keycloak}
   template:
@@ -138,10 +66,8 @@ spec:
         app.kubernetes.io/name: keycloak
         {{- include "zentrale.labels" . | nindent 8 }}
     spec:
-      {{- if $resolverCA }}
       serviceAccountName: keycloak
-      {{- end }}
-      automountServiceAccountToken: false
+      automountServiceAccountToken: true
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -152,9 +78,9 @@ spec:
           image: {{ include "zentrale.image" (dict "root" . "image" .Values.images.keycloak) | quote }}
           args: [start, --import-realm]
           env:
-            - {name: KC_HOSTNAME, value: {{ include "zentrale.keycloakURL" . | quote }}}
+            - {name: KC_HOSTNAME, value: {{ printf "https://%s:8443" $host | quote }}}
             - {name: KC_DB, value: postgres}
-            - {name: KC_DB_URL, value: "jdbc:postgresql://postgres-rw:5432/keycloak?sslmode=verify-full&sslrootcert=/var/run/postgres-ca/ca.crt"}
+            - {name: KC_DB_URL, value: {{ printf "jdbc:postgresql://%s:5432/keycloak?sslmode=verify-full&sslrootcert=/var/run/postgres-ca/ca.crt" $db | quote }}}
             - {name: KC_DB_USERNAME, value: keycloak}
             - name: KC_DB_PASSWORD
               valueFrom:
@@ -170,17 +96,16 @@ spec:
                 secretKeyRef: {name: forgejo-oidc, key: client-secret}
             - {name: KC_HTTPS_CERTIFICATE_FILE, value: /var/run/tls/tls.crt}
             - {name: KC_HTTPS_CERTIFICATE_KEY_FILE, value: /var/run/tls/tls.key}
-            {{- if $issuerCA }}
-            - {name: KC_TRUSTSTORE_PATHS, value: /var/run/fabrik-issuer-trust/issuer-ca.pem}
-            {{- end }}
             - {name: KC_HTTP_ENABLED, value: "false"}
             - {name: KC_HEALTH_ENABLED, value: "true"}
             - {name: KC_HTTP_MANAGEMENT_SCHEME, value: http}
-            - {name: KC_CACHE, value: local}
+            - {name: KC_CACHE, value: ispn}
             - {name: KC_LOG_CONSOLE_OUTPUT, value: json}
             - {name: KC_DB_POOL_MAX_SIZE, value: "10"}
           ports:
             - {name: https, containerPort: 8443}
+            - {name: jgroups, containerPort: 7800}
+            - {name: jgroups-fd, containerPort: 57800}
             - {name: management, containerPort: 9000}
           startupProbe:
             httpGet: {path: /health/started, port: management}
@@ -198,49 +123,14 @@ spec:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}
           volumeMounts:
-            {{- if $resolverCA }}
-            - {name: broker-resolver, mountPath: /run/fabrik-resolver, readOnly: true}
-            {{- end }}
-            {{- if $mapperName }}
-            - {name: delegation-mapper, mountPath: /opt/keycloak/providers/sfa-keycloak-delegation.jar, subPath: sfa-keycloak-delegation.jar, readOnly: true}
-            {{- end }}
-            {{- if $issuerCA }}
-            - {name: issuer-ca, mountPath: /var/run/fabrik-issuer-trust, readOnly: true}
-            {{- end }}
             - {name: realm, mountPath: /opt/keycloak/data/import, readOnly: true}
             - {name: tls, mountPath: /var/run/tls, readOnly: true}
             - {name: postgres-ca, mountPath: /var/run/postgres-ca, readOnly: true}
       volumes:
-        {{- if $resolverCA }}
-        - name: broker-resolver
-          projected:
-            defaultMode: 0440
-            sources:
-              - configMap:
-                  name: keycloak-resolver-ca-{{ $resolverHash }}
-                  items: [{key: ca.pem, path: ca.pem}]
-              - serviceAccountToken: {path: token, expirationSeconds: 600, audience: broker-resolver}
-        {{- end }}
-        {{- if $mapperName }}
-        - name: delegation-mapper
-          configMap:
-            name: {{ $mapperName }}
-            defaultMode: 0444
-            items: [{key: sfa-keycloak-delegation.jar, path: sfa-keycloak-delegation.jar}]
-        {{- end }}
-        {{- if $issuerCA }}
-        - name: issuer-ca
-          configMap:
-            name: keycloak-issuer-ca-{{ $issuerCAHash }}
-            defaultMode: 0444
-            items: [{key: issuer-ca.pem, path: issuer-ca.pem}]
-        {{- end }}
         - name: realm
           configMap: {name: keycloak-realm}
         - name: tls
           secret: {secretName: keycloak-tls}
         - name: postgres-ca
-          secret:
-            secretName: postgres-ca
-            items: [{key: ca.crt, path: ca.crt}]
+          configMap: {name: rds-ca}
 {{- end }}

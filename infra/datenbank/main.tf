@@ -1,0 +1,168 @@
+# The installation's database (SPEC 6.7): one RDS for PostgreSQL instance, single-AZ, in the private subnets.
+# Class, engine version, size and backup days come from spec.datenbank of the manifest. The databases and owner roles
+# (bootstrap.sql) are written by the Job datenbank-rollen of the release zentrale, the only one that reaches the instance.
+terraform {
+  required_version = ">= 1.11.0"
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "6.69.1"
+    }
+  }
+  # Bucket and region come from the unit (root.hcl); the workspace is the installation, so the state lands at
+  # installations/<installation>/datenbank.tfstate.
+  backend "s3" {
+    key                  = "datenbank.tfstate"
+    workspace_key_prefix = "installations"
+    encrypt              = true
+    use_lockfile         = true
+  }
+}
+
+variable "installation" {
+  type        = string
+  description = "Installation name; the cluster, the network tags and every name below derive from it."
+}
+
+variable "endet" {
+  type        = bool
+  nullable    = false
+  description = "A throw-away installation (root.hcl, endet): no deletion protection and no final snapshot."
+}
+
+locals {
+  spec  = yamldecode(file("${path.module}/../installationen/${var.installation}.yaml")).spec
+  konto = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml")).spec
+  db    = local.spec.datenbank
+  major = split(".", local.db.version)[0]
+}
+
+provider "aws" {
+  region              = local.spec.region
+  allowed_account_ids = [local.spec.account]
+  default_tags {
+    tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "datenbank.${var.installation}" })), {
+      "fabrik.example.org/installation" = var.installation
+      "fabrik.example.org/typ"          = local.spec.typ
+      "fabrik.example.org/factory"      = local.spec.factory
+      "fabrik.example.org/stream"       = "plattform"
+      "fabrik.example.org/task"         = "t-1031-zentrale"
+      "fabrik.example.org/agent"        = "datenbank"
+    })
+  }
+}
+
+data "aws_vpc" "cell" {
+  tags = { "fabrik.example.org/installation" = var.installation, Name = var.installation }
+  lifecycle {
+    precondition {
+      condition     = terraform.workspace == var.installation
+      error_message = "The workspace must be the installation; the state key binds the database to it."
+    }
+    # The schema's rules again, because tofu does not read the schema.
+    precondition {
+      condition     = can(regex("^db\\.t4g\\.(micro|small|medium)$", local.db.klasse)) && can(regex("^[0-9]+\\.[0-9]+$", local.db.version))
+      error_message = "spec.datenbank.klasse is db.t4g.micro, small or medium; spec.datenbank.version is <major>.<minor>."
+    }
+  }
+}
+
+data "aws_subnets" "private" {
+  filter {
+    name   = "vpc-id"
+    values = [data.aws_vpc.cell.id]
+  }
+  tags = { "fabrik.example.org/installation" = var.installation, Name = "${var.installation}-private-*" }
+}
+
+# EKS tags its own cluster security group; every node pool of the installation carries it.
+data "aws_security_group" "cluster" {
+  vpc_id = data.aws_vpc.cell.id
+  tags   = { "aws:eks:cluster-name" = var.installation }
+}
+
+# The installation's key (output ebs_key_arn of infra/cell). The teardown keeps KMS keys, so a kept snapshot stays readable.
+data "terraform_remote_state" "cell" {
+  backend   = "s3"
+  workspace = var.installation
+  config = {
+    bucket               = local.konto.stateBucket.name
+    key                  = "cell.tfstate"
+    workspace_key_prefix = "installations"
+    region               = local.konto.region
+  }
+}
+
+resource "aws_db_subnet_group" "zentrale" {
+  name       = "${var.installation}-zentrale"
+  subnet_ids = data.aws_subnets.private.ids
+}
+
+resource "aws_security_group" "rds" {
+  name        = "${var.installation}-zentrale-rds"
+  description = "PostgreSQL from cluster nodes only"
+  vpc_id      = data.aws_vpc.cell.id
+  ingress {
+    description     = "postgres"
+    from_port       = 5432
+    to_port         = 5432
+    protocol        = "tcp"
+    security_groups = [data.aws_security_group.cluster.id]
+  }
+}
+
+# Every connection is TLS; the clients verify the server with rds-ca/<region>-bundle.pem.
+resource "aws_db_parameter_group" "zentrale" {
+  name   = "${var.installation}-zentrale-pg${local.major}"
+  family = "postgres${local.major}"
+  parameter {
+    name  = "rds.force_ssl"
+    value = "1"
+  }
+}
+
+# Fixed at creation, so a rebuilt installation gets a new final snapshot name instead of colliding with the kept one.
+resource "terraform_data" "created" {
+  input = formatdate("YYYYMMDDhhmm", plantimestamp())
+  lifecycle {
+    ignore_changes = [input]
+  }
+}
+
+resource "aws_db_instance" "zentrale" {
+  identifier                  = "${var.installation}-zentrale"
+  engine                      = "postgres"
+  engine_version              = local.db.version
+  auto_minor_version_upgrade  = true
+  instance_class              = local.db.klasse
+  allocated_storage           = local.db.speicherGb
+  storage_type                = "gp3"
+  multi_az                    = false
+  storage_encrypted           = true
+  kms_key_id                  = data.terraform_remote_state.cell.outputs.ebs_key_arn
+  publicly_accessible         = false
+  db_subnet_group_name        = aws_db_subnet_group.zentrale.name
+  vpc_security_group_ids      = [aws_security_group.rds.id]
+  parameter_group_name        = aws_db_parameter_group.zentrale.name
+  username                    = "fabrik_admin"
+  manage_master_user_password = true
+  backup_retention_period     = local.db.sicherungTage
+  copy_tags_to_snapshot       = true
+  deletion_protection         = !var.endet
+  skip_final_snapshot         = var.endet
+  final_snapshot_identifier   = "${var.installation}-zentrale-final-${terraform_data.created.input}"
+  lifecycle {
+    # The input names the version at creation. RDS upgrades minors in its window; a major upgrade is its own change (SPEC 6.7).
+    ignore_changes = [engine_version]
+  }
+}
+
+output "database" {
+  description = "Address, port, master secret ARN and final snapshot name of the instance; never a value of a secret."
+  value = {
+    address        = aws_db_instance.zentrale.address
+    port           = aws_db_instance.zentrale.port
+    master_secret  = one(aws_db_instance.zentrale.master_user_secret[*].secret_arn)
+    final_snapshot = aws_db_instance.zentrale.final_snapshot_identifier
+  }
+}

@@ -1,4 +1,4 @@
-# Snapshots of the EBS volumes of Forgejo and PostgreSQL, which the Zentrale's first run makes.
+# Snapshots of the EBS volume of Forgejo, which the Zentrale's first run makes.
 include "root" {
   path   = find_in_parent_folders("root.hcl")
   expose = true

@@ -3,8 +3,9 @@ include "root" {
   expose = true
 }
 
+# With rdsMaster the root reads the instance of infra/datenbank.
 dependencies {
-  paths = ["../cell"]
+  paths = ["../cell", "../datenbank"]
 }
 
 inputs = {

@@ -1,0 +1,178 @@
+{{- /* Databases and owner roles keycloak and forgejo on the installation's RDS instance (SPEC 6.7), written by a Job that logs
+   in as the RDS master. Keycloak and Forgejo restart until it is through; the release waits for all three. */}}
+{{- if eq .Values.phase "applications" }}
+{{- $d := .Values.datenbank }}
+{{- if ne .Release.Namespace "zentrale" }}{{ fail "datenbank-rollen is fixed to the zentrale namespace" }}{{- end }}
+{{- $account := regexFind "^[0-9]{12}" .Values.registry }}
+{{- if not (regexMatch (printf "^arn:aws:secretsmanager:eu-central-1:%s:secret:rds!db-[0-9a-f-]+-[A-Za-z0-9]{6}$" $account) ($d.masterSecretARN | default "")) }}
+{{- fail "datenbank.masterSecretARN is the RDS-managed master secret of this account (output database.master_secret of infra/datenbank)" }}
+{{- end }}
+{{- if not (regexMatch "^[a-z0-9-]+\\.[a-z0-9]+\\.eu-central-1\\.rds\\.amazonaws\\.com$" ($d.host | default "")) }}{{ fail "datenbank.host is the address of the RDS instance" }}{{- end }}
+{{- if not (regexMatch "^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$" ($d.netzCIDR | default "")) }}{{ fail "datenbank.netzCIDR is spec.netz.cidr of the manifest" }}{{- end }}
+{{- if not (regexMatch "^(-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?)+$" ($d.caPEM | default "")) }}{{ fail "datenbank.caPEM must hold certificates only" }}{{- end }}
+{{- $sql := required "datenbank.rollenSQL is infra/datenbank/bootstrap.sql" $d.rollenSQL }}
+{{- /* Values reach the script only as shell words the patterns above allow; secrets only as mounted files. */}}
+{{- $script := printf `set -euo pipefail
+umask 077
+r=/run/datenbank-rollen
+host=%s
+# A backslash or colon ends a pgpass field; the master password may hold both.
+maskiert() { sed 's/[\\:]/\\&/g' "$1"; }
+printf '%%s:5432:postgres:%%s:%%s\n' "$host" "$(maskiert "$r/master/username")" "$(maskiert "$r/master/password")" >/tmp/pgpass
+export PGPASSFILE=/tmp/pgpass PGSSLMODE=verify-full PGSSLROOTCERT="$r/sql/ca.crt" PGCONNECT_TIMEOUT=10
+# bootstrap.sql reads each password twice from stdin (\password without a terminal), keycloak first, then forgejo; none
+# stands in a statement or an argument.
+for rolle in keycloak forgejo; do
+  printf '%%s\n%%s\n' "$(cat "$r/$rolle/password")" "$(cat "$r/$rolle/password")"
+done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/bootstrap.sql"
+echo 'datenbank-rollen ok'
+` $d.host }}
+{{- /* shortcut: the name does not follow the passwords in keycloak-db and forgejo-db; they are made once by the pre-install hook
+   and never rotated here. When rotation comes (SPEC 6.8), hash their versions in. */}}
+{{- $job := printf "datenbank-rollen-%s" (sha256sum (printf "%s\n%s\n%s\n%s" $script $sql $d.caPEM $d.masterSecretARN) | trunc 12) }}
+# The public certificate bundle of RDS in the region; Keycloak, Forgejo and the Jobs verify the database with it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rds-ca
+  namespace: zentrale
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+data:
+  ca.crt: {{ $d.caPEM | quote }}
+---
+# The RDS-managed master login (manage_master_user_password); ESO reads it by ARN with the ReadRdsMaster grant of
+# infra/external-secrets. The value never passes through this chart.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: datenbank-rollen-master
+  namespace: zentrale
+  labels:
+    app.kubernetes.io/name: datenbank-rollen
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target: {name: datenbank-rollen-master, creationPolicy: Owner, deletionPolicy: Delete}
+  data:
+    - secretKey: username
+      remoteRef: {key: {{ $d.masterSecretARN | quote }}, property: username}
+    - secretKey: password
+      remoteRef: {key: {{ $d.masterSecretARN | quote }}, property: password}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $job }}
+  namespace: zentrale
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+immutable: true
+data:
+  bootstrap.sql: {{ $sql | quote }}
+  ca.crt: {{ $d.caPEM | quote }}
+---
+# The name follows script, SQL, CA and the master entry, so a change runs it again; a second run changes nothing.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $job }}
+  namespace: zentrale
+  labels:
+    app.kubernetes.io/name: datenbank-rollen
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: datenbank-rollen
+        {{- include "zentrale.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      nodeSelector: {kubernetes.io/arch: arm64}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 26
+        runAsGroup: 26
+        fsGroup: 26
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: rollen
+          image: {{ include "zentrale.image" (dict "root" . "image" .Values.images.postgres) | quote }}
+          command: [/bin/bash, -c]
+          args:
+            - {{ $script | quote }}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: sql, mountPath: /run/datenbank-rollen/sql, readOnly: true}
+            - {name: master, mountPath: /run/datenbank-rollen/master, readOnly: true}
+            - {name: keycloak, mountPath: /run/datenbank-rollen/keycloak, readOnly: true}
+            - {name: forgejo, mountPath: /run/datenbank-rollen/forgejo, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: sql
+          configMap: {name: {{ $job }}, defaultMode: 0444}
+        - name: master
+          secret:
+            secretName: datenbank-rollen-master
+            defaultMode: 0440
+            items: [{key: username, path: username}, {key: password, path: password}]
+        {{- range $rolle := list "keycloak" "forgejo" }}
+        - name: {{ $rolle }}
+          secret:
+            secretName: {{ $rolle }}-db
+            defaultMode: 0440
+            items: [{key: password, path: password}]
+        {{- end }}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: datenbank-rollen
+  namespace: zentrale
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: datenbank-rollen}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    # The RDS instance lies in the installation's private subnets; the root takes the network from spec.netz.cidr of the manifest.
+    - to:
+        - ipBlock: {cidr: {{ $d.netzCIDR }}}
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: datenbank-rollen-dns
+  namespace: kube-system
+  labels:
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  podSelector: {matchLabels: {k8s-app: kube-dns}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: zentrale}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: datenbank-rollen}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+{{- end }}

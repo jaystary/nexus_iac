@@ -1,5 +1,5 @@
 apiVersion: v2
 name: zentrale
-description: Private single-account PostgreSQL, Keycloak and Forgejo
+description: Keycloak and Forgejo of one installation, on its RDS database
 type: application
 version: 0.1.0

@@ -4,7 +4,11 @@ installation: nordwind
 namensraeume:
   argocd: []
   observability: []
+  # Namespace of the layer's controller (spec.workspaces.controller.namespace of the manifest).
+  ws-ctrl: []
   zentrale: []
+# The role of zentrale reads the RDS-managed master login for the Job datenbank-rollen of the release zentrale.
+rdsMaster: true
 # Running secrets that ESO takes over once per PushSecret into Secrets Manager; the role of the namespace may create exactly
 # these entries.
 uebernahme:
@@ -17,6 +21,13 @@ uebernahme:
     - keycloak-bootstrap
     - forgejo-oidc
     - forgejo-security
+# Generated once and write-only: the HMAC key of the Git webhook (spec.workspaces.controller.webhookSecretName), which the
+# controller reads as the file current and the bootstrap step registers at Forgejo.
+erzeugen:
+  ws-ctrl:
+    git-webhook-hmac:
+      zufall:
+        - current
 # Namespace -> repository prefixes in the installation's ECR that its role may read (credential template of Argo CD).
 ecr:
   argocd:

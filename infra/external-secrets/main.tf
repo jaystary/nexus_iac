@@ -44,8 +44,7 @@ locals {
   installation = local.eingabe.installation
   spec         = yamldecode(file("${path.module}/../installationen/${local.installation}.yaml")).spec
   # The slash before * keeps zentrale away from zentrale-probe.
-  # fab-<f> and kontext-<f> belong to Factory <f>, every other namespace to the Cell's Factory (Spec 11, E23.316).
-  praefix = { for ns, _ in local.eingabe.namensraeume : ns => "fabrik/${try(regex("^(?:fab|kontext)-([a-z][a-z0-9-]*)$", ns)[0], local.spec.factory)}/${local.installation}/${ns}/" }
+  praefix = { for ns, _ in local.eingabe.namensraeume : ns => "fabrik/${local.spec.factory}/${local.installation}/${ns}/" }
   secrets = merge({}, [for ns, names in local.eingabe.namensraeume : { for n in names : "${ns}/${n}" => { ns = ns, name = "${local.praefix[ns]}${n}" } }]...)
   # Namespace -> ECR repository prefixes its role may pull from (Argo CD's repo-creds, Spec 51).
   ecr = try(local.eingabe.ecr, {})
@@ -56,8 +55,8 @@ locals {
   erzeugen = merge({}, [for ns, names in try(local.eingabe.erzeugen, {}) : { for n, s in names : "${ns}/${n}" => {
     ns = ns, name = "${local.praefix[ns]}${n}", felder = merge({ for f in try(s.zufall, []) : f => "{zufall}" }, try(s.fest, {}))
   } }]...)
-  # Spec 51 (E23.321): the role of zentrale reads the RDS-managed master login of the cell's Zentrale database for the Job
-  # temporal-rolle; exactly that secret and its key, read back fresh from the instance.
+  # The role of zentrale reads the RDS-managed master login of the installation's database for the Job datenbank-rollen of
+  # the release zentrale; exactly that secret and its key, read back fresh from the instance.
   rds_master = try(local.eingabe.rdsMaster, false)
   oidc       = trimprefix(data.aws_eks_cluster.cell.identity[0].oidc[0].issuer, "https://")
   tags = {
@@ -119,7 +118,7 @@ data "aws_iam_openid_connect_provider" "host" {
   url = data.aws_eks_cluster.cell.identity[0].oidc[0].issuer
 }
 
-# The instance of infra/zentrale/rds, named <installation>-zentrale; without it a plan with rdsMaster fails, so the switch follows its apply.
+# The instance of infra/datenbank, named <installation>-zentrale; without it a plan with rdsMaster fails, so the switch follows its apply.
 data "aws_db_instance" "zentrale" {
   count                  = local.rds_master ? 1 : 0
   db_instance_identifier = "${local.installation}-zentrale"
@@ -162,7 +161,7 @@ resource "aws_iam_policy" "leser" {
     # Spec 51 (E23.321): the two statements differ in their attributes (one has a Condition), so the conditional carries them as
     # JSON strings, which always unify, and the for decodes each one back into the statement list.
     [for statement in(local.rds_master && each.key == "zentrale" ? [jsonencode({
-      # The master login of the Zentrale database for the Job temporal-rolle, read only, this one secret.
+      # The master login of the installation's database for the Job datenbank-rollen, read only, this one secret.
       Sid      = "ReadRdsMaster"
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]

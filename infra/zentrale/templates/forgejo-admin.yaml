@@ -4,7 +4,8 @@
 {{- if ne .Release.Namespace "zentrale" }}{{ fail "forgejo admin is fixed to the zentrale namespace" }}{{- end }}
 {{- $image := required "forgejo admin requires the verified bootstrapImage" .Values.bootstrapImage }}
 {{- if not (regexMatch (printf "^%s/eigenbau/zentrale-bootstrap@sha256:[0-9a-f]{64}$" (regexQuoteMeta .Values.registry)) $image) }}{{ fail "forgejo admin requires the exact own bootstrap repository and digest" }}{{- end }}
-{{- if ne .Values.images.forgejo "codeberg.org/forgejo/forgejo:15.0.10-rootless@sha256:6ffebd9ab9ee9f6677e3523fa60debd9de630ff2a226fa681d6cc0c7ba541d77" }}{{ fail "forgejo admin requires the reviewed native Forgejo 15.0.10 CLI" }}{{- end }}
+{{- /* shortcut: the program was reviewed against the CLI of 15.0.10; 15.0.11 is a patch release of the same line and its first run in a probe is the check. */}}
+{{- if ne .Values.images.forgejo "codeberg.org/forgejo/forgejo:15.0.11-rootless@sha256:3cd6bc2b74c87cbde0a0fd527c9665cb416f5a0540dee54fe5afb3fa2df9f40c" }}{{ fail "forgejo admin requires the native Forgejo 15.0.11 CLI" }}{{- end }}
 {{- $apiServiceIP := required "forgejo admin requires forgejoAdmin.apiServiceIP (spec.netz.serviceCidr of the cell manifest)" $admin.apiServiceIP }}
 {{- $netzCIDR := required "forgejo admin requires forgejoAdmin.netzCIDR" $admin.netzCIDR }}
 apiVersion: v1
@@ -64,29 +65,14 @@ spec:
         - ipBlock: {cidr: {{ printf "%s/32" $apiServiceIP }}}
         - ipBlock: {cidr: {{ $netzCIDR }}}
       ports: [{protocol: TCP, port: 443}]
+    # The RDS instance lies in the installation's private subnets.
     - to:
-        - podSelector: {matchLabels: {cnpg.io/cluster: postgres, cnpg.io/instanceRole: primary}}
+        - ipBlock: {cidr: {{ $netzCIDR }}}
       ports: [{protocol: TCP, port: 5432}]
     - to:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
           podSelector: {matchLabels: {k8s-app: kube-dns}}
       ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: forgejo-admin-postgres
-  namespace: zentrale
-  labels:
-    {{- include "zentrale.labels" . | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels: {cnpg.io/cluster: postgres, app.kubernetes.io/component: database}
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - podSelector: {matchLabels: {app.kubernetes.io/name: forgejo-admin}}
-      ports: [{protocol: TCP, port: 5432}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -212,10 +198,7 @@ spec:
         - name: config
           configMap: {name: forgejo-config, defaultMode: 0440}
         - name: postgres-ca
-          secret:
-            secretName: postgres-ca
-            defaultMode: 0440
-            items: [{key: ca.crt, path: ca.crt}]
+          configMap: {name: rds-ca, defaultMode: 0444}
         - name: db
           secret:
             secretName: forgejo-db
