@@ -51,6 +51,7 @@ spec:
   netz:
     cidr: 10.61.0.0/16
     serviceCidr: 172.20.0.0/16
+    cni: chained
   zugang:
     admins:
       - arn:aws:iam::999988887777:user/fabrik-admin

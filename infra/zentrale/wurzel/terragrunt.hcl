@@ -27,9 +27,10 @@ locals {
 }
 
 # The Zentrale runs in the Cell's cluster: applied after infra/cell, destroyed before it, while the cluster and its CSI driver
-# still delete the volumes its release leaves (spec 11 "Abbau einer Cell").
+# still delete the volumes its release leaves (spec 11 "Abbau einer Cell"). After infra/cell-addons: its pods start under
+# Cilium, and the host chart writes its namespace.
 dependencies {
-  paths = ["../../cell"]
+  paths = ["../../cell", "../../cell-addons"]
 }
 
 # Only a Cell with an end is ever destroyed (spec 11 "Abbau einer Cell").

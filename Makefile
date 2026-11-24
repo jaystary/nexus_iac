@@ -88,7 +88,7 @@ pre-ci: toolchain
 	@# by digest); rights, images and the CoreDNS rule are held to these renders, not to the values.
 	@rm -rf "$(WORK)/children"
 	CHART_CACHE="$(CACHE)/charts" $(PYTHON) tools/ausrollen/children.py $(HOST_GOLDEN) "$(WORK)/children" infra/installationen/$(BEISPIEL).yaml
-	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml $(HOST_GOLDEN) "$(WORK)"/children/*.yaml
+	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml $(HOST_GOLDEN) "$(WORK)"/children/*.yaml infra/cell-addons/probe/*.yaml
 	$(PYTHON) tools/ausrollen/render_check.py $(HOST_SECOND) "$(WORK)/second.yaml"
 	$(PYTHON) infra/cell-addons/rechte_test.py "$(WORK)"/children/*.yaml
 

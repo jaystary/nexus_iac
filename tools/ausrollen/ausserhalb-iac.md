@@ -157,3 +157,81 @@ What a person does by hand around `infra/cell`, in this order, before the first 
 | Delete the retained volumes of a removed installation | Coordinator | after `make abbauen` of an installation with an end | `aws ec2 describe-volumes --region <region> --filters Name=tag:fabrik.example.org/installation,Values=<installation> Name=status,Values=available --query 'Volumes[].VolumeId' --output text`, then for each id `aws ec2 delete-volume --region <region> --volume-id <id>`. These are the volumes of the class `gp3-retain` (SPIRE, telemetry, control planes); never run it for a permanent installation. |
 
 No longer steps for an installation of this repository: the push of a Factory repository into the installation's Git service before the host is synced, and the read-back file under `infra/installationen/ruecklesung/`.
+
+## A2 (issue 3): Cilium
+
+Two steps stay outside OpenTofu. `<installation>` is the installation and its kubectl context; the tunnel is open.
+
+**1. Restart the pods that started before Cilium**, once per new host, right after the first apply of `infra/cell-addons` and before any unit that follows it. The EKS add-ons of `infra/cell` start their pods before the Cilium release. Cilium enforces no policy on such a pod and no rule selects it by its labels, so a rule that names the CoreDNS pods opens nothing (<https://docs.cilium.io/en/v1.20/installation/cni-chaining-aws-cni/>, "Restart existing pods"). A restart is not a declared object, so no root writes it. The commands delete every pod that is not finished, has no host network and has no `CiliumEndpoint`; their controllers start them again. Only the last line reports success, and only when every `kubectl` call worked, every pod is Ready and none is left without an endpoint:
+
+```sh
+k() { kubectl --context <installation> "$@"; }
+LIVE='--field-selector=status.phase!=Succeeded,status.phase!=Failed'
+ohne() {   # fails when a kubectl call fails
+  p=$(k get pods -A $LIVE --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,HOST:.spec.hostNetwork) || return 1
+  e=$(k get ciliumendpoints -A --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name) || return 1
+  { printf '%s\n' "$e" | awk 'NF {print "e", $1, $2}'; printf '%s\n' "$p" | awk 'NF && $3 != "true" {print "p", $1, $2}'; } \
+    | awk '$1 == "e" {e[$2 " " $3] = 1; next} !(($2 " " $3) in e) {print $2, $3}'
+}
+liste=$(ohne) || echo "kubectl failed: nothing restarted"
+printf '%s\n' "$liste" | while read -r ns pod; do [ -n "$ns" ] && k -n "$ns" delete pod "$pod"; done
+k wait pods -A --all $LIVE --for=condition=Ready --timeout=300s && rest=$(ohne) && [ -z "$rest" ] \
+  && echo "every pod is under Cilium" || echo "not done: ${rest:-a kubectl call failed or a pod is not Ready}"
+```
+
+**2. The probe of the layer's two rule kinds**, once per Cilium version, on a probe installation, after step 1. The manifests are `infra/cell-addons/probe/`; nothing of it stays. `dns.yaml` holds the layer's DNS rules as the layer renders them, `api.yaml` its API rule; nothing of this repository restricts CoreDNS for ingress, so the probe needs no rule there. The lines that decide a rule use names with the final dot: BusyBox `nslookup` then sends exactly that name, and the search list cannot hide the answer. One line without the dot shows what the search list does. The probe image is the catalog's Alpine 3.24 (BusyBox 1.37 `nslookup` and `wget`, musl `getent`); each `nslookup` asks for A and AAAA, so a refused name prints its line twice.
+
+```sh
+k() { kubectl --context <installation> "$@"; }; p() { k -n cilium-probe exec probe -- "$@"; }
+API='wget -T 5 -S -O- --no-check-certificate https://$KUBERNETES_SERVICE_HOST/readyz'
+REGISTRY=$(cd infra/cell && INSTALLATION=<installation> terragrunt output -raw registry)
+k -n kube-system get networkpolicy,ciliumnetworkpolicy -o name   # none selects CoreDNS (k8s-app: kube-dns) for ingress
+sed "s#999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind#$REGISTRY#" infra/cell-addons/probe/pod.yaml | k apply -f -
+k -n cilium-probe wait --for=condition=Ready pod/probe --timeout=120s
+
+# a) default deny alone
+p nslookup example.com.   # ";; connection timed out; no servers could be reached", exit 1
+p sh -c "$API"            # "wget: download timed out", exit 1
+
+# b) the DNS rules
+k apply -f infra/cell-addons/probe/dns.yaml
+p nslookup example.com.    # matchName (boundary rule 10b): "Name: example.com" and an address, exit 0
+p nslookup example.org.    # no rule: "** server can't find example.org.: REFUSED", exit 1
+p nslookup kubernetes.default.svc.cluster.local.   # pattern "*.svc.*": the name in which a layer client's lookup of <name>.<namespace>.svc ends.
+                           # The layer needs "Name: kubernetes.default.svc.cluster.local" and the service address, exit 0.
+                           # Cilium compiles the pattern to ^[-a-zA-Z0-9_]*[.]svc[.][-a-zA-Z0-9_]*[.]$: expected REFUSED, exit 1 (docs/SPEC.md 12)
+p nslookup kubernetes.default.svc.   # pattern "*.svc": the form <name>.<namespace>.svc as the layer writes a host. Let through means
+                           # any answer but REFUSED (CoreDNS forwards a name outside cluster.local: NXDOMAIN).
+                           # Cilium compiles the pattern to ^[-a-zA-Z0-9_]*[.]svc[.]$: expected REFUSED, exit 1 (docs/SPEC.md 12)
+p getent hosts example.com   # without the dot, the search list: musl stops at the first refused name (example.com.cilium-probe.svc.cluster.local.),
+                           # nothing printed, exit 2. Decides no rule; shows whether a musl client of the layer needs dnsProxy.dnsRejectResponseCode=nameError
+p sh -c "$API"             # still "wget: download timed out": a DNS rule opens no address
+
+# c) the API rule
+k apply -f infra/cell-addons/probe/api.yaml
+p sh -c "$API"             # "HTTP/1.1 200 OK" and "ok", exit 0; "wget: server returned error: HTTP/1.1 401" (or 403) also proves reach, exit 1
+p wget -T 5 -O- http://example.com.   # "wget: download timed out": the entity opens the API server only
+
+# d) who enforces
+AGENT=$(k -n kube-system get pod -l k8s-app=cilium --field-selector spec.nodeName=$(k -n cilium-probe get pod probe -o jsonpath='{.spec.nodeName}') -o name)
+k -n kube-system exec $AGENT -c cilium-agent -- cilium-dbg status          # "CNI Chaining: aws-cni"; "Proxy Status: OK, ..." with at least 1 redirect active
+k -n kube-system exec $AGENT -c cilium-agent -- cilium-dbg endpoint list   # the row with k8s:app=probe: "Enabled" for ingress and for egress
+k -n kube-system get cm cilium-config -o jsonpath='{.data.cni-chaining-mode} {.data.ipam} {.data.enable-l7-proxy}{"\n"}'   # "aws-cni cluster-pool true"
+k -n kube-system get ds aws-node -o jsonpath='{.spec.template.spec.containers[?(@.name=="aws-eks-nodeagent")].args}{"\n"}'   # holds "--enable-network-policy=false" (the host roots, pull request 19)
+k get policyendpoints.networking.k8s.aws -A   # "No resources found" (or the kind is unknown): the VPC CNI's agent holds no policy
+
+# e) away
+k delete -f infra/cell-addons/probe/ --ignore-not-found
+```
+
+Reading a failure, before the mode is blamed. The status of a `CiliumNetworkPolicy` is not written by default, so the checks read the agent:
+
+| Seen | Check | Means |
+|---|---|---|
+| b) `example.com.` times out | `k -n kube-system get cep -l k8s-app=kube-dns` prints no row | the CoreDNS pods are not under Cilium: step 1 is missing |
+| b) `example.com.` times out | `k -n kube-system exec $AGENT -c cilium-agent -- cilium-dbg policy get \| grep -c probe-dns` prints 0, or `k -n kube-system logs $AGENT -c cilium-agent \| grep probe-dns` names a rejection | the policy is not loaded: a mistake in the release's values (`enable-l7-proxy`), not the mode |
+| b) `example.com.` times out | `cilium-dbg monitor --type drop` during the lookup prints `Policy denied` at a CoreDNS pod | a policy selects CoreDNS for ingress, which `render_check.py` forbids for this repository's charts: find its writer |
+| b) `example.com.` times out, nothing denied, or `example.org.` gets an answer | `cilium-dbg monitor --type l7` during the lookup: no DNS record means the query never reaches the proxy; a request without a forwarded answer means the answer does not come back | in mode `chained`: the limit Cilium names for chaining (layer 7 through the proxy). Decision 2's alternative, ENI mode, is not built |
+| b) `example.com.` answers, the two pattern lines print REFUSED | none | the layer's patterns (docs/SPEC.md 12), not the mode: each `*` stands for one label |
+| c) the API call times out | `EP=$(k -n default get endpointslices -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[0].endpoints[0].addresses[0]}'); p wget -T 5 -S -O- --no-check-certificate https://$EP/readyz` answers | the policy sees the service address before kube-proxy translates it; report it |
+| c) both calls time out | `cilium-dbg ip list` shows the endpoint addresses without `reserved:kube-apiserver` | the entity does not cover the EKS endpoint: `host.apiServerEgress: cidrs` |

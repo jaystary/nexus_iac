@@ -1,0 +1,29 @@
+# The layer's DNS rules, as it renders them: boundary rule 10b (matchName, the identity host) and the controller's rule
+# (charts/installation/templates/controller-networkpolicy.yaml: its two patterns and a name). The pod may ask the host's
+# DNS only for these names. It is a layer 7 rule: Cilium's DNS proxy answers every other name with REFUSED. example.com
+# stands for the identity host, which does not exist on the probe yet.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: probe-dns
+  namespace: cilium-probe
+spec:
+  endpointSelector:
+    matchLabels:
+      app: probe
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            "k8s:k8s-app": kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchPattern: "*.svc"
+              - matchPattern: "*.svc.*"
+              - matchName: example.com

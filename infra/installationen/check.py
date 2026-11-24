@@ -310,6 +310,10 @@ def manifest_findings_of(doc, name, konto=None):
             dig(konto, "spec", "kontoObjekte") != "eigen":
         out.append(f"{name}: spec.registry.pfad is empty with art eigen in account {spec.get('account')}, whose account file does "
                    "not say kontoObjekte: eigen; name a path of its own, such as <installation>/")
+    # The plans of infra/cell and infra/cell-addons refuse the same; this stops it before any plan.
+    if isinstance(spec.get("netz"), dict) and spec["netz"].get("cni") == "eni":
+        out.append(f"{name}: spec.netz.cni eni is not built: it needs infra/cell without the vpc-cni add-on, an IAM role for "
+                   "the Cilium operator, the taint node.cilium.io/agent-not-ready and Cilium's ENI values (docs/SPEC.md 4.2)")
     argocd = spec.get("argocd")
     if isinstance(argocd, dict) and isinstance(argocd.get("reconciliationJitter"), str):
         timeout_raw = argocd.get("reconciliationTimeout", "60s")

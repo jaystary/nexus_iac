@@ -18,6 +18,8 @@ locals {
   region       = include.root.locals.konto.spec.region
   # An installation of its own (no wiederaufbauVon) gets Argo CD Core, the External Secrets Operator and the host chart.
   standalone = !contains(keys(include.root.locals.manifest.spec), "wiederaufbauVon")
+  # A teardown of an installation whose add-ons may go: one with an end, or a rebuild probe. Never a plan or an apply.
+  abbau = include.root.locals.zerstoeren && !(local.standalone && !include.root.locals.endet)
   # Endpoint overrides and inherited CLI, Kubernetes and Helm settings are emptied, not trusted (see infra/cell/terragrunt.hcl).
   umgebung = {
     TF_DATA_DIR                         = "${get_terragrunt_dir()}/.terraform/installations/${local.installation}"
@@ -45,11 +47,13 @@ terraform {
     env_vars  = merge(local.umgebung, { TF_WORKSPACE = "default" })
   }
 
-  # ESO stays until the cluster goes: only a running ESO clears the finalizers of the ExternalSecrets other releases hold;
-  # uninstalled here, ESO waited on its CRDs for ever. Its release and namespace keep their state entry.
+  # ESO and Cilium stay until the cluster goes. Only a running ESO clears the finalizers of the ExternalSecrets other
+  # releases hold; uninstalled here, ESO waited on its CRDs for ever. Cilium's CNI plugin stays in every node's chain, and
+  # without its agent a pod's network teardown fails while the later units still delete pods. Their releases and ESO's
+  # namespace keep their state entry.
   extra_arguments "eso_bleibt" {
     commands  = ["plan", "destroy"]
-    arguments = include.root.locals.abbau ? ["-exclude=helm_release.external_secrets"] : []
+    arguments = local.abbau ? ["-exclude=helm_release.external_secrets", "-exclude=helm_release.cilium"] : []
   }
 
   extra_arguments "installation" {
@@ -80,13 +84,13 @@ generate "registry" {
   contents          = jsonencode({ credHelpers = { "${include.root.locals.manifest.spec.account}.dkr.ecr.${include.root.locals.manifest.spec.region}.amazonaws.com" = "ecr-login" } })
 }
 
-# The add-ons of an installation with an end or of a rebuild probe go with its teardown; a permanent one runs without the
-# file and keeps them (prevent_destroy in main.tf).
+# The add-ons of an installation with an end or of a rebuild probe go with its teardown; every other run, and every run of a
+# permanent installation, goes without the file and keeps them (prevent_destroy in main.tf and cilium.tf).
 generate "abbau" {
   path        = "abbau_override.tf"
   if_exists   = "overwrite_terragrunt"
   if_disabled = "remove_terragrunt"
-  disable     = local.standalone && !include.root.locals.endet
+  disable     = !local.abbau
   contents    = <<-EOF
     resource "kubernetes_namespace_v1" "argocd" {
       lifecycle {

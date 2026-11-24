@@ -343,6 +343,7 @@ resource "helm_release" "argocd" {
   values    = local.values
   # Adopts objects of the same kind and name that no Helm release owns yet; a no-op in an empty installation.
   take_ownership = true
+  depends_on     = [helm_release.cilium]
 
   lifecycle {
     prevent_destroy = true
@@ -435,6 +436,8 @@ resource "helm_release" "external_secrets" {
   namespace = kubernetes_namespace_v1.external_secrets[0].metadata[0].name
   chart     = local.eso_chart
   values    = local.eso_values
+
+  depends_on = [helm_release.cilium]
 
   lifecycle {
     prevent_destroy = true
