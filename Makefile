@@ -40,6 +40,7 @@ pre-ci: toolchain
 	$(PYTHON) infra/zentrale/wurzel/keycloak_proxy_test.py
 	$(PYTHON) infra/installationen/check.py
 	$(PYTHON) infra/konten/check.py
+	$(PYTHON) infra/installationen/check_test.py
 	$(PYTHON) tools/ausrollen/vergleich.py --check
 	$(PYTHON) tools/toolchain/fetch_test.py
 	$(PYTHON) infra/spiegel/age.py infra/spiegel/images.txt >/dev/null

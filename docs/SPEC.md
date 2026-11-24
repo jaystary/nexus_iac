@@ -155,12 +155,12 @@ No decision of the owner is open. *(decision n)* in the text below marks what re
 
 | Change | Gap | Detail |
 |---|---|---|
-| Kubernetes minor as input | H1, X7 | `spec.kubernetes.minor` (enum `1.34`, `1.35`, `1.36`) replaces `local.kubernetes = "1.37"` (P `main.tf` line 24); add-on versions become a map keyed by minor in `infra/cell/addons.json`, each verified by `aws eks describe-addon-versions` at pin time *(decision 1)*. For 1.36 AWS's pages name `coredns` `v1.14.7-eksbuild.35`, `kube-proxy` `v1.36.0-eksbuild.65` and `vpc-cni` `v1.23.2-eksbuild.12`; no page lists the other add-ons (`verified.md` point 3). 1.34 leaves EKS standard support on 2026-12-02, 1.36 on 2027-08-02 (<https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html>) |
+| Kubernetes minor as input | H1, X7 | `spec.kubernetes.minor` (enum `1.34`, `1.35`, `1.36`) replaces `local.kubernetes = "1.37"` (P `main.tf` line 24); each add-on version is an input key, `spec.kubernetes.addons.<add-on>`, and the node image release is `spec.kubernetes.nodeRelease`, each filled from `aws eks describe-addon-versions` and the SSM parameter of the image at pin time *(decision 1)*; a key that is absent leaves the version to EKS's default for the minor, which later plans keep. For 1.36 AWS's pages name `coredns` `v1.14.7-eksbuild.35`, `kube-proxy` `v1.36.0-eksbuild.65` and `vpc-cni` `v1.23.2-eksbuild.12`; no page lists the other add-ons (`verified.md` point 3). 1.34 leaves EKS standard support on 2026-12-02, 1.36 on 2027-08-02 (<https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html>) |
 | Admin access | H5 | `spec.zugang.admins` keeps the deploy identity the Helm and Kubernetes providers apply through; new `spec.zugang.breakGlassRole`: an access entry with `AmazonEKSClusterAdminPolicy` for a role nobody holds standing (L D16) |
-| Control-plane pool | H12 | managed node group `steuerung`, label `<labelPrefix>/pool: steuerung`, taint `<labelPrefix>/pool=steuerung:NoSchedule`, from `spec.knoten.steuerung` (default 1 × `t4g.medium`, 1 to 3 *(proposal)*) |
+| Control-plane pool | H12 | managed node group `steuerung`, label `<labelPrefix>/pool: steuerung`, taint `<labelPrefix>/pool=steuerung:NoSchedule`, from `spec.knoten.steuerung` (default 1 × `t4g.medium`, 1 to 3 *(proposal)*); `<labelPrefix>` is `spec.workspaces.labelPrefix`, which `infra/cell` reads |
 | `podPidsLimit` | H6 | AL2023 `NodeConfig` user data (`kubelet.config.podPidsLimit`) in the `system` and `steuerung` launch templates; value `spec.knoten.podPidsLimit` |
 | Karpenter IAM | H11 | ungated from `factoryKnoten` (P `m1-capacity.tf` line 4); namespace and service account stay `karpenter:karpenter` (P `karpenter.tf` lines 35 to 36) |
-| m1 pool | H13 | `m1-pilot` is not created for an installation (`spec.factoryKnoten` absent) |
+| m1 pool | H13 | the pools `m1-pilot` and `zentrale-daten`, EFS, the `eigenbau/*` and `mocks/*` repositories with their KMS key `artifacts`, and the keys `spec.factoryKnoten`, `spec.datenKnoten`, `spec.registry.bauRepositories`, `spec.registry.extraServiceRepositories`, `spec.twins` and `spec.cellRds` are removed; the cert-manager add-on is no longer gated by `spec.grundlageVorForgejo` |
 | Tags | H22 | 2.2 item 9; Karpenter NodePool templates carry the installation key |
 | Snapshots | H21 | `aws_eks_addon "snapshot_controller"` (no IAM needed, <https://docs.aws.amazon.com/eks/latest/userguide/workloads-add-ons-available-eks.html>) |
 | Outputs | H10 | `cluster_name`, `oidc_issuer_url`, `private_subnet_cidrs`, `api_service_ip`, `ebs_kms_key_arn`, `node_role_name`, `registry`, `steuerung_selector` |
@@ -176,7 +176,7 @@ Host chart, `vorlagen/karpenter/`: NodePool `shared` (label `<labelPrefix>/pool:
 
 ### 4.3 Storage and snapshots
 
-- `infra/cell/speicher.tf`: `sidecars.snapshotter.forceEnable = true` (P line 234); `ec2:CreateSnapshot`, `ec2:DeleteSnapshot` and `ec2:CreateTags` on `snapshot/*`, limited by the installation tag, in `aws_iam_policy.ebs_boundary` (H19).
+- `infra/cell/speicher.tf`: `sidecars.snapshotter.forceEnable = true` (P line 234); `ec2:CreateSnapshot`, `ec2:DeleteSnapshot` and `ec2:CreateTags` on `snapshot/*`, limited by the installation tag, in `aws_iam_policy.ebs_boundary` (H19); `ec2:CreateSnapshot` also on the installation's volumes, and `ec2:CreateVolume` from the installation's snapshots, because both calls are authorized on both resources and the second is the restore *(proposal: the conditions are not yet proven against AWS)*.
 - Host chart: `StorageClass` `gp3-retain` (`Retain`, `WaitForFirstConsumer`, gp3, encrypted, `kmsKeyId` = `ebs_kms_key_arn`, expansion on) is `storage.controlPlaneClass` also on a probe, because restore is part of the proof (H20); `VolumeSnapshotClass` `ebs-delete` (`driver: ebs.csi.aws.com`, `deletionPolicy: Delete`) is `storage.volumeSnapshotClass`. A probe's teardown deletes its retained volumes by the listed step (pattern P `ausserhalb-iac.md` line 49).
 
 ### 4.4 Entry (host chart; `infra/cell` for the names) *(O5)*
@@ -213,7 +213,7 @@ Application `spire` of the hardened chart: trust domain from `spec.trustDomain`,
 
 ### 4.9 Registry and mirror list (`infra/spiegel/images.txt`, `infra/cell`)
 
-Added by digest (Z10): vCluster chart and images 0.37.7 (the layer's pin), `ghcr.io/loft-sh/kubernetes` v1.36.6 and v1.35.10, coredns 1.15.0, the layer's installation and boundary charts and controller image, Cilium 1.20.5, Gateway API CRDs v1.7.0, agentgateway v1.7.0, SPIRE 1.16.0 with the `spire` chart 0.31.0, spiffe-csi-driver 0.3.0, spire-controller-manager 0.8.1, Argo CD 3.6.1, ESO 2.15.0, Keycloak 26.8.2, Forgejo 15.0.12, Prometheus Operator CRDs. ECR prefix `paket/` for the host chart in `infra/cell/spiegel.tf`.
+Added by digest (Z10): vCluster chart and images 0.37.7 (the layer's pin), `ghcr.io/loft-sh/kubernetes` v1.36.6 and v1.35.10, coredns 1.15.0, the layer's installation and boundary charts and controller image, Cilium 1.20.5, Gateway API CRDs v1.7.0, agentgateway v1.7.0, SPIRE 1.16.0 with the `spire` chart 0.31.0, spiffe-csi-driver 0.3.0, spire-controller-manager 0.8.1, Argo CD 3.6.1, ESO 2.15.0, Keycloak 26.8.2, Forgejo 15.0.12, Prometheus Operator CRDs. ECR prefix `paket/` for the host chart in `infra/cell/spiegel.tf`: the repository `paket/host-chart`, with immutable tags and the history rule of the mirror repositories.
 
 ### 4.10 Metrics (host chart)
 
@@ -230,6 +230,7 @@ New or changed keys of the installation manifest (today `infra/zellen/<cell>.yam
 | Key | Type | Read by |
 |---|---|---|
 | `spec.kubernetes.minor` | enum `1.34`, `1.35`, `1.36` | `infra/cell` |
+| `spec.kubernetes.addons.<add-on>`, `spec.kubernetes.nodeRelease` | optional; `v<x.y.z>-eksbuild.<n>` for `vpcCni`, `kubeProxy`, `coredns`, `podIdentity`, `ebsCsi`, `snapshotController`, `certManager`; `<Kubernetes version>-<date>` of the minor | `infra/cell` |
 | `spec.zugang.breakGlassRole` | IAM role ARN, optional | `infra/cell` |
 | `spec.knoten.steuerung`, `.shared`, `.podPidsLimit` | `{typ, min, max}`; `{limits: {cpu, memory}}`; integer 1 to 4096 | `infra/cell`, host chart |
 | `spec.host.chart` | `{version, digest}` | `infra/cell-addons` |
@@ -237,7 +238,7 @@ New or changed keys of the installation manifest (today `infra/zellen/<cell>.yam
 | `spec.datenbank` | `{art: rds \| cnpg, klasse, speicherGb, sicherungTage, multiAz}` | `infra/datenbank` *(decision 5)* |
 | `spec.identity` | `{realm, groupClaim, groupScheme, controllerClientId, probeUser (probe only)}` | `infra/zentrale/keycloak` |
 | `spec.git` | `{declarationRepo, statusContext}` | bootstrap step, `infra/installation` |
-| `spec.workspaces` | `{labelPrefix, controller: {namespace, serviceAccount, webhookSecretName}, catalogSources, modelTokensPerDay, capacity, sizes, rings, dataClasses, hostedModelClearance, declassifications, snapshots, runtimesAllowed}` | `infra/installation` (passed through, checked against the layer's schema) |
+| `spec.workspaces` | `{labelPrefix, controller: {namespace, serviceAccount, webhookSecretName}, catalogSources, modelTokensPerDay, capacity, sizes, rings, dataClasses, hostedModelClearance, declassifications, snapshots, runtimesAllowed}` | `infra/installation` (passed through, checked against the layer's schema); `labelPrefix` also `infra/cell` (label and taint of the pool `steuerung`) |
 | `spec.core` | optional `{kernelAudience, kernelPath, controllerPath, usageKinds, tokenProxyPath}` | `infra/installation`, host chart |
 | `spec.trustDomain` | pattern widened to a DNS name; the `<typ>.fabrik` suffix (P `README.md` line 154) stays only for Cell-model inputs | `infra/spire/aws`, host chart |
 | `spec.factory` | pattern narrowed to the layer's 1 to 30 characters | all |

@@ -11,7 +11,23 @@ spec:
   groesse: XS
   systemKnoten: 1
   natTyp: t4g.nano
-  factoryKnoten: 2
+  kubernetes:
+    minor: "1.36"
+    # The versions AWS's pages name for 1.36 (docs/verified.md point 3). No page lists the other add-ons and the node
+    # release: read them from AWS (infra/cell/README.md, "Versions") and add podIdentity, ebsCsi, snapshotController,
+    # certManager and nodeRelease before an apply.
+    addons:
+      vpcCni: v1.23.2-eksbuild.12
+      kubeProxy: v1.36.0-eksbuild.65
+      coredns: v1.14.7-eksbuild.35
+  knoten:
+    steuerung:
+      typ: t4g.medium
+      min: 1
+      max: 1
+    podPidsLimit: 4096
+  workspaces:
+    labelPrefix: ws.nordwind.example.org
   grundlageVorForgejo: true
   account: "999988887777"
   region: eu-central-1
@@ -22,8 +38,6 @@ spec:
     region: eu-central-1
     pfad: ""
     art: eigen
-    bauRepositories:
-      - werkbank
   netz:
     cidr: 10.61.0.0/16
     serviceCidr: 172.20.0.0/16

@@ -1,30 +1,59 @@
-# infra/cell: Cell Template
+# infra/cell: the host of an installation
 
-Die OpenTofu-Wurzel einer Cell ([Spec 11](../../docs/specs/11-cell-template.md)): Netz, EKS, Knoten, Evidence, Prüfwurzel, Registry. Der Workspace ist der Name der Cell; alle Werte kommen aus ihrem Manifest [`infra/installationen/<installation>.yaml`](../installationen/README.md), kein Name steht im Code.
+The OpenTofu root of one installation's AWS base and host cluster ([`docs/SPEC.md`](../../docs/SPEC.md) 4.1, 4.3, 4.9).
+The workspace is the installation's name; every value comes from its manifest
+[`infra/installationen/<installation>.yaml`](../installationen/README.md). No name stands in the code
+(`no_name_literals_test.py`). The directory keeps the name of the starting material.
 
-- **Start.** `INSTALLATION=<installation> terragrunt plan|apply` in diesem Verzeichnis (oder `make plan`/`make apply INSTALLATION=<installation>`); die Unit [`terragrunt.hcl`](terragrunt.hcl) setzt Backend, Workspace und Datenverzeichnis der Cell und schließt im Destroy die KMS-Schlüssel aus. Was der frühere Guard prüfte, steht als Vor- und Nachbedingung und `prevent_destroy` in der Wurzel ([Spec 11](../../docs/specs/11-cell-template.md), „Cell als Terragrunt-Unit“). `infra/cell-module` ist dieselbe Wurzel ohne Provider (Symlinks), die `infra/cell-rebuild` für die Wegwerfprobe nutzt.
-- **Tests.** Die Suite der Cell (die `-filter` in `infra/build/run.sh`, darunter `twin.tftest.hcl`) läuft mit Mock-Providern in den Workspaces von Cell 01 und Cell 99 im Verify-Lauf, nicht auf dem Laptop.
-- **Mode C.** Kein Schritt braucht ein Modell.
+## What it writes
 
-## Twin-Identität
+- **Network** (`netz.tf`): a VPC with two private subnets and one public subnet, an internet gateway, one NAT instance
+  (`spec.natTyp`), the S3 gateway endpoint. Nothing inbound.
+- **Cluster** (`eks.tf`): EKS at `spec.kubernetes.minor` with a private endpoint and `API` authentication; an access entry
+  with `AmazonEKSClusterAdminPolicy` for each `spec.zugang.admins` (the deploy identity) and for
+  `spec.zugang.breakGlassRole`; the add-ons `vpc-cni`, `kube-proxy`, `coredns`, `eks-pod-identity-agent`,
+  `aws-ebs-csi-driver` with its snapshotter, `snapshot-controller` and `cert-manager`, each at
+  `spec.kubernetes.addons.<key>`.
+- **Nodes** (`eks.tf`, `steuerung.tf`): the managed node groups `system-ondemand` (`spec.systemKnoten` nodes of the size
+  class, untainted) and `steuerung-ondemand` (`spec.knoten.steuerung`, label and `NoSchedule` taint
+  `<spec.workspaces.labelPrefix>/pool=steuerung`). Both launch templates carry IMDSv2 with hop limit 1, a root volume
+  under the installation's key, and the kubelet `podPidsLimit` of `spec.knoten.podPidsLimit` in an AL2023 `NodeConfig`.
+- **Karpenter's AWS side** (`karpenter.tf`): the cluster's OIDC provider, the controller role for the service account
+  `karpenter/karpenter`, the node instance profile, the grant for Spot root volumes. The controller, the NodePools and
+  the `EC2NodeClass` objects come from the host chart.
+- **Storage** (`speicher.tf`): the installation's KMS key and the EBS CSI role with its boundary, limited to volumes
+  and snapshots that carry the installation tag.
+- **Registry** (`spiegel.tf`): with `spec.registry.art: eigen`, one repository `spiegel/<image>` per line of
+  [`infra/spiegel/images.txt`](../spiegel/images.txt) and `paket/host-chart`, tags immutable.
+- **Cost export** (`kosten.tf`): a CUR 2.0 export of this installation's lines into its own bucket.
 
-[`twin.tf`](twin.tf), [Spec 11](../../docs/specs/11-cell-template.md#prüfwurzel-der-cell-vorschlag-e23324) AK-11-72 bis AK-11-88, Entwurf in [Spec 46](../../docs/specs/46-universelle-factory-blaupause.md) 3.8.2:
+## Start
 
-- **Eingabe.** `spec.twins` des Manifests, Namen nach `^[a-z][a-z0-9]{0,17}$`, Default leer. Ohne Eintrag plant `twin.tf` nichts; Cell 01 erklärt keinen. Eine Wegwerfprobe hat keine Prüfwurzel und damit keinen Twin.
-- **Wer die Rolle annimmt.** Je Twin `t` die Rolle `<installation>-twin-<t>` mit dem Tag `fabrik.example.org/twin = <t>`, über EKS Pod Identity nur vom Gate `stellwerk/gate-service-<t>` und vom Job `fab-<t>/twin-erzeugen` im Cluster der Cell, eine Aussage je Paar (Zuordnungen `twin["<t>/gate-service"]` und `twin["<t>/twin-erzeugen"]`).
-- **Was sie darf.** Genau die Tabelle aus Spec 46 3.8.2 in der einen Policy `aws_iam_role_policy.twin["<t>"]`: `kms:Sign` und `kms:GetPublicKey` auf der Prüfwurzel (`aws_kms_key.pruefwurzel`); im Evidence-Bucket der Cell `evidenz/<t>/` listen, lesen und mit `If-None-Match` schreiben, `antraege/<t>/` listen und lesen, `evidenz/<spec.factory>/` listen und lesen; im Bucket `bau-ci` `nachweise/` listen und lesen. Sonst nichts: kein Managed-Policy-Attachment, keine Grenze, kein Grant; jeder Betriebsschlüssel verweigert ihr `kms:Sign` (`KeinTwin`). Die Prüfwurzel selbst lässt nur Rollen `<installation>-twin-*` des Kontos mit dem Twin-Tag signieren, ein Session-Tag allein genügt nicht.
-- **Reihenfolge.** Trust und Policy nennen die ARNs von Cluster und Prüfwurzel: einen Twin erst erklären, wenn beide bestehen.
+`INSTALLATION=<installation> terragrunt plan|apply` in this directory, or the make targets of the repository for every
+unit. The unit [`terragrunt.hcl`](terragrunt.hcl) sets backend, workspace and data directory. A destroy excludes the KMS
+keys (`aws_kms_key.ebs`, `aws_kms_key.ebs_disposable`); `prevent_destroy` holds the permanent key in every other plan.
 
-## Optionale Cell-RDS
+## Outputs
 
-[`rds.tf`](rds.tf), [Spec 64](../../docs/specs/64-projektraeume-rechenkapazitaet-anwendungen.md) §1.1 D2, §3.1, §6.2 (`AK-64-18`, `AK-64-22`):
+`cluster_name`, `oidc_issuer_url`, `private_subnet_cidrs`, `api_service_ip`, `ebs_kms_key_arn`, `node_role_name`,
+`registry` and `steuerung_selector` are what `installation.yaml` is computed from. `cluster`, `ebs_key_arn`,
+`karpenter_subnet_id`, `nat_instance`, `betrieb`, `kosten` and `cell_identity` stay for the roots and checks that read
+them today.
 
-- **Eingabe.** Optionales Objekt `spec.cellRds` in [`infra/installationen/installation.schema.json`](../installationen/installation.schema.json) (`aktiv`, `klasse`, `speicherGb`, `sicherungTage`). Ohne `spec.cellRds`, bei `aktiv: false` oder in einer Wegwerfprobe (`wiederaufbauVon`) plant `rds.tf` null Ressourcen und keine Root-Ausgaben.
-- **Vertrag.** Private, verschlüsselte PostgreSQL-16-Instanz (`gp3`, IAM-DB-Authentifizierung, AWS-verwaltetes Master-Passwort ohne Passwort im State, `backup_retention_period >= 7`, Löschschutz für dauerhafte Cells, Task-Tag `fabrik.example.org/task = sp-cell-rds`), gebunden an die privaten Subnetze der Cell und eine eigene Security Group mit TCP-5432-Ingress ausschließlich von der EKS-Cluster-Security-Group und ohne Egress-Regeln; strikt getrennt von der Zentrale-Datenbank (`infra/zentrale/rds/`).
+## Versions
 
-## Optionale EKS-Secret-Verschlüsselung
+`spec.kubernetes.minor` is the cluster's minor. Each add-on version and the node image release are keys of the manifest,
+read from AWS when they are pinned:
 
-[`eks.tf`](eks.tf), [Spec 11](../../docs/specs/11-cell-template.md#optionale-eks-secret-verschlüsselung-e13147), Tests in `eks_encryption.tftest.hcl`:
+```sh
+aws eks describe-addon-versions --kubernetes-version <minor> --addon-name <add-on> \
+  --query 'addons[0].addonVersions[].[addonVersion,compatibilities[0].defaultVersion]' --output text
+aws ssm get-parameter --query Parameter.Value --output text \
+  --name /aws/service/eks/optimized-ami/<minor>/amazon-linux-2023/arm64/standard/recommended/release_version
+```
 
-- **Eingabe.** Optionales Objekt `spec.eksSecretsEncryption` in [`infra/installationen/installation.schema.json`](../installationen/installation.schema.json) (`aktiv`, Default `false`). Fehlt das Feld, ist `aktiv: false` oder läuft eine Wegwerfprobe (`wiederaufbauVon`), plant `eks.tf` keinen `encryption_config`-Block (null Drift für bestehende Cells).
-- **Vertrag.** Bei `aktiv: true` in einer dauerhaften Cell oder zeitlich begrenzten Probe-Cell ohne `wiederaufbauVon` aktiviert `aws_eks_cluster.cell` Envelope-Verschlüsselung für `resources = ["secrets"]` mit dem bestehenden Zellschlüssel (`local.cell_ebs_key.arn`). `data.aws_iam_policy_document.ebs_key`, `aws_iam_policy.cluster_boundary`, `aws_kms_key.ebs.description` und der Teardown-Pfad (`-exclude=aws_kms_key.ebs`) bleiben unverändert, weil AWS KMS beim `CreateCluster` den Aufrufer über `EnableAccountIAMPermissions` prüft.
+The first command prints every version for the minor; the line ending in `True` is AWS's default. A key that is absent leaves the choice to EKS: its default version for the minor at creation, which later plans keep.
+
+## Without a model
+
+No step of this root needs a model.

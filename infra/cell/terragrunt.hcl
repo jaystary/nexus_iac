@@ -11,8 +11,7 @@ locals {
   region       = include.root.locals.konto.spec.region
   # Every KMS key of the root stays with its state entry when a Cell ends (decision of the owner, spec 11 "Abbau einer Cell");
   # prevent_destroy holds them in every other plan.
-  schluessel = ["aws_kms_key.evidence", "aws_kms_key.evidence_disposable", "aws_kms_key.ebs", "aws_kms_key.ebs_disposable",
-  "aws_kms_key.artifacts", "aws_kms_key.pruefwurzel"]
+  schluessel = ["aws_kms_key.ebs", "aws_kms_key.ebs_disposable"]
   # Endpoint overrides and inherited CLI arguments are emptied, not trusted: the S3 backend reads its own aliases past the
   # SDK's ignore flag, and TF_CLI_CONFIG_FILE could load provider dev_overrides instead of the locked providers.
   umgebung = {
@@ -59,21 +58,4 @@ terraform {
     commands = ["init"]
     execute  = ["aws", "--region", local.region, "--no-cli-pager", "s3api", "head-bucket", "--bucket", local.bucket, "--expected-bucket-owner", include.root.locals.account]
   }
-}
-
-# A Cell with an end (spec 11, "Abbau einer Cell") loses its evidence bucket with its teardown: the override lifts
-# prevent_destroy for that bucket only, and OpenTofu empties it (force_destroy = local.endet, evidence.tf). Every other Cell
-# runs without the file; Terragrunt removes the one it wrote.
-generate "abbau" {
-  path        = "abbau_override.tf"
-  if_exists   = "overwrite_terragrunt"
-  if_disabled = "remove_terragrunt"
-  disable     = !include.root.locals.endet
-  contents    = <<-EOF
-    resource "aws_s3_bucket" "evidence" {
-      lifecycle {
-        prevent_destroy = false
-      }
-    }
-  EOF
 }

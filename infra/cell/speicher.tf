@@ -11,6 +11,7 @@ locals {
     "fabrik.example.org/typ"          = local.spec.typ
   })
   ec2_resource_prefix = "arn:aws:ec2:${local.spec.region}:${local.spec.account}"
+  ec2_snapshots       = "arn:aws:ec2:${local.spec.region}::snapshot/*"
 }
 
 resource "aws_kms_key" "ebs" {
@@ -42,24 +43,6 @@ data "aws_iam_policy_document" "ebs_key" {
     principals {
       type        = "AWS"
       identifiers = ["arn:aws:iam::${local.spec.account}:root"]
-    }
-  }
-  dynamic "statement" {
-    # The Factory's context table lives in a Cell with a Factory pool (infra/context/lakehouse/aws).
-    for_each = local.m1_capacity ? [1] : []
-    content {
-      sid       = "MaintainPilotContextS3Table"
-      actions   = ["kms:GenerateDataKey", "kms:Decrypt"]
-      resources = ["*"]
-      principals {
-        type        = "Service"
-        identifiers = ["maintenance.s3tables.amazonaws.com"]
-      }
-      condition {
-        test     = "StringLike"
-        variable = "kms:EncryptionContext:aws:s3:arn"
-        values   = ["arn:aws:s3tables:${local.spec.region}:${local.spec.account}:bucket/${local.name}-${local.spec.account}-context/*"]
-      }
     }
   }
   statement {
@@ -154,13 +137,40 @@ resource "aws_iam_policy" "ebs_boundary" {
       {
         Effect   = "Allow"
         Action   = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey"]
-        Resource = local.ebs_key_policy_resource
+        Resource = local.installation_ebs_key.arn
       },
       {
         Effect    = "Allow"
         Action    = ["kms:CreateGrant", "kms:ListGrants", "kms:RevokeGrant"]
-        Resource  = local.ebs_key_policy_resource
+        Resource  = local.installation_ebs_key.arn
         Condition = { Bool = { "kms:GrantIsForAWSResource" = "true" } }
+      },
+      {
+        # Snapshots (docs/SPEC.md 4.3): the driver tags what it creates with extraVolumeTags, so the installation tag
+        # limits each action; a snapshot's ARN carries no account.
+        Effect    = "Allow"
+        Action    = "ec2:CreateSnapshot"
+        Resource  = "${local.ec2_resource_prefix}:volume/*"
+        Condition = { StringEquals = { "ec2:ResourceTag/fabrik.example.org/installation" = local.name } }
+      },
+      {
+        Effect    = "Allow"
+        Action    = "ec2:CreateSnapshot"
+        Resource  = local.ec2_snapshots
+        Condition = { StringEquals = { "aws:RequestTag/fabrik.example.org/installation" = local.name } }
+      },
+      {
+        Effect    = "Allow"
+        Action    = "ec2:CreateTags"
+        Resource  = local.ec2_snapshots
+        Condition = { StringEquals = { "ec2:CreateAction" = "CreateSnapshot" } }
+      },
+      {
+        # DeleteSnapshot prunes; CreateVolume from a snapshot is the restore.
+        Effect    = "Allow"
+        Action    = ["ec2:DeleteSnapshot", "ec2:CreateVolume"]
+        Resource  = local.ec2_snapshots
+        Condition = { StringEquals = { "ec2:ResourceTag/fabrik.example.org/installation" = local.name } }
       },
       {
         # Karpenter tags its nodes eks:eks-cluster-name; managed node groups use eks:cluster-name above.
@@ -193,12 +203,12 @@ resource "aws_iam_role_policy" "ebs_kms" {
       {
         Effect   = "Allow"
         Action   = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey"]
-        Resource = local.ebs_key_policy_resource
+        Resource = local.installation_ebs_key.arn
       },
       {
         Effect    = "Allow"
         Action    = ["kms:CreateGrant", "kms:ListGrants", "kms:RevokeGrant"]
-        Resource  = local.ebs_key_policy_resource
+        Resource  = local.installation_ebs_key.arn
         Condition = { Bool = { "kms:GrantIsForAWSResource" = "true" } }
       },
     ]
@@ -208,7 +218,7 @@ resource "aws_iam_role_policy" "ebs_kms" {
 resource "aws_eks_addon" "pod_identity" {
   cluster_name                = aws_eks_cluster.cell.name
   addon_name                  = "eks-pod-identity-agent"
-  addon_version               = "v1.4.0-eksbuild.3"
+  addon_version               = try(local.addons.podIdentity, null)
   resolve_conflicts_on_create = "OVERWRITE"
   configuration_values        = jsonencode({ podLabels = local.bootstrap_pod_labels })
   depends_on                  = [aws_eks_node_group.system]
@@ -217,7 +227,7 @@ resource "aws_eks_addon" "pod_identity" {
 resource "aws_eks_addon" "ebs" {
   cluster_name                = aws_eks_cluster.cell.name
   addon_name                  = "aws-ebs-csi-driver"
-  addon_version               = "v1.66.0-eksbuild.1"
+  addon_version               = try(local.addons.ebsCsi, null)
   resolve_conflicts_on_create = "OVERWRITE"
   pod_identity_association {
     role_arn        = aws_iam_role.ebs.arn
@@ -231,9 +241,18 @@ resource "aws_eks_addon" "ebs" {
       loggingFormat   = "json"
     }
     node     = { podLabels = local.bootstrap_pod_labels, enableWindows = false, loggingFormat = "json" }
-    sidecars = { snapshotter = { forceEnable = false } }
+    sidecars = { snapshotter = { forceEnable = true } }
   })
   depends_on = [aws_eks_addon.pod_identity, aws_iam_role_policy_attachment.ebs, aws_iam_role_policy.ebs_kms]
+}
+
+# CRDs and controller of snapshot.storage.k8s.io; it needs no IAM, and this root reaches only the AWS API.
+resource "aws_eks_addon" "snapshot_controller" {
+  cluster_name                = aws_eks_cluster.cell.name
+  addon_name                  = "snapshot-controller"
+  addon_version               = try(local.addons.snapshotController, null)
+  resolve_conflicts_on_create = "OVERWRITE"
+  depends_on                  = [aws_eks_node_group.system]
 }
 
 output "ebs_key_arn" {

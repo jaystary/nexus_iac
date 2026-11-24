@@ -1,8 +1,8 @@
-# E-60: Karpenter for the CI pool only in the permanent pilot Cell, gated like the M1 capacity.
-# The Cell owns the OIDC provider because it owns the cluster; infra/gateways/aws only references it.
+# The AWS side of Karpenter for every installation; controller, NodePools and EC2NodeClass come from the host chart.
+# This root owns the OIDC provider because it owns the cluster.
 # shortcut: no SQS interruption queue, a Spot loss only fails the Pod and retryStrategy repeats it once; add the queue when long-running Pods must drain on a Spot warning.
 locals {
-  karpenter_oidc          = local.m1_capacity ? trimprefix(aws_eks_cluster.cell.identity[0].oidc[0].issuer, "https://") : ""
+  karpenter_oidc          = trimprefix(aws_eks_cluster.cell.identity[0].oidc[0].issuer, "https://")
   karpenter_owned_tag     = "kubernetes.io/cluster/${local.name}"
   karpenter_nodepool_like = { "aws:ResourceTag/karpenter.sh/nodepool" = "*" }
   karpenter_launch_resources = [
@@ -17,20 +17,18 @@ locals {
 
 # No thumbprint list: AWS validates the EKS issuer itself.
 resource "aws_iam_openid_connect_provider" "host" {
-  count          = local.m1_capacity ? 1 : 0
   url            = aws_eks_cluster.cell.identity[0].oidc[0].issuer
   client_id_list = ["sts.amazonaws.com"]
 }
 
 resource "aws_iam_role" "karpenter" {
-  count = local.m1_capacity ? 1 : 0
-  name  = "${local.name}-karpenter"
+  name = "${local.name}-karpenter"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
       Action    = "sts:AssumeRoleWithWebIdentity"
-      Principal = { Federated = aws_iam_openid_connect_provider.host[0].arn }
+      Principal = { Federated = aws_iam_openid_connect_provider.host.arn }
       Condition = {
         StringEquals = {
           "${local.karpenter_oidc}:sub" = "system:serviceaccount:karpenter:karpenter"
@@ -43,9 +41,8 @@ resource "aws_iam_role" "karpenter" {
 
 # The documented controller policy of Karpenter 1.15.0 without interruption queue, zonal shift and instance profile management.
 resource "aws_iam_role_policy" "karpenter" {
-  count = local.m1_capacity ? 1 : 0
-  name  = "karpenter-controller"
-  role  = aws_iam_role.karpenter[0].name
+  name = "karpenter-controller"
+  role = aws_iam_role.karpenter.name
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -192,14 +189,12 @@ resource "aws_iam_role_policy" "karpenter" {
 
 # The existing node role already has its EC2_LINUX access entry; a fixed profile saves Karpenter any profile rights.
 resource "aws_iam_instance_profile" "karpenter_node" {
-  count = local.m1_capacity ? 1 : 0
-  name  = "${local.name}-karpenter-node"
-  role  = aws_iam_role.node.name
+  name = "${local.name}-karpenter-node"
+  role = aws_iam_role.node.name
 }
 
 # Spot launches decrypt the root volume key as this service-linked role, which the key policy does not name.
 resource "aws_kms_grant" "spot_volumes" {
-  count             = local.m1_capacity ? 1 : 0
   name              = "${local.name}-ec2-spot"
   key_id            = local.installation_ebs_key.arn
   grantee_principal = "arn:aws:iam::${local.spec.account}:role/aws-service-role/spot.amazonaws.com/AWSServiceRoleForEC2Spot"

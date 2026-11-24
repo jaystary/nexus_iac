@@ -1,0 +1,68 @@
+"""Input lint of the keys the host roots read (docs/SPEC.md 4.12): each refusal names its key."""
+
+import copy
+import json
+import pathlib
+import unittest
+
+import check
+
+HERE = pathlib.Path(__file__).resolve().parent
+SCHEMA = json.loads(check.SCHEMA.read_text(encoding="utf-8"))
+ADMIN = "arn:aws:iam::999988887777:user/fabrik-admin"
+
+
+def findings(change):
+    doc = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
+    change(doc["spec"])
+    return check.validate(copy.deepcopy(doc), SCHEMA) + check.manifest_findings_of(doc, "nordwind.yaml")
+
+
+def one(testcase, change, text):
+    found = findings(change)
+    testcase.assertEqual(len(found), 1, found)
+    testcase.assertIn(text, found[0])
+
+
+class HostKeys(unittest.TestCase):
+    def test_the_example_passes(self):
+        self.assertEqual(findings(lambda spec: None), [])
+
+    def test_a_minor_outside_the_supported_hosts(self):
+        one(self, lambda spec: spec["kubernetes"].update(minor="1.37"), "$.spec.kubernetes.minor")
+
+    def test_a_pid_limit_above_the_layers_bound(self):
+        one(self, lambda spec: spec["knoten"].update(podPidsLimit=5000), "$.spec.knoten.podPidsLimit")
+
+    def test_a_factory_name_of_31_characters(self):
+        self.assertEqual(findings(lambda spec: spec.update(factory="a" * 30)), [])
+        one(self, lambda spec: spec.update(factory="a" * 31), "$.spec.factory")
+
+    def test_a_trust_domain_that_is_no_dns_name(self):
+        one(self, lambda spec: spec.update(trustDomain="nordwind"), "$.spec.trustDomain")
+
+    def test_an_add_on_version_that_is_no_eks_build(self):
+        one(self, lambda spec: spec["kubernetes"]["addons"].update(coredns="1.14.7"), "$.spec.kubernetes.addons.coredns")
+
+    def test_a_node_release_of_another_minor(self):
+        self.assertEqual(findings(lambda spec: spec["kubernetes"].update(nodeRelease="1.36.2-20261112")), [])
+        one(self, lambda spec: spec["kubernetes"].update(nodeRelease="1.37.0-20261012"), "spec.kubernetes.nodeRelease")
+
+    def test_the_control_plane_pool(self):
+        one(self, lambda spec: spec["knoten"]["steuerung"].update(typ="m7i.xlarge"), "$.spec.knoten.steuerung.typ")
+        one(self, lambda spec: spec["knoten"]["steuerung"].update(min=2, max=1), "spec.knoten.steuerung.max")
+
+    def test_the_break_glass_role(self):
+        role = "arn:aws:iam::999988887777:role/break-glass"
+        self.assertEqual(findings(lambda spec: spec["zugang"].update(breakGlassRole=role)), [])
+        one(self, lambda spec: spec["zugang"].update(breakGlassRole=role.replace(":role/", ":user/")), "$.spec.zugang.breakGlassRole")
+        one(self, lambda spec: spec["zugang"].update(breakGlassRole=role, admins=[ADMIN, role]), "spec.zugang.breakGlassRole")
+        one(self, lambda spec: spec["zugang"].update(breakGlassRole=role.replace("999988887777", "9" * 12)), "spec.zugang.breakGlassRole")
+
+    def test_keys_of_the_factory_model_are_gone(self):
+        one(self, lambda spec: spec.update(factoryKnoten=1), "unknown field factoryKnoten")
+        one(self, lambda spec: spec["registry"].update(bauRepositories=["werkbank"]), "unknown field bauRepositories")
+
+
+if __name__ == "__main__":
+    unittest.main()

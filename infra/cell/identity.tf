@@ -6,26 +6,21 @@ locals {
   spec          = local.manifest.spec
   # Nodes of the system pool, a setting of the Cell beside its size class (spec 11, "Systemknoten je Cell").
   system_knoten = try(local.spec.systemKnoten, 1)
-  # One node for Forgejo and its database (spec 11, "Datenknoten der Zentrale"); the schema allows 0 and 1.
-  daten_knoten = try(local.spec.datenKnoten, 0) == 1 ? 1 : 0
   # wach or schlaf (spec 11, "Schlaf der Cell 01"): asleep, every node group runs no node and the NAT instance is stopped.
   betrieb = try(local.spec.betrieb, "wach")
   schlaf  = local.betrieb == "schlaf"
-  # Nodes of the Factory pool m1-pilot (spec 11, "Cell als Eingabe"); 0 means no pool, no Karpenter and no EFS.
-  factory_knoten = try(local.spec.factoryKnoten, 0)
-  # The image registry is an input (spec 11, "Kontoweite Namen"): eigen creates eigenbau/*, spiegel/*, mocks/* under its
-  # pfad, vorhanden uses those of another Cell of the account and creates none; a disposable Cell never creates them.
+  # The image registry is an input: eigen creates spiegel/* and paket/* under its pfad, vorhanden uses those of another
+  # installation of the account and creates none; a disposable installation never creates them.
   ecr_praefix = try(local.spec.registry.pfad, "")
 
   disposable_installation = contains(keys(local.spec), "wiederaufbauVon")
-  # cert-manager as the EKS add-on of this root instead of Argo CD (infra/installationen/installation.schema.json, E23.342).
-  grundlage_vor_forgejo = try(local.spec.grundlageVorForgejo, false)
-  owns_shared_resources = !local.disposable_installation
-  registry_eigen        = local.owns_shared_resources && try(local.spec.registry.art, "") == "eigen"
-  shared_owner          = try(local.spec.wiederaufbauVon, local.name)
-  shared_owner_valid    = can(regex("^[a-z][a-z0-9-]{0,19}[a-z0-9]$", local.shared_owner))
-  shared_manifest_path  = "${path.module}/../installationen/${local.shared_owner_valid ? local.shared_owner : "invalid-installation-name"}.yaml"
-  shared_manifest       = try(yamldecode(file(local.shared_manifest_path)), null)
+  owns_shared_resources   = !local.disposable_installation
+  registry_eigen          = local.owns_shared_resources && try(local.spec.registry.art, "") == "eigen"
+  shared_owner            = try(local.spec.wiederaufbauVon, local.name)
+  shared_owner_valid      = can(regex("^[a-z][a-z0-9-]{0,19}[a-z0-9]$", local.shared_owner))
+  shared_manifest_path    = "${path.module}/../installationen/${local.shared_owner_valid ? local.shared_owner : "invalid-installation-name"}.yaml"
+  shared_manifest         = try(yamldecode(file(local.shared_manifest_path)), null)
+  break_glass             = compact([try(local.spec.zugang.breakGlassRole, "")])
 }
 
 output "cell_identity" {
@@ -62,10 +57,10 @@ output "cell_identity" {
     condition = try(
       can(regex("^[0-9]{12}$", local.spec.account)) &&
       length(local.spec.zugang.admins) > 0 &&
-      alltrue([for arn in local.spec.zugang.admins : can(regex("^arn:aws:iam::${local.spec.account}:(user|role)/[A-Za-z0-9+=,.@_/-]+$", arn))]),
+      alltrue([for arn in concat(local.spec.zugang.admins, local.break_glass) : can(regex("^arn:aws:iam::${local.spec.account}:(user|role)/[A-Za-z0-9+=,.@_/-]+$", arn))]),
       false
     )
-    error_message = "The Cell account must contain twelve digits and every configured admin ARN must belong to that account."
+    error_message = "The account must contain twelve digits, and every admin ARN and the break-glass role must belong to that account."
   }
 
   precondition {
@@ -75,14 +70,13 @@ output "cell_identity" {
 
   precondition {
     condition = try(
-      contains([0, 1, 2], local.factory_knoten) && (!local.disposable_installation || local.factory_knoten == 0) &&
       # A permanent Cell names its registry (no default), a disposable one has none (review 17.11.).
       (local.disposable_installation ? !can(local.spec.registry) : contains(["eigen", "vorhanden"], try(local.spec.registry.art, ""))) &&
       try(local.spec.registry.account, local.spec.account) == local.spec.account &&
       try(local.spec.registry.region, local.spec.region) == local.spec.region,
       false
     )
-    error_message = "spec.factoryKnoten must be 0, 1 or 2 and 0 in a disposable Cell; a permanent Cell names spec.registry with art eigen or vorhanden in its account and region, a disposable one none (infra/installationen/installation.schema.json)."
+    error_message = "A permanent Cell names spec.registry with art eigen or vorhanden in its account and region, a disposable one none (infra/installationen/installation.schema.json)."
   }
 
   precondition {

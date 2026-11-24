@@ -49,7 +49,7 @@ def findings(pattern):
 class NoNameLiterals(unittest.TestCase):
     def test_the_files_are_read(self):
         self.assertIn(HERE / "eks.tf", tf_files())
-        self.assertIn(HERE / "experiment-acceptance.tf", tf_files())
+        self.assertIn(HERE / "steuerung.tf", tf_files())
 
     def test_comments_are_not_code(self):
         sample = HERE / "eks.tf"

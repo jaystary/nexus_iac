@@ -24,17 +24,6 @@ AENDERBAR = ("jederzeit", "mit-neuaufbau", "nie")
 # shortcut: a throw-away Cell is rolled out at most 14 days before its end (Vorschlag), until the owner sets the longest proof run.
 ENDE_TAGE = 14
 WERTE = ("enum", "const", "pattern", "minimum", "maximum", "exclusiveMinimum", "format")
-FIXED_SERVICE_REPOSITORIES = frozenset({
-    "zentrale-bootstrap", "spire-bootstrap", "factory-operator", "scad-observer",
-    "agent-api", "pi", "agent-controller", "token-broker", "hookd",
-    "risk-classifier", "gate-service", "referenz-api",
-    "lease-service", "hold-queue", "judge-service", "digest-generator",
-    "mock-factory", "fuseki", "context-store", "forge-bridge",
-    "management-plane", "dokument-leser",
-    "ci-bridge", "blaupause", "openshell-supervisor",
-    "bau-leicht", "bau-schwer", "bau-container", "ledger",
-})
-
 
 class YamlError(Exception):
     pass
@@ -285,14 +274,19 @@ def manifest_findings_of(doc, name):
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) has no namen and no registry; it uses those of its owner")
     if disposable and "trustDomain" in spec:
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) has no trustDomain; it keeps that of its owner")
-    # Spec 11 "Twin-Identität": a Twin is a further Factory with a role on the test root, which a disposable Cell lacks.
-    if disposable and "twins" in spec:
-        out.append(f"{name}: a disposable Cell (wiederaufbauVon) declares no spec.twins; it has no test root")
     # Spec 11 "Optionale vCluster-Sicherung": a disposable rebuild Cell runs no backup root.
     if disposable and "vclusterSicherung" in spec:
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) declares no spec.vclusterSicherung")
-    if isinstance(spec.get("twins"), list) and spec.get("factory") in spec["twins"]:
-        out.append(f"{name}: spec.twins names spec.factory {spec['factory']}; a Twin is a further Factory of the Cell")
+    # The break-glass role is no deploy identity, and infra/cell admits only roles of the installation's account.
+    role = dig(spec, "zugang", "breakGlassRole")
+    if isinstance(role, str) and (role in (dig(spec, "zugang", "admins") or []) or f"::{spec.get('account')}:" not in role):
+        out.append(f"{name}: spec.zugang.breakGlassRole is a role of account {spec.get('account')} and none of spec.zugang.admins")
+    pool = dig(spec, "knoten", "steuerung") or {}
+    if isinstance(pool.get("max"), int) and pool["max"] < pool.get("min", 1):
+        out.append(f"{name}: spec.knoten.steuerung.max {pool['max']} is below min {pool.get('min', 1)}")
+    release, minor = dig(spec, "kubernetes", "nodeRelease"), dig(spec, "kubernetes", "minor")
+    if isinstance(release, str) and not release.startswith(f"{minor}."):
+        out.append(f"{name}: spec.kubernetes.nodeRelease {release} is no release of spec.kubernetes.minor {minor}")
     for field in ("namen", "registry", "trustDomain"):
         if not disposable and field not in spec:
             out.append(f"{name}: a permanent Cell names spec.{field}")
@@ -305,18 +299,6 @@ def manifest_findings_of(doc, name):
     registry = spec.get("registry")
     if isinstance(registry, dict) and (registry.get("account"), registry.get("region")) != (spec.get("account"), spec.get("region")):
         out.append(f"{name}: a registry in another account or region needs a digest-equal copy step, which is not built (spec 11)")
-    # infra/cell reads the list without a default for an own registry (spec 11, "Bau-Repositories als Eingabe").
-    if isinstance(registry, dict) and registry.get("art") == "eigen" and "bauRepositories" not in registry:
-        out.append(f"{name}: registry.art eigen names registry.bauRepositories, the build repositories infra/cell creates (spec 11)")
-    if isinstance(registry, dict) and isinstance(registry.get("extraServiceRepositories"), list):
-        bau_repos = set(registry.get("bauRepositories") or [])
-        for repo in registry["extraServiceRepositories"]:
-            if not isinstance(repo, str):
-                continue
-            if repo in FIXED_SERVICE_REPOSITORIES:
-                out.append(f"{name}: registry.extraServiceRepositories names fixed service repository {repo}")
-            if repo in bau_repos:
-                out.append(f"{name}: registry.extraServiceRepositories overlaps with registry.bauRepositories on {repo}")
     # The repositories carry pfad (infra/cell-module/identity.tf), their consumers do not yet: refused until they do.
     if isinstance(registry, dict) and registry.get("pfad"):
         out.append(f"{name}: registry.pfad {registry['pfad']} is not carried by infra/spiegel.sh, the add-on registry and "
@@ -332,7 +314,7 @@ def manifest_findings_of(doc, name):
 
 
 def manifest_findings(paths, schema):
-    out, ports, owners, users, prefixes, trusts, kept, borrowed = [], {}, {}, [], {}, {}, set(), []
+    out, ports, owners, users, prefixes, trusts = [], {}, {}, [], {}, {}
     for path in paths:
         try:
             doc = parse_yaml(path.read_text(encoding="utf-8"))
@@ -353,18 +335,6 @@ def manifest_findings(paths, schema):
         if name != path.stem:
             out.append(f"{path.name}: metadata.name {name!r} must equal the file name")
         out += manifest_findings_of(doc, path.name)
-        # Spec 11 "Twin-Identität" (AK-11-84): a Twin of the Cell is a Twin of its Factory. A Factory manifest holds flow maps
-        # parse_yaml does not read, so twinVon is read as a line of its pruefung block; a name without a manifest is only declared.
-        twins = dig(doc, "spec", "twins")
-        for twin in twins if isinstance(twins, list) else []:
-            factory = path.absolute().parents[2] / "blaupause" / "factories" / f"{twin}.yaml"
-            if not isinstance(twin, str) or not factory.is_file():
-                continue
-            von = re.search(r'^  pruefung:\n(?:    .*\n)*?    twinVon: *"?([^"\s]+)"? *$', factory.read_text(encoding="utf-8"), re.M)
-            if not von:
-                out.append(f"{path.name}: blaupause/factories/{twin}.yaml has no spec.pruefung.twinVon; a Twin is a Factory with pruefung")
-            elif von.group(1) != dig(doc, "spec", "factory"):
-                out.append(f"{path.name}: twinVon {von.group(1)} of the Twin {twin} is not spec.factory {dig(doc, 'spec', 'factory')}")
         if port is not None:
             if port in ports:
                 out.append(f"{path.name}: tunnelPort {port} is also used by {ports[port]}")
@@ -379,25 +349,18 @@ def manifest_findings(paths, schema):
                 owners.setdefault(where, path.name)
             else:
                 users.append((path.name, where))
-        # Spec 10 "Root-Bindung je Cell": no two permanent Cells share a SPIRE trust domain (Vorschlag: per repository, stricter
-        # than per account); a throw-away Cell takes one of a permanent Cell of its account, as consumers still name bau.fabrik (E23.339).
+        # Every installation has its own SPIRE root (docs/SPEC.md 4.5): no two share a trust domain.
         trust = dig(doc, "spec", "trustDomain")
-        throw_away = ende_grund(doc, parse_yaml(account_file.read_text(encoding="utf-8")) if account_file.is_file() else {}) is None
-        if trust is not None and not throw_away:
+        if trust is not None:
             if trust in trusts:
                 out.append(f"{path.name}: spec.trustDomain {trust} is also used by {trusts[trust]}")
             trusts.setdefault(trust, path.name)
-            kept.add((account, trust))
-        elif trust is not None:
-            borrowed.append((path.name, account, trust))
         praefix = dig(doc, "spec", "namen", "praefix")
         if praefix is not None:
             if (account, praefix) in prefixes:
                 out.append(f"{path.name}: namen.praefix {praefix} is also used by {prefixes[account, praefix]} in account {account}")
             prefixes.setdefault((account, praefix), path.name)
     out += [f"{n}: registry {where} is vorhanden, but no Cell owns it (art: eigen)" for n, where in users if where not in owners]
-    out += [f"{n}: spec.trustDomain {trust} of a throw-away Cell is that of no permanent Cell in account {account}; it keeps that of one (spec 10)"
-            for n, account, trust in borrowed if (account, trust) not in kept]
     return out + further_factory_findings(paths)
 
 
