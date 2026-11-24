@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""The layer's part of bootstrap.py against a Forgejo that only remembers: the rule of main requires the status of the
-manifest, the webhook is signed with the key of Secrets Manager, and a second run writes nothing. Standard library only."""
+"""The layer's part of bootstrap.py against a Forgejo that only remembers: the seed before the rule of main, the status
+required once main holds installation.yaml, the team of /forgejo, Argo CD's reading account with its token in Secrets
+Manager, the webhook signed with the key of Secrets Manager, repairs of drift, failures of Secrets Manager, and a second run
+that writes nothing. Standard library only."""
+import base64
 import importlib.util
+import io
 import json
 import pathlib
 import types
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 
 HERE = pathlib.Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("bootstrap", HERE / "bootstrap.py")
@@ -15,52 +20,156 @@ _spec.loader.exec_module(bootstrap)
 
 class Forgejo:
     def __init__(self):
-        self.da, self.writes = {}, []
+        self.da, self.writes, self.listen = {}, [], {}
 
     def request(self, method, path, body=None):
         path = path.split("?")[0]
         if method == "GET":
-            if path.endswith("/hooks"):
-                return 200, [v for k, v in self.da.items() if k.startswith(path + "/")]
+            if path in self.listen:
+                return 200, self.listen[path]
             return (200, self.da[path]) if path in self.da else (404, None)
         self.writes.append((method, path, body))
+        teile = path.split("/")
         if path == "/orgs":
             self.da[f"/orgs/{body['username']}"] = body
-        elif path.endswith("/repos"):
-            self.da[f"/repos/{path.split('/')[2]}/{body['name']}"] = body
+        elif path.endswith("/repos") and teile[1] == "orgs":
+            self.da[f"/repos/{teile[2]}/{body['name']}"] = dict(body)
+        elif method == "PATCH" and teile[1] == "repos" and len(teile) == 4:
+            self.da[path].update(body)
+        elif path.endswith("/contents/tombstones.yaml"):
+            self.da[f"/repos/{teile[2]}/{teile[3]}/branches/main"] = {"name": "main"}
+            self.da[f"/repos/{teile[2]}/{teile[3]}/contents/tombstones.yaml"] = body
         elif path.endswith("/branch_protections"):
             self.da[f"{path}/{body['rule_name']}"] = body
+        elif "/branch_protections/" in path:
+            self.da[path] = body
         elif path.endswith("/hooks"):
-            self.da[f"{path}/1"] = dict(body, id=1)
+            self.listen.setdefault(path, []).append(dict(body, id=len(self.listen.get(path, [])) + 1))
+        elif "/hooks/" in path:
+            hooks = self.listen["/".join(teile[:-1])]
+            next(h for h in hooks if h["id"] == int(teile[-1])).update(body)
+        elif path.endswith("/teams") and teile[1] == "orgs":
+            self.listen.setdefault(path, []).append(dict(body, id=7))
+        elif teile[1] == "repos" and teile[4] == "teams":
+            self.listen.setdefault("/teams/7/repos", []).append({"full_name": f"{teile[2]}/{teile[3]}"})
+        elif path == "/admin/users":
+            self.da[f"/users/{body['username']}"] = {"login": body["username"], "id": 11}
+        elif "/collaborators/" in path:
+            self.da[f"{path}/permission"] = {"permission": body["permission"]}
         return 201, None
 
 
 class Umgebung:
+    def __init__(self, antwort=None, container=True):
+        self.antwort = antwort if antwort is not None else {"SecretString": json.dumps({"current": "k" * 40})}
+        self.container, self.abgelegt, self.asked = container, {}, None
+
     def sm(self, verb, name, eingabe=None):
         self.asked = (verb, name)
-        return types.SimpleNamespace(returncode=0, stdout=json.dumps({"SecretString": json.dumps({"current": "k" * 40})}), stderr="")
+        if self.antwort == "fehlt":
+            return types.SimpleNamespace(returncode=254, stdout="", stderr="ResourceNotFoundException")
+        return types.SimpleNamespace(returncode=0, stdout=json.dumps(self.antwort), stderr="")
+
+    def ablage_bereit(self, a):
+        return self.container
+
+    def ablage_da(self, a):
+        return a["name"] in self.abgelegt
+
+    def token_ausstellen(self, konto, scopes):
+        self.scopes = scopes
+        return "a" * 40
+
+    def ablegen(self, a, konto, wert, repo=None):
+        self.abgelegt[a["name"]] = wert
+
+
+def lauf(name, api, umgebung, *args):
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        return bootstrap.main([name, *args], umgebung=umgebung, api=api)
+
+
+NAMES = [p.stem for p in sorted((HERE.parent / "installationen").glob("*.yaml")) if "git" in (bootstrap.installation(p.stem) or {})]
 
 
 class Schicht(unittest.TestCase):
-    def test_each_installation_with_spec_git(self):
-        names = [p.stem for p in sorted((HERE.parent / "installationen").glob("*.yaml")) if "git" in (bootstrap.installation(p.stem) or {})]
-        self.assertTrue(names)
-        for name in names:
+    def test_an_installation_with_spec_git_exists(self):
+        self.assertTrue(NAMES)
+
+    def test_first_run_seeds_then_locks_and_a_second_run_writes_nothing(self):
+        for name in NAMES:
             spec, api, umgebung = bootstrap.installation(name), Forgejo(), Umgebung()
-            self.assertEqual(bootstrap.main([name], umgebung=umgebung, api=api), 0)
+            self.assertEqual(lauf(name, api, umgebung), 0)
             repo = spec["git"]["declarationRepo"]
-            rule = api.da[f"/repos/{repo}/branch_protections/main"]
-            self.assertEqual(rule["status_check_contexts"], [f"{spec['git']['statusContext']}/check"])
-            self.assertTrue(rule["enable_status_check"] and rule["apply_to_admins"] and not rule["enable_push"])
-            hook = api.da[f"/repos/{repo}/hooks/1"]
+            seed = [i for i, w in enumerate(api.writes) if w[1].endswith("/contents/tombstones.yaml")]
+            rule = [i for i, w in enumerate(api.writes) if w[1].endswith("/branch_protections")]
+            self.assertEqual(len(seed), 1)
+            self.assertLess(seed[0], rule[0])
+            self.assertEqual(base64.b64decode(api.writes[seed[0]][2]["content"]), b"schema: workspaces/v1\ntombstones: []\n")
+            self.assertTrue(api.da[f"/repos/{repo}"]["private"])
+            regel = api.da[f"/repos/{repo}/branch_protections/main"]
+            self.assertTrue(regel["apply_to_admins"] and not regel["enable_push"])
+            self.assertFalse(regel["enable_status_check"])  # no installation.yaml on main yet: the first pull request merges by review
+            hook = api.listen[f"/repos/{repo}/hooks"][0]
             namespace = spec["workspaces"]["controller"]["namespace"]
             self.assertEqual(hook["config"]["url"], f"http://workspace-controller.{namespace}.svc.cluster.local:8080/webhooks/git")
-            self.assertEqual(umgebung.asked[0], "get-secret-value")
+            self.assertEqual(hook["config"]["secret"], "k" * 40)
             self.assertTrue(umgebung.asked[1].endswith(f"/{spec['workspaces']['controller']['webhookSecretName']}"))
+            self.assertEqual(api.listen[f"/orgs/{repo.split('/')[0]}/teams"][0]["units_map"], {"repo.code": "write", "repo.pulls": "write"})
+            self.assertIn(f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration", umgebung.abgelegt)
+            self.assertEqual(umgebung.scopes, ["read:repository"])
+            self.assertEqual(api.da[f"/repos/{repo}/collaborators/argocd-deklaration/permission"], {"permission": "read"})
             written = len(api.writes)
-            self.assertEqual(written, 4)  # organisation, repository, rule, webhook
-            self.assertEqual(bootstrap.main([name], umgebung=umgebung, api=api), 0)
-            self.assertEqual(len(api.writes), written)
+            self.assertEqual(lauf(name, api, umgebung), 0)
+            self.assertEqual(api.writes[written:], [])
+
+    def test_installation_yaml_on_main_adds_the_status(self):
+        for name in NAMES:
+            spec, api, umgebung = bootstrap.installation(name), Forgejo(), Umgebung()
+            lauf(name, api, umgebung)
+            repo = spec["git"]["declarationRepo"]
+            api.da[f"/repos/{repo}/contents/installation.yaml"] = {"name": "installation.yaml"}
+            self.assertEqual(lauf(name, api, umgebung), 0)
+            regel = api.da[f"/repos/{repo}/branch_protections/main"]
+            self.assertTrue(regel["enable_status_check"])
+            self.assertEqual(regel["status_check_contexts"], [f"{spec['git']['statusContext']}/check"])
+
+    def test_drift_is_repaired(self):
+        for name in NAMES:
+            spec, api, umgebung = bootstrap.installation(name), Forgejo(), Umgebung()
+            lauf(name, api, umgebung)
+            repo = spec["git"]["declarationRepo"]
+            api.da[f"/repos/{repo}"]["private"] = False
+            hook = api.listen[f"/repos/{repo}/hooks"][0]
+            hook["config"]["content_type"], hook["events"] = "form", ["push"]
+            written = len(api.writes)
+            self.assertEqual(lauf(name, api, umgebung), 0)
+            self.assertIn(("PATCH", f"/repos/{repo}", {"private": True}), api.writes[written:])
+            self.assertEqual(hook["config"]["content_type"], "json")
+            self.assertEqual(hook["events"], ["pull_request", "pull_request_review", "push"])
+
+    def test_a_binary_value_is_read_like_a_string(self):
+        for name in NAMES:
+            api = Forgejo()
+            wert = base64.b64encode(json.dumps({"current": "b" * 40}).encode()).decode()
+            self.assertEqual(lauf(name, api, Umgebung(antwort={"SecretBinary": wert})), 0)
+            repo = bootstrap.installation(name)["git"]["declarationRepo"]
+            self.assertEqual(api.listen[f"/repos/{repo}/hooks"][0]["config"]["secret"], "b" * 40)
+
+    def test_secrets_manager_failures_fail_the_run(self):
+        for name in NAMES:
+            for umgebung in (Umgebung(antwort="fehlt"), Umgebung(antwort={"SecretString": "{}"}), Umgebung(antwort={"x": 1}),
+                             Umgebung(container=False)):
+                api = Forgejo()
+                self.assertEqual(lauf(name, api, umgebung), 1, umgebung.antwort)
+                repo = bootstrap.installation(name)["git"]["declarationRepo"]
+                self.assertNotIn(f"/repos/{repo}/hooks", api.listen)
+
+    def test_dry_run_writes_nothing(self):
+        for name in NAMES:
+            api = Forgejo()
+            self.assertEqual(lauf(name, api, Umgebung(), "--dry-run"), 0)
+            self.assertEqual(api.writes, [])
 
 
 if __name__ == "__main__":
