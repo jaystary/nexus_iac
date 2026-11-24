@@ -1,5 +1,5 @@
 # Probe of the two rule kinds the workspace layer renders for a Stream (docs/SPEC.md 6.9), applied by hand and deleted again:
-# tools/ausrollen/ausserhalb-iac.md, "A2". The registry is the example's; the command there puts the installation's in.
+# tools/ausrollen/ausserhalb-iac.md, "A2". The registry is the example's (nordwind); the command there puts the installation's in.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -34,7 +34,7 @@ spec:
     seccompProfile: {type: RuntimeDefault}
   containers:
     - name: probe
-      image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/spiegel/mirror.gcr.io/library/alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+      image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/mirror.gcr.io/library/alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
       command: [sleep, "7200"]
       resources:
         requests: {cpu: 10m, memory: 16Mi}
@@ -42,24 +42,3 @@ spec:
       securityContext:
         allowPrivilegeEscalation: false
         capabilities: {drop: [ALL]}
----
-# The host's side: the host chart puts ingress rules on the CoreDNS pods that name their clients, so CoreDNS under Cilium
-# answers no other namespace. This opens it to the probe; the probe asks whether the layer's egress rules work.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: cilium-probe-dns
-  namespace: kube-system
-spec:
-  podSelector:
-    matchLabels:
-      k8s-app: kube-dns
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: cilium-probe
-      ports:
-        - {protocol: UDP, port: 53}
-        - {protocol: TCP, port: 53}
