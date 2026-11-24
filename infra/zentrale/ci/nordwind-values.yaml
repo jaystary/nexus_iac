@@ -8,7 +8,7 @@ identity:
   realm: nordwind
   host: keycloak.zentrale.svc.cluster.local
 controllerNamespace: ws-ctrl
-labelPrefix: workspace.example.org
+labelPrefix: ws.nordwind.example.org
 deklaration:
   organisation: nordwind
   url: https://forgejo.zentrale.svc.cluster.local:8444/nordwind/declarations.git

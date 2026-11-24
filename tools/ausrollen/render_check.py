@@ -3,7 +3,8 @@
 
 Usage: render_check.py VALUES FILE...     exit 1 with one line per finding; REGISTRY is derived.registry of VALUES
 - every container, init and ephemeral container of a workload, and the proxy image of an AgentgatewayParameters, is
-  <REGISTRY>/spiegel/<source>@sha256:<64 hex>, also where a chart's default chooses it;
+  <REGISTRY>/spiegel/<source>@sha256:<64 hex>, also where a chart's default chooses it, or an own build of the
+  installation's registry, <REGISTRY>/eigenbau/<name>@sha256:<64 hex> (the Zentrale's bootstrap image);
 - no Service of type LoadBalancer or NodePort;
 - no NetworkPolicy or CiliumNetworkPolicy in kube-system selects CoreDNS (k8s-app: kube-dns) for ingress: CoreDNS serves
   every pod of the cluster, and one such policy turns its ingress into an allow-list that drops every client not named.
@@ -54,7 +55,7 @@ def main(argv):
         return 2
     with open(argv[0], encoding="utf-8") as f:
         registry = yaml.safe_load(f)["derived"]["registry"]
-    image = re.compile(re.escape(registry) + r"/spiegel/[^@\s]+@sha256:[0-9a-f]{64}$")
+    image = re.compile(re.escape(registry) + r"/(spiegel/[^@\s]+|eigenbau/[a-z0-9-]+)@sha256:[0-9a-f]{64}$")
     out, count = [], 0
     for where in argv[1:]:
         with open(where, encoding="utf-8") as f:

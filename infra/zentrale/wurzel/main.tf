@@ -185,12 +185,14 @@ data "terraform_remote_state" "cell" {
 }
 
 resource "helm_release" "zentrale" {
-  name          = "zentrale"
-  namespace     = "zentrale"
-  chart         = local.chart
-  values        = local.zentrale_values
-  description   = "chart ${local.chart_sha256}"
-  wait_for_jobs = true
+  name      = "zentrale"
+  namespace = "zentrale"
+  # The host chart is the namespace's one writer.
+  create_namespace = false
+  chart            = local.chart
+  values           = local.zentrale_values
+  description      = "chart ${local.chart_sha256}"
+  wait_for_jobs    = true
   # A first install that failed late leaves a failed record the state does not know: the next create installs over it. Helm
   # replaces only a failed or uninstalled last record, never a deployed release.
   replace = true

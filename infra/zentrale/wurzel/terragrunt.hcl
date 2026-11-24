@@ -13,7 +13,13 @@ locals {
 # start under Cilium; the host chart writes its namespace and the SecretStore its Job datenbank-rollen reads) and
 # infra/datenbank, destroyed before them, while the cluster and its CSI driver still delete the volumes its release leaves.
 dependencies {
-  paths = ["../../cell", "../../cell-addons", "../../datenbank"]
+  paths = ["../../cell", "../../cell-addons"]
+}
+
+# Only the order: the root reads the instance back by its name, not through outputs.
+dependency "datenbank" {
+  config_path  = "../../datenbank"
+  skip_outputs = true
 }
 
 # Only an installation with an end is ever destroyed.
