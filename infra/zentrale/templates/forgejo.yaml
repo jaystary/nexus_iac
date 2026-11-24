@@ -92,7 +92,7 @@
     fi
     # The secret is read only inside this trusted service container, never by the caller.
     # Login needs the group /forgejo; group_paths is the full-path mapper of the client (infra/zentrale/keycloak). Keycloak names
-    # itself by the identity host (KC_HOSTNAME), so discovery asks under that name: the cluster's DNS rewrites it to the Service.
+    # itself by the identity host (KC_HOSTNAME), so discovery asks under that name, the Service's own.
     if ! cli admin auth "$@" --name keycloak --provider openidConnect \
       --key forgejo --secret "$(cat /var/run/oidc/client-secret)" \
       --auto-discover-url 'https://{{ required "identity.host is spec.eintritt.identityHost of the manifest" .Values.identity.host }}:8443/realms/{{ required "identity.realm is spec.identity.realm of the manifest" .Values.identity.realm }}/.well-known/openid-configuration' \

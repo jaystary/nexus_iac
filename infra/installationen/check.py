@@ -23,6 +23,9 @@ NAMEN = HERE / "namen.json"
 AENDERBAR = ("jederzeit", "mit-neuaufbau", "nie")
 # shortcut: a throw-away Cell is rolled out at most 14 days before its end (Vorschlag), until the owner sets the longest proof run.
 ENDE_TAGE = 14
+# shortcut: the identity host is Keycloak's own Service name, since no CoreDNS rewrite to another name is built (SPEC 4.2);
+# replace when infra/cell writes that rewrite.
+IDENTITY_HOST = "keycloak.zentrale.svc.cluster.local"
 WERTE = ("enum", "const", "pattern", "minimum", "maximum", "exclusiveMinimum", "format")
 
 class YamlError(Exception):
@@ -314,6 +317,10 @@ def manifest_findings_of(doc, name, konto=None):
     if isinstance(spec.get("netz"), dict) and spec["netz"].get("cni") == "eni":
         out.append(f"{name}: spec.netz.cni eni is not built: it needs infra/cell without the vpc-cni add-on, an IAM role for "
                    "the Cilium operator, the taint node.cilium.io/agent-not-ready and Cilium's ENI values (docs/SPEC.md 4.2)")
+    host = dig(spec, "eintritt", "identityHost")
+    if host is not None and host != IDENTITY_HOST:
+        out.append(f"{name}: spec.eintritt.identityHost {host} is not {IDENTITY_HOST}; the CoreDNS rewrite that would resolve "
+                   "another name inside the cluster is not built")
     argocd = spec.get("argocd")
     if isinstance(argocd, dict) and isinstance(argocd.get("reconciliationJitter"), str):
         timeout_raw = argocd.get("reconciliationTimeout", "60s")

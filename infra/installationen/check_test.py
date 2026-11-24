@@ -78,5 +78,17 @@ class HostKeys(unittest.TestCase):
         one(self, lambda spec: spec["registry"].update(bauRepositories=["werkbank"]), "unknown field bauRepositories")
 
 
+class IdentityHost(unittest.TestCase):
+    def test_the_example_uses_the_service_name(self):
+        doc = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(doc["spec"]["eintritt"]["identityHost"], check.IDENTITY_HOST)
+
+    def test_another_identity_host_is_refused(self):
+        found = findings(lambda spec: spec["eintritt"].update(identityHost="id.nordwind.example.org"))
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("spec.eintritt.identityHost", found[0])
+        self.assertIn("not built", found[0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -589,7 +589,7 @@
           },
           "properties": {
             "identityHost": {
-              "description": "Host name of the identity service: KC_HOSTNAME is https://<identityHost>:8443, the certificate keycloak-tls carries it, and every token's issuer starts with it. Inside the cluster the CoreDNS rewrite of infra/cell resolves it to keycloak.zentrale.svc.cluster.local; a person reaches it by a port-forward and one hosts line.",
+              "description": "Host name of the identity service: KC_HOSTNAME is https://<identityHost>:8443, the certificate keycloak-tls carries it, and every token's issuer starts with it. It must be keycloak.zentrale.svc.cluster.local, the Service's own name, which the cluster resolves without a rewrite; infra/installationen/check.py refuses any other, as the CoreDNS rewrite is not built. A person reaches it by a port-forward and a hosts line for 127.0.0.1 and ::1.",
               "type": "string",
               "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$",
               "maxLength": 253,

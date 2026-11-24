@@ -80,7 +80,7 @@ spec:
     speicherGb: 20
     sicherungTage: 7
   eintritt:
-    identityHost: id.nordwind.example.org
+    identityHost: keycloak.zentrale.svc.cluster.local
   identity:
     realm: nordwind
     groupClaim: groups

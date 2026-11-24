@@ -186,7 +186,7 @@
         "host": {
           "type": "string",
           "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+)?$",
-          "description": "spec.eintritt.identityHost: KC_HOSTNAME is https://<host>:8443, and the certificate keycloak-tls carries it beside the Service name."
+          "description": "spec.eintritt.identityHost: KC_HOSTNAME is https://<host>:8443, and the certificate keycloak-tls carries it, once when it is the Service name."
         }
       }
     },
