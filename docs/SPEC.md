@@ -413,6 +413,19 @@ One generator: the output-only root `infra/installation`. Its `dependency` block
 
 Every operation is a declaration and a deterministic writer. Release: a pin in `images.txt` or `Chart.yaml`, `make spiegel`, `make ausrollen`; Argo CD syncs by digest. Rollback: the previous version and digest in the input, the same two commands. Database restore: RDS point-in-time restore and a changed endpoint input. Scaling: Karpenter by NodePool limits, node groups by input, Streams by declaration. A Stream's restore follows the layer's runbook (L `docs/runbooks/restore-admin-stream.md`). None of these calls a model.
 
+Where the Zentrale's state lives and what restores it (B1):
+
+| State | Lives in | Restored by |
+|---|---|---|
+| Keycloak: users, memberships, sessions, the clients the controller makes | RDS database `keycloak` | RDS point-in-time restore and `spec.datenbank.endpunkt` |
+| Keycloak: realm, group tree, identity provider, controller client | code in `infra/zentrale/keycloak` and the chart's realm import, and the same database | a new apply; the database as above |
+| Keycloak: cache | memory of the two pods (`ispn`) | the other pod; a new pod joins |
+| Forgejo: repositories, attachments | volume of the claim `forgejo-data` | a DLM snapshot into a new claim |
+| Forgejo: users, organisations, pull requests, branch rules, webhooks, tokens | RDS database `forgejo` | RDS point-in-time restore to the snapshot's time |
+| Secrets of both (database roles, Forgejo keys, OIDC client, bootstrap admin) | Secrets Manager, written once by `PushSecret` | the `ExternalSecret` reads them back into a rebuilt cluster |
+| RDS master login | Secrets Manager, managed by RDS per instance | a restored instance gets its own |
+| The installation's CA and certificates | Secrets in the cluster (cert-manager) | not backed up: a rebuilt cluster issues a new CA, whose public part is handed out again (`issuer_ca_pem`) |
+
 ## 8. Work packages
 
 Group 1 ends in the live proof of section 9 (standalone, one Stream). Group 2 brings the production properties of Part B. Each proof below runs on a throwaway installation from this repository and is torn down after it; state and KMS keys stay. A0 comes in front: it has no proof against AWS.
