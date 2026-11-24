@@ -19,8 +19,8 @@ ghcr.io/spiffe/spire-server:1.15.4@sha256:a728418a76e5054e977680a7c70a291f933892
 ghcr.io/spiffe/spire-agent:1.15.4@sha256:adc9e89e171af5764b29f9ffc9d3296b8033ba8c6ca11bcadbb56099170d526e
 ghcr.io/spiffe/spiffe-csi-driver:0.2.13@sha256:6f1ba5d635ba9bf55ae69ba11d71bf169c8fa3e0139a5063738cbc227c8b5546
 registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.0@sha256:b7fefd08651f00ac4df1a196ed4c621c2451fbb899297fe9fad9e36c667af0c0
-# E-32 permits only Argo CD's shorter release age; immutable ARM64 evidence: infra/argocd/upstream.json.
-quay.io/argoproj/argocd:v3.5.6@sha256:35cab048d4536c3214c4b3d01da45803b943e4470ad3637d925d0a927c074986
+# Argo CD v3.6.1, the version the workspace layer is tested on: upstream index amd64+arm64+s390x+ppc64le, created 2026-11-04. Runtime pins: infra/argocd/runtime.json.
+quay.io/argoproj/argocd:v3.6.1@sha256:296e3d74f449b2ce45265613fcb68c18ed7366488360c8ea32f5f2a93d2e5c54
 docker.io/library/redis:8.2.10-alpine@sha256:0f16771e42330c740f93cc57e2ebd1d60c75569b6e4e2aa90ff4bc8f65618078
 # E39 accepted only for the exact Kata4.3.1 source/chart/image tuple bound in age.py and infra/kata/upstream.json.
 quay.io/kata-containers/kata-deploy:4.3.1@sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a
@@ -57,8 +57,8 @@ docker.io/temporalio/server:1.32.1@sha256:acecbab5b0b8ae9cf4012b508866ca97feda37
 docker.io/temporalio/admin-tools:1.32.1@sha256:9ef0dc5b063bf4ffd5c1512de72e0e73e225bd2c7006a18ce69bd592a8862a83
 docker.io/library/postgres:16.14-trixie@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
 docker.io/kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
-# Helm charts as OCI artifacts (E14.10, Spec 51); roots pull them by digest from the mirror, never from GitHub or a chart index. 7-day rule E-76; GitHub release instants (age.py CHART_RELEASES): argo-cd 10.11.6 2026-10-26T10:28:02Z, cloudnative-pg 0.29.1 2026-09-23T16:56:39Z.
-ghcr.io/argoproj/argo-helm/argo-cd:10.11.6@sha256:90f462a0695121f65a71cd053619f80023b4efef6bc211f750ffcaaa1628b5b6
+# Helm charts as OCI artifacts (E14.10, Spec 51); roots pull them by digest from the mirror, never from GitHub or a chart index. 7-day rule E-76; GitHub release instants (age.py CHART_RELEASES): argo-cd 10.18.0 (appVersion v3.6.1) 2026-11-11T15:05:40Z, cloudnative-pg 0.29.1 2026-09-23T16:56:39Z.
+ghcr.io/argoproj/argo-helm/argo-cd:10.18.0@sha256:b9e529e96ae02d215dd4a3d354a40f7f393f4a3379337114de5926f99b7ac52e
 ghcr.io/cloudnative-pg/charts/cloudnative-pg:0.29.1@sha256:3245fa051bb21d0dd9246272f57a2760b4234817a164a3167d2a1e7fb9f63fd9
 # kueue 0.20.4 is published as OCI chart by registry.k8s.io, release 2026-10-29T13:20:20Z.
 registry.k8s.io/kueue/charts/kueue:0.20.4@sha256:f583edffec554671dba5c0d4df0676b35984b7c678b0f722298a53db562bfd8b
@@ -66,9 +66,9 @@ registry.k8s.io/kueue/charts/kueue:0.20.4@sha256:f583edffec554671dba5c0d4df0676b
 go.temporal.io/helm-charts/temporal:1.7.0@sha256:b8e8cdbed004ff49390abe59eb64f463e372f68e6547fe3d92f213e987e53ac6
 # vcluster 0.37.3 has no OCI upstream either: chart-oci.sh vcluster packs the charts.loft.sh archive (SHA-256 96ac5c5f…), published 2026-10-05T18:51:02Z.
 charts.loft.sh/vcluster:0.37.3@sha256:62349eb715ea7bda388ba15edb8ace880f44dad68e885ee254f50de29adfd6ad
-# External Secrets Operator 2.14.0 (E14.14e, E-122 point 1): image index amd64+arm64 released 2026-10-23T15:06:48Z, chart released 2026-10-23T16:22:37Z as OCI by the project.
-ghcr.io/external-secrets/external-secrets:v2.14.0@sha256:10608eb53e636e744903d5f3657a4d9c44e28d9d9c181b73e07bc7dd2e6884dc
-ghcr.io/external-secrets/charts/external-secrets:2.14.0@sha256:0e3d45f11522f2730ff55deef57bc43e0ff4aadc00bdab5557fa4d354b0c3ab7
+# External Secrets Operator 2.15.0 (the project supports only its current minor): image index released 2026-11-10T09:46:53Z, chart released 2026-11-10T11:18:09Z as OCI by the project.
+ghcr.io/external-secrets/external-secrets:v2.15.0@sha256:6888f243e5f8f7592c6d7fae2a5547c9e33531441b47b53807b9093b25a00e31
+ghcr.io/external-secrets/charts/external-secrets:2.15.0@sha256:839666a0c7dd395b4c6bdc616e31b3a839407afbedf33620696578ab6f2268cb
 # cert-manager v1.21.2 chart (E14.14h): OCI by the project, the same archive as charts.jetstack.io (SHA-256 73a56e17...), chart time 2026-09-11T06:54:32Z.
 quay.io/jetstack/charts/cert-manager:v1.21.2@sha256:634dce9c13b56677a2c05e2ab76c312d0be2664022d5dd05815da67e1fd5f610
 # Toolchain of eigenbau/bau-container (E21.113, Spec 48 section 5.4): Rust 1.95.0 as infra/build/supervisor.sh, index amd64+arm64+ppc64le, created 2026-04-16 (E-76: 7 days); copied by make spiegel (Root).

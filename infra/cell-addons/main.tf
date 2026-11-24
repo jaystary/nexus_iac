@@ -107,7 +107,7 @@ locals {
     "fabrik.example.org/agent"   = "bootstrap"
   }
   pod_security = { runAsNonRoot = true, runAsUser = 999, runAsGroup = 999, fsGroup = 999, seccompProfile = { type = "RuntimeDefault" } }
-  # shortcut: CPU requests (proposal) sized for a small ARM system node, because the runtime pins are ARM64 only; raise them
+  # shortcut: CPU requests (proposal) sized for a small ARM system node, because the Redis pin is ARM64 only; raise them
   # with the first measurement on a probe.
   large = { requests = { cpu = "50m", memory = "128Mi" }, limits = { cpu = "500m", memory = "512Mi" } }
   # The application controller caches every object of the host and of each vCluster; 512Mi got it OOM-killed with one.

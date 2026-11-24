@@ -13,8 +13,8 @@ OBSERVABILITY_PINS = ('docker.io/otel/opentelemetry-collector-contrib:0.164.0@sh
 # the mirror stays closed until the minimum age has passed. shortcut: 7 days until the Blaupause v1 acceptance (E-76 point 10), 14 days afterwards.
 CHART_MIN_AGE = datetime.timedelta(days=7)
 CHART_RELEASES = {
-    "ghcr.io/argoproj/argo-helm/argo-cd:10.11.6@sha256:90f462a0695121f65a71cd053619f80023b4efef6bc211f750ffcaaa1628b5b6":
-        datetime.datetime(2026, 10, 26, 10, 28, 2, tzinfo=datetime.timezone.utc),
+    "ghcr.io/argoproj/argo-helm/argo-cd:10.18.0@sha256:b9e529e96ae02d215dd4a3d354a40f7f393f4a3379337114de5926f99b7ac52e":
+        datetime.datetime(2026, 11, 11, 15, 5, 40, tzinfo=datetime.timezone.utc),
     "ghcr.io/cloudnative-pg/charts/cloudnative-pg:0.29.1@sha256:3245fa051bb21d0dd9246272f57a2760b4234817a164a3167d2a1e7fb9f63fd9":
         datetime.datetime(2026, 9, 23, 16, 56, 39, tzinfo=datetime.timezone.utc),
     "go.temporal.io/helm-charts/temporal:1.7.0@sha256:b8e8cdbed004ff49390abe59eb64f463e372f68e6547fe3d92f213e987e53ac6":
@@ -23,8 +23,8 @@ CHART_RELEASES = {
         datetime.datetime(2026, 10, 29, 13, 20, 20, tzinfo=datetime.timezone.utc),
     "charts.loft.sh/vcluster:0.37.3@sha256:62349eb715ea7bda388ba15edb8ace880f44dad68e885ee254f50de29adfd6ad":
         datetime.datetime(2026, 10, 5, 18, 51, 2, tzinfo=datetime.timezone.utc),
-    "ghcr.io/external-secrets/charts/external-secrets:2.14.0@sha256:0e3d45f11522f2730ff55deef57bc43e0ff4aadc00bdab5557fa4d354b0c3ab7":
-        datetime.datetime(2026, 10, 23, 16, 22, 37, tzinfo=datetime.timezone.utc),
+    "ghcr.io/external-secrets/charts/external-secrets:2.15.0@sha256:839666a0c7dd395b4c6bdc616e31b3a839407afbedf33620696578ab6f2268cb":
+        datetime.datetime(2026, 11, 10, 11, 18, 9, tzinfo=datetime.timezone.utc),
     "quay.io/jetstack/charts/cert-manager:v1.21.2@sha256:634dce9c13b56677a2c05e2ab76c312d0be2664022d5dd05815da67e1fd5f610":
         datetime.datetime(2026, 9, 11, 6, 54, 32, tzinfo=datetime.timezone.utc),
     # Spec 60 (E23.82): both charts of the GitHub release gha-runner-scale-set-0.15.1.
