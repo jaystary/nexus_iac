@@ -108,5 +108,10 @@ generate "abbau" {
         prevent_destroy = false
       }
     }
+    resource "helm_release" "host" {
+      lifecycle {
+        prevent_destroy = false
+      }
+    }
   EOF
 }

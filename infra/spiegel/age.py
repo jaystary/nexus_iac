@@ -40,6 +40,23 @@ CHART_REPOSITORIES += ("spiffe.github.io/helm-charts-hardened/",)
 CHART_RELEASES["spiffe.github.io/helm-charts-hardened/spire:0.31.0@sha256:a3e4ac4762c53200e4aa24d94bf5caf6a6c64aff930578147e3be3b5af3d11e9"] = \
     datetime.datetime(2026, 11, 16, 13, 59, 49, tzinfo=datetime.timezone.utc)
 
+# The images the host's own releases and the host chart start: each exact pin with the creation instant of its arm64 image
+# (crane config --platform linux/arm64, read 2026-11-24), held to the chart rule. A line of these repositories without its
+# entry is refused (fail closed). shortcut: the creation instant stands in for a release date; a project's release page
+# replaces it where one exists.
+IMAGE_RELEASES = {
+    "quay.io/argoproj/argocd:v3.6.1@sha256:296e3d74f449b2ce45265613fcb68c18ed7366488360c8ea32f5f2a93d2e5c54": "2026-11-04T13:48:52Z",
+    "docker.io/library/redis:8.2.10-alpine@sha256:0f16771e42330c740f93cc57e2ebd1d60c75569b6e4e2aa90ff4bc8f65618078": "2026-09-21T17:41:21Z",
+    "ghcr.io/external-secrets/external-secrets:v2.15.0@sha256:6888f243e5f8f7592c6d7fae2a5547c9e33531441b47b53807b9093b25a00e31": "2026-11-09T16:01:55Z",
+    "public.ecr.aws/karpenter/controller:1.15.0@sha256:ab0f953e1460c61566d48209b517734ba79fe2105f335af1ff85faa8b6baf157": "2026-10-10T05:53:22Z",
+    "ghcr.io/spiffe/spire-server:1.16.0@sha256:ff546f4c62dafc479a0cd79eae9a7b6df2975754d75efd31706098e0d7548837": "2026-11-05T18:27:27Z",
+    "ghcr.io/spiffe/spire-agent:1.16.0@sha256:ab3a8ce70435374cc5d84c81eabf0278dc046ddbc0a736d59694ba9e5975b1b6": "2026-11-05T18:27:34Z",
+    "ghcr.io/spiffe/spiffe-csi-driver:0.3.0@sha256:53bfb07bdde667f7f20f0d46cadca17043064c48d7603902fd090f03f38a40a1": "2026-10-23T12:05:31Z",
+    "ghcr.io/spiffe/spire-controller-manager:0.8.1@sha256:4d2e7d0f46535190a0fb6b276db44b8b3fd9376b9f42e58c643ba407a3e5e15e": "2026-10-31T13:40:18Z",
+    "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.0@sha256:b7fefd08651f00ac4df1a196ed4c621c2451fbb899297fe9fad9e36c667af0c0": "2026-09-04T11:30:40Z",
+}
+IMAGE_REPOSITORIES = tuple(sorted({pin.split(":", 1)[0] + ":" for pin in IMAGE_RELEASES}))
+
 KATA_REPOSITORY = "quay.io/kata-containers/kata-deploy"
 KATA_PIN = KATA_REPOSITORY + ":4.3.1@sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a"
 KATA_AGE_DECISION = "E-39"
@@ -88,6 +105,11 @@ def check(catalog, now):
             if now < CHART_RELEASES[line] + CHART_MIN_AGE:
                 raise ValueError("Chart mirror closed: the minimum release age is not reached")
             charts.add(line)
+        if line.startswith(IMAGE_REPOSITORIES):
+            if line not in IMAGE_RELEASES:
+                raise ValueError("An image of the host without its creation instant in age.py IMAGE_RELEASES")
+            if now < release_time_ceiling(IMAGE_RELEASES[line]) + CHART_MIN_AGE:
+                raise ValueError("Image mirror closed: the minimum age is not reached")
         if line.startswith(KATA_REPOSITORY):
             if found or line != KATA_PIN:
                 raise ValueError("The exact single Kata4.3.1 mirror pin is required")

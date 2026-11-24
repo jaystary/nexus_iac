@@ -6,10 +6,18 @@ locals {
   konto = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml"))
   # local.ecr is the complete base of the registry, under which spiegel/ and paket/ lie.
   paket = "${local.ecr}/paket"
-  # A repository name is the reference without the registry host: everything after the first slash, path prefix included.
-  paket_repository = regex("^[^/]+/(.+)$", "${local.paket}/host-chart")[0]
-  host_chart       = try(local.spec.host.chart, null)
-  service          = try(local.spec.netz.serviceCidr, jsondecode(file("${path.module}/../installationen/installation.schema.json")).properties.spec.properties.netz.properties.serviceCidr.default)
+  # The two charts this repository delivers, each pinned by spec.host.<key> {version, digest}: repository name under paket/
+  # (the name in its Chart.yaml) => pin. A repository name is the reference without the registry host: everything after the
+  # first slash, path prefix included.
+  pakete = {
+    "host-chart"  = { pin = try(local.spec.host.chart, null), key = "chart" }
+    observability = { pin = try(local.spec.host.observability, null), key = "observability" }
+  }
+  paket_repository = { for name, _ in local.pakete : name => regex("^[^/]+/(.+)$", "${local.paket}/${name}")[0] }
+  host_chart       = local.pakete["host-chart"].pin
+  # A pin is usable when both fields have their form; anything else is refused at plan by the preconditions of helm_release.host.
+  pin_gueltig = { for name, p in local.pakete : name => can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", p.pin.version)) && can(regex("^sha256:[0-9a-f]{64}$", p.pin.digest)) }
+  service     = try(local.spec.netz.serviceCidr, jsondecode(file("${path.module}/../installationen/installation.schema.json")).properties.spec.properties.netz.properties.serviceCidr.default)
   # The entries "<namespace>/<name>" whose Secrets Manager container an OpenTofu root declares (infra/external-secrets
   # containers and erzeugen, the Keycloak login of a Zentrale installed fresh). Their PushSecret keeps deletionPolicy None,
   # so the root that owns the container, and reads it at its destroy, removes it; one writer each.
@@ -148,11 +156,11 @@ locals {
   in_cluster = "https://kubernetes.default.svc"
 }
 
-# The digest the registry holds under the chart's version; make spiegel pushes it.
-data "aws_ecr_image" "host_chart" {
-  count           = local.standalone && local.host_chart != null ? 1 : 0
-  repository_name = local.paket_repository
-  image_tag       = local.host_chart.version
+# The digest the registry holds under each chart's version; make spiegel pushes it.
+data "aws_ecr_image" "paket" {
+  for_each        = { for name, p in local.pakete : name => p if local.standalone && local.pin_gueltig[name] }
+  repository_name = local.paket_repository[each.key]
+  image_tag       = each.value.pin.version
 }
 
 resource "helm_release" "argocd_registry" {
@@ -177,8 +185,8 @@ resource "helm_release" "project" {
     kind       = "AppProject"
     metadata   = { name = "default", namespace = "argocd", labels = local.labels }
     spec = {
-      # The host chart, and the charts its Applications pull by digest from the mirror; this cluster only.
-      sourceRepos                = concat(["oci://${local.paket}/host-chart"], [for chart in local.rights.ociCharts : "oci://${local.registry}/${chart}"])
+      # This repository's two charts, and the charts the host chart's Applications pull by digest from the mirror; this cluster only.
+      sourceRepos                = concat([for name, _ in local.pakete : "oci://${local.paket}/${name}"], [for chart in local.rights.ociCharts : "oci://${local.registry}/${chart}"])
       destinations               = [{ server = local.in_cluster, namespace = "*" }]
       clusterResourceWhitelist   = local.rights.clusterResourceWhitelist
       namespaceResourceWhitelist = local.rights.namespaceResourceWhitelist
@@ -200,16 +208,20 @@ resource "helm_release" "host" {
     apiVersion = "argoproj.io/v1alpha1"
     kind       = "Application"
     metadata = {
-      name       = "host"
-      namespace  = "argocd"
-      labels     = local.labels
-      finalizers = ["resources-finalizer.argocd.argoproj.io"]
+      name      = "host"
+      namespace = "argocd"
+      labels    = local.labels
+      # Only an installation with an end cascades: there the controller may delete what it synced (controller_rules in main.tf).
+      # A permanent one never deletes the Application (prevent_destroy below); without the finalizer a removal by hand leaves
+      # the synced objects in place instead of waiting on a cascade the controller has no rights for.
+      finalizers = local.wegwerf ? ["resources-finalizer.argocd.argoproj.io"] : []
     }
     spec = {
       project = "default"
       source = {
-        repoURL        = "oci://${local.paket}/host-chart"
-        targetRevision = try(local.host_chart.version, "")
+        repoURL = "oci://${local.paket}/host-chart"
+        # By digest: the tag is only what make spiegel pushed it under, the digest is what the precondition checked.
+        targetRevision = try(local.host_chart.digest, "")
         path           = "."
         helm           = { releaseName = "host", values = yamlencode(merge(local.manifest, { derived = local.derived, rueck = local.rueck })) }
       }
@@ -224,13 +236,15 @@ resource "helm_release" "host" {
   timeout = 1800
 
   lifecycle {
+    # Never goes with a plan of a permanent installation; the unit lifts it only for one with an end (terragrunt.hcl).
+    prevent_destroy = true
     precondition {
-      condition     = local.host_chart != null
-      error_message = "The installation manifest must name spec.host.chart with version and digest (make spiegel prints the digest)."
+      condition     = alltrue(values(local.pin_gueltig))
+      error_message = "The installation manifest must name spec.host.chart and spec.host.observability, each with version (x.y.z) and digest (sha256:<64 hex>); make spiegel prints the digests."
     }
     precondition {
-      condition     = try(one(data.aws_ecr_image.host_chart[*].image_digest) == local.host_chart.digest, false)
-      error_message = "spec.host.chart.digest of the installation manifest is not the digest the registry holds under paket/host-chart at spec.host.chart.version. Run make spiegel and copy the digest it prints into the manifest, or raise the chart's version."
+      condition     = alltrue([for name, p in local.pakete : try(data.aws_ecr_image.paket[name].image_digest == p.pin.digest, false)])
+      error_message = "spec.host.chart.digest or spec.host.observability.digest of the installation manifest is not the digest the registry holds under paket/host-chart or paket/observability at that version. Run make spiegel and copy the digests it prints into the manifest, or raise the chart's version."
     }
   }
 

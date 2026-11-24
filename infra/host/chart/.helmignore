@@ -1,0 +1,2 @@
+# Test inputs and the committed render stay out of the OCI artifact, so they never change its digest.
+ci/

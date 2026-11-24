@@ -105,11 +105,12 @@ abbauen: toolchain
 	  "last) are NOT destroyed and still cost money. Fix the cause, run make abbauen again, then count what is left with" \
 	  "tools/ausrollen/ausserhalb-iac.md, Abbau einer Cell, step 4." >&2; exit 1; }
 
-# Copies the charts without OCI upstream, this checkout's host chart and the images of infra/spiegel/images.txt into the
-# installation's registry, after infra/cell is applied. The digest printed for paket/host-chart is spec.host.chart.digest.
+# Copies the charts without OCI upstream, this checkout's host and observability charts and the images of
+# infra/spiegel/images.txt into the installation's registry, after infra/cell is applied. The digests printed for
+# paket/host-chart and paket/observability are spec.host.chart.digest and spec.host.observability.digest.
 spiegel: toolchain
 	@test -n "$(INSTALLATION)" || { echo "usage: make $@ INSTALLATION=<installation>" >&2; exit 2; }
 	@set -eu; registry=$$(cd infra/cell && terragrunt output -raw registry); \
 	  region=$$($(PYTHON) -c 'import sys; sys.path.insert(0, "infra/installationen"); import check; print(check.parse_yaml(open(sys.argv[1]).read())["spec"]["region"])' "infra/installationen/$(INSTALLATION).yaml"); \
-	  for chart in spire host; do infra/spiegel/chart-oci.sh "$$registry" $$chart; done; \
+	  for chart in temporal vcluster spire host observability; do infra/spiegel/chart-oci.sh "$$registry" $$chart; done; \
 	  infra/spiegel.sh "$$registry" "$$region"

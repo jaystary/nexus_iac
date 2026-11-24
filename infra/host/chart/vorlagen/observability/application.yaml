@@ -1,5 +1,6 @@
 # Observability stack of the installation: Mimir, Loki, Tempo, Grafana and the stack Collector from the chart
-# infra/host/observability, which travels inside this chart's OCI artifact; images by digest from the mirror
+# infra/host/observability, its own OCI artifact paket/observability pinned by spec.host.observability.digest (Argo CD
+# expects path "." for a Helm chart artifact, so it cannot be a directory of this chart's artifact); images by digest from the mirror
 # (infra/host/observability/upstream.json). Its Certificate otel-collector-tls is what the node Collector next to this file
 # (metering.yaml) mounts.
 apiVersion: argoproj.io/v1alpha1
@@ -14,9 +15,9 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: oci://{{ .Values.installation.registry }}/paket/host-chart
-    targetRevision: {{ .Values.installation.chart.version | quote }}
-    path: observability
+    repoURL: oci://{{ .Values.installation.registry }}/paket/observability
+    targetRevision: {{ .Values.spec.host.observability.digest }}
+    path: .
     helm:
       valuesObject:
         enableRuntime: true

@@ -37,7 +37,7 @@
       "description": "Gewünschter Zustand der Cell.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["typ", "groesse", "kubernetes", "workspaces", "account", "region", "netz", "zugang", "datenklasse", "connectivity", "budgetDeckel", "lebensdauer", "factory"],
+      "required": ["typ", "groesse", "kubernetes", "knoten", "workspaces", "account", "region", "netz", "zugang", "datenklasse", "connectivity", "budgetDeckel", "lebensdauer", "factory"],
       "x-wirkung": {"kosten": "siehe die Felder", "riskClass": null, "aenderbar": "mit-neuaufbau"},
       "properties": {
         "typ": {
@@ -112,7 +112,7 @@
           "description": "Node settings of the host beyond the system pool (docs/SPEC.md 4.1).",
           "type": "object",
           "additionalProperties": false,
-          "x-optional": true,
+          "required": ["shared"],
           "x-wirkung": {"kosten": "see the fields", "riskClass": 2, "aenderbar": "jederzeit"},
           "properties": {
             "steuerung": {
@@ -155,11 +155,10 @@
               "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit", "text": "A change replaces every node of the managed node groups, one after the other."}
             },
             "shared": {
-              "description": "The node pool shared, which every Stream without a pool of its own uses.",
+              "description": "The node pool shared of the host chart, which every Stream without a pool of its own uses.",
               "type": "object",
               "additionalProperties": false,
               "required": ["limits"],
-              "x-optional": true,
               "x-wirkung": {"kosten": "the nodes Karpenter starts, up to the limits", "riskClass": 2, "aenderbar": "jederzeit"},
               "properties": {
                 "limits": {
@@ -472,10 +471,10 @@
           "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
         },
         "host": {
-          "description": "The host chart Argo CD installs first (infra/host/chart, delivered as an OCI chart in the installation's registry under paket/host-chart). Required by infra/cell-addons and by the chart itself.",
+          "description": "The charts this repository delivers as OCI charts in the installation's registry: the host chart Argo CD installs first (infra/host/chart, paket/host-chart) and the observability chart one of its Applications installs (infra/host/observability, paket/observability). Argo CD pulls both by digest. Required by infra/cell-addons and by the host chart.",
           "type": "object",
           "additionalProperties": false,
-          "required": ["chart"],
+          "required": ["chart", "observability"],
           "x-optional": true,
           "x-wirkung": {"kosten": "ECR storage of the chart, a few MB", "riskClass": 2, "aenderbar": "jederzeit"},
           "properties": {
@@ -487,7 +486,18 @@
               "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
               "properties": {
                 "version": {"description": "Version of infra/host/chart/Chart.yaml, the tag make spiegel pushes.", "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
-                "digest": {"description": "Manifest digest make spiegel prints for that version.", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}}
+                "digest": {"description": "Manifest digest make spiegel prints for that version; Argo CD pulls the chart by it.", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}}
+              }
+            },
+            "observability": {
+              "description": "Pin of the observability chart: infra/cell-addons refuses the plan when the registry holds another digest under this version.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["version", "digest"],
+              "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"},
+              "properties": {
+                "version": {"description": "Version of infra/host/observability/Chart.yaml, the tag make spiegel pushes.", "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}},
+                "digest": {"description": "Manifest digest make spiegel prints for that version; the Application observability pulls the chart by it.", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}}
               }
             }
           }

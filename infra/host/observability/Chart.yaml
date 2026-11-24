@@ -1,6 +1,6 @@
 apiVersion: v2
-name: fabrik-observability
-description: Private single-Cell M1 observability using native upstream components
+name: observability
+description: Telemetry of an installation (Mimir, Loki, Tempo, Grafana and the stack Collector) from upstream images
 type: application
 version: 0.1.0
 appVersion: "source-only"
