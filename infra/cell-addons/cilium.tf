@@ -24,6 +24,9 @@ locals {
     # The layer's DNS rules need the DNS proxy; kube-proxy stays the EKS add-on of infra/cell.
     l7Proxy              = true
     kubeProxyReplacement = false
+    # A denied name gets NXDOMAIN, not REFUSED: musl (Alpine images such as the probe's) gives up the search list on REFUSED but
+    # goes on after NXDOMAIN, and EKS pods carry the VPC's search domain after the cluster's (docs/verified.md 1).
+    dnsProxy = { dnsRejectResponseCode = "nameError" }
     # A changed value reaches the running pods with the apply, not with a restart by hand.
     rollOutCiliumPods = true
     # The bootstrap labels of the other add-on pods (main.tf).
