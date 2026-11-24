@@ -87,3 +87,11 @@ ghcr.io/spiffe/spire-server:1.16.0@sha256:ff546f4c62dafc479a0cd79eae9a7b6df29757
 ghcr.io/spiffe/spire-agent:1.16.0@sha256:ab3a8ce70435374cc5d84c81eabf0278dc046ddbc0a736d59694ba9e5975b1b6
 ghcr.io/spiffe/spiffe-csi-driver:0.3.0@sha256:53bfb07bdde667f7f20f0d46cadca17043064c48d7603902fd090f03f38a40a1
 ghcr.io/spiffe/spire-controller-manager:0.8.1@sha256:4d2e7d0f46535190a0fb6b276db44b8b3fd9376b9f42e58c643ba407a3e5e15e
+# A2 (issue 3): Cilium 1.20.5, GitHub release 2026-11-17T09:53:42Z; chart as OCI by the project (age.py CHART_RELEASES).
+# Indexes amd64+arm64, created (linux/arm64): cilium 2026-11-17T09:29:36Z, operator-generic 2026-11-17T09:29:41Z,
+# operator-aws 2026-11-17T09:30:28Z (only spec.netz.cni eni runs it), cilium-envoy 2026-11-13T15:50:07Z (the chart's own pin).
+quay.io/cilium/charts/cilium:1.20.5@sha256:873a782bf1064b08fbb05f64c4ed50fcb66d6f05f981f817bddd91f038b69935
+quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526
+quay.io/cilium/operator-generic:v1.20.5@sha256:c6e7de6665aa9701db86c4fe46828a75a0d167afe084a9ffb5bce34b2c4fa8c4
+quay.io/cilium/operator-aws:v1.20.5@sha256:a22e3a18046db179141563cec088d054d8bb0e2c949516086cd6d56448f1859d
+quay.io/cilium/cilium-envoy:v1.39.6-1794557904-dee711ff0e84b106edd0abcdd71961af1b870359@sha256:bdef13043ebaa7b9dcd8e3a86be41080bb5369e017cd759a12daf89e2b8fafe7

@@ -32,9 +32,12 @@ CHART_RELEASES = {
         datetime.datetime(2026, 10, 23, 15, 27, 31, tzinfo=datetime.timezone.utc),
     "ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set:0.15.1@sha256:2ae7e43db61047aa3c4182e73c8f58ace35e796fa07d41b64fb3c39e81e1f365":
         datetime.datetime(2026, 10, 23, 15, 27, 31, tzinfo=datetime.timezone.utc),
+    # Cilium 1.20.5: the GitHub release instant; the chart reached quay.io at 2026-11-17T09:47:59Z.
+    "quay.io/cilium/charts/cilium:1.20.5@sha256:873a782bf1064b08fbb05f64c4ed50fcb66d6f05f981f817bddd91f038b69935":
+        datetime.datetime(2026, 11, 17, 9, 53, 42, tzinfo=datetime.timezone.utc),
 }
 CHART_REPOSITORIES = ("ghcr.io/argoproj/argo-helm/", "ghcr.io/cloudnative-pg/charts/", "go.temporal.io/helm-charts/", "charts.loft.sh/", "registry.k8s.io/kueue/charts/", "ghcr.io/external-secrets/charts/", "quay.io/jetstack/charts/",
-                      "ghcr.io/actions/actions-runner-controller-charts/")
+                      "ghcr.io/actions/actions-runner-controller-charts/", "quay.io/cilium/charts/")
 # The hardened SPIRE chart of the host chart's Application spire; chart-oci.sh packs its release archive.
 CHART_REPOSITORIES += ("spiffe.github.io/helm-charts-hardened/",)
 CHART_RELEASES["spiffe.github.io/helm-charts-hardened/spire:0.31.0@sha256:a3e4ac4762c53200e4aa24d94bf5caf6a6c64aff930578147e3be3b5af3d11e9"] = \
