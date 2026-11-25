@@ -49,10 +49,55 @@ data "terraform_remote_state" "cell" {
 }
 
 locals {
-  # Certificate: the public CA certificate of Forgejo's current CertificateRequest revision (never reads a Secret).
-  zertifikate = { for k, v in {
-    zentraleCa = { namespace = "zentrale", name = "forgejo-tls", feld = "ca" }
-  } : k => v if local.standalone }
+  has_core          = local.standalone && try(local.spec.core, null) != null
+  kernel_ready      = local.has_core && try(local.spec.core.kernelReady, false)
+  kernel_chart      = try(local.spec.core.kernelChart, null)
+  kernel_image      = try(local.spec.core.kernelImage, null)
+  kernel_chart_repo = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
+  kernel_image_repo = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
+  kernel_pin_valid = !local.has_core ? true : (
+    can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", local.kernel_chart.version)) &&
+    can(regex("^sha256:[0-9a-f]{64}$", local.kernel_chart.digest)) &&
+    can(regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", local.kernel_image.tag)) &&
+    can(regex("^sha256:[0-9a-f]{64}$", local.kernel_image.digest))
+  )
+
+  # Certificate: the public CA certificates of current CertificateRequest revisions (never reads a Secret).
+  zertifikate = merge(
+    { for k, v in {
+      zentraleCa = { namespace = "zentrale", name = "forgejo-tls", feld = "ca" }
+    } : k => v if local.standalone },
+    { for k, v in {
+      observabilityCa = { namespace = "observability", name = "mimir-tls", feld = "ca" }
+    } : k => v if local.has_core },
+  )
+}
+
+# Only query aws_db_instance directly when a PITR-restored endpoint override (spec.datenbank.endpunkt) is set;
+# otherwise read the address from infra/datenbank's remote state so make abbauen (which destroys infra/datenbank
+# before infra/cell-addons) never fails with DBInstanceNotFound.
+data "aws_db_instance" "zentrale" {
+  count                  = local.kernel_ready && try(local.spec.datenbank.endpunkt, null) != null ? 1 : 0
+  db_instance_identifier = local.spec.datenbank.endpunkt
+}
+
+data "terraform_remote_state" "datenbank" {
+  count     = local.kernel_ready ? 1 : 0
+  backend   = "s3"
+  workspace = var.installation
+  config    = { bucket = local.konto.spec.stateBucket.name, key = "datenbank.tfstate", workspace_key_prefix = "installations", region = local.spec.region }
+}
+
+data "aws_ecr_image" "kernel_chart" {
+  count           = local.kernel_ready && local.kernel_pin_valid ? 1 : 0
+  repository_name = local.kernel_chart_repo
+  image_tag       = local.kernel_chart.version
+}
+
+data "aws_ecr_image" "kernel_image" {
+  count           = local.kernel_ready && local.kernel_pin_valid ? 1 : 0
+  repository_name = local.kernel_image_repo
+  image_tag       = local.kernel_image.tag
 }
 
 data "kubernetes_resources" "zertifikat" {
@@ -78,20 +123,33 @@ locals {
     && anytrue([for o in try(r.metadata.ownerReferences, []) : o.uid == local.zertifikat[k].metadata.uid])
   && try(r.metadata.annotations["cert-manager.io/certificate-revision"], "") == tostring(try(local.zertifikat[k].status.revision, ""))])) }
 
-  cell_out   = one(data.terraform_remote_state.cell[*].outputs)
-  forgejo_ca = try(local.ca["zentraleCa"], null)
+  cell_out         = one(data.terraform_remote_state.cell[*].outputs)
+  forgejo_ca       = try(local.ca["zentraleCa"], null)
+  observability_ca = try(local.ca["observabilityCa"], null)
+  datenbank_out    = one(data.terraform_remote_state.datenbank[*].outputs)
   # Single local matching infra/zentrale/wurzel output declaration_repo_url; shared by AppProject sourceRepos and Application installation.
   declaration_repo_url = try(local.spec.git.declarationRepo, null) != null ? "https://forgejo.zentrale.svc.cluster.local:8444/${local.spec.git.declarationRepo}.git" : null
   # Each value of the chart's .Values.rueck: the id part of an ARN the installation's names give (regex refuses another
   # account or region), or an output of infra/cell; while one does not exist yet, the marker the chart's template
   # host.yaml leaves its file out for.
   kms = "^arn:aws:kms:${local.spec.region}:${local.spec.account}:key/([0-9a-f-]{36})$"
-  rueck = { for k, v in local.standalone ? {
+  rueck_base = local.standalone ? {
     ebsSchluessel              = regex(local.kms, local.cell_out.ebs_key_arn)[0]
     karpenterSicherheitsgruppe = local.cell_out.cluster.security_group_id
     karpenterSubnetz           = local.cell_out.karpenter_subnet_id
     zentraleCa                 = local.forgejo_ca
-  } : {} : k => coalesce(v, "<<rueck:${k}>>") }
+  } : {}
+  rds_host = local.kernel_ready ? (try(local.spec.datenbank.endpunkt, null) != null ? data.aws_db_instance.zentrale[0].address : try(local.datenbank_out.database.address, null)) : null
+  rueck_core = local.has_core ? {
+    observabilityCa   = local.observability_ca
+    rdsCa             = file("${path.module}/../datenbank/rds-ca/${local.spec.region}-bundle.pem")
+    s3Ca              = file("${path.module}/../datenbank/s3-ca/amazon-roots.pem")
+    rdsHost           = local.rds_host
+    kernBlobsBucket   = local.kernel_ready ? try(local.datenbank_out.kern_blobs.bucket, null) : null
+    kernBlobsEndpoint = local.kernel_ready ? try(local.datenbank_out.kern_blobs.endpoint, null) : null
+    kernBlobsRegion   = local.kernel_ready ? try(local.datenbank_out.kern_blobs.region, null) : null
+  } : {}
+  rueck = { for k, v in merge(local.rueck_base, local.rueck_core) : k => coalesce(v, "<<rueck:${k}>>") }
 
   # Argo CD's access to the registry without a static key: a 12 h token for the role of this namespace
   # (infra/external-secrets, input ecr), written into one credential template per repository prefix.
@@ -193,6 +251,9 @@ resource "helm_release" "project" {
           "oci://${local.registry}/nexus-workspaces/charts/installation",
           local.declaration_repo_url,
         ] : [],
+        local.has_core ? [
+          "oci://${local.registry}/nexus-v2/charts/nexus-kernel",
+        ] : [],
       )
       destinations               = [{ server = local.in_cluster, namespace = "*" }]
       clusterResourceWhitelist   = local.rights.clusterResourceWhitelist
@@ -252,6 +313,18 @@ resource "helm_release" "host" {
     precondition {
       condition     = alltrue([for name, p in local.pakete : try(data.aws_ecr_image.paket[name].image_digest == p.pin.digest, false)])
       error_message = "spec.host.chart.digest or spec.host.observability.digest of the installation manifest is not the digest the registry holds under paket/host-chart or paket/observability at that version. Run make spiegel and copy the digests it prints into the manifest, or raise the chart's version."
+    }
+    precondition {
+      condition     = !local.kernel_ready || (local.kernel_pin_valid && try(data.aws_ecr_image.kernel_chart[0].image_digest == local.kernel_chart.digest, false) && try(data.aws_ecr_image.kernel_image[0].image_digest == local.kernel_image.digest, false))
+      error_message = "spec.core.kernelReady is true, but spec.core.kernelChart.digest or spec.core.kernelImage.digest does not match ECR under spiegel/nexus-v2/{charts/nexus-kernel,kernel-node}."
+    }
+    precondition {
+      condition     = !local.kernel_ready || (try(local.datenbank_out.kern_blobs.bucket, null) != null && local.rds_host != null)
+      error_message = "spec.core.kernelReady is true, but infra/datenbank outputs (kern_blobs, database.address) are missing; apply infra/datenbank first."
+    }
+    precondition {
+      condition     = !local.kernel_ready || (try(local.spec.core.signer.endpoint, null) != null && try(local.spec.core.signer.key, null) != null)
+      error_message = "spec.core.kernelReady is true, but spec.core.signer (endpoint, key) is missing."
     }
   }
 

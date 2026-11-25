@@ -237,5 +237,248 @@ class WorkspacesKeys(unittest.TestCase):
         one(self, lambda spec: spec["workspaces"].update(sizes={}), "minProperties")
 
 
+def sample_core():
+    return {
+        "kernelReady": False,
+        "kernelAudience": "nexus-kernel",
+        "kernelPath": "core/kernel",
+        "controllerPath": "core/workspace-controller",
+        "tokenProxyPath": "/oidc/token",
+        "usageKinds": {
+            "cpu": {"name": "workspace-cpu", "unit": "mcpu-s"},
+            "memory": {"name": "workspace-memory", "unit": "mib-s"},
+            "storage": {"name": "workspace-storage", "unit": "gib-h"},
+            "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
+        },
+        "kernelChart": {"version": "0.1.0", "digest": "sha256:" + "a" * 64},
+        "kernelImage": {"tag": "0.1.0", "digest": "sha256:" + "b" * 64},
+        "keyList": {
+            "digest": "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4",
+            "list": {
+                "keys": [{
+                    "id": "node-1",
+                    "scheme": "ed25519",
+                    "public": "22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add",
+                    "kinds": ["gate", "checkpoint", "report"],
+                    "from": "1970-01-01T00:00:00Z",
+                }]
+            },
+        },
+    }
+
+
+class CoreKeys(unittest.TestCase):
+    def test_valid_spec_core_passes(self):
+        doc = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
+        doc["spec"]["core"] = sample_core()
+        self.assertEqual(check.validate_schema(doc), [])
+        self.assertEqual(check.manifest_findings_of(doc, "nordwind.yaml", None, True), [])
+
+    def test_spiffe_paths_forbid_stream_prefix_and_collision(self):
+        def set_stream(spec):
+            spec["core"] = sample_core()
+            spec["core"]["kernelPath"] = "stream/alpha"
+        one(self, set_stream, "reserved stream/ SPIFFE path")
+
+        def set_ctrl_stream(spec):
+            spec["core"] = sample_core()
+            spec["core"]["controllerPath"] = "stream/ctrl"
+        one(self, set_ctrl_stream, "reserved stream/ SPIFFE path")
+
+        def set_same(spec):
+            spec["core"] = sample_core()
+            spec["core"]["controllerPath"] = spec["core"]["kernelPath"]
+        one(self, set_same, "must be distinct")
+
+    def test_usage_kinds_require_canonical_units_distinct_and_non_reserved_names(self):
+        def bad_unit(spec):
+            spec["core"] = sample_core()
+            spec["core"]["usageKinds"]["cpu"]["unit"] = "cpu-s"
+        one(self, bad_unit, "mcpu-s")
+
+        def reserved_wasm(spec):
+            spec["core"] = sample_core()
+            spec["core"]["usageKinds"]["cpu"]["name"] = "wasm-fuel"
+        one(self, reserved_wasm, "wasm-fuel")
+
+        def duplicate_name(spec):
+            spec["core"] = sample_core()
+            spec["core"]["usageKinds"]["memory"]["name"] = spec["core"]["usageKinds"]["cpu"]["name"]
+        one(self, duplicate_name, "must be distinct")
+
+    def test_key_list_digest_and_wire_shape_enforced(self):
+        import hashlib
+        import json
+
+        def redigest(core):
+            canon = json.dumps(core["keyList"]["list"], sort_keys=True, separators=(",", ":")).encode("utf-8")
+            core["keyList"]["digest"] = "sha256:" + hashlib.sha256(canon).hexdigest()
+
+        def bad_digest(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["digest"] = "sha256:" + "0" * 64
+        one(self, bad_digest, "does not match canonical JSON sha256")
+
+        def bad_public_key(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["public"] = "not-64-lower-hex"
+            redigest(spec["core"])
+        one(self, bad_public_key, "$.spec.core.keyList.list.keys[0].public")
+
+        def bad_kind(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["kinds"] = ["unknown"]
+            redigest(spec["core"])
+        one(self, bad_kind, "$.spec.core.keyList.list.keys[0].kinds[0]")
+
+        def dup_id(spec):
+            spec["core"] = sample_core()
+            k0 = copy.deepcopy(spec["core"]["keyList"]["list"]["keys"][0])
+            spec["core"]["keyList"]["list"]["keys"].append(k0)
+            redigest(spec["core"])
+        one(self, dup_id, "is duplicated")
+
+        def bad_until(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["until"] = "1970-01-01T00:00:00Z"
+            redigest(spec["core"])
+        one(self, bad_until, "must be after from")
+
+        # nexus_v2@aa6c67a (N59a): chart refuses any key id starting with example- in keyList or signer.
+        def example_key_id(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["id"] = "example-gate"
+            redigest(spec["core"])
+        one(self, example_key_id, "$.spec.core.keyList.list.keys[0].id")
+
+        def example_signer_and_key_id(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["id"] = "example-gate"
+            redigest(spec["core"])
+            spec["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "example-gate"}
+        found = findings(example_signer_and_key_id)
+        self.assertEqual(len(found), 2, found)
+        self.assertTrue(any("$.spec.core.keyList.list.keys[0].id" in f for f in found), found)
+        self.assertTrue(any("$.spec.core.signer.key" in f for f in found), found)
+
+        # Invalid calendar date in `from` without `until` must be rejected (matches kernel-keys instant parser).
+        def bad_from_without_until(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["from"] = "2026-02-30T00:00:00Z"
+            redigest(spec["core"])
+        one(self, bad_from_without_until, "spec.core.keyList.list.keys[0].from")
+
+        def bad_until_calendar_date(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["until"] = "2026-02-29T00:00:00Z"
+            redigest(spec["core"])
+        one(self, bad_until_calendar_date, "spec.core.keyList.list.keys[0].until")
+
+        # Sub-millisecond delta truncates to equal milliseconds in kernel-core::functions::instant.
+        def sub_ms_until_not_after_from(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["from"] = "2026-01-01T00:00:00.0001Z"
+            spec["core"]["keyList"]["list"]["keys"][0]["until"] = "2026-01-01T00:00:00.0002Z"
+            redigest(spec["core"])
+        one(self, sub_ms_until_not_after_from, "must be after from")
+
+    def test_signer_key_port_and_kernel_ready_enforced(self):
+        import hashlib
+        import json
+
+        def redigest(core):
+            canon = json.dumps(core["keyList"]["list"], sort_keys=True, separators=(",", ":")).encode("utf-8")
+            core["keyList"]["digest"] = "sha256:" + hashlib.sha256(canon).hexdigest()
+
+        def bad_signer(spec):
+            spec["core"] = sample_core()
+            spec["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "unknown-key"}
+        one(self, bad_signer, "spec.core.signer.key")
+
+        def signer_without_gate_kind(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["kinds"] = ["checkpoint", "report"]
+            redigest(spec["core"])
+            spec["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"}
+        one(self, signer_without_gate_kind, "must include kind 'gate'")
+
+        def bad_port(spec):
+            spec["core"] = sample_core()
+            spec["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:70000", "key": "node-1"}
+        one(self, bad_port, "$.spec.core.signer.endpoint")
+
+        def single_label_host(spec):
+            spec["core"] = sample_core()
+            spec["core"]["signer"] = {"endpoint": "signer-unconfigured:8080", "key": "node-1"}
+        one(self, single_label_host, "$.spec.core.signer.endpoint")
+
+        def ready_without_signer(spec):
+            spec["core"] = sample_core()
+            spec["core"]["kernelReady"] = True
+        one(self, ready_without_signer, "spec.core.signer is required when spec.core.kernelReady is true")
+
+        def bad_svc_host(spec):
+            spec["core"] = sample_core()
+            spec["core"]["signer"] = {"endpoint": "bad.svc:8080", "key": "node-1"}
+        one(self, bad_svc_host, "must target <service>.<namespace>.svc[.cluster.local]")
+
+    def test_rotation_key_removed_and_publish_validated(self):
+        def with_rotation(spec):
+            spec["core"] = sample_core()
+            spec["core"]["rotation"] = 1
+        one(self, with_rotation, "additional properties 'rotation' not allowed")
+
+        def valid_publish(spec):
+            spec["core"] = sample_core()
+            spec["core"]["publish"] = {
+                "chain": "publish/blobs",
+                "task": "betrieb/publish",
+                "max": 65536,
+                "subjects": ["spiffe://nordwind.example.org/core/b6-publish-probe"],
+            }
+        self.assertEqual(findings(valid_publish), [])
+
+        def reserved_chain(spec):
+            valid_publish(spec)
+            spec["core"]["publish"]["chain"] = "installation"
+        one(self, reserved_chain, "spec.core.publish.chain")
+
+        def controller_subject(spec):
+            valid_publish(spec)
+            spec["core"]["publish"]["subjects"] = ["spiffe://nordwind.example.org/core/workspace-controller"]
+        one(self, controller_subject, "controller SPIFFE ID")
+
+        def stream_subject(spec):
+            valid_publish(spec)
+            spec["core"]["publish"]["subjects"] = ["spiffe://nordwind.example.org/stream/probe"]
+        one(self, stream_subject, "must not bind a Stream")
+
+        def brace_placeholder_subject(spec):
+            valid_publish(spec)
+            spec["core"]["publish"]["subjects"] = ["spiffe://nordwind.example.org/core/{foo}"]
+        one(self, brace_placeholder_subject, "must not contain '{' or '}' placeholders")
+
+        def max_too_large(spec):
+            valid_publish(spec)
+            spec["core"]["publish"]["max"] = 786424
+        one(self, max_too_large, "$.spec.core.publish.max")
+
+    def test_controller_namespace_cannot_collide_with_core_namespaces(self):
+        for reserved in ("core", "core-gateway"):
+            def collide(spec, ns=reserved):
+                spec["core"] = sample_core()
+                spec["workspaces"]["controller"]["namespace"] = ns
+            one(self, collide, "reserved core namespaces")
+
+    def test_spec_core_forbidden_on_disposable_rebuild(self):
+        def add_core_rebuild(spec):
+            spec["wiederaufbauVon"] = "nordwind"
+            spec.pop("namen", None)
+            spec.pop("registry", None)
+            spec.pop("trustDomain", None)
+            spec["core"] = sample_core()
+        one(self, add_core_rebuild, "has no spec.core")
+
+
 if __name__ == "__main__":
     unittest.main()

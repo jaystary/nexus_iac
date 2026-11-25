@@ -1,0 +1,230 @@
+{{- /* Core gateway (SPEC 4.11, 6.11, Issue #13): agentgateway v1.7.0 strict SPIFFE-only Stream Gateway (2A),
+     disjoint internal W9 Gateway for kernel-only routes, AgentgatewayParameters, SPIRE ClusterSPIFFEIDs, and
+     hosted/self-hosted model AgentgatewayBackends (matching nexus-workspaces PR #90). */ -}}
+{{- if .Values.spec.core }}
+{{- $td := .Values.installation.trustDomain }}
+{{- $models := .Values.spec.core.models | default dict }}
+{{- $hosted := $models.hosted | default dict }}
+{{- $selfHosted := $models.selfHosted | default dict }}
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: model-gateway-params
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  image:
+    registry: {{ .Values.installation.registry }}/spiegel/cr.agentgateway.dev
+    repository: agentgateway
+    digest: sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+    pullPolicy: IfNotPresent
+  service:
+    spec:
+      type: ClusterIP
+  deployment:
+    spec:
+      replicas: 1
+      template:
+        spec:
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
+  spiffe:
+    enabled: true
+    source:
+      csi:
+        driver: csi.spiffe.io
+      mountPath: /var/run/spire/sockets
+      socketName: spire-agent.sock
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+---
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  spiffeIDTemplate: {{ printf "spiffe://%s/core/gateway" $td | quote }}
+  dnsNameTemplates:
+    - model-gateway
+    - model-gateway.core-gateway
+    - model-gateway.core-gateway.svc
+    - model-gateway.core-gateway.svc.cluster.local
+    - gateway.workspace.svc
+    - gateway.workspace.svc.cluster.local
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: core-gateway
+  podSelector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: model-gateway
+---
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: core-gateway-internal
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  spiffeIDTemplate: {{ printf "spiffe://%s/core/gateway-internal" $td | quote }}
+  dnsNameTemplates:
+    - model-gateway-internal
+    - model-gateway-internal.core-gateway
+    - model-gateway-internal.core-gateway.svc
+    - model-gateway-internal.core-gateway.svc.cluster.local
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: core-gateway
+  podSelector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: model-gateway-internal
+---
+# Strict SPIFFE-only Stream listener (owner decision 2A): terminates mTLS with SPIRE X.509-SVIDs;
+# the workspace layer attaches workspace-gateway-prerouting, workspace-identity-token-proxy, and per-Stream routes.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: model-gateway
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: model-gateway-params
+  listeners:
+    - name: stream-mtls
+      protocol: HTTPS
+      port: 8443
+      allowedRoutes:
+        namespaces:
+          from: Same
+      tls:
+        mode: Terminate
+        options:
+          agentgateway.dev/tls-certificate-source: SPIFFE
+---
+# Disjoint internal listener (W9): kernel-only internal routes never share a listener with Stream workloads.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: model-gateway-internal
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: model-gateway-params
+  listeners:
+    - name: kernel-mtls
+      protocol: HTTPS
+      port: 9443
+      allowedRoutes:
+        namespaces:
+          from: Same
+      tls:
+        mode: Terminate
+        options:
+          agentgateway.dev/tls-certificate-source: SPIFFE
+---
+# Hosted model LLM backend (W10, W11): uses spec.ai.provider so agentgateway counts usage.total_tokens for unit: Tokens
+# rate limits; targets spec.core.models.hosted when configured, else fails closed on RFC 2606 .invalid with TLS SNI.
+{{- $hostedHost := $hosted.host | default "hosted-models.core-gateway.invalid" }}
+{{- $hostedPort := int ($hosted.port | default 443) }}
+{{- $hostedTls := true }}
+{{- if hasKey $hosted "tls" }}{{- $hostedTls = $hosted.tls }}{{- end }}
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: hosted-models
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  ai:
+    provider:
+      host: {{ $hostedHost | quote }}
+      port: {{ $hostedPort }}
+      custom:
+        formats:
+          - type: Completions
+  policies:
+    auth:
+      passthrough: {}
+    {{- if $hostedTls }}
+    tls:
+      sni: {{ $hostedHost | quote }}
+    {{- end }}
+---
+# Self-hosted model LLM backend (W11): uses spec.ai.provider for token accounting; targets spec.core.models.selfHosted
+# when configured, else fails closed on RFC 2606 .invalid with TLS SNI.
+{{- $selfHost := $selfHosted.host | default "self-hosted-models.core-gateway.invalid" }}
+{{- $selfPort := int ($selfHosted.port | default 443) }}
+{{- $selfTls := true }}
+{{- if hasKey $selfHosted "tls" }}{{- $selfTls = $selfHosted.tls }}{{- end }}
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: self-hosted-models
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  ai:
+    provider:
+      host: {{ $selfHost | quote }}
+      port: {{ $selfPort }}
+      custom:
+        formats:
+          - type: Completions
+  policies:
+    auth:
+      passthrough: {}
+    {{- if $selfTls }}
+    tls:
+      sni: {{ $selfHost | quote }}
+    {{- end }}
+{{- end }}

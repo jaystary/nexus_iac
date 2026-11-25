@@ -55,6 +55,7 @@ TOMBSTONES = b"schema: workspaces/v1\ntombstones: []\n"
 SCHICHT_TEAM = "deklaration"
 SCHICHT_LESER = "argocd-deklaration"
 SCHICHT_CONTROLLER = "workspace-controller-git"
+SCHICHT_KERN = "nexus-kernel-git"
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,38}$")
 TASK, AGENT = "t-1107-forgejo-bau", "forgejo-bau"
 TOKEN = re.compile(r"^[0-9a-f]{40}$")
@@ -91,23 +92,29 @@ def schicht_eingabe(name, spec):
     probe_user = None
     if isinstance(probe, dict) and spec.get("lebensdauer") != "dauerhaft" and "/forgejo" in (probe.get("groups") or []):
         probe_name = probe.get("name")
-        if not isinstance(probe_name, str) or not NAME.fullmatch(probe_name) or probe_name in (SCHICHT_LESER, SCHICHT_CONTROLLER, "bau-admin", org):
+        if not isinstance(probe_name, str) or not NAME.fullmatch(probe_name) or probe_name in (SCHICHT_LESER, SCHICHT_CONTROLLER, SCHICHT_KERN, "bau-admin", org):
             raise Eingabefehler(f"invalid spec.identity.probeUser.name: {probe_name!r}")
         probe_user = probe_name
+    konten = {
+        # Read-only, this repository only; the container is argocd/<SCHICHT_LESER> of infra/external-secrets.
+        SCHICHT_LESER: {"recht": "read", "scopes": ["read:repository"],
+                        "ablage": {"name": f"fabrik/{spec['factory']}/{name}/argocd/{SCHICHT_LESER}"}},
+        # Controller Git API account (decision 18): Forgejo 15.0.11 POST /repos/{o}/{r}/statuses/{sha} requires
+        # repo write permission (reqRepoWriter(unit.TypeCode)) and scope write:repository (which implies read:repository);
+        # branch protection on main blocks direct push and restricts merge to SCHICHT_TEAM.
+        SCHICHT_CONTROLLER: {"recht": "write", "scopes": ["write:repository"],
+                             "ablage": {"name": f"fabrik/{spec['factory']}/{name}/{controller['namespace']}/git-token"}},
+    }
+    if spec.get("core") is not None:
+        # Read-only kernel Git account (SPEC 4.11, Issue #13): allows nexus-kernel-node to read the private declaration
+        # repository for code-kind gates without ever gaining write access; container is core/forge-token.
+        konten[SCHICHT_KERN] = {"recht": "read", "scopes": ["read:repository"],
+                                "ablage": {"name": f"fabrik/{spec['factory']}/{name}/core/forge-token"}}
     return {"installation": name, "factory": spec["factory"], "organisation": org, "repository": repo, "status": f"{git['statusContext']}/check",
             "webhook": WEBHOOK.format(namespace=controller["namespace"]),
             "hmac": f"fabrik/{spec['factory']}/{name}/{controller['namespace']}/{controller['webhookSecretName']}",
             "probe_user": probe_user,
-            "konten": {
-                # Read-only, this repository only; the container is argocd/<SCHICHT_LESER> of infra/external-secrets.
-                SCHICHT_LESER: {"recht": "read", "scopes": ["read:repository"],
-                                "ablage": {"name": f"fabrik/{spec['factory']}/{name}/argocd/{SCHICHT_LESER}"}},
-                # Controller Git API account (decision 18): Forgejo 15.0.11 POST /repos/{o}/{r}/statuses/{sha} requires
-                # repo write permission (reqRepoWriter(unit.TypeCode)) and scope write:repository (which implies read:repository);
-                # branch protection on main blocks direct push and restricts merge to SCHICHT_TEAM.
-                SCHICHT_CONTROLLER: {"recht": "write", "scopes": ["write:repository"],
-                                     "ablage": {"name": f"fabrik/{spec['factory']}/{name}/{controller['namespace']}/git-token"}},
-            }}
+            "konten": konten}
 
 
 class Forgejo:

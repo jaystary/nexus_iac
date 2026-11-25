@@ -65,6 +65,9 @@ spec:
             limits: {cpu: {{ $spec.limitCPU | quote }}, memory: {{ $spec.limitMemory | quote }}}
           ports:
             - {name: {{ $spec.portName }}, containerPort: {{ $spec.port }}}
+            {{- if and (eq $component "collector") $root.Values.coreEnabled }}
+            - {name: otlp-core, containerPort: 4320}
+            {{- end }}
           {{- if eq $component "collector" }}
           readinessProbe: {tcpSocket: {port: https}, periodSeconds: 5}
           {{- else if eq $component "mimir" }}
@@ -118,6 +121,9 @@ spec:
   selector: {app.kubernetes.io/name: {{ $name }}}
   ports:
     - {name: https, port: {{ $spec.port }}, targetPort: https}
+    {{- if and (eq $component "collector") $root.Values.coreEnabled }}
+    - {name: otlp-core, port: 4320, targetPort: otlp-core}
+    {{- end }}
 {{- end }}
 {{- if and $root.Values.enableRuntime (eq $component "mimir") }}
 ---

@@ -84,6 +84,16 @@
     "wegwerf": {
       "description": "The installation has an end: the claim goes with the Application.",
       "type": "boolean"
+    },
+    "coreEnabled": {
+      "description": "true when spec.core is declared: opens cluster-internal OTLP/HTTP ingest on port 4320 with pod-IP-only k8sattributes Stream enrichment (SPEC 6.10, Issue #13).",
+      "type": "boolean"
+    },
+    "coreNamespace": {
+      "description": "Namespace running the kernel pods when coreEnabled is true (default core).",
+      "type": "string",
+      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+      "maxLength": 63
     }
   }
 }

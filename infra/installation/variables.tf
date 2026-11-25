@@ -130,3 +130,38 @@ variable "git_declaration_repo_url" {
   type        = string
   description = "Declaration repository HTTPS URL from infra/zentrale/wurzel output declaration_repo_url."
 }
+
+variable "core" {
+  type = object({
+    kernelAudience = string
+    kernelPath     = string
+    controllerPath = string
+    tokenProxyPath = string
+    usageKinds = object({
+      cpu     = object({ name = string, unit = string })
+      memory  = object({ name = string, unit = string })
+      storage = object({ name = string, unit = string })
+      ownNode = object({ name = string, unit = string })
+    })
+  })
+  default     = null
+  description = "Optional spec.core settings from the installation manifest; null omits core.* from installation.yaml (standalone mode)."
+}
+
+variable "trust_domain" {
+  type        = string
+  default     = null
+  description = "SPIFFE trust domain from infra/spire/aws output trust_domain (required when core is set)."
+}
+
+variable "spiffe_bundle_configmap" {
+  type        = string
+  default     = null
+  description = "SPIFFE trust bundle ConfigMap coordinate from infra/spire/aws output bundle_configmap (required when core is set)."
+}
+
+variable "metrics_query_url" {
+  type        = string
+  default     = null
+  description = "Prometheus-compatible query base URL from infra/cell-addons output metrics_query_url (required when core is set)."
+}

@@ -23,6 +23,12 @@ spec:
   ingress:
     - from:
         - podSelector: {matchLabels: {gateway.networking.k8s.io/gateway-name: entry}}
+        {{- if .Values.spec.core }}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: core-gateway}}
+          podSelector: {matchLabels: {gateway.networking.k8s.io/gateway-name: model-gateway}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: core-gateway}}
+          podSelector: {matchLabels: {gateway.networking.k8s.io/gateway-name: model-gateway-internal}}
+        {{- end }}
       ports: [{protocol: TCP, port: 9978}]
   egress:
     - to:

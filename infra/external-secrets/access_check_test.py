@@ -66,6 +66,14 @@ class Root(unittest.TestCase):
             "secrets manager on every resource": TF.replace('    { Sid = "EcrToken"', '    { Sid = "X", Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = ["*"] },\n    { Sid = "EcrToken"'),
             "any region and account": TF.replace(':secret:${each.value}*"]', ':secret:${each.value}*", "arn:aws:secretsmanager:*:*:*"]'),
             "RDS master for every namespace": TF.replace(' && each.key == "zentrale"', ""),
+            "RDS master granted to core": TF.replace(
+                'local.rds_master && each.key == "zentrale"',
+                'local.rds_master && (each.key == "zentrale" || (local.has_core && each.key == "core"))',
+            ),
+            "kern DB roles widened to core/*": TF.replace(
+                '[for n in ["kern-migration-db", "kern-node-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/core/${n}-??????"]',
+                '["arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/core/*"]',
+            ),
             "RDS master of every instance": TF.replace(rds, ""),
             "trust of every ServiceAccount": TF.replace("system:serviceaccount:${each.key}:external-secrets", "system:serviceaccount:*"),
             "no boundary": TF.replace("  permissions_boundary = aws_iam_policy.leser[each.key].arn\n", ""),
@@ -119,6 +127,64 @@ class Render(unittest.TestCase):
         self.assertTrue(render(ohne), "store without its ServiceAccount")
         for kind in ("ClusterSecretStore", "ClusterExternalSecret", "ClusterPushSecret"):
             self.assertTrue(render(gut() + [{"kind": kind, "metadata": {"name": "x"}, "spec": {}}]), kind)
+
+    def test_core_namespace_isolation_and_rds_master_denied(self):
+        ref = {"kind": "SecretStore", "name": "secrets-manager"}
+        hook_anns = {
+            "helm.sh/hook": "pre-install,pre-upgrade",
+            "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded,hook-failed",
+        }
+        e_core = copy.deepcopy(E)
+        e_core["namensraeume"]["core"] = ["forge-token"]
+        e_core["uebernahme"]["core"] = ["kern-migration-db", "kern-node-db"]
+        spec_core = copy.deepcopy(SPEC)
+        spec_core["core"] = {"kernelAudience": "nexus-kernel"}
+
+        ephemeral_target = {"creationPolicy": "Owner", "deletionPolicy": "Delete"}
+        core_docs = gut() + [
+            konto("core"),
+            store("core"),
+            {"kind": "ExternalSecret", "metadata": {"name": "kern-node-db", "namespace": "core"},
+             "spec": {"secretStoreRef": ref, "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX("core") + "kern-node-db"}}]}},
+            {"kind": "PushSecret", "metadata": {"name": "kern-node-db", "namespace": "core"},
+             "spec": {"secretStoreRefs": [ref], "dataTo": [{"remoteKey": PREFIX("core") + "kern-node-db"}]}},
+            {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-kern-owner", "namespace": "zentrale", "annotations": hook_anns},
+             "spec": {"secretStoreRef": ref, "target": copy.deepcopy(ephemeral_target), "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX("core") + "kern-migration-db"}}]}},
+            {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-kern-node", "namespace": "zentrale", "annotations": hook_anns},
+             "spec": {"secretStoreRef": ref, "target": copy.deepcopy(ephemeral_target), "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX("core") + "kern-node-db"}}]}},
+        ]
+        self.assertEqual(ac.render_findings(e_core, spec_core, core_docs, HOST_TF), [])
+        # Namespace core must NEVER be allowed to read the RDS master secret, even with spec.core enabled.
+        core_master = copy.deepcopy(core_docs) + [
+            {"kind": "ExternalSecret", "metadata": {"name": "kern-datenbank-rollen-master", "namespace": "core", "annotations": hook_anns},
+             "spec": {"secretStoreRef": ref, "target": copy.deepcopy(ephemeral_target), "data": [{"secretKey": "password", "remoteRef": {"key": MASTER}}]}},
+        ]
+        self.assertTrue(ac.render_findings(e_core, spec_core, core_master, HOST_TF), "core read RDS master with spec.core")
+        self.assertTrue(ac.render_findings(e_core, SPEC, core_master, HOST_TF), "core read RDS master without spec.core")
+        # Without spec.core, zentrale may NOT read core's DB role passwords.
+        self.assertTrue(ac.render_findings(e_core, SPEC, core_docs, HOST_TF), "zentrale read core DB roles without spec.core")
+        # A standing (non-hook) ExternalSecret in zentrale may NOT read core's DB role passwords.
+        standing_zentrale = copy.deepcopy(core_docs)
+        standing_zentrale[-1]["metadata"].pop("annotations")
+        self.assertTrue(ac.render_findings(e_core, spec_core, standing_zentrale, HOST_TF), "standing zentrale ExternalSecret read core DB role")
+        # A hook ExternalSecret in zentrale that retains the target Secret must also fail.
+        retained_zentrale = copy.deepcopy(core_docs)
+        retained_zentrale[-1]["spec"]["target"]["deletionPolicy"] = "Retain"
+        self.assertTrue(ac.render_findings(e_core, spec_core, retained_zentrale, HOST_TF), "retained zentrale hook ExternalSecret read core DB role")
+        # Cross-namespace read from zentrale into any other core/* secret (such as forge-token) must fail.
+        cross_zentrale_forge = copy.deepcopy(core_docs)
+        cross_zentrale_forge[-1]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("core") + "forge-token"
+        self.assertTrue(ac.render_findings(e_core, spec_core, cross_zentrale_forge, HOST_TF), "zentrale read core/forge-token")
+        # Cross-namespace read from core into zentrale/* must fail.
+        cross_core = copy.deepcopy(core_docs)
+        cross_core[-4]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("zentrale") + "keycloak-db"
+        self.assertTrue(ac.render_findings(e_core, spec_core, cross_core, HOST_TF), "core read zentrale secret")
+        # Another namespace (argocd) still cannot read RDS master even with spec.core enabled.
+        argocd_master = copy.deepcopy(core_docs) + [
+            {"kind": "ExternalSecret", "metadata": {"name": "bad-master", "namespace": "argocd"},
+             "spec": {"secretStoreRef": ref, "data": [{"secretKey": "p", "remoteRef": {"key": MASTER}}]}},
+        ]
+        self.assertTrue(ac.render_findings(e_core, spec_core, argocd_master, HOST_TF), "argocd read RDS master")
 
     def test_a_render_without_objects_of_external_secrets_fails(self):
         with tempfile.TemporaryDirectory() as d:

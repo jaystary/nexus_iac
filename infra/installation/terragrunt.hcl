@@ -60,7 +60,26 @@ dependency "keycloak" {
   mock_outputs_allowed_terraform_commands = ["init", "validate", "plan", "output", "show", "destroy"]
 }
 
-# Pass spec.identity and spec.workspaces through whole; infra/installationen/check.py requires the layer keys when spec.git is set.
+dependency "spire" {
+  config_path  = "../spire/aws"
+  skip_outputs = local.skip_upstream
+  mock_outputs = {
+    trust_domain     = try(local.spec.trustDomain, "example.invalid")
+    bundle_configmap = "spire/spire-bundle"
+  }
+  mock_outputs_allowed_terraform_commands = ["init", "validate", "plan", "output", "show", "destroy"]
+}
+
+dependency "cell_addons" {
+  config_path  = "../cell-addons"
+  skip_outputs = local.skip_upstream
+  mock_outputs = {
+    metrics_query_url = "https://mimir.observability.svc.cluster.local:9009/prometheus"
+  }
+  mock_outputs_allowed_terraform_commands = ["init", "validate", "plan", "output", "show", "destroy"]
+}
+
+# Pass spec.identity, spec.workspaces, and optional spec.core through; infra/installationen/check.py validates required keys.
 inputs = {
   installation             = local.installation
   factory                  = local.spec.factory
@@ -68,6 +87,13 @@ inputs = {
   identity                 = try(local.spec.identity, null)
   git_status_context       = try(local.spec.git.statusContext, null)
   workspaces               = try(local.spec.workspaces, null)
+  core                     = try(local.spec.core, null) != null ? {
+    kernelAudience = local.spec.core.kernelAudience
+    kernelPath     = local.spec.core.kernelPath
+    controllerPath = local.spec.core.controllerPath
+    tokenProxyPath = local.spec.core.tokenProxyPath
+    usageKinds     = local.spec.core.usageKinds
+  } : null
   registry                 = dependency.cell.outputs.registry
   steuerung_selector       = dependency.cell.outputs.steuerung_selector
   identity_issuer          = dependency.keycloak.outputs.issuer
@@ -75,4 +101,7 @@ inputs = {
   issuer_ca_pem            = dependency.keycloak.outputs.issuer_ca_pem
   git_api_url              = dependency.zentrale.outputs.api_url
   git_declaration_repo_url = dependency.zentrale.outputs.declaration_repo_url
+  trust_domain             = dependency.spire.outputs.trust_domain
+  spiffe_bundle_configmap  = dependency.spire.outputs.bundle_configmap
+  metrics_query_url        = dependency.cell_addons.outputs.metrics_query_url
 }

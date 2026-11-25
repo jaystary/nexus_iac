@@ -162,7 +162,7 @@ def second_installation_manifest() -> dict:
         "installationReady": False,
         "installationChart": {
             "commit": pin["commit"],
-            "version": "0.1.0",
+            "version": "0.1.1",
             "digest": "sha256:" + "7" * 64,
         },
         "controller": {
@@ -263,6 +263,90 @@ class InstallationRootTests(unittest.TestCase):
             GOLDEN_FILE.read_text(encoding="utf-8"),
             "fresh OpenTofu render differs from golden/nordwind.installation.yaml; run check.py --update-golden if intended",
         )
+        # Standalone invariant: nordwind (without spec.core) omits core completely and keeps fallback tokenProxyPath.
+        inst = yaml.safe_load(rendered)["installation"]
+        self.assertNotIn("core", inst)
+        self.assertEqual(inst["identity"]["tokenProxyPath"], "/identity/token")
+
+    def _core_enabled_inputs(self) -> dict:
+        manifest = second_installation_manifest()
+        manifest["spec"]["core"] = {
+            "kernelReady": True,
+            "kernelAudience": "nexus-kernel",
+            "kernelPath": "core/kernel",
+            "controllerPath": "core/workspace-controller",
+            "tokenProxyPath": "/oidc/token",
+            "usageKinds": {
+                "cpu": {"name": "workspace-cpu", "unit": "mcpu-s"},
+                "memory": {"name": "workspace-memory", "unit": "mib-s"},
+                "storage": {"name": "workspace-storage", "unit": "gib-h"},
+                "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
+            },
+            "kernelChart": {"version": "0.1.0", "digest": "sha256:" + "a" * 64},
+            "kernelImage": {"tag": "0.1.0", "digest": "sha256:" + "b" * 64},
+            "keyList": {
+                "digest": "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4",
+                "list": {
+                    "keys": [{
+                        "id": "node-1",
+                        "scheme": "ed25519",
+                        "public": "22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add",
+                        "kinds": ["gate", "checkpoint", "report"],
+                        "from": "1970-01-01T00:00:00Z",
+                    }]
+                },
+            },
+            "signer": {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"},
+        }
+        with tempfile.TemporaryDirectory(prefix="nw-inst-core-") as tmp:
+            fake_repo = pathlib.Path(tmp)
+            subprocess.run(["git", "-C", str(fake_repo), "init", "-q"], check=True)
+            (fake_repo / "infra" / "installationen").mkdir(parents=True)
+            shutil.copy2(REPO_DIR / "infra" / "root.hcl", fake_repo / "infra" / "root.hcl")
+            shutil.copytree(REPO_DIR / "infra" / "konten", fake_repo / "infra" / "konten")
+            shutil.copytree(ROOT_DIR, fake_repo / "infra" / "installation")
+            (fake_repo / "infra" / "installationen" / "suedsee.yaml").write_text(
+                yaml.safe_dump(manifest, sort_keys=False),
+                encoding="utf-8",
+            )
+            return terragrunt_inputs(self.terragrunt, "suedsee", unit_dir=fake_repo / "infra" / "installation")
+
+    def test_core_enabled_installation_validates_against_schema(self):
+        """Render a spec.core installation through Terragrunt + OpenTofu and validate core.* against jv."""
+        inputs = self._core_enabled_inputs()
+        rc, rendered, err = render_with_tofu(self.tofu, inputs)
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertNotIn("nordwind", rendered)
+        inst = yaml.safe_load(rendered)["installation"]
+        self.assertEqual(inst["identity"]["tokenProxyPath"], "/oidc/token")
+        core = inst["core"]
+        self.assertEqual(core["kernel"]["service"], "core/nexus-kernel-node")
+        self.assertEqual(core["kernel"]["port"], 8443)
+        self.assertEqual(core["gateway"]["service"], "core-gateway/model-gateway")
+        self.assertEqual(core["gateway"]["gatewayName"], "model-gateway")
+        self.assertEqual(core["gateway"]["identityBackend"], "identity-token-endpoint")
+        self.assertEqual(core["gateway"]["identityTokenPath"], "/realms/suedsee/protocol/openid-connect/token")
+        self.assertEqual(core["gateway"]["tokenLimitService"], {"name": "gateway-ratelimit", "port": 8081, "domain": "workspace-tokens"})
+        self.assertEqual(core["telemetry"]["service"], "observability/otel-collector")
+        self.assertEqual(core["telemetry"]["port"], 4320)
+        self.assertEqual(core["trustDomain"], "suedsee.example.org")
+        self.assertEqual(core["kernelSpiffeId"], "spiffe://suedsee.example.org/core/kernel")
+        self.assertEqual(core["controllerSpiffeId"], "spiffe://suedsee.example.org/core/workspace-controller")
+        self.assertEqual(core["spiffeTrustBundleConfigMap"], "spire/spire-bundle")
+        self.assertEqual(core["metricsQuery"], "https://mimir.observability.svc.cluster.local:9009/prometheus/api/v1/query")
+
+    def test_negative_removed_core_key_fails_naming_key(self):
+        main_tf = (ROOT_DIR / "main.tf").read_text(encoding="utf-8")
+        mutated = re.sub(r'(?m)^\s*metricsQuery\s*=.*\n', "", main_tf)
+        self.assertNotEqual(main_tf, mutated)
+        inputs = self._core_enabled_inputs()
+        rc, broken_yaml, err = render_with_tofu(self.tofu, inputs, main_tf_override=mutated)
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, broken_yaml)
+        self.assertNotEqual(jv_rc, 0, "expected jv validation failure when core.metricsQuery is removed")
+        self.assertIn("metricsQuery", jv_out)
 
     def test_second_installation_through_unit_without_example_names(self):
         """Render a disjoint second installation manifest through the real Terragrunt unit and OpenTofu."""
@@ -349,6 +433,13 @@ class InstallationRootTests(unittest.TestCase):
                     'output "issuer" { value = "https://keycloak.zentrale.svc.cluster.local:8443/realms/stub-realm" }\n'
                     'output "admin_url" { value = "https://keycloak.zentrale.svc.cluster.local:8443/admin/realms/stub-realm" }\n'
                     'output "issuer_ca_pem" { value = "-----BEGIN CERTIFICATE-----\\nU1RVQg==\\n-----END CERTIFICATE-----\\n" }\n'
+                ),
+                "infra/spire/aws": (
+                    'output "trust_domain" { value = "stub.example.org" }\n'
+                    'output "bundle_configmap" { value = "spire/spire-bundle" }\n'
+                ),
+                "infra/cell-addons": (
+                    'output "metrics_query_url" { value = "https://mimir.observability.svc.cluster.local:9009/prometheus" }\n'
                 ),
             }
             env = {

@@ -1,0 +1,266 @@
+{{- /* Shared 24-hour Envoy rls.proto token counter for core-gateway (SPEC 6.11, Issue #13; owner decision 1B,
+     nexus-workspaces PR #90): envoyproxy/ratelimit backed by Valkey 8.1.11, both under PodSecurity restricted. */ -}}
+{{- if .Values.spec.core }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-valkey
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+    app.kubernetes.io/name: gateway-valkey
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: gateway-valkey
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway-valkey
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+    app.kubernetes.io/name: gateway-valkey
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway-valkey
+  template:
+    metadata:
+      labels:
+        fabrik.example.org/agent: bootstrap
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/installation: {{ .Values.installation.name }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1125-core
+        app.kubernetes.io/name: gateway-valkey
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: arm64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: valkey
+          image: {{ .Values.installation.registry }}/spiegel/docker.io/valkey/valkey@sha256:2602ace2be6569bc2bbb06f873776516ab9089821525be34f4305c67eb9db02a
+          imagePullPolicy: IfNotPresent
+          args:
+            - valkey-server
+            - --save
+            - ""
+            - --appendonly
+            - "no"
+            - --bind
+            - "0.0.0.0"
+            - --port
+            - "6379"
+            - --dir
+            - /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - name: redis
+              containerPort: 6379
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: redis
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-ratelimit-config
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+    app.kubernetes.io/name: gateway-ratelimit
+data:
+  config.yaml: |
+    domain: "workspace-tokens"
+    descriptors:
+      - key: stream
+        rate_limit:
+          unit: day
+          requests_per_unit: 1
+      - key: installation
+        rate_limit:
+          unit: day
+          requests_per_unit: 1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-ratelimit
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+    app.kubernetes.io/name: gateway-ratelimit
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: gateway-ratelimit
+  ports:
+    - name: grpc
+      port: 8081
+      targetPort: grpc
+      protocol: TCP
+      appProtocol: kubernetes.io/h2c
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway-ratelimit
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+    app.kubernetes.io/name: gateway-ratelimit
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway-ratelimit
+  template:
+    metadata:
+      labels:
+        fabrik.example.org/agent: bootstrap
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/installation: {{ .Values.installation.name }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1125-core
+        app.kubernetes.io/name: gateway-ratelimit
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: arm64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ratelimit
+          image: {{ .Values.installation.registry }}/spiegel/docker.io/envoyproxy/ratelimit@sha256:c695e3a40d6047621ed05346147f23c919beb50a7943b1e32a241b549362a93f
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/ratelimit
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: LOG_LEVEL
+              value: info
+            - name: USE_STATSD
+              value: "false"
+            - name: REDIS_SOCKET_TYPE
+              value: tcp
+            - name: REDIS_URL
+              value: gateway-valkey:6379
+            - name: RUNTIME_ROOT
+              value: /data
+            - name: RUNTIME_SUBDIRECTORY
+              value: ratelimit
+            - name: RUNTIME_WATCH_ROOT
+              value: "false"
+            - name: RUNTIME_IGNOREDOTFILES
+              value: "true"
+            - name: PORT
+              value: "8080"
+            - name: GRPC_PORT
+              value: "8081"
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: grpc
+              containerPort: 8081
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /healthcheck
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          volumeMounts:
+            - name: config
+              mountPath: /data/ratelimit/config
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+      volumes:
+        - name: config
+          configMap:
+            name: gateway-ratelimit-config
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+{{- end }}

@@ -1,0 +1,61 @@
+# Overlay over infra/installationen/nordwind.yaml + infra/host/chart/ci/nordwind-values.yaml with spec.core enabled
+# (make pre-ci renders infra/host/chart/ci/core-golden.yaml from these three files). Every value is invented.
+spec:
+  core:
+    kernelReady: true
+    kernelAudience: nexus-kernel
+    kernelPath: core/kernel
+    controllerPath: core/workspace-controller
+    tokenProxyPath: /oidc/token
+    usageKinds:
+      cpu:
+        name: workspace-cpu
+        unit: mcpu-s
+      memory:
+        name: workspace-memory
+        unit: mib-s
+      storage:
+        name: workspace-storage
+        unit: gib-h
+      ownNode:
+        name: workspace-own-node
+        unit: node-s
+    kernelChart:
+      version: 0.1.0
+      digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    kernelImage:
+      tag: 0.1.0
+      digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    keyList:
+      digest: sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4
+      list:
+        keys:
+          - id: node-1
+            scheme: ed25519
+            public: 22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add
+            kinds:
+              - gate
+              - checkpoint
+              - report
+            from: "1970-01-01T00:00:00Z"
+    # Signing stays off on the probe until the owner decides the production signer path (SPEC 6.11).
+    signer:
+      endpoint: signer-unconfigured.core.invalid:8080
+      key: node-1
+rueck:
+  observabilityCa: |
+    -----BEGIN CERTIFICATE-----
+    T0JTRVJWQUJJTElUWQ==
+    -----END CERTIFICATE-----
+  rdsCa: |
+    -----BEGIN CERTIFICATE-----
+    UkRTQ0E=
+    -----END CERTIFICATE-----
+  s3Ca: |
+    -----BEGIN CERTIFICATE-----
+    UzNDQQ==
+    -----END CERTIFICATE-----
+  rdsHost: nordwind-zentrale.example.eu-central-1.rds.amazonaws.com
+  kernBlobsBucket: nordwind-999988887777-kern-blobs
+  kernBlobsEndpoint: https://s3.eu-central-1.amazonaws.com
+  kernBlobsRegion: eu-central-1

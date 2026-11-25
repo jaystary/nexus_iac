@@ -20,6 +20,11 @@ spec:
         # The layer's controller reads the declaration repository and writes the commit status.
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ . | quote }}}}
         {{- end }}
+        {{- if .Values.coreEnabled }}
+        # The kernel reads change facts from declared Forgejo repositories (SPEC 4.11, Issue #13).
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: core}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: nexus-kernel, app.kubernetes.io/component: node}}
+        {{- end }}
       ports: [{protocol: TCP, port: 8444}]
 {{- end }}
 {{- /* Keycloak in every installation, whatever grundlageNetz says: 8443 only from the namespaces that use the identity
@@ -50,6 +55,13 @@ spec:
           podSelector:
             matchLabels: {app: vcluster}
             matchExpressions: [{key: vcluster.loft.sh/managed-by, operator: DoesNotExist}]
+        {{- if .Values.coreEnabled }}
+        # Core gateway proxies RFC 7523 workload token exchanges; kernel fetches edge JWKS (SPEC 4.11, Issue #13).
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: core-gateway}}
+          podSelector: {matchLabels: {gateway.networking.k8s.io/gateway-name: model-gateway}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: core}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: nexus-kernel, app.kubernetes.io/component: node}}
+        {{- end }}
       ports: [{protocol: TCP, port: 8443}]
     # The two pods of the cache cluster among themselves: JGroups data and failure detection (https://www.keycloak.org/server/caching).
     - from:

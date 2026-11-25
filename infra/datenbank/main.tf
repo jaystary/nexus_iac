@@ -36,7 +36,10 @@ locals {
   db    = local.spec.datenbank
   major = split(".", local.db.version)[0]
   # Days of automated backups, the window of a point-in-time restore (SPEC 6.7).
-  tage = try(local.db.sicherungTage, 7)
+  tage                 = try(local.db.sicherungTage, 7)
+  has_core             = try(local.spec.core, null) != null
+  kern_namespace       = "core"
+  kern_service_account = "nexus-kernel-node"
 }
 
 provider "aws" {
@@ -183,4 +186,166 @@ output "database" {
     master_secret  = one(aws_db_instance.zentrale.master_user_secret[*].secret_arn)
     final_snapshot = aws_db_instance.zentrale.final_snapshot_identifier
   }
+}
+
+# Kernel blob store (SPEC 4.11, 6.11, Issue #13): versioned, KMS-encrypted S3 bucket and EKS Pod Identity role scoped
+# strictly to core/nexus-kernel-node. Created only when spec.core is declared; zero static S3 access keys.
+data "aws_eks_cluster" "cell" {
+  count = local.has_core ? 1 : 0
+  name  = var.installation
+}
+
+resource "aws_s3_bucket" "kern_blobs" {
+  count         = local.has_core ? 1 : 0
+  bucket        = "${var.installation}-${local.spec.account}-kern-blobs"
+  force_destroy = var.endet
+
+  lifecycle {
+    # Lifted only by the generated abbau_override.tf of a throw-away installation's teardown (terragrunt.hcl).
+    prevent_destroy = true
+  }
+}
+
+resource "aws_s3_bucket_ownership_controls" "kern_blobs" {
+  count  = local.has_core ? 1 : 0
+  bucket = aws_s3_bucket.kern_blobs[0].id
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "kern_blobs" {
+  count                   = local.has_core ? 1 : 0
+  bucket                  = aws_s3_bucket.kern_blobs[0].id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_versioning" "kern_blobs" {
+  count  = local.has_core ? 1 : 0
+  bucket = aws_s3_bucket.kern_blobs[0].id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "kern_blobs" {
+  count  = local.has_core ? 1 : 0
+  bucket = aws_s3_bucket.kern_blobs[0].id
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm     = "aws:kms"
+      kms_master_key_id = data.terraform_remote_state.cell.outputs.ebs_key_arn
+    }
+    bucket_key_enabled = true
+  }
+}
+
+resource "aws_s3_bucket_policy" "kern_blobs" {
+  count  = local.has_core ? 1 : 0
+  bucket = aws_s3_bucket.kern_blobs[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "DenyInsecureTransport"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = [aws_s3_bucket.kern_blobs[0].arn, "${aws_s3_bucket.kern_blobs[0].arn}/*"]
+      Condition = { Bool = { "aws:SecureTransport" = "false" } }
+    }]
+  })
+}
+
+data "aws_iam_policy_document" "kern_blobs_assume" {
+  count = local.has_core ? 1 : 0
+  statement {
+    actions = ["sts:AssumeRole", "sts:TagSession"]
+    principals {
+      type        = "Service"
+      identifiers = ["pods.eks.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/eks-cluster-arn"
+      values   = [data.aws_eks_cluster.cell[0].arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/kubernetes-namespace"
+      values   = [local.kern_namespace]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/kubernetes-service-account"
+      values   = [local.kern_service_account]
+    }
+  }
+}
+
+# Least-privilege S3 blob policy (used as both policy and permissions boundary; Spec 05): content-addressed blobs are
+# write-once (If-None-Match: *) and read by digest, never deleted by the node. s3:ListBucket lets S3 answer 404
+# NoSuchKey instead of 403 AccessDenied for a missing blob (nexus_v2 kernel-node s3.rs).
+resource "aws_iam_policy" "kern_blobs" {
+  count = local.has_core ? 1 : 0
+  name  = "${var.installation}-kern-blobs"
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "BlobBucketListForNotFound"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = [aws_s3_bucket.kern_blobs[0].arn]
+      },
+      {
+        Sid      = "BlobObjectsReadWrite"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject"]
+        Resource = ["${aws_s3_bucket.kern_blobs[0].arn}/*"]
+      },
+      {
+        Sid       = "BlobKmsKeyViaS3"
+        Effect    = "Allow"
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"]
+        Resource  = [data.terraform_remote_state.cell.outputs.ebs_key_arn]
+        Condition = { StringEquals = { "kms:ViaService" = "s3.${local.spec.region}.amazonaws.com" } }
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role" "kern_blobs" {
+  count                = local.has_core ? 1 : 0
+  name                 = "${var.installation}-kern-blobs"
+  assume_role_policy   = data.aws_iam_policy_document.kern_blobs_assume[0].json
+  permissions_boundary = aws_iam_policy.kern_blobs[0].arn
+}
+
+resource "aws_iam_role_policy_attachment" "kern_blobs" {
+  count      = local.has_core ? 1 : 0
+  role       = aws_iam_role.kern_blobs[0].name
+  policy_arn = aws_iam_policy.kern_blobs[0].arn
+}
+
+resource "aws_eks_pod_identity_association" "kern_blobs" {
+  count           = local.has_core ? 1 : 0
+  cluster_name    = data.terraform_remote_state.cell.outputs.cluster_name
+  namespace       = local.kern_namespace
+  service_account = local.kern_service_account
+  role_arn        = aws_iam_role.kern_blobs[0].arn
+}
+
+output "kern_blobs" {
+  description = "Kernel blob bucket and EKS Pod Identity binding when spec.core is declared; null in standalone mode."
+  value = local.has_core ? {
+    bucket          = aws_s3_bucket.kern_blobs[0].bucket
+    region          = local.spec.region
+    endpoint        = "https://s3.${local.spec.region}.amazonaws.com"
+    role_arn        = aws_iam_role.kern_blobs[0].arn
+    namespace       = local.kern_namespace
+    service_account = local.kern_service_account
+  } : null
 }

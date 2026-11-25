@@ -70,6 +70,10 @@ IMAGE_RELEASES = {
     "quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3": "2026-11-05T16:00:19Z",
     # The GitHub release kubernetes/kube-state-metrics v2.20.0 (published_at; multi-arch index with linux/arm64).
     "registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0@sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b": "2026-08-18T08:46:24Z",
+    # Issue #13 (B6), core gateway and kernel: multi-arch indexes (amd64+arm64), linux/arm64 creation instants read on 2026-11-25.
+    "docker.io/envoyproxy/ratelimit:3dfe2f9a@sha256:c695e3a40d6047621ed05346147f23c919beb50a7943b1e32a241b549362a93f": "2026-11-13T17:22:36.980849143Z",
+    "docker.io/valkey/valkey:8.1.11-alpine@sha256:2602ace2be6569bc2bbb06f873776516ab9089821525be34f4305c67eb9db02a": "2026-10-27T01:54:05.772490483Z",
+    "ghcr.io/spiffe/spiffe-helper:0.12.3@sha256:58f28329f6be32ab5a80248931845157d858f0aebdf7e462217a43f019e3452f": "2026-10-28T03:54:12.688825456Z",
 }
 
 

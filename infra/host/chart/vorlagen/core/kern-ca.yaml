@@ -1,0 +1,68 @@
+{{- /* Public CA bundles mounted by the kernel in namespace core (SPEC 4.11, Issue #13):
+     - kern-identity-roots & kern-forge-roots: public CA of Zentrale Keycloak/Forgejo (rueck.zentraleCa);
+     - kern-s3-roots: public Amazon Trust Services roots for https://s3.<region>.amazonaws.com (rueck.s3Ca);
+     - kern-db-ca: public regional AWS RDS CA bundle (rueck.rdsCa) stored as Secret solely because nexus_v2
+       kernel/deploy mounts secrets.databaseCa as a Secret volume (zero private key or secret material). */ -}}
+{{- if .Values.spec.core }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kern-identity-roots
+  namespace: core
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+data:
+  ca.pem: |
+{{ (.Values.rueck.zentraleCa | default "<<rueck:zentraleCa>>") | trim | indent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kern-forge-roots
+  namespace: core
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+data:
+  ca.pem: |
+{{ (.Values.rueck.zentraleCa | default "<<rueck:zentraleCa>>") | trim | indent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kern-s3-roots
+  namespace: core
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+data:
+  ca.pem: |
+{{ (.Values.rueck.s3Ca | default "<<rueck:s3Ca>>") | trim | indent 4 }}
+---
+# Public AWS RDS CA certificates only (no private keys or credentials); nexus_v2 kernel/deploy requires Secret volume for secrets.databaseCa.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kern-db-ca
+  namespace: core
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+type: Opaque
+stringData:
+  ca.pem: |
+{{ (.Values.rueck.rdsCa | default "<<rueck:rdsCa>>") | trim | indent 4 }}
+{{- end }}

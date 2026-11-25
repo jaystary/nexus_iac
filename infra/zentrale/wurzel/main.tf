@@ -50,6 +50,7 @@ locals {
   chart = "${path.module}/.."
   # cert-manager and gp3 come before Forgejo without Argo CD (infra/installationen/installation.schema.json).
   grundlage_vor_forgejo = try(local.spec.grundlageVorForgejo, false)
+  has_core              = try(local.spec.core, null) != null
   # The provider does not see a change inside a local chart; the hash in the release description turns one into a plan.
   chart_sha256 = sha256(join("", [for f in sort(fileset(local.chart, "{Chart.yaml,values.yaml,values.schema.json,templates/*}")) : "${f}=${filesha256("${local.chart}/${f}")}\n" if !endswith(f, ".terragrunt-source-manifest")]))
 
@@ -90,6 +91,15 @@ locals {
     var.endet ? [yamlencode({ wegwerf = true })] : [],
     # The release's policies are the first in such an installation that select kube-dns, Keycloak and Forgejo (templates/grundlage-netz.yaml).
     local.grundlage_vor_forgejo ? [yamlencode({ grundlageNetz = true })] : [],
+    # When spec.core is declared, open Keycloak 8443 to model-gateway and nexus-kernel, open Forgejo 8444 to nexus-kernel,
+    # and bootstrap database kern + roles kern_owner/kern_node inside zentrale's existing datenbank-rollen Job.
+    local.has_core ? [yamlencode({
+      coreEnabled = true
+      datenbank = {
+        kernRollenSQL     = file("${path.module}/../../datenbank/bootstrap-kern.sql")
+        kernSecretPraefix = "fabrik/${local.spec.factory}/${local.name}/core"
+      }
+    })] : [],
     # The Job reaches RDS in the installation's network (spec.netz.cidr); the API server by Cilium's entity.
     try(local.eingabe.forgejoAdmin, false) ? [yamlencode({ forgejoAdmin = {
       enabled  = true

@@ -15,7 +15,23 @@
 {{- if not (regexMatch "^[0-9]{1,3}(\\.[0-9]{1,3}){3}/[0-9]{1,2}$" ($d.netzCIDR | default "")) }}{{ fail "datenbank.netzCIDR is spec.netz.cidr of the manifest" }}{{- end }}
 {{- if not (regexMatch "^(-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?)+$" ($d.caPEM | default "")) }}{{ fail "datenbank.caPEM must hold certificates only" }}{{- end }}
 {{- $sql := required "datenbank.rollenSQL is infra/datenbank/bootstrap.sql" $d.rollenSQL }}
+{{- $kernSql := "" }}
+{{- $kernPrefix := "" }}
+{{- if .Values.coreEnabled }}
+{{- $kernSql = required "datenbank.kernRollenSQL is infra/datenbank/bootstrap-kern.sql when coreEnabled is true" $d.kernRollenSQL }}
+{{- $kernPrefix = required "datenbank.kernSecretPraefix is fabrik/<factory>/<installation>/core when coreEnabled is true" $d.kernSecretPraefix }}
+{{- if not (regexMatch "^fabrik/[a-z0-9-]+/[a-z0-9-]+/core$" $kernPrefix) }}{{ fail "datenbank.kernSecretPraefix must match fabrik/<factory>/<installation>/core" }}{{- end }}
+{{- end }}
 {{- /* Values reach the script only as shell words the patterns above allow; secrets only as mounted files. */}}
+{{- $kernStep := "" }}
+{{- if .Values.coreEnabled }}
+{{- $kernStep = `
+# When spec.core is declared, bootstrap database kern and roles kern_owner/kern_node in this same zentrale Job so
+# namespace core never holds the RDS master password.
+for rolle in kern-owner kern-node; do
+  printf '%s\n%s\n' "$(cat "$r/$rolle/password")" "$(cat "$r/$rolle/password")"
+done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/bootstrap-kern.sql"` }}
+{{- end }}
 {{- $script := printf `set -euo pipefail
 umask 077
 r=/run/datenbank-rollen
@@ -30,11 +46,15 @@ for i in $(seq 60); do pg_isready -q -h "$host" -p 5432 -d postgres && break; [ 
 # stands in a statement or an argument.
 for rolle in keycloak forgejo; do
   printf '%%s\n%%s\n' "$(cat "$r/$rolle/password")" "$(cat "$r/$rolle/password")"
-done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/bootstrap.sql"
+done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/bootstrap.sql"%s
 echo 'datenbank-rollen ok'
-` $d.host }}
+` $d.host $kernStep }}
 {{- /* The chart never sees the role passwords; a rotation (SPEC 6.8) changes .Values.rotation, which renames the Job. */}}
-{{- $job := printf "datenbank-rollen-%s" (sha256sum (printf "%s\n%s\n%s\n%s\n%d" $script $sql $d.caPEM $d.masterSecretARN (int .Values.rotation)) | trunc 12) }}
+{{- $hashInput := printf "%s\n%s\n%s\n%s\n%d" $script $sql $d.caPEM $d.masterSecretARN (int .Values.rotation) }}
+{{- if .Values.coreEnabled }}
+{{- $hashInput = printf "%s\n%s\n%s" $hashInput $kernSql $kernPrefix }}
+{{- end }}
+{{- $job := printf "datenbank-rollen-%s" (sha256sum $hashInput | trunc 12) }}
 # The public certificate bundle of RDS in the region; Keycloak, Forgejo and the Jobs verify the database with it.
 apiVersion: v1
 kind: ConfigMap
@@ -69,6 +89,50 @@ spec:
       remoteRef: {key: {{ $d.masterSecretARN | quote }}, property: username}
     - secretKey: password
       remoteRef: {key: {{ $d.masterSecretARN | quote }}, property: password}
+{{- if .Values.coreEnabled }}
+---
+# Ephemeral hook Secrets for kern_owner and kern_node passwords (read via ReadKernDbRoles in infra/external-secrets);
+# deleted on both hook-succeeded and hook-failed alongside datenbank-rollen-master.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: datenbank-rollen-kern-owner
+  namespace: zentrale
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+  labels:
+    app.kubernetes.io/name: datenbank-rollen
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  refreshInterval: 0s
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target: {name: datenbank-rollen-kern-owner, creationPolicy: Owner, deletionPolicy: Delete}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ printf "%s/kern-migration-db" $kernPrefix | quote }}, property: password}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: datenbank-rollen-kern-node
+  namespace: zentrale
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+  labels:
+    app.kubernetes.io/name: datenbank-rollen
+    {{- include "zentrale.labels" . | nindent 4 }}
+spec:
+  refreshInterval: 0s
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target: {name: datenbank-rollen-kern-node, creationPolicy: Owner, deletionPolicy: Delete}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ printf "%s/kern-node-db" $kernPrefix | quote }}, property: password}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -84,6 +148,9 @@ metadata:
 immutable: true
 data:
   bootstrap.sql: {{ $sql | quote }}
+{{- if .Values.coreEnabled }}
+  bootstrap-kern.sql: {{ $kernSql | quote }}
+{{- end }}
   ca.crt: {{ $d.caPEM | quote }}
 ---
 # The name follows script, SQL, CA and the master entry, so a change runs it again; a second run changes nothing.
@@ -136,6 +203,10 @@ spec:
             - {name: master, mountPath: /run/datenbank-rollen/master, readOnly: true}
             - {name: keycloak, mountPath: /run/datenbank-rollen/keycloak, readOnly: true}
             - {name: forgejo, mountPath: /run/datenbank-rollen/forgejo, readOnly: true}
+            {{- if .Values.coreEnabled }}
+            - {name: kern-owner, mountPath: /run/datenbank-rollen/kern-owner, readOnly: true}
+            - {name: kern-node, mountPath: /run/datenbank-rollen/kern-node, readOnly: true}
+            {{- end }}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: sql
@@ -151,6 +222,15 @@ spec:
             secretName: {{ $rolle }}-db
             defaultMode: 0440
             items: [{key: password, path: password}]
+        {{- end }}
+        {{- if .Values.coreEnabled }}
+        {{- range $rolle := list "kern-owner" "kern-node" }}
+        - name: {{ $rolle }}
+          secret:
+            secretName: datenbank-rollen-{{ $rolle }}
+            defaultMode: 0440
+            items: [{key: password, path: password}]
+        {{- end }}
         {{- end }}
         - name: tmp
           emptyDir: {medium: Memory, sizeLimit: 1Mi}

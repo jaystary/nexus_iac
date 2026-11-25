@@ -82,7 +82,8 @@ subjects:
 # Least-privilege RBAC for otel-collector:
 # - nodes (get/list/watch) + nodes/metrics (get) for direct kubelet :10250/metrics/cadvisor without nodes/proxy;
 # - nonResourceURLs /metrics (get) for kube-apiserver watch-cache latency;
-# - namespace-scoped Roles in kube-system (aws-node pods) and default (kubernetes EndpointSlice) only.
+# - namespace-scoped Roles in kube-system (aws-node pods) and default (kubernetes EndpointSlice) only;
+# - when coreEnabled is true: pods and namespaces (get/list/watch) for k8sattributes pod-IP-only Stream enrichment.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -109,6 +110,11 @@ rules:
     verbs: [get]
   - nonResourceURLs: ["/metrics"]
     verbs: [get]
+  {{- if .Values.coreEnabled }}
+  - apiGroups: [""]
+    resources: [pods, namespaces]
+    verbs: [get, list, watch]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

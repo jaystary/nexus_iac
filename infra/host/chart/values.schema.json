@@ -233,6 +233,135 @@
               "pattern": "^1\\.[0-9]+$"
             }
           }
+        },
+        "identity": {
+          "type": "object",
+          "properties": {
+            "realm": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,35}$"
+            }
+          }
+        },
+        "git": {
+          "type": "object",
+          "properties": {
+            "declarationRepo": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9._-]{0,98}$"
+            }
+          }
+        },
+        "core": {
+          "description": "Optional core gateway and kernel settings (SPEC 4.11, Issue #13); absent renders no core objects.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kernelAudience",
+            "kernelPath",
+            "controllerPath",
+            "tokenProxyPath",
+            "usageKinds",
+            "kernelChart",
+            "kernelImage",
+            "keyList"
+          ],
+          "properties": {
+            "kernelReady": {"type": "boolean"},
+            "kernelAudience": {"type": "string", "minLength": 1},
+            "kernelPath": {"type": "string", "minLength": 1},
+            "controllerPath": {"type": "string", "minLength": 1},
+            "tokenProxyPath": {"type": "string", "minLength": 2},
+            "usageKinds": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory", "storage", "ownNode"],
+              "properties": {
+                "cpu": {"type": "object", "required": ["name", "unit"], "properties": {"name": {"type": "string"}, "unit": {"const": "mcpu-s"}}},
+                "memory": {"type": "object", "required": ["name", "unit"], "properties": {"name": {"type": "string"}, "unit": {"const": "mib-s"}}},
+                "storage": {"type": "object", "required": ["name", "unit"], "properties": {"name": {"type": "string"}, "unit": {"const": "gib-h"}}},
+                "ownNode": {"type": "object", "required": ["name", "unit"], "properties": {"name": {"type": "string"}, "unit": {"const": "node-s"}}}
+              }
+            },
+            "kernelChart": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["version", "digest"],
+              "properties": {
+                "version": {"type": "string", "minLength": 1},
+                "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+              }
+            },
+            "kernelImage": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tag", "digest"],
+              "properties": {
+                "tag": {"type": "string", "minLength": 1},
+                "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+              }
+            },
+            "keyList": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["digest", "list"],
+              "properties": {
+                "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+                "list": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["keys"],
+                  "properties": {
+                    "keys": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["id", "scheme", "public", "kinds", "from"],
+                        "properties": {
+                          "id": {"type": "string", "minLength": 1, "not": {"pattern": "^example-"}},
+                          "scheme": {"const": "ed25519"},
+                          "public": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                          "kinds": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement"]}},
+                          "from": {"type": "string", "minLength": 1},
+                          "until": {"type": "string", "minLength": 1}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "signer": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["endpoint", "key"],
+              "properties": {
+                "endpoint": {"type": "string", "minLength": 3},
+                "key": {"type": "string", "minLength": 1, "not": {"pattern": "^example-"}}
+              }
+            },
+            "publish": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["chain", "task", "max", "subjects"],
+              "properties": {
+                "chain": {"type": "string", "minLength": 1},
+                "task": {"type": "string", "minLength": 1},
+                "max": {"type": "integer", "minimum": 1, "maximum": 786423},
+                "subjects": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+              }
+            },
+            "models": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "hosted": {"type": "object", "additionalProperties": false, "required": ["host", "port"], "properties": {"host": {"type": "string"}, "port": {"type": "integer", "minimum": 1, "maximum": 65535}, "tls": {"type": "boolean"}}},
+                "selfHosted": {"type": "object", "additionalProperties": false, "required": ["host", "port"], "properties": {"host": {"type": "string"}, "port": {"type": "integer", "minimum": 1, "maximum": 65535}, "tls": {"type": "boolean"}}}
+              }
+            }
+          }
         }
       }
     },
@@ -304,6 +433,34 @@
         },
         "zentraleCa": {
           "description": "Public CA certificate of the Zentrale Forgejo certificate (or <<rueck:zentraleCa>> before Zentrale exists).",
+          "type": "string"
+        },
+        "observabilityCa": {
+          "description": "Public CA certificate of Mimir's cert-manager CertificateRequest (optional; populated when spec.core is set).",
+          "type": "string"
+        },
+        "rdsCa": {
+          "description": "Public regional AWS RDS CA bundle PEM for kernel database TLS verify-full (optional; populated when spec.core is set).",
+          "type": "string"
+        },
+        "s3Ca": {
+          "description": "Public Amazon Root CA bundle PEM for kernel S3 object store HTTPS verification (optional; populated when spec.core is set).",
+          "type": "string"
+        },
+        "rdsHost": {
+          "description": "RDS endpoint hostname for kernel database connections (optional; populated when spec.core.kernelReady is true).",
+          "type": "string"
+        },
+        "kernBlobsBucket": {
+          "description": "Kernel S3 blob bucket name from infra/datenbank output kern_blobs (optional; populated when spec.core.kernelReady is true).",
+          "type": "string"
+        },
+        "kernBlobsEndpoint": {
+          "description": "Kernel S3 blob endpoint URL from infra/datenbank output kern_blobs (optional; populated when spec.core.kernelReady is true).",
+          "type": "string"
+        },
+        "kernBlobsRegion": {
+          "description": "Kernel S3 blob AWS region from infra/datenbank output kern_blobs (optional; populated when spec.core.kernelReady is true).",
           "type": "string"
         }
       }

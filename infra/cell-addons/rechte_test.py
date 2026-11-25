@@ -15,6 +15,9 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 GOLDEN = HERE.parent / "host" / "chart" / "ci" / "nordwind-golden.yaml"
+CORE_GOLDEN = HERE.parent / "host" / "chart" / "ci" / "core-golden.yaml"
+# Unpublished local-build OCI charts (not in infra/spiegel/images.txt; authorized separately in AppProject sourceRepos).
+UNPUBLISHED_CHARTS = {"nexus-v2/charts/nexus-kernel"}
 
 # The kinds the workspace layer applies through Argo CD and prunes when a Stream goes (docs/SPEC.md 4.6; the layer's own
 # list is the ClusterRole in its deploy/throwaway-host/templates/argocd.yaml, charts/installation/templates/host-appproject.yaml,
@@ -40,6 +43,8 @@ LAYER = [
     ("admissionregistration.k8s.io", "validatingadmissionpolicybindings", "ValidatingAdmissionPolicyBinding", True),
     ("karpenter.sh", "nodepools", "NodePool", True),
     ("spire.spiffe.io", "clusterspiffeids", "ClusterSPIFFEID", True),
+    ("agentgateway.dev", "agentgatewaypolicies", "AgentgatewayPolicy", False),
+    ("gateway.networking.k8s.io", "httproutes", "HTTPRoute", False),
     ("gateway.networking.k8s.io", "tlsroutes", "TLSRoute", False),
     ("snapshot.storage.k8s.io", "volumesnapshots", "VolumeSnapshot", False),
     ("cilium.io", "ciliumnetworkpolicies", "CiliumNetworkPolicy", False),
@@ -92,15 +97,20 @@ def main(children):
     rights = json.loads((HERE / "rechte.json").read_text(encoding="utf-8"))
     host = docs(GOLDEN)
     assert host, f"{GOLDEN} holds no object"
-    all_docs = host + [d for c in children for d in docs(Path(c))]
+    core_host = docs(CORE_GOLDEN)
+    assert core_host, f"{CORE_GOLDEN} holds no object"
+    all_docs = host + core_host + [d for c in children for d in docs(Path(c))]
     rendered = needed(all_docs)
-    # Force=true deletes and recreates immutable objects (e.g. StorageClass), so Argo CD needs delete even on permanent hosts.
+    # Force=true deletes and recreates immutable objects (e.g. StorageClass), and hook-delete-policy deletes hook objects
+    # after execution, so Argo CD needs delete on those kinds even on permanent hosts.
     crds = {(d["spec"]["group"], d["spec"]["names"]["kind"]): d["spec"]["names"]["plural"]
             for d in all_docs if d["kind"] == "CustomResourceDefinition"}
     force_delete = set()
     for d in all_docs:
-        opts = (d.get("metadata") or {}).get("annotations", {}).get("argocd.argoproj.io/sync-options", "")
-        if "Force=true" in {o.strip() for o in opts.split(",")}:
+        anns = (d.get("metadata") or {}).get("annotations") or {}
+        opts = anns.get("argocd.argoproj.io/sync-options", "")
+        hook_del = (anns.get("argocd.argoproj.io/hook-delete-policy") or "").strip()
+        if "Force=true" in {o.strip() for o in opts.split(",")} or hook_del:
             g, k = d["apiVersion"].rpartition("/")[0], d["kind"]
             force_delete.add((g, crds.get((g, k), plural(k))))
     want = {(g, r): WRITE | ({"bind", "escalate"} if (g, r) in ROLES else set()) | ({"delete"} if (g, r) in force_delete else set())
@@ -127,8 +137,8 @@ def main(children):
         out += [f"rechte.json {name}: {g or 'core'}/{k} missing" for g, k in sorted(need - have)]
         out += [f"rechte.json {name}: {g or 'core'}/{k} not needed" for g, k in sorted(have - need)]
 
-    charts = {a["spec"]["source"]["repoURL"].split("/spiegel/", 1)[1] for a in host
-              if a["kind"] == "Application" and "/spiegel/" in a["spec"]["source"]["repoURL"]}
+    charts = {a["spec"]["source"]["repoURL"].split("/spiegel/", 1)[1] for a in host + core_host
+              if a["kind"] == "Application" and "/spiegel/" in a["spec"]["source"]["repoURL"]} - UNPUBLISHED_CHARTS
     if set(rights["ociCharts"]) != charts:
         out.append(f"rechte.json ociCharts: {sorted(rights['ociCharts'])}, the Applications pull {sorted(charts)}")
 

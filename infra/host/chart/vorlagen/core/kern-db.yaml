@@ -1,0 +1,117 @@
+{{- /* Standing kernel database and Forgejo ExternalSecrets in namespace core (SPEC 4.11, 6.7, Issue #13).
+     Waits cleanly via <<rueck:rdsHost>> until spec.core.kernelReady is true (after infra/datenbank,
+     infra/zentrale/wurzel's release zentrale datenbank-rollen Job, and infra/forgejo-bau/bootstrap.py have run).
+     Separate migration (kern_owner) and runtime (kern_node) ExternalSecrets format PostgreSQL URLs without sslmode
+     parameters because kernel-node enforces TLS verify-full strictly via secrets.databaseCa (/etc/nexus/database/ca.pem). */ -}}
+{{- if .Values.spec.core }}
+{{- $rdsHost := .Values.rueck.rdsHost | default "<<rueck:rdsHost>>" }}
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: kern-migration-db
+  namespace: core
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: kern-migration-db
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1125-core
+      data:
+        username: kern_owner
+        password: '{{ `{{ .password }}` }}'
+        url: 'postgresql://kern_owner:{{ `{{ .password }}` }}@{{ $rdsHost }}:5432/kern'
+  data:
+    - secretKey: password
+      remoteRef:
+        key: {{ .Values.installation.secretPraefix }}/core/kern-migration-db
+        property: password
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: kern-node-db
+  namespace: core
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: kern-node-db
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1125-core
+      data:
+        username: kern_node
+        password: '{{ `{{ .password }}` }}'
+        url: 'postgresql://kern_node:{{ `{{ .password }}` }}@{{ $rdsHost }}:5432/kern'
+  data:
+    - secretKey: password
+      remoteRef:
+        key: {{ .Values.installation.secretPraefix }}/core/kern-node-db
+        property: password
+---
+# Read-only Forgejo token for nexus-kernel-git (written to core/forge-token by infra/forgejo-bau/bootstrap.py);
+# allows nexus-kernel-node to read the private declaration repository for code-kind gates without write rights.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: forge-token
+  namespace: core
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: forge-token
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1125-core
+      data:
+        token: '{{ `{{ .token }}` }}'
+  data:
+    - secretKey: token
+      remoteRef:
+        key: {{ .Values.installation.secretPraefix }}/core/forge-token
+{{- end }}

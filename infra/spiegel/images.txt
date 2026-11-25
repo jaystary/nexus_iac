@@ -64,3 +64,12 @@ cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630
 # infra/cell creates their ECR repositories under spiegel/, tools/ausrollen/ausserhalb-iac.md lists the push step, and
 # their version/digest pins live in spec.workspaces of the installation manifest.
 docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67
+# Issue #13 (B6), core gateway and kernel. Multi-arch indexes (linux/amd64 + linux/arm64), creation instants read via
+# crane config --platform linux/arm64 on 2026-11-25 (age.py): envoyproxy/ratelimit 3dfe2f9a (2026-11-13, matching
+# nexus-workspaces PR #90), valkey 8.1.11-alpine (2026-10-27), spiffe-helper 0.12.3 (2026-10-28, used by the kernel
+# and workspace-controller SPIRE SVID sidecars). The kernel chart and image (nexus-v2/charts/nexus-kernel,
+# nexus-v2/kernel-node) have no published upstream registry yet: infra/cell creates their ECR repositories under
+# spiegel/, tools/ausrollen/ausserhalb-iac.md lists the push step, and their pins live in spec.core of the manifest.
+docker.io/envoyproxy/ratelimit:3dfe2f9a@sha256:c695e3a40d6047621ed05346147f23c919beb50a7943b1e32a241b549362a93f
+docker.io/valkey/valkey:8.1.11-alpine@sha256:2602ace2be6569bc2bbb06f873776516ab9089821525be34f4305c67eb9db02a
+ghcr.io/spiffe/spiffe-helper:0.12.3@sha256:58f28329f6be32ab5a80248931845157d858f0aebdf7e462217a43f019e3452f
