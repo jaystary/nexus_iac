@@ -11,7 +11,7 @@ Output-only OpenTofu root computing the workspace layer's `workspaces/v1` `insta
 
 ## Offline Check and Drift Detection
 
-`make pre-ci` runs `python3 infra/installation/check.py`, which checks the vendored schema pin (`schema/PIN.json`), verifies `golden/nordwind.installation.yaml` for generator drift and validates it with the toolchain-pinned `jv` binary against `schema/installation.schema.json`, renders a disjoint second installation through `terragrunt.hcl` and OpenTofu without example names, and runs the missing-key negative check (`storage.volumeSnapshotClass`).
+`make pre-ci` runs `python3 infra/installation/check.py`, which checks the vendored schema pin (`schema/PIN.json`), verifies `golden/nordwind.installation.yaml` for generator drift and validates it with the toolchain-pinned `jv` binary against `schema/installation.schema.json`, renders a disjoint second installation through `terragrunt.hcl` and OpenTofu without example names, runs the missing-key negative check (`storage.volumeSnapshotClass`), and exercises `terragrunt` `plan` and `show -json` offline against a local backend.
 
 Compare a fresh render of the inputs against `origin/main:installation.yaml` of the declaration repository clone (default `.artifacts/ausrollen/<installation>/deklaration`, override with `DECL_REPO=<path>`; read-only, exits 1 on any difference):
 

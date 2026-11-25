@@ -36,7 +36,7 @@ dependency "cell" {
     registry           = local.mock_registry
     steuerung_selector = { "${try(local.spec.workspaces.labelPrefix, "ws.example.invalid")}/pool" = "steuerung" }
   }
-  mock_outputs_allowed_terraform_commands = ["init", "validate", "plan", "output", "destroy"]
+  mock_outputs_allowed_terraform_commands = ["init", "validate", "plan", "output", "show", "destroy"]
 }
 
 dependency "zentrale" {
@@ -46,7 +46,7 @@ dependency "zentrale" {
     api_url              = "https://forgejo.zentrale.svc.cluster.local:8444/api/v1"
     declaration_repo_url = "https://forgejo.zentrale.svc.cluster.local:8444/${try(local.spec.git.declarationRepo, "example/declarations")}.git"
   }
-  mock_outputs_allowed_terraform_commands = ["init", "validate", "plan", "output", "destroy"]
+  mock_outputs_allowed_terraform_commands = ["init", "validate", "plan", "output", "show", "destroy"]
 }
 
 dependency "keycloak" {
@@ -57,7 +57,7 @@ dependency "keycloak" {
     admin_url     = "https://${try(local.spec.eintritt.identityHost, "keycloak.zentrale.svc.cluster.local")}:8443/admin/realms/${try(local.spec.identity.realm, "default")}"
     issuer_ca_pem = "-----BEGIN CERTIFICATE-----\nZXhhbXBsZQ==\n-----END CERTIFICATE-----\n"
   }
-  mock_outputs_allowed_terraform_commands = ["init", "validate", "plan", "output", "destroy"]
+  mock_outputs_allowed_terraform_commands = ["init", "validate", "plan", "output", "show", "destroy"]
 }
 
 # Pass spec.identity and spec.workspaces through whole; infra/installationen/check.py requires the layer keys when spec.git is set.

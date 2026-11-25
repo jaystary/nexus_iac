@@ -30,6 +30,8 @@ ENDE_TAGE = 14
 # shortcut: the identity host is Keycloak's own Service name, since no CoreDNS rewrite to another name is built (SPEC 4.2);
 # replace when infra/cell writes that rewrite.
 IDENTITY_HOST = "keycloak.zentrale.svc.cluster.local"
+# Fixed runtimes.sandboxed emitted by infra/installation/main.tf; workspace-controller requires it in runtimes.allowed.
+SANDBOXED_RUNTIME = "kata-clh-runtime-rs"
 WERTE = ("enum", "const", "pattern", "minimum", "maximum", "exclusiveMinimum", "format")
 DEFAULT_SANDBOXED_FAMILIES = ["m7i"]
 # AWS EC2 nested virtualization supported families (x86_64 Intel on Nitro):
@@ -483,6 +485,12 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
         clearance, classes = ws.get("hostedModelClearance"), ws.get("dataClasses")
         if isinstance(clearance, str) and isinstance(classes, list) and clearance not in classes:
             out.append(f"{name}: spec.workspaces.hostedModelClearance {clearance!r} must be one of spec.workspaces.dataClasses")
+        runtimes = ws.get("runtimesAllowed")
+        if isinstance(runtimes, list) and SANDBOXED_RUNTIME not in runtimes:
+            out.append(
+                f"{name}: spec.workspaces.runtimesAllowed must include {SANDBOXED_RUNTIME!r} "
+                "(emitted as runtimes.sandboxed by infra/installation/main.tf)"
+            )
         chart_commit = dig(ws, "installationChart", "commit")
         if isinstance(chart_commit, str) and re.fullmatch(r"[0-9a-f]{40}", chart_commit):
             pin_commit = layer_pin_commit()

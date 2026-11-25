@@ -137,19 +137,23 @@ installation-diff: toolchain
 	  origin=$$(git -C "$$decl" remote get-url origin); \
 	  case "$$origin" in *"/$${decl_repo}.git"|*"/$${decl_repo}") ;; *) echo "installation-diff: $$decl origin ($$origin) does not match spec.git.declarationRepo ($$decl_repo)" >&2; exit 2 ;; esac; \
 	  tmp=$$(mktemp -d); pf_pid=; cleanup() { [ -n "$$pf_pid" ] && kill "$$pf_pid" 2>/dev/null || true; rm -rf "$$tmp"; }; trap cleanup EXIT; \
-	  INSTALLATION_DIFF=1 INSTALLATION="$(INSTALLATION)" terragrunt run --working-dir infra/installation --non-interactive --tf-forward-stdout --log-level error --no-tips -- plan -lock=false -out="$$tmp/plan" -no-color >/dev/null; \
-	  INSTALLATION_DIFF=1 INSTALLATION="$(INSTALLATION)" terragrunt run --working-dir infra/installation --non-interactive --tf-forward-stdout --log-level error --no-tips -- show -json "$$tmp/plan" \
-	    | $(PYTHON) -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["planned_values"]["outputs"]["installation_yaml"]["value"])' >"$$tmp/rendered.yaml"; \
+	  INSTALLATION_DIFF=1 INSTALLATION="$(INSTALLATION)" terragrunt run --working-dir infra/installation --non-interactive --tf-forward-stdout --log-level error --no-tips -- plan -lock=false -out="$$tmp/plan" -no-color >"$$tmp/plan.out" \
+	    || { rc=$$?; cat "$$tmp/plan.out" >&2; exit $$rc; }; \
+	  INSTALLATION_DIFF=1 INSTALLATION="$(INSTALLATION)" terragrunt run --working-dir infra/installation --non-interactive --tf-forward-stdout --log-level error --no-tips -- show -json "$$tmp/plan" >"$$tmp/plan.json" \
+	    || { rc=$$?; cat "$$tmp/plan.json" >&2; exit $$rc; }; \
+	  $(PYTHON) -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["planned_values"]["outputs"]["installation_yaml"]["value"])' <"$$tmp/plan.json" >"$$tmp/rendered.yaml"; \
 	  case "$$origin" in \
 	    https://forgejo.zentrale.svc.cluster.local:8444/*) \
-	      kubectl --context "$(INSTALLATION)" -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d >"$$tmp/ca.crt"; \
+	      kubectl --context "$(INSTALLATION)" -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' >"$$tmp/ca.b64"; \
+	      base64 -d <"$$tmp/ca.b64" >"$$tmp/ca.crt"; \
 	      if ! $(PYTHON) -c 'import socket; s = socket.create_connection(("127.0.0.1", 8444), 0.5); s.close()' 2>/dev/null; then \
 	        kubectl --context "$(INSTALLATION)" -n zentrale port-forward --address 127.0.0.1 service/forgejo 8444:8444 >"$$tmp/pf.log" 2>&1 & pf_pid=$$!; \
 	        $(PYTHON) -c 'import socket, sys, time; end = time.time() + 15; \
 	          exec("while time.time() < end:\n try:\n  s = socket.create_connection((\"127.0.0.1\", 8444), 0.5); s.close(); sys.exit(0)\n except OSError:\n  time.sleep(0.2)\nsys.exit(1)")' \
 	          || { cat "$$tmp/pf.log" >&2; exit 1; }; \
 	      fi; \
-	      auth=$$(aws secretsmanager get-secret-value --region "$$region" --secret-id "fabrik/$$factory/$(INSTALLATION)/argocd/argocd-deklaration" --output json \
+	      secret_json=$$(aws secretsmanager get-secret-value --region "$$region" --secret-id "fabrik/$$factory/$(INSTALLATION)/argocd/argocd-deklaration" --output json); \
+	      auth=$$(printf '%s' "$$secret_json" \
 	        | $(PYTHON) -c 'import base64, json, sys; d = json.load(sys.stdin); t = (d.get("SecretString") or base64.b64decode(d["SecretBinary"]).decode()).strip(); print("Authorization: Basic " + base64.b64encode(("argocd-deklaration:" + t).encode()).decode())'); \
 	      GIT_CONFIG_COUNT=3 \
 	      GIT_CONFIG_KEY_0=http.sslCAInfo GIT_CONFIG_VALUE_0="$$tmp/ca.crt" \
