@@ -490,5 +490,37 @@ class CoreKeys(unittest.TestCase):
         one(self, add_core_rebuild, "has no spec.core")
 
 
+class HarborExample(unittest.TestCase):
+    def test_harbor_and_nordwind_pass_together_and_keep_distinct_data_classes(self):
+        nordwind_path = HERE / "nordwind.yaml"
+        harbor_path = HERE / "harbor.yaml"
+        self.assertTrue(harbor_path.is_file())
+        self.assertEqual(check.manifest_findings([nordwind_path, harbor_path], SCHEMA), [])
+
+        nordwind = check.parse_yaml(nordwind_path.read_text(encoding="utf-8"))
+        harbor = check.parse_yaml(harbor_path.read_text(encoding="utf-8"))
+
+        # nordwind stays standalone with its English dataClasses.
+        self.assertEqual(nordwind["spec"]["workspaces"]["dataClasses"], ["public", "normal", "confidential"])
+        self.assertNotIn("core", nordwind["spec"])
+
+        # harbor holds the enterprise fixture's Factory, Streams, core trust domain, and German data classes (Issue #50).
+        self.assertEqual(harbor["metadata"]["name"], "harbor")
+        self.assertEqual(harbor["spec"]["account"], "999988887777")
+        self.assertEqual(harbor["spec"]["lebensdauer"], "dauerhaft")
+        self.assertEqual(harbor["spec"]["factory"], "harbor")
+        self.assertEqual(harbor["spec"]["trustDomain"], "harbor.example")
+        self.assertEqual(harbor["spec"]["identity"]["groupScheme"], "/{factory}/{stream}/{role}")
+        self.assertEqual(harbor["spec"]["identity"]["streams"], ["unternehmen", "kai-daten"])
+        self.assertEqual(
+            harbor["spec"]["workspaces"]["dataClasses"],
+            ["public", "normal", "vertraulich", "streng-vertraulich"],
+        )
+        self.assertEqual(harbor["spec"]["workspaces"]["hostedModelClearance"], "normal")
+        self.assertEqual(harbor["spec"]["core"]["kernelPath"], "core/kernel")
+        self.assertEqual(harbor["spec"]["core"]["controllerPath"], "workspace-controller")
+        self.assertIs(harbor["spec"]["core"]["kernelReady"], False)
+
+
 if __name__ == "__main__":
     unittest.main()

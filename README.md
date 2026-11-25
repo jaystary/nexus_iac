@@ -56,10 +56,11 @@ tools/guard/                 the guard of make pre-ci
 
 ## Inputs and commands
 
-The example installation is `nordwind` in the placeholder account `999988887777`: `infra/installationen/nordwind.yaml`,
-`infra/konten/999988887777.yaml` and `eingabe/nordwind.*` beside the roots that take an input. **Git ignores every other
-installation manifest, account file, root input and read-back** (`.gitignore`): a real installation's inputs stay on the
-machine that rolls it out.
+The example installations in the placeholder account `999988887777` are `nordwind` (`infra/installationen/nordwind.yaml`,
+`infra/konten/999988887777.yaml`, and `eingabe/nordwind.*` beside the roots that take an input) and `harbor`
+(`infra/installationen/harbor.yaml`, carrying the enterprise data classes, Factory, Streams, and `spec.core` coordinates).
+**Git ignores every other installation manifest, account file, root input and read-back** (`.gitignore`): a real
+installation's inputs stay on the machine that rolls it out.
 
 | Command | What it does |
 |---|---|

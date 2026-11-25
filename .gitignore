@@ -8,10 +8,11 @@ terraform.tfstate.backup
 # results of the runner and the comparison
 .artifacts/
 __pycache__/
-# Inputs of real installations and accounts never enter Git: only the example installation nordwind and the placeholder
-# account 999988887777 are committed. Every other manifest, account file, per-root input and read-back stays local.
+# Inputs of real installations and accounts never enter Git: only the example installations nordwind and harbor and the
+# placeholder account 999988887777 are committed. Every other manifest, account file, per-root input and read-back stays local.
 /infra/installationen/*.yaml
 !/infra/installationen/nordwind.yaml
+!/infra/installationen/harbor.yaml
 /infra/installationen/ruecklesung/*.json
 !/infra/installationen/ruecklesung/*.schema.json
 /infra/konten/*.yaml

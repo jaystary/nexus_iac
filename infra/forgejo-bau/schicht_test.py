@@ -143,6 +143,18 @@ def lauf(name, api, umgebung, *args):
 NAMES = [p.stem for p in sorted((HERE.parent / "installationen").glob("*.yaml")) if "git" in (bootstrap.installation(p.stem) or {})]
 
 
+def technical_accounts(name, spec):
+    """Technical Forgejo accounts expected for name/spec: (username, permission, scopes, secret_name)."""
+    ns = spec["workspaces"]["controller"]["namespace"]
+    accounts = [
+        ("argocd-deklaration", "read", ["read:repository"], f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"),
+        ("workspace-controller-git", "write", ["write:repository"], f"fabrik/{spec['factory']}/{name}/{ns}/git-token"),
+    ]
+    if spec.get("core") is not None:
+        accounts.append(("nexus-kernel-git", "read", ["read:repository"], f"fabrik/{spec['factory']}/{name}/core/forge-token"))
+    return accounts
+
+
 class Schicht(unittest.TestCase):
     def test_an_installation_with_spec_git_exists(self):
         self.assertTrue(NAMES)
@@ -172,15 +184,14 @@ class Schicht(unittest.TestCase):
             self.assertEqual(hook["config"]["secret"], "k" * 40)
             self.assertTrue(umgebung.asked[1].endswith(f"/{spec['workspaces']['controller']['webhookSecretName']}"))
             self.assertEqual(api.listen[f"/orgs/{repo.split('/')[0]}/teams"][0]["units_map"], {"repo.code": "write", "repo.pulls": "write"})
-            ablage_argo = f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"
-            ablage_ctrl = f"fabrik/{spec['factory']}/{name}/{namespace}/git-token"
-            self.assertIn(ablage_argo, umgebung.abgelegt)
-            self.assertIn(ablage_ctrl, umgebung.abgelegt)
-            self.assertEqual(umgebung.scopes, {"argocd-deklaration": ["read:repository"], "workspace-controller-git": ["write:repository"]})
-            self.assertEqual(api.da[f"/repos/{repo}/collaborators/argocd-deklaration/permission"], {"permission": "read"})
-            self.assertEqual(api.da[f"/repos/{repo}/collaborators/workspace-controller-git/permission"], {"permission": "write"})
+            accounts = technical_accounts(name, spec)
+            self.assertEqual(umgebung.scopes, {konto: scopes for konto, _, scopes, _ in accounts})
+            if spec.get("core") is None:
+                self.assertNotIn(f"fabrik/{spec['factory']}/{name}/core/forge-token", umgebung.abgelegt)
             # Repository-scoped tokens must be refused on GET /user (Forgejo 15) and accepted on GET /repos/<org>/<repo>.
-            for ablage in (ablage_argo, ablage_ctrl):
+            for konto, perm, _, ablage in accounts:
+                self.assertIn(ablage, umgebung.abgelegt)
+                self.assertEqual(api.da[f"/repos/{repo}/collaborators/{konto}/permission"], {"permission": perm})
                 self.assertEqual(api.request("GET", "/user", token=umgebung.abgelegt[ablage])[0], 403)
                 self.assertEqual(api.request("GET", f"/repos/{repo}", token=umgebung.abgelegt[ablage])[0], 200)
             written, issued = len(api.writes), umgebung.ausgestellt
@@ -223,11 +234,15 @@ class Schicht(unittest.TestCase):
 
     def test_secrets_manager_failures_fail_the_run(self):
         for name in NAMES:
-            for umgebung in (Umgebung(antwort="fehlt"), Umgebung(antwort={"SecretString": "{}"}), Umgebung(antwort={"x": 1}),
-                             Umgebung(container=False), Umgebung(missing_container="/git-token")):
+            spec = bootstrap.installation(name)
+            cases = [Umgebung(antwort="fehlt"), Umgebung(antwort={"SecretString": "{}"}), Umgebung(antwort={"x": 1}),
+                     Umgebung(container=False), Umgebung(missing_container="/git-token")]
+            if spec.get("core") is not None:
+                cases.append(Umgebung(missing_container="/forge-token"))
+            for umgebung in cases:
                 api = Forgejo()
                 self.assertEqual(lauf(name, api, umgebung), 1, umgebung.antwort)
-                repo = bootstrap.installation(name)["git"]["declarationRepo"]
+                repo = spec["git"]["declarationRepo"]
                 self.assertNotIn(f"/repos/{repo}/hooks", api.listen)
 
     def test_rotate_replaces_tokens_and_the_webhook_key(self):
@@ -235,24 +250,21 @@ class Schicht(unittest.TestCase):
             spec, api, umgebung = bootstrap.installation(name), Forgejo(), Umgebung()
             lauf(name, api, umgebung)
             repo = spec["git"]["declarationRepo"]
-            ns = spec["workspaces"]["controller"]["namespace"]
-            ablage_argo = f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"
-            ablage_ctrl = f"fabrik/{spec['factory']}/{name}/{ns}/git-token"
-            alt_argo, alt_ctrl = umgebung.abgelegt[ablage_argo], umgebung.abgelegt[ablage_ctrl]
+            accounts = technical_accounts(name, spec)
+            old_tokens = {ablage: umgebung.abgelegt[ablage] for _, _, _, ablage in accounts}
             umgebung.antwort = {"SecretString": json.dumps({"current": "n" * 40})}
             written = len(api.writes)
             self.assertEqual(lauf(name, api, umgebung, "--rotate"), 0)
-            self.assertIn(("DELETE", "/admin/users/argocd-deklaration", None), api.writes[written:])
-            self.assertIn(("DELETE", "/admin/users/workspace-controller-git", None), api.writes[written:])
-            self.assertNotEqual(umgebung.abgelegt[ablage_argo], alt_argo)
-            self.assertNotEqual(umgebung.abgelegt[ablage_ctrl], alt_ctrl)
-            self.assertEqual(api.da[f"/repos/{repo}/collaborators/argocd-deklaration/permission"], {"permission": "read"})
-            self.assertEqual(api.da[f"/repos/{repo}/collaborators/workspace-controller-git/permission"], {"permission": "write"})
+            for konto, perm, _, ablage in accounts:
+                self.assertIn(("DELETE", f"/admin/users/{konto}", None), api.writes[written:])
+                self.assertNotEqual(umgebung.abgelegt[ablage], old_tokens[ablage])
+                self.assertEqual(api.da[f"/repos/{repo}/collaborators/{konto}/permission"], {"permission": perm})
             self.assertEqual(api.listen[f"/repos/{repo}/hooks"][0]["config"]["secret"], "n" * 40)
 
     def test_rotate_refuses_a_technical_account_that_is_an_admin(self):
         for name in NAMES:
-            for konto in ("argocd-deklaration", "workspace-controller-git"):
+            spec = bootstrap.installation(name)
+            for konto, _, _, _ in technical_accounts(name, spec):
                 api, umgebung = Forgejo(), Umgebung()
                 lauf(name, api, umgebung)
                 api.da[f"/users/{konto}"]["is_admin"] = True
@@ -263,7 +275,7 @@ class Schicht(unittest.TestCase):
     def test_rotate_checks_everything_before_it_deletes(self):
         for name in NAMES:
             spec = bootstrap.installation(name)
-            ns = spec["workspaces"]["controller"]["namespace"]
+            accounts = technical_accounts(name, spec)
             for falle in ("orgs", "repos", "schluessel"):
                 api, umgebung = Forgejo(), Umgebung()
                 lauf(name, api, umgebung)
@@ -274,15 +286,13 @@ class Schicht(unittest.TestCase):
                 written = len(api.writes)
                 self.assertEqual(lauf(name, api, umgebung, "--rotate"), 1, falle)
                 self.assertEqual(api.writes[written:], [], falle)
-                self.assertEqual(api.tokens.get(umgebung.abgelegt[f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"])[0], "argocd-deklaration")
-                self.assertEqual(api.tokens.get(umgebung.abgelegt[f"fabrik/{spec['factory']}/{name}/{ns}/git-token"])[0], "workspace-controller-git")
+                for konto, _, _, ablage in accounts:
+                    self.assertEqual(api.tokens.get(umgebung.abgelegt[ablage])[0], konto)
 
     def test_a_plain_rerun_after_a_crash_in_the_rotation_issues_a_working_token(self):
         for name in NAMES:
             spec = bootstrap.installation(name)
-            ns = spec["workspaces"]["controller"]["namespace"]
-            ablage = f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"
-            ablage_ctrl = f"fabrik/{spec['factory']}/{name}/{ns}/git-token"
+            accounts = technical_accounts(name, spec)
             for crash in ("nach dem Loeschen", "vor dem Ablegen"):
                 api, umgebung = Forgejo(), Umgebung()
                 lauf(name, api, umgebung)
@@ -296,25 +306,19 @@ class Schicht(unittest.TestCase):
                     self.assertEqual(lauf(name, api, umgebung, "--rotate"), 1)
                     umgebung.ablegen_scheitert = False
                 orphaned = set(api.tokens)
-                self.assertNotIn(umgebung.abgelegt[ablage], api.tokens, crash)  # the stored tokens died with their accounts
-                self.assertNotIn(umgebung.abgelegt[ablage_ctrl], api.tokens, crash)
+                for _, _, _, ablage in accounts:
+                    self.assertNotIn(umgebung.abgelegt[ablage], api.tokens, crash)  # the stored tokens died with their accounts
                 self.assertEqual(lauf(name, api, umgebung), 0, crash)
-                self.assertEqual(api.tokens.get(umgebung.abgelegt[ablage])[0], "argocd-deklaration", crash)
-                self.assertEqual(api.tokens.get(umgebung.abgelegt[ablage_ctrl])[0], "workspace-controller-git", crash)
-                # Recovery must not leave orphaned tokens behind from a failed put-secret-value.
-                self.assertEqual([t for t, (u, _) in api.tokens.items() if u == "argocd-deklaration"], [umgebung.abgelegt[ablage]], crash)
-                self.assertEqual([t for t, (u, _) in api.tokens.items() if u == "workspace-controller-git"], [umgebung.abgelegt[ablage_ctrl]], crash)
+                for konto, _, _, ablage in accounts:
+                    self.assertEqual(api.tokens.get(umgebung.abgelegt[ablage])[0], konto, crash)
+                    # Recovery must not leave orphaned tokens behind from a failed put-secret-value.
+                    self.assertEqual([t for t, (u, _) in api.tokens.items() if u == konto], [umgebung.abgelegt[ablage]], crash)
                 self.assertFalse(orphaned & set(api.tokens), crash)
 
     def test_reissue_on_existing_account_revokes_stale_tokens(self):
         for name in NAMES:
             spec = bootstrap.installation(name)
-            ns = spec["workspaces"]["controller"]["namespace"]
-            targets = [
-                ("argocd-deklaration", f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"),
-                ("workspace-controller-git", f"fabrik/{spec['factory']}/{name}/{ns}/git-token"),
-            ]
-            for konto, ablage in targets:
+            for konto, _, _, ablage in technical_accounts(name, spec):
                 api, umgebung = Forgejo(), Umgebung()
                 self.assertEqual(lauf(name, api, umgebung), 0)
                 old_token = umgebung.abgelegt[ablage]
@@ -330,64 +334,70 @@ class Schicht(unittest.TestCase):
                 self.assertEqual(umgebung.ausgestellt, issued)
 
     def test_probe_user_with_forgejo_group_is_created_and_added_to_deklaration(self):
-        spec = copy.deepcopy(bootstrap.installation(NAMES[0]))
-        spec["lebensdauer"] = "2027-01-01"
-        spec["identity"]["probeUser"] = {"name": "probe-bot", "groups": ["/forgejo", "/werk/alpha/admin"]}
-        api, umgebung = Forgejo(), Umgebung()
-        with mock.patch.object(bootstrap, "installation", return_value=spec):
-            # Dry-run writes nothing and plans probe-bot creation + team membership.
-            self.assertEqual(lauf(NAMES[0], api, umgebung, "--dry-run"), 0)
-            self.assertEqual(api.writes, [])
-            # Real run creates non-admin probe-bot and adds it to team deklaration (id 7).
-            self.assertEqual(lauf(NAMES[0], api, umgebung), 0)
-            self.assertIn("/users/probe-bot", api.da)
-            self.assertIn("/teams/7/members/probe-bot", api.da)
-            # Second run writes nothing and issues zero new tokens.
-            written, issued = len(api.writes), umgebung.ausgestellt
-            self.assertEqual(lauf(NAMES[0], api, umgebung), 0)
-            self.assertEqual(api.writes[written:], [])
-            self.assertEqual(umgebung.ausgestellt, issued)
-            # --rotate rotates technical accounts only; probe-bot is preserved.
-            written = len(api.writes)
-            self.assertEqual(lauf(NAMES[0], api, umgebung, "--rotate"), 0)
-            self.assertNotIn(("DELETE", "/admin/users/probe-bot", None), api.writes[written:])
-            self.assertIn("/users/probe-bot", api.da)
-            # An admin probe-bot is refused.
-            api.da["/users/probe-bot"]["is_admin"] = True
-            self.assertEqual(lauf(NAMES[0], api, umgebung), 1)
-        # probeUser colliding with the Forgejo organisation name is refused (exit 2).
-        org = spec["git"]["declarationRepo"].split("/", 1)[0]
-        bad_spec = copy.deepcopy(spec)
-        bad_spec["identity"]["probeUser"] = {"name": org, "groups": ["/forgejo"]}
-        with mock.patch.object(bootstrap, "installation", return_value=bad_spec):
-            self.assertEqual(lauf(NAMES[0], Forgejo(), Umgebung()), 2)
-
-    def test_probe_user_skipped_for_permanent_installation_or_without_forgejo_group(self):
-        base = copy.deepcopy(bootstrap.installation(NAMES[0]))
-        cases = [
-            ("dauerhaft", {"name": "probe-bot", "groups": ["/forgejo"]}),
-            ("2027-01-01", {"name": "probe-bot", "groups": ["/werk/alpha/admin"]}),
-        ]
-        for lebensdauer, probe_user in cases:
-            spec = copy.deepcopy(base)
-            spec["lebensdauer"] = lebensdauer
-            spec["identity"]["probeUser"] = probe_user
+        for name in NAMES:
+            spec = copy.deepcopy(bootstrap.installation(name))
+            spec["lebensdauer"] = "2027-01-01"
+            stream_group = f"/{spec['factory']}/{spec['identity']['streams'][0]}/admin"
+            spec["identity"]["probeUser"] = {"name": "probe-bot", "groups": ["/forgejo", stream_group]}
             api, umgebung = Forgejo(), Umgebung()
             with mock.patch.object(bootstrap, "installation", return_value=spec):
-                self.assertEqual(lauf(NAMES[0], api, umgebung), 0)
-                self.assertNotIn("/users/probe-bot", api.da)
-                self.assertNotIn("/teams/7/members/probe-bot", api.da)
+                # Dry-run writes nothing and plans probe-bot creation + team membership.
+                self.assertEqual(lauf(name, api, umgebung, "--dry-run"), 0)
+                self.assertEqual(api.writes, [])
+                # Real run creates non-admin probe-bot and adds it to team deklaration (id 7).
+                self.assertEqual(lauf(name, api, umgebung), 0)
+                self.assertIn("/users/probe-bot", api.da)
+                self.assertIn("/teams/7/members/probe-bot", api.da)
+                # Second run writes nothing and issues zero new tokens.
+                written, issued = len(api.writes), umgebung.ausgestellt
+                self.assertEqual(lauf(name, api, umgebung), 0)
+                self.assertEqual(api.writes[written:], [])
+                self.assertEqual(umgebung.ausgestellt, issued)
+                # --rotate rotates technical accounts only; probe-bot is preserved.
+                written = len(api.writes)
+                self.assertEqual(lauf(name, api, umgebung, "--rotate"), 0)
+                self.assertNotIn(("DELETE", "/admin/users/probe-bot", None), api.writes[written:])
+                self.assertIn("/users/probe-bot", api.da)
+                # An admin probe-bot is refused.
+                api.da["/users/probe-bot"]["is_admin"] = True
+                self.assertEqual(lauf(name, api, umgebung), 1)
+            # probeUser colliding with the Forgejo organisation name is refused (exit 2).
+            org = spec["git"]["declarationRepo"].split("/", 1)[0]
+            bad_spec = copy.deepcopy(spec)
+            bad_spec["identity"]["probeUser"] = {"name": org, "groups": ["/forgejo"]}
+            with mock.patch.object(bootstrap, "installation", return_value=bad_spec):
+                self.assertEqual(lauf(name, Forgejo(), Umgebung()), 2)
+
+    def test_probe_user_skipped_for_permanent_installation_or_without_forgejo_group(self):
+        for name in NAMES:
+            base = copy.deepcopy(bootstrap.installation(name))
+            stream_group = f"/{base['factory']}/{base['identity']['streams'][0]}/admin"
+            cases = [
+                ("dauerhaft", {"name": "probe-bot", "groups": ["/forgejo"]}),
+                ("2027-01-01", {"name": "probe-bot", "groups": [stream_group]}),
+            ]
+            for lebensdauer, probe_user in cases:
+                spec = copy.deepcopy(base)
+                spec["lebensdauer"] = lebensdauer
+                spec["identity"]["probeUser"] = probe_user
+                api, umgebung = Forgejo(), Umgebung()
+                with mock.patch.object(bootstrap, "installation", return_value=spec):
+                    self.assertEqual(lauf(name, api, umgebung), 0)
+                    self.assertNotIn("/users/probe-bot", api.da)
+                    self.assertNotIn("/teams/7/members/probe-bot", api.da)
 
     def test_dry_run_of_a_rotation_plans_the_account_again(self):
         for name in NAMES:
-            api, umgebung = Forgejo(), Umgebung()
+            spec, api, umgebung = bootstrap.installation(name), Forgejo(), Umgebung()
             lauf(name, api, umgebung)
             out = io.StringIO()
             umgebung.api = api
             with redirect_stdout(out), redirect_stderr(io.StringIO()):
                 self.assertEqual(bootstrap.main([name, "--dry-run", "--rotate"], umgebung=umgebung, api=api), 0)
-            self.assertIn("plan: DELETE /admin/users/argocd-deklaration", out.getvalue())
-            self.assertIn("plan: DELETE /admin/users/workspace-controller-git", out.getvalue())
+            for konto, _, _, _ in technical_accounts(name, spec):
+                self.assertIn(f"plan: DELETE /admin/users/{konto}", out.getvalue())
+            if spec.get("core") is None:
+                self.assertNotIn("plan: DELETE /admin/users/nexus-kernel-git", out.getvalue())
             self.assertIn("plan: POST /admin/users", out.getvalue())
 
     def test_dry_run_writes_nothing(self):
@@ -406,31 +416,32 @@ class Schicht(unittest.TestCase):
             self.assertEqual(umgebung.ausgestellt, issued)
 
     def test_core_adds_read_only_kernel_account_and_standalone_omits_it(self):
-        base = copy.deepcopy(bootstrap.installation(NAMES[0]))
+        standalone = next(n for n in NAMES if bootstrap.installation(n).get("core") is None)
+        base = copy.deepcopy(bootstrap.installation(standalone))
         self.assertNotIn("core", base)
         # Standalone omits nexus-kernel-git completely.
         api_std, umg_std = Forgejo(), Umgebung()
-        self.assertEqual(lauf(NAMES[0], api_std, umg_std), 0)
+        self.assertEqual(lauf(standalone, api_std, umg_std), 0)
         self.assertNotIn("/users/nexus-kernel-git", api_std.da)
 
         # With spec.core declared, bootstrap creates read-only nexus-kernel-git -> core/forge-token, verifies idempotence and rotation.
         spec = copy.deepcopy(base)
         spec["core"] = {"kernelAudience": "nexus-kernel"}
         repo = spec["git"]["declarationRepo"]
-        ablage_kern = f"fabrik/{spec['factory']}/{NAMES[0]}/core/forge-token"
+        ablage_kern = f"fabrik/{spec['factory']}/{standalone}/core/forge-token"
         api, umg = Forgejo(), Umgebung()
         with mock.patch.object(bootstrap, "installation", return_value=spec):
-            self.assertEqual(lauf(NAMES[0], api, umg), 0)
+            self.assertEqual(lauf(standalone, api, umg), 0)
             self.assertIn(ablage_kern, umg.abgelegt)
             self.assertEqual(umg.scopes["nexus-kernel-git"], ["read:repository"])
             self.assertEqual(api.da[f"/repos/{repo}/collaborators/nexus-kernel-git/permission"], {"permission": "read"})
             self.assertEqual(api.request("GET", f"/repos/{repo}", token=umg.abgelegt[ablage_kern])[0], 200)
             written, issued = len(api.writes), umg.ausgestellt
-            self.assertEqual(lauf(NAMES[0], api, umg), 0)
+            self.assertEqual(lauf(standalone, api, umg), 0)
             self.assertEqual(api.writes[written:], [])
             self.assertEqual(umg.ausgestellt, issued)
             old_kern = umg.abgelegt[ablage_kern]
-            self.assertEqual(lauf(NAMES[0], api, umg, "--rotate"), 0)
+            self.assertEqual(lauf(standalone, api, umg, "--rotate"), 0)
             self.assertNotEqual(umg.abgelegt[ablage_kern], old_kern)
             self.assertIn(("DELETE", "/admin/users/nexus-kernel-git", None), api.writes[written:])
             # probeUser colliding with nexus-kernel-git is refused (exit 2).
@@ -438,7 +449,7 @@ class Schicht(unittest.TestCase):
             bad["lebensdauer"] = "2027-01-01"
             bad["identity"]["probeUser"] = {"name": "nexus-kernel-git", "groups": ["/forgejo"]}
         with mock.patch.object(bootstrap, "installation", return_value=bad):
-            self.assertEqual(lauf(NAMES[0], Forgejo(), Umgebung()), 2)
+            self.assertEqual(lauf(standalone, Forgejo(), Umgebung()), 2)
 
 
 if __name__ == "__main__":

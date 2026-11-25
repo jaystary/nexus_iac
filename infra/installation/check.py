@@ -271,6 +271,43 @@ class InstallationRootTests(unittest.TestCase):
         self.assertIs(inst["pools"]["own"]["sandboxedNestedVirtualization"], True)
         self.assertEqual(inst["pools"]["own"]["sandboxedInstanceFamilies"], ["m7i"])
 
+    def test_harbor_render_validates_against_schema_with_enterprise_classes(self):
+        """Render infra/installationen/harbor.yaml through Terragrunt + OpenTofu and verify enterprise coordinates (Issue #50)."""
+        inputs = terragrunt_inputs(self.terragrunt, "harbor")
+        rc, rendered, err = render_with_tofu(self.tofu, inputs)
+        self.assertEqual(rc, 0, err)
+
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertNotIn("nordwind", rendered)
+
+        inst = yaml.safe_load(rendered)["installation"]
+        self.assertEqual(inst["name"], "harbor")
+        self.assertEqual(inst["factory"], "harbor")
+        self.assertEqual(inst["dataClasses"], ["public", "normal", "vertraulich", "streng-vertraulich"])
+        self.assertEqual(inst["hostedModelClearance"], "normal")
+        self.assertEqual(inst["labelPrefix"], "workspaces.harbor.example")
+        self.assertEqual(inst["registry"]["url"], "oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/harbor/spiegel")
+        self.assertEqual(inst["entry"]["domain"], "streams.harbor.internal")
+        self.assertEqual(inst["identity"]["issuer"], "https://keycloak.zentrale.svc.cluster.local:8443/realms/harbor")
+        self.assertEqual(inst["identity"]["groupScheme"], "/{factory}/{stream}/{role}")
+        self.assertEqual(inst["identity"]["tokenProxyPath"], "/oidc/token")
+        self.assertEqual(inst["git"]["declarationRepo"], "https://forgejo.zentrale.svc.cluster.local:8444/harbor/declarations.git")
+        self.assertEqual(inst["core"]["trustDomain"], "harbor.example")
+        self.assertEqual(inst["core"]["kernelAudience"], "nexus-kernel")
+        self.assertEqual(inst["core"]["kernelSpiffeId"], "spiffe://harbor.example/core/kernel")
+        self.assertEqual(inst["core"]["controllerSpiffeId"], "spiffe://harbor.example/workspace-controller")
+        self.assertEqual(inst["core"]["gateway"]["identityTokenPath"], "/realms/harbor/protocol/openid-connect/token")
+        self.assertEqual(
+            inst["core"]["usageKinds"],
+            {
+                "cpu": {"name": "host-cpu", "unit": "mcpu-s"},
+                "memory": {"name": "host-memory", "unit": "mib-s"},
+                "storage": {"name": "host-storage", "unit": "gib-h"},
+                "ownNode": {"name": "host-node", "unit": "node-s"},
+            },
+        )
+
     def _render_manifest_inputs(self, manifest: dict) -> dict:
         name = manifest["metadata"]["name"]
         with tempfile.TemporaryDirectory(prefix=f"nw-inst-{name}-") as tmp:
