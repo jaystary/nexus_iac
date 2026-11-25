@@ -14,7 +14,7 @@ import consumers  # noqa: E402
 
 D = "0" * 64
 MIRROR = "999988887777.dkr.ecr.eu-central-1.amazonaws.com/x/spiegel"
-LISTING = "\n".join(["# comment", f"docker.io/library/used:1.0@sha256:{D}", *(f"{s}:1@sha256:{'1' * 64}" for s in consumers.LAYER)])
+LISTING = f"# comment\ndocker.io/library/used:1.0@sha256:{D}"
 FILES = {"pod.yaml": f"image: {MIRROR}/docker.io/library/used@sha256:{D}\n"}
 
 
@@ -45,6 +45,13 @@ class Consumers(unittest.TestCase):
         changed = "3" * 64
         files = dict(FILES, **{"r.yaml": f"image: {MIRROR}/docker.io/library/used@sha256:{changed}\n"})
         self.assertEqual(consumers.findings(LISTING, files), [f"r.yaml: docker.io/library/used@sha256:{changed} is not the digest of its line"])
+
+    def test_stale_layer_entry(self):
+        consumers.LAYER["docker.io/library/gone"] = "planted"
+        try:
+            self.assertEqual(consumers.findings(LISTING, FILES), ["LAYER names docker.io/library/gone, which is not a line of the list"])
+        finally:
+            del consumers.LAYER["docker.io/library/gone"]
 
     def test_split_registry_value_is_skipped(self):
         files = dict(FILES, **{"values.yaml": f"registry: {MIRROR}/ghcr.io\n"})

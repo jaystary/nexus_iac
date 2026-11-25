@@ -21,13 +21,9 @@ import sys
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-# Consumers outside this repository: the workspace layer runs these on the host (docs/SPEC.md 4.9; L = nexus-workspaces).
-LAYER = {
-    "ghcr.io/loft-sh/vcluster-oss": "the control plane of every Stream's virtual cluster (L charts/pins/vcluster-ring-defaults.yaml)",
-    "ghcr.io/loft-sh/kubernetes": "the Kubernetes of every virtual cluster (L charts/pins/vcluster-ring-defaults.yaml)",
-    "docker.io/coredns/coredns": "the CoreDNS of every virtual cluster (L charts/pins/vcluster-ring-defaults.yaml)",
-    "charts.loft.sh/vcluster": "the vCluster chart the layer installs for every Stream",
-}
+# Consumers outside this repository, each with its reason. None today: infra/installation names the images and the chart
+# the workspace layer runs (vCluster, its Kubernetes and CoreDNS, the snapshot helper) in the rings of installation.yaml.
+LAYER = {}
 # Per-architecture images of an index in LIST, which a template pins instead of the index.
 CHILDREN = {
     "sha256:799c17dcbd6f2c93f2c84f69667aa74b250ce91986096cc990a12abfc8871799":
