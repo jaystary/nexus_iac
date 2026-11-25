@@ -40,6 +40,8 @@ locals {
   has_core             = try(local.spec.core, null) != null
   kern_namespace       = "core"
   kern_service_account = "nexus-kernel-node"
+  kern_blobs_role_name = "${var.installation}-kern-blobs"
+  kern_blobs_role_arn  = "arn:aws:iam::${local.spec.account}:role/${local.kern_blobs_role_name}"
 }
 
 provider "aws" {
@@ -286,9 +288,8 @@ data "aws_iam_policy_document" "kern_blobs_assume" {
 }
 
 # Kernel Ed25519 KMS signing key (SPEC 4.11, 6.11, Issue #45): asymmetric ECC_NIST_EDWARDS25519 SIGN_VERIFY key.
-# Created only when spec.core is declared; never lifted in abbau_override.tf and always excluded on teardown
-# (terragrunt.hcl; deletion is scheduled by hand in step 5 like existing KMS keys). Key policy is managed separately
-# via aws_kms_key_policy.kern_signer so aws_iam_role.kern_blobs exists first with zero dependency cycle.
+# Created only when spec.core is declared; neither the key nor aws_kms_key_policy.kern_signer is ever lifted in
+# abbau_override.tf, and both are excluded on teardown (terragrunt.hcl; deletion is scheduled by hand in step 5).
 resource "aws_kms_key" "kern_signer" {
   count                    = local.has_core ? 1 : 0
   description              = "Kernel Ed25519 signing key for ${var.installation}"
@@ -366,9 +367,16 @@ resource "aws_iam_policy" "kern_blobs" {
 
 resource "aws_iam_role" "kern_blobs" {
   count                = local.has_core ? 1 : 0
-  name                 = "${var.installation}-kern-blobs"
+  name                 = local.kern_blobs_role_name
   assume_role_policy   = data.aws_iam_policy_document.kern_blobs_assume[0].json
   permissions_boundary = aws_iam_policy.kern_blobs[0].arn
+
+  lifecycle {
+    postcondition {
+      condition     = self.arn == local.kern_blobs_role_arn
+      error_message = "aws_iam_role.kern_blobs ARN must match local.kern_blobs_role_arn used by aws_kms_key_policy.kern_signer."
+    }
+  }
 }
 
 resource "aws_iam_role_policy_attachment" "kern_blobs" {
@@ -377,9 +385,10 @@ resource "aws_iam_role_policy_attachment" "kern_blobs" {
   policy_arn = aws_iam_policy.kern_blobs[0].arn
 }
 
-# Key policy keeps account root for key administration while explicitly denying kms:Sign for every principal except
-# aws_iam_role.kern_blobs and unconditionally denying kms:CreateGrant (so no account admin, deploy role, or other
-# installation role with kms:* can sign gate/checkpoint records or mint grants).
+# Key policy keeps account root for key administration while denying kms:Sign for every principal except
+# local.kern_blobs_role_arn and unconditionally denying kms:CreateGrant; scoping via :root + aws:PrincipalArn keeps
+# aws_kms_key_policy.kern_signer independent of aws_iam_role.kern_blobs so excluding it on teardown still destroys the
+# role, policy, and S3 bucket and avoids IAM creation races or stale AROA principals on role deletion.
 data "aws_iam_policy_document" "kern_signer_key" {
   count = local.has_core ? 1 : 0
   statement {
@@ -397,7 +406,12 @@ data "aws_iam_policy_document" "kern_signer_key" {
     resources = ["*"]
     principals {
       type        = "AWS"
-      identifiers = [aws_iam_role.kern_blobs[0].arn]
+      identifiers = ["arn:aws:iam::${local.spec.account}:root"]
+    }
+    condition {
+      test     = "ArnEquals"
+      variable = "aws:PrincipalArn"
+      values   = [local.kern_blobs_role_arn]
     }
     condition {
       test     = "StringEquals"
@@ -417,7 +431,7 @@ data "aws_iam_policy_document" "kern_signer_key" {
     condition {
       test     = "ArnNotEquals"
       variable = "aws:PrincipalArn"
-      values   = [aws_iam_role.kern_blobs[0].arn]
+      values   = [local.kern_blobs_role_arn]
     }
   }
   statement {
@@ -436,6 +450,11 @@ resource "aws_kms_key_policy" "kern_signer" {
   count  = local.has_core ? 1 : 0
   key_id = aws_kms_key.kern_signer[0].id
   policy = data.aws_iam_policy_document.kern_signer_key[0].json
+
+  lifecycle {
+    # Never lifted in abbau_override.tf; teardown excludes aws_kms_key_policy.kern_signer with its key (terragrunt.hcl).
+    prevent_destroy = true
+  }
 }
 
 resource "aws_eks_pod_identity_association" "kern_blobs" {

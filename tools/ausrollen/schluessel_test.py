@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Guard against losing a key: every teardown leaves every KMS key out (AGENTS.md, "A destroy plan excludes every KMS key").
+"""Guard against losing a key or its policy: every teardown leaves every KMS key, key policy, and alias out (AGENTS.md).
 
     python3 tools/ausrollen/schluessel_test.py
 
-Each unit that declares an aws_kms_key, or names one in a removed block (tofu destroy ignores removed blocks and would
-delete it), runs through Terragrunt for the three teardown forms the Makefile and a hand run use (destroy, plan -destroy,
-apply -destroy) against a throw-away copy of the example installation, with a stand-in for tofu that only records its
-arguments. Each form must pass -exclude=aws_kms_key.<name> for every key. It fails closed: no key found, a key outside a
-unit, a run that fails or a stand-in that was never called stop it. Needs terragrunt on PATH (make pre-ci); nothing
-reaches AWS.
+Each unit that declares an aws_kms_key, aws_kms_key_policy, or aws_kms_alias — or names one in a removed block (tofu
+destroy ignores removed blocks and would delete it) — runs through Terragrunt for the three teardown forms the Makefile
+and a hand run use (destroy, plan -destroy, apply -destroy) against a throw-away copy of the example installation, with
+a stand-in for tofu that only records its arguments. Each form must pass -exclude=<type>.<name> for every matched
+resource. It fails closed: no key or key policy found, a resource outside a unit, a run that fails or a stand-in that
+was never called stop it. Needs terragrunt on PATH (make pre-ci); nothing reaches AWS.
 """
 import hashlib
 import os
@@ -23,7 +23,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 BEISPIEL = "nordwind"
 PROBE = "schluesseltest"
 FORMEN = (["destroy"], ["plan", "-destroy"], ["apply", "-destroy"])
-KEY = re.compile(r'(?m)^\s*resource\s+"aws_kms_key"\s+"([A-Za-z0-9_-]+)"|^\s*from\s*=\s*aws_kms_key\.([A-Za-z0-9_-]+)')
+KMS_RESOURCE = re.compile(
+    r'(?m)^\s*resource\s+"(aws_kms_(?:key|key_policy|alias))"\s+"([A-Za-z0-9_-]+)"'
+    r'|^\s*from\s*=\s*(aws_kms_(?:key|key_policy|alias))\.([A-Za-z0-9_-]+)'
+)
 FAKE_TOFU = """#!/bin/sh
 case "$1" in version|-version|--version) echo "OpenTofu v1.12.12"; exit 0;; esac
 echo "$*" >>"$FAKE_LOG"
@@ -41,18 +44,18 @@ def keys_by_unit(env):
     units = sorted((ROOT / line.strip() for line in out.stdout.splitlines() if line.strip()), key=lambda u: -len(u.parts))
     found = {}
     for tf in git_files("*.tf"):
-        names = [a or b for a, b in KEY.findall(tf.read_text(encoding="utf-8"))]
-        if not names:
+        addrs = [f"{rt1 or rt2}.{n1 or n2}" for rt1, n1, rt2, n2 in KMS_RESOURCE.findall(tf.read_text(encoding="utf-8"))]
+        if not addrs:
             continue
         owner = next((u for u in units if u in tf.parents), None)
         if owner is None:
-            raise AssertionError(f"{tf.relative_to(ROOT)} declares a KMS key outside every unit; the guard cannot see its teardown")
-        found.setdefault(owner, set()).update(names)
+            raise AssertionError(f"{tf.relative_to(ROOT)} declares a KMS resource outside every unit; the guard cannot see its teardown")
+        found.setdefault(owner, set()).update(addrs)
     return found
 
 
 class KeysStay(unittest.TestCase):
-    def test_every_key_is_left_out_of_every_teardown(self):
+    def test_every_key_and_key_policy_is_left_out_of_every_teardown(self):
         manifest = ROOT / "infra" / "installationen" / f"{PROBE}.yaml"
         cache = pathlib.Path.home() / ".cache" / "terragrunt-units" / hashlib.sha1(str(ROOT).encode()).hexdigest()[:8] / PROBE
         text = (ROOT / "infra" / "installationen" / f"{BEISPIEL}.yaml").read_text(encoding="utf-8")
@@ -69,8 +72,12 @@ class KeysStay(unittest.TestCase):
             manifest.write_text(probe, encoding="utf-8")
             try:
                 found = keys_by_unit(env)
-                self.assertTrue(found, "no unit declares an aws_kms_key; the guard would check nothing")
-                for unit, names in sorted(found.items()):
+                all_addrs = {addr for addrs in found.values() for addr in addrs}
+                self.assertTrue(any(a.startswith("aws_kms_key.") for a in all_addrs),
+                                "no unit declares an aws_kms_key; the guard would check nothing")
+                self.assertTrue(any(a.startswith("aws_kms_key_policy.") for a in all_addrs),
+                                "no unit declares an aws_kms_key_policy; the guard would check no key policy")
+                for unit, addrs in sorted(found.items()):
                     for form in FORMEN:
                         log = pathlib.Path(tmp) / "log"
                         log.write_text("", encoding="utf-8")
@@ -81,8 +88,8 @@ class KeysStay(unittest.TestCase):
                         self.assertEqual(run.returncode, 0, f"{where}: {run.stderr}")
                         args = log.read_text(encoding="utf-8").split()
                         self.assertTrue(args, f"{where}: tofu was never called")
-                        for name in sorted(names):
-                            self.assertIn(f"-exclude=aws_kms_key.{name}", args, where)
+                        for addr in sorted(addrs):
+                            self.assertIn(f"-exclude={addr}", args, where)
             finally:
                 manifest.unlink(missing_ok=True)
                 shutil.rmtree(cache, ignore_errors=True)

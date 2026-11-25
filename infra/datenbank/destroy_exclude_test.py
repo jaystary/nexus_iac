@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """Data-loss and least-privilege guard for infra/datenbank (docs/SPEC.md 4.11, 6.7, 6.11; Issues #13, #45).
 
-Verifies with the real pinned Terragrunt binary (no AWS access) that:
-- aws_db_instance.zentrale, aws_s3_bucket.kern_blobs, and aws_kms_key.kern_signer all carry uncommented
-  prevent_destroy = true in infra/datenbank/*.tf;
+Verifies with the real pinned Terragrunt and OpenTofu binaries (no AWS access) that:
+- aws_db_instance.zentrale, aws_s3_bucket.kern_blobs, aws_kms_key.kern_signer, and aws_kms_key_policy.kern_signer all
+  carry uncommented prevent_destroy = true in infra/datenbank/*.tf;
 - a permanent installation (nordwind, standalone or with spec.core) refuses destroy, plan -destroy, and apply -destroy at
   Terragrunt's prevent_destroy, and a normal plan keeps prevent_destroy = true in abbau_override.tf for DB + blob bucket;
 - a throw-away installation lifts prevent_destroy = false in abbau_override.tf ONLY during destroy / plan -destroy /
-  apply -destroy for DB + blob bucket (NEVER for aws_kms_key.kern_signer), passes -exclude=aws_kms_key.kern_signer on
-  all three destroy forms, and passes no -exclude on normal plan;
+  apply -destroy for DB + blob bucket (NEVER for aws_kms_key.kern_signer or aws_kms_key_policy.kern_signer), passes
+  -exclude=aws_kms_key.kern_signer and -exclude=aws_kms_key_policy.kern_signer on all three destroy forms, and passes
+  no -exclude on normal plan;
+- aws_kms_key_policy.kern_signer has no dependency path onto aws_iam_role.kern_blobs, aws_iam_policy.kern_blobs, or
+  aws_s3_bucket.kern_blobs in OpenTofu's real dependency graph, so excluding the key policy on teardown keeps both Deny
+  statements on the retained key without preventing teardown of the role, IAM policy, or S3 blob bucket;
 - the kernel blob bucket is versioned, KMS-encrypted, public-access-blocked, TLS-only, and accessed solely via EKS Pod
   Identity (zero static IAM access keys, least-privilege s3:ListBucket/GetObject/PutObject, no s3:DeleteObject);
 - the kernel signing KMS key is asymmetric ECC_NIST_EDWARDS25519 / SIGN_VERIFY, gated on local.has_core, grants only
   kms:Sign (with ED25519_SHA_512) on that single key ARN to the kernel node's Pod Identity role (no kms:*, no
-  kms:GetPublicKey on the pod role, no wildcard Resource), and its key policy explicitly admits that Pod Identity role
+  kms:GetPublicKey on the pod role, no wildcard Resource), and its key policy explicitly admits local.kern_blobs_role_arn
   for kms:Sign while denying kms:Sign to every other principal (ArnNotEquals aws:PrincipalArn) and denying
   kms:CreateGrant unconditionally.
 """
@@ -180,14 +184,16 @@ class DatenbankDestroyGuard(unittest.TestCase):
         res.argv = argv_log.read_text(encoding="utf-8").splitlines() if argv_log.is_file() else []
         return res
 
-    def test_db_kern_blob_bucket_and_signer_kms_key_have_prevent_destroy(self):
+    def test_db_kern_blob_bucket_and_signer_kms_key_and_policy_have_prevent_destroy(self):
         dbs = resource_blocks("aws_db_instance")
         buckets = resource_blocks("aws_s3_bucket")
         keys = resource_blocks("aws_kms_key")
+        key_policies = resource_blocks("aws_kms_key_policy")
         self.assertIn("aws_db_instance.zentrale", [a for a, _ in dbs])
         self.assertIn("aws_s3_bucket.kern_blobs", [a for a, _ in buckets])
         self.assertIn("aws_kms_key.kern_signer", [a for a, _ in keys])
-        for addr, body in dbs + buckets + keys:
+        self.assertIn("aws_kms_key_policy.kern_signer", [a for a, _ in key_policies])
+        for addr, body in dbs + buckets + keys + key_policies:
             self.assertRegex(body, r"(?m)^\s*prevent_destroy\s*=\s*true\b", f"{addr} lacks prevent_destroy = true")
 
     def test_permanent_example_refuses_destroy_and_keeps_prevent_destroy_on_plan(self):
@@ -205,29 +211,29 @@ class DatenbankDestroyGuard(unittest.TestCase):
         res = self.run_tg(perm, "plan", "-lock=false")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn('resource "aws_s3_bucket" "kern_blobs"', res.stdout)
-        self.assertNotIn("aws_kms_key", res.stdout, "abbau_override.tf must never touch aws_kms_key")
+        self.assertNotIn("aws_kms_key", res.stdout, "abbau_override.tf must never touch aws_kms_key or aws_kms_key_policy")
         self.assertNotIn("prevent_destroy = false", res.stdout)
         self.assertEqual(res.stdout.count("prevent_destroy = true"), 2)
         self.assertFalse([a for a in res.argv if a.startswith("-exclude=")], res.argv)
 
-    def test_throwaway_lifts_prevent_destroy_only_for_db_and_bucket_and_excludes_kms_key(self):
+    def test_throwaway_lifts_prevent_destroy_only_for_db_and_bucket_and_excludes_kms_key_and_policy(self):
         res = self.run_tg(self.tree, "plan", "-lock=false")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertNotIn("prevent_destroy = false", res.stdout)
         self.assertEqual(res.stdout.count("prevent_destroy = true"), 2)
         self.assertFalse([a for a in res.argv if a.startswith("-exclude=")], res.argv)
 
-        keys = [addr for addr, _ in resource_blocks("aws_kms_key")]
-        self.assertEqual(keys, ["aws_kms_key.kern_signer"])
+        excluded = [addr for addr, _ in resource_blocks("aws_kms_key") + resource_blocks("aws_kms_key_policy")]
+        self.assertEqual(excluded, ["aws_kms_key.kern_signer", "aws_kms_key_policy.kern_signer"])
         for cmd in (["plan", "-destroy", "-lock=false"], ["apply", "-destroy"], ["destroy"]):
             res = self.run_tg(self.tree, *cmd)
             self.assertEqual(res.returncode, 0, f"{cmd}: {res.stderr}")
             self.assertIn('resource "aws_db_instance" "zentrale"', res.stdout)
             self.assertIn('resource "aws_s3_bucket" "kern_blobs"', res.stdout)
-            self.assertNotIn("aws_kms_key", res.stdout, f"{cmd} must never lift prevent_destroy on aws_kms_key")
+            self.assertNotIn("aws_kms_key", res.stdout, f"{cmd} must never lift prevent_destroy on aws_kms_key or aws_kms_key_policy")
             self.assertNotIn("prevent_destroy = true", res.stdout)
             self.assertEqual(res.stdout.count("prevent_destroy = false"), 2)
-            for addr in keys:
+            for addr in excluded:
                 self.assertIn(f"-exclude={addr}", res.argv, f"{cmd} did not exclude {addr}: {res.argv}")
 
     def test_kern_blobs_and_kms_signer_least_privilege_and_zero_static_keys(self):
@@ -279,22 +285,41 @@ class DatenbankDestroyGuard(unittest.TestCase):
         for forbidden in ('"kms:*"', '"kms:GetPublicKey"', '"kms:Verify"', '"kms:ScheduleKeyDeletion"', 'Resource  = ["*"]', 'Resource = ["*"]'):
             self.assertNotIn(forbidden, pod_policy_body, f"aws_iam_policy.kern_blobs must not grant {forbidden}")
 
+        role_blocks = dict(resource_blocks("aws_iam_role"))
+        self.assertIn("aws_iam_role.kern_blobs", role_blocks)
+        self.assertIn("name                 = local.kern_blobs_role_name", role_blocks["aws_iam_role.kern_blobs"])
+        self.assertIn("self.arn == local.kern_blobs_role_arn", role_blocks["aws_iam_role.kern_blobs"])
+
         key_policy_blocks = dict(resource_blocks("aws_kms_key_policy"))
         self.assertIn("aws_kms_key_policy.kern_signer", key_policy_blocks)
-        self.assertIn("key_id = aws_kms_key.kern_signer[0].id", key_policy_blocks["aws_kms_key_policy.kern_signer"])
+        key_policy_body = key_policy_blocks["aws_kms_key_policy.kern_signer"]
+        self.assertIn("key_id = aws_kms_key.kern_signer[0].id", key_policy_body)
+        self.assertRegex(key_policy_body, r"(?m)^\s*prevent_destroy\s*=\s*true\b")
         key_doc_blocks = dict(data_blocks("aws_iam_policy_document"))
         self.assertIn("aws_iam_policy_document.kern_signer_key", key_doc_blocks)
+        key_doc_body = key_doc_blocks["aws_iam_policy_document.kern_signer_key"]
+        # Key policy must stay independent of kern_blobs IAM/S3 resources so -exclude on destroy never retains them.
+        for forbidden_ref in ("aws_iam_role.kern_blobs", "aws_iam_policy.kern_blobs", "aws_s3_bucket.kern_blobs"):
+            self.assertNotIn(forbidden_ref, key_doc_body, f"kern_signer_key must not depend on {forbidden_ref}")
+            self.assertNotIn(forbidden_ref, key_policy_body, f"aws_kms_key_policy.kern_signer must not depend on {forbidden_ref}")
         stmts = {}
-        for stmt in nested_blocks(key_doc_blocks["aws_iam_policy_document.kern_signer_key"], "statement"):
+        for stmt in nested_blocks(key_doc_body, "statement"):
             m = re.search(r'(?m)^\s*sid\s*=\s*"([^"]+)"', stmt)
             self.assertIsNotNone(m, f"kern_signer_key statement missing sid: {stmt}")
             stmts[m.group(1)] = stmt
         self.assertIn("EnableAccountIAMPermissions", stmts)
         allow_sign = stmts["AllowKernelNodeSign"]
-        self.assertIn('actions   = ["kms:Sign"]', allow_sign)
-        self.assertIn("identifiers = [aws_iam_role.kern_blobs[0].arn]", allow_sign)
-        self.assertIn('variable = "kms:SigningAlgorithm"', allow_sign)
-        self.assertIn('values   = ["ED25519_SHA_512"]', allow_sign)
+        for required in (
+            'actions   = ["kms:Sign"]',
+            'identifiers = ["arn:aws:iam::${local.spec.account}:root"]',
+            'test     = "ArnEquals"',
+            'variable = "aws:PrincipalArn"',
+            "values   = [local.kern_blobs_role_arn]",
+            'test     = "StringEquals"',
+            'variable = "kms:SigningAlgorithm"',
+            'values   = ["ED25519_SHA_512"]',
+        ):
+            self.assertIn(required, allow_sign, f"AllowKernelNodeSign missing {required}")
 
         # Explicit Deny on kms:Sign for every principal except the kernel node pod role, plus unconditional Deny on kms:CreateGrant.
         self.assertIn("DenyNonKernelNodeSign", stmts)
@@ -307,7 +332,7 @@ class DatenbankDestroyGuard(unittest.TestCase):
             'identifiers = ["*"]',
             'test     = "ArnNotEquals"',
             'variable = "aws:PrincipalArn"',
-            "values   = [aws_iam_role.kern_blobs[0].arn]",
+            "values   = [local.kern_blobs_role_arn]",
         ):
             self.assertIn(required, deny_sign, f"DenyNonKernelNodeSign missing {required}")
 
@@ -369,13 +394,16 @@ class DatenbankDestroyGuard(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0, "permanent spec.core manifest allowed destroy")
         self.assertIn("prevent_destroy", res.stderr)
 
-        # Throw-away + spec.core lifts prevent_destroy on destroy and validates with real tofu.
+        # Throw-away + spec.core lifts prevent_destroy on destroy, excludes key + policy, and validates with real tofu.
         throw_core = self.tmp / "throw-core"
         shutil.copytree(self.tree, throw_core)
         (throw_core / MANIFEST).write_text((self.tree / MANIFEST).read_text(encoding="utf-8") + core_block, encoding="utf-8")
         res = self.run_tg(throw_core, "plan", "-destroy", "-lock=false")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stdout.count("prevent_destroy = false"), 2)
+        self.assertNotIn("aws_kms_key", res.stdout)
+        self.assertIn("-exclude=aws_kms_key.kern_signer", res.argv)
+        self.assertIn("-exclude=aws_kms_key_policy.kern_signer", res.argv)
 
         toolchain = subprocess.run(
             [sys.executable, str(ROOT / "tools/toolchain/fetch.py"), "--dir"],
@@ -390,6 +418,33 @@ class DatenbankDestroyGuard(unittest.TestCase):
         subprocess.run([tofu, "-chdir=" + str(throw_core / "infra/datenbank"), "init", "-backend=false", "-input=false", "-lockfile=readonly", "-no-color"], check=True, env=env, capture_output=True)
         val = subprocess.run([tofu, "-chdir=" + str(throw_core / "infra/datenbank"), "validate", "-no-color"], env=env, capture_output=True, text=True)
         self.assertEqual(val.returncode, 0, val.stdout + val.stderr)
+
+        # Prove against real OpenTofu's dependency graph (local backend copy) that excluding aws_kms_key_policy.kern_signer
+        # cannot transitively retain aws_iam_role.kern_blobs, aws_iam_policy.kern_blobs, aws_s3_bucket.kern_blobs, or RDS.
+        graph_repo = self.tmp / "graph-core"
+        shutil.copytree(throw_core, graph_repo)
+        db_main = graph_repo / "infra/datenbank/main.tf"
+        db_main.write_text(re.sub(r'backend\s+"s3"\s*\{[^}]*\}', 'backend "local" {}', db_main.read_text(encoding="utf-8"), count=1), encoding="utf-8")
+        genv = os.environ.copy()
+        genv["TF_DATA_DIR"] = str(self.tmp / "tf-data-graph")
+        genv["TF_PLUGIN_CACHE_DIR"] = str(pathlib.Path(toolchain).parent / "plugins")
+        subprocess.run([tofu, "-chdir=" + str(graph_repo / "infra/datenbank"), "init", "-input=false", "-lockfile=readonly", "-no-color"], check=True, env=genv, capture_output=True)
+        graph_res = subprocess.run([tofu, "-chdir=" + str(graph_repo / "infra/datenbank"), "graph"], check=True, env=genv, capture_output=True, text=True)
+        edges = {}
+        for src, dst in re.findall(r'"([^"]+)"\s*->\s*"([^"]+)"', graph_res.stdout):
+            edges.setdefault(src, set()).add(dst)
+        start = next((n for n in edges if "aws_kms_key_policy.kern_signer" in n), None)
+        self.assertIsNotNone(start, f"aws_kms_key_policy.kern_signer missing from OpenTofu graph: {sorted(edges)}")
+        seen, stack = set(), [start]
+        while stack:
+            cur = stack.pop()
+            for nxt in edges.get(cur, ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        self.assertTrue(any("aws_kms_key.kern_signer" in n for n in seen), f"expected aws_kms_key.kern_signer in deps: {sorted(seen)}")
+        for leaked in ("aws_iam_role.kern_blobs", "aws_iam_policy.kern_blobs", "aws_s3_bucket.kern_blobs", "aws_db_instance.zentrale"):
+            self.assertFalse(any(leaked in n for n in seen), f"aws_kms_key_policy.kern_signer transitively depends on {leaked}: {sorted(seen)}")
 
 
 if __name__ == "__main__":
