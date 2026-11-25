@@ -289,6 +289,10 @@ class InstallationRootTests(unittest.TestCase):
         self.assertEqual(sorted(inst["rings"].keys()), ["0", "1"])
         self.assertEqual(inst["runtimes"]["allowed"], ["runc"])
         self.assertEqual(len(inst["declassifications"]), 1)
+        self.assertEqual(
+            inst["pools"]["controlPlane"]["tolerations"],
+            [{"key": "ws.suedsee.example.org/pool", "operator": "Equal", "value": "steuerung", "effect": "NoSchedule"}],
+        )
 
     def test_negative_removed_volume_snapshot_class_fails_naming_key(self):
         main_tf = (ROOT_DIR / "main.tf").read_text(encoding="utf-8")

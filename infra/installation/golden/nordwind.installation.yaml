@@ -60,6 +60,11 @@
     "controlPlane":
       "nodeSelector":
         "ws.nordwind.example.org/pool": "steuerung"
+      "tolerations":
+      - "effect": "NoSchedule"
+        "key": "ws.nordwind.example.org/pool"
+        "operator": "Equal"
+        "value": "steuerung"
     "own":
       "nodeClass": "default"
       "provisioner": "karpenter"

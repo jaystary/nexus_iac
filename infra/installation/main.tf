@@ -120,6 +120,14 @@ locals {
     pools = {
       controlPlane = {
         nodeSelector = var.steuerung_selector
+        tolerations = [
+          for k in sort(keys(var.steuerung_selector)) : {
+            key      = k
+            operator = "Equal"
+            value    = var.steuerung_selector[k]
+            effect   = "NoSchedule"
+          }
+        ]
       }
       shared = {
         nodeSelector = {
