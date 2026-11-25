@@ -1,5 +1,6 @@
 # A second, invented installation layered over the example (make pre-ci): other names, an end (wegwerf), the StorageClass gp3
-# from this chart, and one value of the running installation still missing. Its render must not name the example.
+# from this chart, a custom controller namespace and alert receiver, and one value of the running installation still missing.
+# Its render must not name the example.
 metadata:
   name: suedwind
 spec:
@@ -9,6 +10,10 @@ spec:
   grundlageVorForgejo: false
   workspaces:
     labelPrefix: ws.suedwind.example.org
+    controller:
+      namespace: suedwind-controller
+  observability:
+    alertReceiver: https://alertmanager.suedwind.example.org/alertmanager
   namen:
     praefix: suedwind
   registry:
@@ -22,4 +27,4 @@ derived:
   wegwerf: true
   wurzelEintraege: [zentrale/keycloak-db]
 rueck:
-  knotenCa: <<rueck:knotenCa>>
+  karpenterSubnetz: <<rueck:karpenterSubnetz>>

@@ -24,12 +24,6 @@ receivers:
           static_configs:
             - targets: [mimir.observability.svc.cluster.local:9009]
               labels: {service: mimir}
-            - targets: [loki.observability.svc.cluster.local:3100]
-              labels: {service: loki}
-            - targets: [tempo.observability.svc.cluster.local:3200]
-              labels: {service: tempo}
-            - targets: [grafana.observability.svc.cluster.local:3000]
-              labels: {service: grafana}
           metric_relabel_configs:
             - source_labels: [__name__]
               regex: 'up|process_cpu_seconds_total|process_resident_memory_bytes|go_goroutines'
@@ -52,45 +46,6 @@ processors:
     check_interval: 1s
     limit_mib: 192
     spike_limit_mib: 32
-  filter/binding:
-    error_mode: propagate
-    trace_conditions: &binding
-      - 'not IsMatch(resource.attributes["factory"], "^[a-z][a-z0-9-]{0,29}$")'
-      - 'resource.attributes["cell"] != "{{ .Values.installation | required "installation is the name of the installation" }}"'
-      - 'not IsMatch(resource.attributes["stream"], "^[a-z][a-z0-9-]{0,62}$")'
-      - 'not IsMatch(resource.attributes["task.id"], "^(t-[0-9]{4}-[a-z0-9][a-z0-9-]{0,32}|betrieb)$")'
-      - 'not IsMatch(resource.attributes["agent"], "^[a-z][a-z0-9-]{0,62}$") and not (resource.attributes["agent"] == "" and resource.attributes["task.id"] == "betrieb")'
-    log_conditions: *binding
-  transform/privacy:
-    error_mode: propagate
-    trace_statements:
-      - 'keep_keys(resource.attributes, ["factory", "cell", "stream", "task.id", "agent"])'
-      - 'set(scope.name, "fabrik")'
-      - 'set(scope.version, "")'
-      - 'keep_keys(scope.attributes, [])'
-      - 'set(span.name, "fabrik.operation")'
-      - 'set(span.trace_state, "")'
-      - 'set(span.status.message, "")'
-      - 'set(span.events, nil)'
-      - 'set(span.links, nil)'
-      - 'keep_keys(span.attributes, ["fabrik.tool", "fabrik.tool.failed", "fabrik.risk_class", "fabrik.gate.decision", "fabrik.lease.id", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "fabrik.cost.usd", "fabrik.cost.eur"])'
-      - 'delete_key(span.attributes, "fabrik.tool") where span.attributes["fabrik.tool"] != nil and (not IsMatch(span.attributes["fabrik.tool"], "^(Read|Write|Edit|Bash|AskUserQuestion|ask_human|unknown)$"))'
-      - 'delete_key(span.attributes, "fabrik.tool.failed") where span.attributes["fabrik.tool.failed"] != nil and (not IsBool(span.attributes["fabrik.tool.failed"]))'
-      - 'delete_key(span.attributes, "fabrik.risk_class") where span.attributes["fabrik.risk_class"] != nil and (not IsInt(span.attributes["fabrik.risk_class"]) or span.attributes["fabrik.risk_class"] < 0 or span.attributes["fabrik.risk_class"] > 3)'
-      - 'delete_key(span.attributes, "fabrik.gate.decision") where span.attributes["fabrik.gate.decision"] != nil and (not IsMatch(span.attributes["fabrik.gate.decision"], "^(allow|deny)$"))'
-      - 'delete_key(span.attributes, "fabrik.lease.id") where span.attributes["fabrik.lease.id"] != nil and (not IsMatch(span.attributes["fabrik.lease.id"], "^[a-z0-9][a-z0-9-]{0,63}$"))'
-      - 'delete_key(span.attributes, "gen_ai.usage.input_tokens") where span.attributes["gen_ai.usage.input_tokens"] != nil and (not IsInt(span.attributes["gen_ai.usage.input_tokens"]) or span.attributes["gen_ai.usage.input_tokens"] < 0 or span.attributes["gen_ai.usage.input_tokens"] > 1000000000)'
-      - 'delete_key(span.attributes, "gen_ai.usage.output_tokens") where span.attributes["gen_ai.usage.output_tokens"] != nil and (not IsInt(span.attributes["gen_ai.usage.output_tokens"]) or span.attributes["gen_ai.usage.output_tokens"] < 0 or span.attributes["gen_ai.usage.output_tokens"] > 1000000000)'
-      - 'delete_key(span.attributes, "fabrik.cost.usd") where span.attributes["fabrik.cost.usd"] != nil and (not (IsDouble(span.attributes["fabrik.cost.usd"]) or IsInt(span.attributes["fabrik.cost.usd"])) or span.attributes["fabrik.cost.usd"] < 0 or span.attributes["fabrik.cost.usd"] > 1000000)'
-      - 'delete_key(span.attributes, "fabrik.cost.eur") where span.attributes["fabrik.cost.eur"] != nil and (not (IsDouble(span.attributes["fabrik.cost.eur"]) or IsInt(span.attributes["fabrik.cost.eur"])) or span.attributes["fabrik.cost.eur"] < 0 or span.attributes["fabrik.cost.eur"] > 1000000)'
-    log_statements:
-      - 'keep_keys(resource.attributes, ["factory", "cell", "stream", "task.id", "agent"])'
-      - 'set(scope.name, "fabrik")'
-      - 'set(scope.version, "")'
-      - 'keep_keys(scope.attributes, [])'
-      - 'set(log.body, "fabrik.operation")'
-      - 'set(log.severity_text, "")'
-      - 'keep_keys(log.attributes, [])'
   resource/operations:
     attributes:
       - {key: factory, value: {{ .Values.factory }}, action: upsert}
@@ -102,7 +57,7 @@ processors:
     error_mode: propagate
     metric_conditions:
       - 'not IsMatch(metric.name, "^(up|process_cpu_seconds_total|process_resident_memory_bytes|go_goroutines)$")'
-      - 'not IsMatch(datapoint.attributes["service"], "^(collector|mimir|loki|tempo|grafana)$")'
+      - 'not IsMatch(datapoint.attributes["service"], "^(collector|mimir)$")'
   transform/metrics:
     error_mode: propagate
     metric_statements:
@@ -115,18 +70,6 @@ processors:
       - 'keep_keys(datapoint.attributes, ["service"])'
       - 'set(datapoint.exemplars, nil)'
 exporters:
-  otlp_http/tempo:
-    endpoint: https://tempo.observability.svc.cluster.local:4318
-    tls: {ca_file: /run/observability-tls/ca.crt, min_version: "1.3"}
-    timeout: 2s
-    sending_queue: {enabled: false}
-    retry_on_failure: {enabled: false}
-  otlp_http/loki:
-    endpoint: https://loki.observability.svc.cluster.local:3100/otlp
-    tls: {ca_file: /run/observability-tls/ca.crt, min_version: "1.3"}
-    timeout: 2s
-    sending_queue: {enabled: false}
-    retry_on_failure: {enabled: false}
   prometheus_remote_write/mimir:
     http:
       endpoint: https://mimir.observability.svc.cluster.local:9009/api/v1/push
@@ -147,15 +90,7 @@ service:
             exporter:
               prometheus: {host: 127.0.0.1, port: 8888}
   pipelines:
-    traces:
-      receivers: [otlp]
-      processors: [memory_limiter, filter/binding, transform/privacy]
-      exporters: [otlp_http/tempo]
-    logs:
-      receivers: [otlp]
-      processors: [memory_limiter, filter/binding, transform/privacy]
-      exporters: [otlp_http/loki]
     metrics:
-      receivers: [prometheus]
+      receivers: [otlp, prometheus]
       processors: [memory_limiter, resource/operations, filter/metrics, transform/metrics]
       exporters: [prometheus_remote_write/mimir]

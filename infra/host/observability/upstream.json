@@ -1,11 +1,34 @@
 {
   "adoption_decision": {
-    "id": "E-36",
-    "scope": "only these five exact upstream indices and their exact AMD64 and ARM64 child/config digests; age only, no CVE or runtime waiver",
+    "id": "B4",
+    "scope": "OTel Collector 0.164.0, Mimir 3.2.4, and Grafana Alloy v1.22.0 exact upstream multi-arch indices and child digests",
     "status": "approved"
   },
-  "architecture": "linux/amd64",
+  "architecture": "linux/arm64",
   "components": {
+    "alloy": {
+      "age_origin_utc": "2026-11-13T15:09:01Z",
+      "amd64_config_digest": "sha256:cfc0490b734a80d8622fd0305d7835470e2b404c886c5ffe1698ef454de3739c",
+      "amd64_digest": "sha256:f520f92be9ec37af83df426692d578411f039b0663e0456812c8f39015af8f8f",
+      "amd64_image_config_created_at": "2026-11-13T04:01:00.429174367Z",
+      "amd64_index_child_config_bytes_verified": true,
+      "arm64_config_digest": "sha256:69252c90fc2fa8b65e47753e5751f647516a8b8b8a4160bd5f6c0f6c64f1a326",
+      "arm64_digest": "sha256:a332125fa0e719e325fcaa0517606c9e885e3e57ef57773cc1330b95e8bbb77f",
+      "ecr_repository": "spiegel/docker.io/grafana/alloy",
+      "image_config_created_at": "2026-11-13T04:01:18.712706466Z",
+      "immutable_index_child_config_bytes_verified": true,
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/grafana/alloy/blob/3e1d273630813f778e360861019193863ab91b2e/LICENSE",
+      "minimum_age_eligible_at": "2026-11-20T15:09:01Z",
+      "registry_metadata_url": "https://hub.docker.com/v2/repositories/grafana/alloy/tags/v1.22.0/",
+      "release_published_at": "2026-11-13T15:09:01Z",
+      "release_url": "https://github.com/grafana/alloy/releases/tag/v1.22.0",
+      "runtime_acceptance": false,
+      "source": "docker.io/grafana/alloy@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189",
+      "upstream_git_commit": "3e1d273630813f778e360861019193863ab91b2e",
+      "upstream_signature_and_provenance_verified": false,
+      "version": "v1.22.0"
+    },
     "collector": {
       "age_origin_utc": "2026-10-27T00:01:49.615932Z",
       "amd64_config_digest": "sha256:28ebddf51f59e38ac800c9f91120726cfb312af377da8908807e0b566a82b017",
@@ -40,64 +63,6 @@
       "upstream_signature_and_provenance_verified": false,
       "version": "0.164.0"
     },
-    "grafana": {
-      "age_origin_utc": "2026-10-27T11:34:35Z",
-      "amd64_config_digest": "sha256:a7513f8c648d64bd3286b410f34db8e68b239a584f285645f45d6df0f2e71d20",
-      "amd64_digest": "sha256:ffeeebf613b00fede764821c5e5b1545fb376aba561ae91c488e91f219adb25a",
-      "amd64_image_config_created_at": "2026-10-26T16:27:00Z",
-      "amd64_index_child_config_bytes_verified": true,
-      "arm64_config_digest": "sha256:8ce8fe33b32aa0e02598e86d4f169162475412bc0b6563ae83d3cffcba2332da",
-      "arm64_digest": "sha256:f8dfb5c0659db54a7ac3ff1e64cdd8d2d49bdeaf99f3611886b4531544092efc",
-      "ecr_repository": "spiegel/docker.io/grafana/grafana",
-      "image_config_created_at": "2026-10-26T16:27:00Z",
-      "image_pushed_at": "2026-10-27T08:42:58.305034021Z",
-      "immutable_index_child_config_bytes_verified": true,
-      "license": "AGPL-3.0-only",
-      "license_url": "https://github.com/grafana/grafana/blob/ce471d869a4810cd83c987dd3521c4b67689dbb6/LICENSE",
-      "minimum_age_eligible_at": "2026-11-10T11:34:35Z",
-      "registry_metadata_url": "https://hub.docker.com/v2/repositories/grafana/grafana/tags/13.2.5/",
-      "release_published_at": "2026-10-27T11:34:35Z",
-      "release_url": "https://github.com/grafana/grafana/releases/tag/v13.2.5",
-      "runtime_acceptance": false,
-      "security_fixes": [
-        "CVE-2026-100105",
-        "CVE-2026-103506",
-        "CVE-2026-88858",
-        "CVE-2026-88967"
-      ],
-      "source": "docker.io/grafana/grafana@sha256:9f7aa1e1e3246aade5792d35a738049f7f32f89cd51d1956cf426a4e86268a84",
-      "upstream_git_commit": "ce471d869a4810cd83c987dd3521c4b67689dbb6",
-      "upstream_signature_and_provenance_verified": false,
-      "version": "13.2.5"
-    },
-    "loki": {
-      "age_origin_utc": "2026-10-20T22:53:57Z",
-      "amd64_config_digest": "sha256:5d47ead9b695cb22fb4851f09efd40ffd41db92278d847bdfafc25f9c5d654e7",
-      "amd64_digest": "sha256:569e5cab050b7705eb82080335ff9a8bd329650b358bb0d42131e3ced8d9492e",
-      "amd64_image_config_created_at": "2026-10-20T21:46:04.149536507Z",
-      "amd64_index_child_config_bytes_verified": true,
-      "arm64_config_digest": "sha256:3f691db8cd2f3312fccbe58bfd8e90094d65e3ae13e565034051fb7abd333618",
-      "arm64_digest": "sha256:1a779c5f714e795ac698b125fc265ae97292f792a91535fa29726073d03d5580",
-      "ecr_repository": "spiegel/docker.io/grafana/loki",
-      "image_config_created_at": "2026-10-20T21:45:42.003100377Z",
-      "image_pushed_at": "2026-10-20T22:49:57.634782285Z",
-      "immutable_index_child_config_bytes_verified": true,
-      "license": "AGPL-3.0-only",
-      "license_url": "https://github.com/grafana/loki/blob/d3b4a2f76bfc5625abee7ceb00b8896fa3c31549/LICENSE",
-      "minimum_age_eligible_at": "2026-11-03T22:53:57Z",
-      "registry_metadata_url": "https://hub.docker.com/v2/repositories/grafana/loki/tags/3.7.9/",
-      "release_published_at": "2026-10-20T22:53:57Z",
-      "release_url": "https://github.com/grafana/loki/releases/tag/v3.7.9",
-      "runtime_acceptance": false,
-      "security_fixes": [
-        "Go 1.26.10 trust-store fixes",
-        "OpenTelemetry SDK/exporters 1.45.0 security updates"
-      ],
-      "source": "docker.io/grafana/loki@sha256:0db216b630ae1f348a1584c67f3cead8b4c1fc839169a39501db664744158e28",
-      "upstream_git_commit": "d3b4a2f76bfc5625abee7ceb00b8896fa3c31549",
-      "upstream_signature_and_provenance_verified": false,
-      "version": "3.7.9"
-    },
     "mimir": {
       "age_origin_utc": "2026-10-30T19:32:03Z",
       "amd64_config_digest": "sha256:61789c933975493f07d44330d98d35a49a69748b822f1cf7d4472014f29e4334",
@@ -129,47 +94,19 @@
       "upstream_git_commit": "4380c3492730d7fca3bc90e292aefe7fb6e8c42e",
       "upstream_signature_and_provenance_verified": false,
       "version": "3.2.4"
-    },
-    "tempo": {
-      "age_origin_utc": "2026-10-21T15:53:57Z",
-      "amd64_config_digest": "sha256:c25e8c4ee01e773df3f0f3513733c9c0ef8b85275871cd1b22f3a65abaac629c",
-      "amd64_digest": "sha256:9df113d854706279da301d525245859c77da17fedc179a6ecc24a0456a3d4b99",
-      "amd64_image_config_created_at": "2026-10-21T14:52:13.437828361Z",
-      "amd64_index_child_config_bytes_verified": true,
-      "arm64_config_digest": "sha256:07652d046e5fdd785e2346a13ef6fbabbcebd3f0ea51683401ec72cac6d85494",
-      "arm64_digest": "sha256:86f30f763ea15b34e8c831cb1c91dc703bb7a6b7ad8c7733a5f9d2ff36e8949f",
-      "ecr_repository": "spiegel/docker.io/grafana/tempo",
-      "image_config_created_at": "2026-10-21T14:51:10.235309195Z",
-      "image_pushed_at": "2026-10-21T14:51:36.788415175Z",
-      "immutable_index_child_config_bytes_verified": true,
-      "license": "AGPL-3.0-only",
-      "license_url": "https://github.com/grafana/tempo/blob/9e06ff12113052bd81f05c734443c96dce89102c/LICENSE",
-      "minimum_age_eligible_at": "2026-11-04T15:53:57Z",
-      "registry_metadata_url": "https://hub.docker.com/v2/repositories/grafana/tempo/tags/3.0.5/",
-      "release_published_at": "2026-10-21T15:53:57Z",
-      "release_url": "https://github.com/grafana/tempo/releases/tag/v3.0.5",
-      "runtime_acceptance": false,
-      "security_fixes": [
-        "CVE-2026-111943"
-      ],
-      "source": "docker.io/grafana/tempo@sha256:54bfbf8713813b5eb56e0ddf580553f48f9d55d7d8b15159159c91ecfdb5b949",
-      "upstream_git_commit": "9e06ff12113052bd81f05c734443c96dce89102c",
-      "upstream_signature_and_provenance_verified": false,
-      "version": "3.0.5"
     }
   },
   "image_evidence": {
-    "accepted_at": "2026-11-04",
+    "accepted_at": "2026-11-24",
     "advisory_review_complete": true,
-    "assessment": "docs/specs/00-pruefbericht.md",
-    "decision": "E-59"
+    "assessment": "docs/verified.md"
   },
   "metadata_platforms": [
     "linux/amd64",
     "linux/arm64"
   ],
-  "minimum_age_days": 14,
-  "reviewed_at": "2026-11-02T12:52:29.756236+00:00",
+  "minimum_age_days": 7,
+  "reviewed_at": "2026-11-24T23:00:00+00:00",
   "runtime_evidence": null,
   "schema_version": 1
 }

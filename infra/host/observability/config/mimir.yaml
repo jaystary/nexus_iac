@@ -9,7 +9,13 @@ server:
     cert_file: /run/observability-tls/tls.crt
     key_file: /run/observability-tls/tls.key
 activity_tracker: {filepath: /var/lib/observability/metrics-activity.log}
-ruler: {rule_path: /var/lib/observability/data-ruler}
+ruler:
+  enable_api: true
+  poll_interval: 1m
+  rule_path: /var/lib/observability/data-ruler
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore: {store: inmemory}
 blocks_storage:
   backend: filesystem
   filesystem: {dir: /var/lib/observability/blocks}
@@ -40,4 +46,13 @@ ruler_storage:
   filesystem: {dir: /var/lib/observability/rules}
 limits:
   compactor_blocks_retention_period: 24h
+{{- with .Values.alertReceiver }}
+  ruler_alertmanager_client_config:
+    alertmanager_url: {{ . | quote }}
+{{- if hasPrefix "http://" . }}
+    tls_enabled: false
+{{- else if eq (include "obs.svcNamespace" .) "observability" }}
+    tls_ca_path: /run/observability-tls/ca.crt
+{{- end }}
+{{- end }}
 usage_stats: {enabled: false}

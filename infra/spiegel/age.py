@@ -6,8 +6,11 @@ import pathlib
 import re
 import sys
 
-# E-36 grants only the age exception for these exact, unchanged source indices.
-OBSERVABILITY_PINS = ('docker.io/otel/opentelemetry-collector-contrib:0.164.0@sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b', 'docker.io/grafana/grafana:13.2.5@sha256:9f7aa1e1e3246aade5792d35a738049f7f32f89cd51d1956cf426a4e86268a84', 'docker.io/grafana/loki:3.7.9@sha256:0db216b630ae1f348a1584c67f3cead8b4c1fc839169a39501db664744158e28', 'docker.io/grafana/mimir:3.2.4@sha256:e4ff85d922c7c0a5131576d2659a1b98b3abfd73c92448dccf8ad3a6049a7ed8', 'docker.io/grafana/tempo:3.0.5@sha256:54bfbf8713813b5eb56e0ddf580553f48f9d55d7d8b15159159c91ecfdb5b949')
+# Metrics stack source indices carried over from the starting material (Grafana, Loki and Tempo were removed).
+OBSERVABILITY_PINS = (
+    'docker.io/otel/opentelemetry-collector-contrib:0.164.0@sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b',
+    'docker.io/grafana/mimir:3.2.4@sha256:e4ff85d922c7c0a5131576d2659a1b98b3abfd73c92448dccf8ad3a6049a7ed8',
+)
 
 # E14.10: Helm charts are OCI artifacts in the catalog. Each exact pin carries its release instant (GitHub release);
 # the mirror stays closed until the minimum age has passed. shortcut: 7 days until the Blaupause v1 acceptance (E-76 point 10), 14 days afterwards.
@@ -61,6 +64,7 @@ IMAGE_RELEASES = {
     "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.0@sha256:b7fefd08651f00ac4df1a196ed4c621c2451fbb899297fe9fad9e36c667af0c0": "2026-09-04T11:30:40Z",
     "cr.agentgateway.dev/controller:v1.7.0@sha256:87c1363bf0cbc7fdb375866e592294114c8763097d2d0c9fc45fcb1fe00a4ab8": "2026-10-27T16:37:36Z",
     "cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b": "2026-10-27T17:03:51Z",
+    "docker.io/grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189": "2026-11-13T15:09:01Z",
 }
 IMAGE_REPOSITORIES = tuple(sorted({pin.split(":", 1)[0] + ":" for pin in IMAGE_RELEASES}))
 
