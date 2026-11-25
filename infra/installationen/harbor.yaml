@@ -47,8 +47,8 @@ spec:
     labelPrefix: workspaces.harbor.example
     installationReady: false
     installationChart:
-      commit: 544fabf3f2569bf650695086c8e0f0ba63ae03c4
-      version: 0.1.1
+      commit: 98c65f4d6061831ddbb578c8f50a22f20a542c29
+      version: 0.1.5
       digest: sha256:3333333333333333333333333333333333333333333333333333333333333333
     controller:
       namespace: ws-ctrl
@@ -125,7 +125,7 @@ spec:
   factory: harbor
   host:
     chart:
-      version: 0.1.19
+      version: 0.1.20
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     observability:
       version: 0.1.4

@@ -233,6 +233,16 @@ spec:
         matchLabels:
           app: vcluster
   - ports:
+    - port: 4180
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ws-ctrl
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: workspace-controller
+  - ports:
     - port: 53
       protocol: UDP
     - port: 53
@@ -68303,7 +68313,6 @@ spec:
     port: 8443
 ---
 # Source: host-chart/templates/host.yaml
----
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayParameters
 metadata:
@@ -68380,6 +68389,40 @@ spec:
         driver: csi.spiffe.io
       mountPath: /var/run/spire/sockets
       socketName: spire-agent.sock
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: entry-connect-headers
+  namespace: agentgateway-system
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: entry
+    sectionName: connect
+  traffic:
+    phase: PreRouting
+    transformation:
+      request:
+        remove:
+        - forwarded
+        - x-forwarded-uri
+        - x-forwarded-port
+        - x-real-ip
+        - x-forwarded-user
+        - x-forwarded-groups
+        - x-forwarded-email
+        - x-forwarded-preferred-username
+        - x-forwarded-client-cert
+        set:
+        - name: x-forwarded-for
+          value: string(source.address)
+        - name: x-forwarded-host
+          value: '"connect.streams.nordwind.internal"'
+        - name: x-forwarded-proto
+          value: '"https"'
 ---
 # Source: host-chart/templates/host.yaml
 ---
@@ -68825,6 +68868,49 @@ spec:
     - ServerSideApply=true
 ---
 # Source: host-chart/templates/host.yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: entry-ca
+  namespace: agentgateway-system
+spec:
+  commonName: nordwind-entry-ca
+  duration: 8760h
+  isCA: true
+  issuerRef:
+    kind: Issuer
+    name: entry-selfsigned
+  privateKey:
+    algorithm: ECDSA
+    rotationPolicy: Never
+    size: 256
+  renewBefore: 720h
+  secretName: entry-ca
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: entry-connect-tls
+  namespace: agentgateway-system
+spec:
+  dnsNames:
+  - connect.streams.nordwind.internal
+  duration: 2160h
+  issuerRef:
+    kind: Issuer
+    name: entry-ca
+  privateKey:
+    algorithm: ECDSA
+    rotationPolicy: Always
+    size: 256
+  renewBefore: 360h
+  secretName: entry-connect-tls
+  usages:
+  - digital signature
+  - server auth
+---
+# Source: host-chart/templates/host.yaml
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -69240,6 +69326,38 @@ metadata:
     fabrik.example.org/agent: bootstrap
     fabrik.example.org/factory: werk
     fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1114-workspaces
+  name: workspace-connect-oauth2
+  namespace: ws-ctrl
+spec:
+  dataFrom:
+  - extract:
+      key: fabrik/werk/nordwind/ws-ctrl/workspace-connect-oauth2
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    name: workspace-connect-oauth2
+    template:
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: werk
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1114-workspaces
+      type: Opaque
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: werk
+    fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1031-zentrale
   name: keycloak-db
   namespace: zentrale
@@ -69452,6 +69570,25 @@ spec:
     protocol: TLS
     tls:
       mode: Passthrough
+  - allowedRoutes:
+      kinds:
+      - group: gateway.networking.k8s.io
+        kind: HTTPRoute
+      namespaces:
+        from: Selector
+        selector:
+          matchLabels:
+            kubernetes.io/metadata.name: ws-ctrl
+    hostname: connect.streams.nordwind.internal
+    name: connect
+    port: 443
+    protocol: HTTPS
+    tls:
+      certificateRefs:
+      - group: ""
+        kind: Secret
+        name: entry-connect-tls
+      mode: Terminate
 ---
 # Source: host-chart/templates/host.yaml
 apiVersion: gateway.networking.k8s.io/v1
@@ -69514,6 +69651,26 @@ spec:
       mode: Terminate
       options:
         agentgateway.dev/tls-certificate-source: SPIFFE
+---
+# Source: host-chart/templates/host.yaml
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: entry-selfsigned
+  namespace: agentgateway-system
+spec:
+  selfSigned: {}
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: entry-ca
+  namespace: agentgateway-system
+spec:
+  ca:
+    secretName: entry-ca
 ---
 # Source: host-chart/templates/host.yaml
 apiVersion: karpenter.sh/v1

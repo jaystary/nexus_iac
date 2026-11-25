@@ -262,6 +262,74 @@
                 }
               }
             },
+            "connect": {
+              "description": "Optional self-service Stream connect page behind Gateway/entry (docs/SPEC.md 4.4, 4.7, 5, Issue #59). Absent: zero connect listener, certificate, policy, ExternalSecret, or OIDC client rendered and installation.connect omitted. On a permanent installation, removing connect after creation is refused by prevent_destroy on the Secrets Manager secret and Keycloak client.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["clientId"],
+              "x-optional": true,
+              "x-wirkung": {"kosten": "one Secrets Manager secret (0.40 USD/month) and oauth2-proxy sidecar container inside workspace-controller", "riskClass": 2, "aenderbar": "mit-neuaufbau"},
+              "properties": {
+                "clientId": {
+                  "description": "Dedicated confidential OIDC client ID at installation.identity.issuer used by oauth2-proxy (distinct from spec.identity.controllerClientId, spec.core.kernelAudience, forgejo, and never stream-*).",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9._:@/-]+$",
+                  "not": {"pattern": "^stream-"},
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "hostname": {
+                  "description": "Optional DNS hostname behind Gateway/entry serving the connect page (defaults to connect.<spec.eintritt.domain>; must equal <dnsLabel>.<spec.eintritt.domain> and never collide with a Stream name).",
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$",
+                  "maxLength": 253,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "entryPort": {
+                  "description": "Optional external HTTPS port of Gateway/entry embedded in downloaded kubeconfigs and the OIDC redirect URI (defaults to 443).",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "rightsFile": {
+                  "description": "Optional declaration-repository relative path (enterprise/<enterprise>.yaml) linked at main for usesKernel: true Streams' role rights and memberships.",
+                  "type": "string",
+                  "minLength": 17,
+                  "maxLength": 79,
+                  "pattern": "^enterprise/[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\\.yaml$",
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "identityGroupUrlTemplate": {
+                  "description": "Optional https:// URL template (placeholders {factory}, {stream}, {role}, {group}) overriding the per-Stream identity-service group link for non-Keycloak IdPs.",
+                  "type": "string",
+                  "minLength": 9,
+                  "maxLength": 2048,
+                  "pattern": "^https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(?:/(?:[A-Za-z0-9._~:@!$&()*+,;=%/-]|\\{(?:factory|stream|role|group)\\})*)?(?:\\?(?:[A-Za-z0-9._~:@!$&()*+,;=%/?-]|\\{(?:factory|stream|role|group)\\})*)?(?:#(?:[A-Za-z0-9._~:@!$&()*+,;=%/?-]|\\{(?:factory|stream|role|group)\\})*)?$",
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "credentialsSecretName": {
+                  "description": "Kubernetes Secret name in spec.workspaces.controller.namespace (and Secrets Manager leaf name under fabrik/<factory>/<installation>/<controller.namespace>/) holding oauth2-proxy's client-secret and 32-byte cookie-secret (distinct from webhookSecretName and git-token). AWS/IaC-side only; not emitted into installation.yaml. On a permanent installation, renaming replaces the Secrets Manager secret and is refused by prevent_destroy.",
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "maxLength": 63,
+                  "default": "workspace-connect-oauth2",
+                  "x-wirkung": {"kosten": "one Secrets Manager secret, 0.40 USD per month", "riskClass": 2, "aenderbar": "mit-neuaufbau"}
+                },
+                "secretVersion": {
+                  "description": "Write-only rotation counter for the connect OIDC client-secret and cookie-secret (AWS/IaC-side only; increment to rotate both secrets in Secrets Manager and Keycloak without storing any secret in state).",
+                  "type": "integer",
+                  "minimum": 1,
+                  "default": 1,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                }
+              }
+            },
             "catalogSources": {
               "description": "delivery.catalogSources of installation.yaml: additional https:// or oci:// catalog sources admitted to Stream AppProjects.",
               "type": "array",
@@ -903,7 +971,7 @@
               }
             },
             "streams": {
-              "description": "Streams whose groups <groupScheme> with the roles admin and gitops infra/zentrale/keycloak creates (proposal: the layer's controller creates no group, and the realm root does not read the declaration repository). Memberships are set by a realm admin.",
+              "description": "Streams whose groups <groupScheme> with the roles admin, gitops, and lead infra/zentrale/keycloak creates (proposal: the layer's controller creates no group, and the realm root does not read the declaration repository). Memberships are set by a realm admin; each Stream's lead group receives a read-only FGAP v2 role limited strictly to that Stream's groups.",
               "type": "array",
               "uniqueItems": true,
               "default": [],
@@ -1029,9 +1097,10 @@
               }
             },
             "kernelAudience": {
-              "description": "core.kernelAudience of installation.yaml and installation.audience of the kernel: OIDC audience for edge tokens presented to the kernel.",
+              "description": "core.kernelAudience of installation.yaml, installation.audience of the kernel, and the bearerOnly realm client declared in infra/zentrale/keycloak (W5): OIDC audience for edge tokens presented to the kernel (never stream-*).",
               "type": "string",
               "pattern": "^[A-Za-z0-9._:@/-]+$",
+              "not": {"pattern": "^stream-"},
               "maxLength": 256,
               "x-wirkung": {
                 "kosten": "none",

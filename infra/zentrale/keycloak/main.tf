@@ -1,7 +1,11 @@
 # The realm of the installation's identity service (SPEC 4.7), its own root after infra/zentrale/wurzel: what the workspace
 # layer needs before its controller starts, and nothing wider. The controller itself registers each Stream: one identity
-# provider, the workload client stream-<name> and the login client stream-<name>-login with its audience, group and human
-# mappers. So this root writes no login client and no group mapper.
+# provider, the workload client stream-<name>, the login client stream-<name>-login (with its audience, group and human
+# mappers), and (with spec.core) the token-exchange client stream-<name>-kernel targeting the bearerOnly kernelAudience
+# client declared here. This root writes no per-Stream login client; it writes the Stream group tree (with per-Stream
+# read-only FGAP v2 permissions for each Stream's lead group), the controller client, the optional installation-wide connect
+# page OIDC client (when spec.workspaces.connect is set), and the optional bearerOnly kernelAudience client (when spec.core
+# is set). Every secret stays write-only or ephemeral: zero secret values enter OpenTofu state.
 # Keycloak is reached by its Service name through the port-forward and the proxy of ../wurzel/keycloak_proxy.py (README).
 terraform {
   required_version = ">= 1.11.0"
@@ -45,17 +49,49 @@ locals {
   # The name Keycloak gives itself (KC_HOSTNAME of the release): every token's issuer and the layer's identity.issuer.
   base_url = "https://${local.spec.eintritt.identityHost}:8443"
 
-  # The layer's two kinds of access to a Stream (its docs/guide/authentication.md): one group each per Stream.
-  rollen = ["admin", "gitops"]
+  # The layer's two Stream access roles (admin, gitops) plus the read-only Stream lead group (SPEC 4.7, Issue #59).
+  rollen  = ["admin", "gitops", "lead"]
+  streams = toset(try(local.identity.streams, []))
   # The groups of spec.identity.streams by spec.identity.groupScheme, as paths without the leading slash.
-  blaetter = toset(flatten([for s in try(local.identity.streams, []) : [for r in local.rollen : trimprefix(
+  blaetter = toset(flatten([for s in local.streams : [for r in local.rollen : trimprefix(
     replace(replace(replace(local.identity.groupScheme, "{factory}", local.spec.factory), "{stream}", s), "{role}", r), "/"
   )]]))
-  # shortcut: three levels, the form /{factory}/{stream}/{role} of the layer's example; a scheme of another depth needs a
-  # level of groups here, and the precondition on the realm refuses it until then.
-  schema_probe = trimprefix(replace(replace(replace(local.identity.groupScheme, "{factory}", "f"), "{stream}", "s"), "{role}", "r"), "/")
-  ebene1       = toset([for p in local.blaetter : split("/", p)[0]])
-  ebene2       = toset([for p in local.blaetter : join("/", slice(split("/", p), 0, 2))])
+  # shortcut: three levels /{factory}/{stream}/{role}, matching the layer's example and FGAP v2 hierarchy (ebene1 = factory
+  # root, ebene2 = per-Stream group, blatt = role); another depth or layout is refused by the precondition below.
+  schema_segments = split("/", trimprefix(local.identity.groupScheme, "/"))
+  ebene1          = toset([for p in local.blaetter : split("/", p)[0]])
+  ebene2          = toset([for p in local.blaetter : join("/", slice(split("/", p), 0, 2))])
+
+  stream_leaf_paths = {
+    for s in local.streams : s => [for r in local.rollen : trimprefix(
+      replace(replace(replace(local.identity.groupScheme, "{factory}", local.spec.factory), "{stream}", s), "{role}", r), "/"
+    )]
+  }
+  stream_lead_path = {
+    for s in local.streams : s => trimprefix(
+      replace(replace(replace(local.identity.groupScheme, "{factory}", local.spec.factory), "{stream}", s), "{role}", "lead"), "/"
+    )
+  }
+  stream_ebene1_path = {
+    for s in local.streams : s => split("/", local.stream_lead_path[s])[0]
+  }
+  stream_ebene2_path = {
+    for s in local.streams : s => join("/", slice(split("/", local.stream_lead_path[s]), 0, 2))
+  }
+
+  # Optional self-service Stream connect page client (SPEC 4.7, Issue #59).
+  connect                = try(local.spec.workspaces.connect, null)
+  connect_host           = local.connect == null ? null : coalesce(try(local.connect.hostname, null), "connect.${local.spec.eintritt.domain}")
+  connect_host_label     = local.connect == null ? null : (endswith(local.connect_host, ".${local.spec.eintritt.domain}") ? trimsuffix(local.connect_host, ".${local.spec.eintritt.domain}") : "")
+  connect_port           = local.connect == null ? null : coalesce(try(local.connect.entryPort, null), 443)
+  connect_origin         = local.connect == null ? null : (local.connect_port == 443 ? "https://${local.connect_host}" : "https://${local.connect_host}:${local.connect_port}")
+  connect_redirect_uri   = local.connect == null ? null : "${local.connect_origin}/oauth2/callback"
+  connect_secret_name    = local.connect == null ? null : coalesce(try(local.connect.credentialsSecretName, null), "workspace-connect-oauth2")
+  connect_secret_version = local.connect == null ? null : coalesce(try(local.connect.secretVersion, null), 1)
+  connect_secret_path    = local.connect == null ? null : "fabrik/${local.spec.factory}/${var.installation}/${local.controller.namespace}/${local.connect_secret_name}"
+
+  # Optional core block (W5 bearerOnly kernelAudience realm client).
+  core = try(local.spec.core, null)
 
   # Only a throw-away installation has the probe user; never a real person.
   probe          = var.endet ? try(local.identity.probeUser, null) : null
@@ -91,12 +127,27 @@ data "aws_eks_cluster" "cell" {
       condition     = var.endet || !contains(keys(local.identity), "probeUser")
       error_message = "spec.identity.probeUser is for a throw-away installation only; this installation has no end."
     }
-    # Checked on a substitution of its own, so a scheme is refused also while spec.identity.streams is empty.
+    # Checked directly on the split segments (so a scheme is refused also while spec.identity.streams is empty):
+    # exactly /{factory}/{stream}/{role} so ebene1 is strictly the factory root and ebene2 is strictly per-Stream under FGAP v2.
     precondition {
-      condition = length(split("/", local.schema_probe)) == 3 && !strcontains(local.schema_probe, "{") && alltrue([
-        for t in ["{factory}", "{stream}", "{role}"] : strcontains(local.identity.groupScheme, t)
-      ])
-      error_message = "spec.identity.groupScheme must give three levels from {factory}, {stream} and {role}, like /{factory}/{stream}/{role}."
+      condition     = local.schema_segments == ["{factory}", "{stream}", "{role}"]
+      error_message = "spec.identity.groupScheme must split to the three segments {factory}, {stream}, {role} (e.g. /{factory}/{stream}/{role})."
+    }
+    precondition {
+      condition     = local.connect == null || (!startswith(local.connect.clientId, "stream-") && local.connect.clientId != local.identity.controllerClientId && local.connect.clientId != "forgejo" && (local.core == null || local.connect.clientId != local.core.kernelAudience))
+      error_message = "spec.workspaces.connect.clientId must not start with stream- and must be distinct from controllerClientId, forgejo, and kernelAudience."
+    }
+    precondition {
+      condition     = local.connect == null || (can(regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", local.connect_host_label)) && !contains(local.streams, local.connect_host_label))
+      error_message = "spec.workspaces.connect hostname must equal <dnsLabel>.<spec.eintritt.domain> and must not collide with spec.identity.streams."
+    }
+    precondition {
+      condition     = local.connect == null || (local.connect_secret_name != local.controller.webhookSecretName && local.connect_secret_name != "git-token")
+      error_message = "spec.workspaces.connect.credentialsSecretName must be distinct from webhookSecretName and git-token."
+    }
+    precondition {
+      condition     = local.core == null || (!startswith(local.core.kernelAudience, "stream-") && local.core.kernelAudience != local.identity.controllerClientId && local.core.kernelAudience != "forgejo")
+      error_message = "spec.core.kernelAudience must not start with stream- and must be distinct from controllerClientId and forgejo."
     }
     precondition {
       condition     = !var.abbau || var.endet
@@ -212,11 +263,12 @@ import {
 }
 
 resource "keycloak_realm" "realm" {
-  realm                  = local.realm
-  enabled                = true
-  ssl_required           = "all"
-  registration_allowed   = false
-  reset_password_allowed = false
+  realm                     = local.realm
+  enabled                   = true
+  admin_permissions_enabled = true
+  ssl_required              = "all"
+  registration_allowed      = false
+  reset_password_allowed    = false
   # The layer's API servers refuse a token that lives longer than 900 s.
   access_token_lifespan    = "15m"
   login_with_email_allowed = true
@@ -354,6 +406,184 @@ resource "keycloak_openid_client_default_scopes" "controller" {
   realm_id       = keycloak_realm.realm.id
   client_id      = keycloak_openid_client.controller.id
   default_scopes = ["basic", "roles"]
+}
+
+# Per-Stream lead-group read-only permissions (Keycloak 26.8.2 FGAP v2, SPEC 4.7, Issue #59).
+# Nobody except the installation's identity admin can create groups (comma-free group path invariant for oauth2-proxy);
+# each Stream's lead group receives strictly query-groups plus FGAP v2 view + view-members on its own Stream groups only,
+# never manage/manage-members/view-users/query-users, and view-only (never view-members) on the shared factory parent.
+data "keycloak_role" "query_groups" {
+  count     = length(local.streams) > 0 ? 1 : 0
+  realm_id  = keycloak_realm.realm.id
+  client_id = data.keycloak_openid_client.realm_management.id
+  name      = "query-groups"
+}
+
+# Provider 5.10.0's keycloak_openid_client data source calls /client-secret on admin-permissions, which Keycloak 26.8.2
+# refuses with HTTP 403 for internal clients; keycloak_saml_client reads GET /realms/{realm}/clients?clientId=admin-permissions
+# without touching /client-secret and keeps zero secret in state.
+data "keycloak_saml_client" "admin_permissions" {
+  count      = length(local.streams) > 0 ? 1 : 0
+  realm_id   = keycloak_realm.realm.id
+  client_id  = "admin-permissions"
+  depends_on = [keycloak_realm.realm]
+}
+
+resource "keycloak_group_roles" "stream_lead" {
+  for_each   = local.streams
+  realm_id   = keycloak_realm.realm.id
+  group_id   = keycloak_group.blatt[local.stream_lead_path[each.key]].id
+  role_ids   = [data.keycloak_role.query_groups[0].id]
+  exhaustive = true
+}
+
+resource "keycloak_openid_client_group_policy" "stream_lead" {
+  for_each           = local.streams
+  realm_id           = keycloak_realm.realm.id
+  resource_server_id = data.keycloak_saml_client.admin_permissions[0].id
+  name               = "stream-lead-${each.key}"
+  logic              = "POSITIVE"
+  decision_strategy  = "UNANIMOUS"
+
+  groups {
+    id              = keycloak_group.blatt[local.stream_lead_path[each.key]].id
+    path            = "/${local.stream_lead_path[each.key]}"
+    extend_children = false
+  }
+}
+
+resource "keycloak_group_admin_permissions" "stream_lead" {
+  for_each          = local.streams
+  realm_id          = keycloak_realm.realm.id
+  name              = "stream-lead-read-${each.key}"
+  decision_strategy = "UNANIMOUS"
+  scopes            = ["view", "view-members"]
+  policies          = [keycloak_openid_client_group_policy.stream_lead[each.key].id]
+  group_ids = concat(
+    [keycloak_group.ebene2[local.stream_ebene2_path[each.key]].id],
+    [for p in local.stream_leaf_paths[each.key] : keycloak_group.blatt[p].id],
+  )
+}
+
+# One view-only permission per Stream reusing its single-group stream_lead policy (no multi-group policy list, avoiding
+# provider 5.10.0 TypeList vs. Keycloak 26.8.2 UUID-sorted group drift) lets each lead traverse /<factory> in Keycloak's
+# Groups console without exposing /<factory>/members or any sibling Stream.
+resource "keycloak_group_admin_permissions" "factory_view" {
+  for_each          = local.streams
+  realm_id          = keycloak_realm.realm.id
+  name              = "factory-view-${each.key}"
+  decision_strategy = "UNANIMOUS"
+  scopes            = ["view"]
+  policies          = [keycloak_openid_client_group_policy.stream_lead[each.key].id]
+  group_ids         = [keycloak_group.ebene1[local.stream_ebene1_path[each.key]].id]
+}
+
+# Optional self-service Stream connect page confidential OIDC client (SPEC 4.7, Issue #59).
+# Both client-secret and 32-byte AES-256 cookie-secret (URL-safe base64 of 32 random chars) are generated ephemerally,
+# stored write-only in Secrets Manager under <controller.namespace>/<credentialsSecretName>, and read back ephemerally
+# for client_secret_wo so Secrets Manager and Keycloak stay aligned across retries with zero secrets in state.
+ephemeral "aws_secretsmanager_random_password" "connect_client" {
+  count               = local.connect == null ? 0 : 1
+  password_length     = 43
+  exclude_punctuation = true
+}
+
+ephemeral "aws_secretsmanager_random_password" "connect_cookie" {
+  count               = local.connect == null ? 0 : 1
+  password_length     = 32
+  exclude_punctuation = true
+}
+
+resource "aws_secretsmanager_secret" "connect" {
+  count                   = local.connect == null ? 0 : 1
+  name                    = local.connect_secret_path
+  description             = "OIDC client-secret and 32-byte cookie-secret for oauth2-proxy connect sidecar (${local.connect.clientId})"
+  recovery_window_in_days = var.endet ? 0 : 7
+}
+
+resource "aws_secretsmanager_secret_version" "connect" {
+  count     = local.connect == null ? 0 : 1
+  secret_id = aws_secretsmanager_secret.connect[0].id
+  secret_string_wo = jsonencode({
+    "client-secret" = ephemeral.aws_secretsmanager_random_password.connect_client[0].random_password
+    "cookie-secret" = replace(replace(base64encode(ephemeral.aws_secretsmanager_random_password.connect_cookie[0].random_password), "+", "-"), "/", "_")
+  })
+  secret_string_wo_version = local.connect_secret_version
+}
+
+ephemeral "aws_secretsmanager_secret_version" "connect" {
+  count      = local.connect == null ? 0 : 1
+  secret_id  = aws_secretsmanager_secret_version.connect[0].secret_id
+  version_id = aws_secretsmanager_secret_version.connect[0].version_id
+}
+
+resource "keycloak_openid_client" "connect" {
+  count                        = local.connect == null ? 0 : 1
+  client_secret_wo             = jsondecode(ephemeral.aws_secretsmanager_secret_version.connect[0].secret_string)["client-secret"]
+  client_secret_wo_version     = tostring(local.connect_secret_version)
+  realm_id                     = keycloak_realm.realm.id
+  client_id                    = local.connect.clientId
+  enabled                      = true
+  access_type                  = "CONFIDENTIAL"
+  standard_flow_enabled        = true
+  implicit_flow_enabled        = false
+  direct_access_grants_enabled = false
+  service_accounts_enabled     = false
+  full_scope_allowed           = false
+  consent_required             = false
+  pkce_code_challenge_method   = "S256"
+  valid_redirect_uris          = [local.connect_redirect_uri]
+  web_origins                  = [local.connect_origin]
+}
+
+resource "keycloak_openid_client_default_scopes" "connect" {
+  count          = local.connect == null ? 0 : 1
+  realm_id       = keycloak_realm.realm.id
+  client_id      = keycloak_openid_client.connect[0].id
+  default_scopes = ["basic", "profile", "email"]
+}
+
+resource "keycloak_openid_client_optional_scopes" "connect" {
+  count           = local.connect == null ? 0 : 1
+  realm_id        = keycloak_realm.realm.id
+  client_id       = keycloak_openid_client.connect[0].id
+  optional_scopes = []
+}
+
+resource "keycloak_openid_group_membership_protocol_mapper" "connect" {
+  count                      = local.connect == null ? 0 : 1
+  realm_id                   = keycloak_realm.realm.id
+  client_id                  = keycloak_openid_client.connect[0].id
+  name                       = "groups"
+  claim_name                 = local.identity.groupClaim
+  full_path                  = true
+  add_to_id_token            = true
+  add_to_access_token        = false
+  add_to_userinfo            = true
+  add_to_token_introspection = false
+}
+
+# Optional W5 bearerOnly realm client for spec.core.kernelAudience: target audience of each Stream's RFC 8693
+# stream-<name>-kernel token-exchange client. Keycloak 26.8.2 still generates a secret on bearer-only clients
+# (RepresentationToModel.determineNewSecret), so client_secret_wo keeps state free of any secret value.
+ephemeral "aws_secretsmanager_random_password" "kernel_audience" {
+  count           = local.core == null ? 0 : 1
+  password_length = 64
+}
+
+resource "keycloak_openid_client" "kernel_audience" {
+  count                        = local.core == null ? 0 : 1
+  client_secret_wo             = ephemeral.aws_secretsmanager_random_password.kernel_audience[0].random_password
+  client_secret_wo_version     = "1"
+  realm_id                     = keycloak_realm.realm.id
+  client_id                    = local.core.kernelAudience
+  enabled                      = true
+  access_type                  = "BEARER-ONLY"
+  standard_flow_enabled        = false
+  implicit_flow_enabled        = false
+  direct_access_grants_enabled = false
+  service_accounts_enabled     = false
+  full_scope_allowed           = false
 }
 
 # The synthetic user of a probe: its password is drawn by Secrets Manager during the apply and written write-only to the

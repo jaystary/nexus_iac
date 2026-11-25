@@ -10,6 +10,8 @@ locals {
   installation_rings = try(local.spec.workspaces.rings, {})
   adapter_chart      = try(local.spec.core.adapterChart, null)
   core_adapters      = coalesce(try(local.spec.core.adapters, null), [])
+  connect_cfg        = try(local.spec.workspaces.connect, null)
+  connect_secret     = local.connect_cfg == null ? null : coalesce(try(local.connect_cfg.credentialsSecretName, null), "workspace-connect-oauth2")
   layer_pin_commit   = jsondecode(file("${path.module}/../installation/schema/PIN.json")).commit
   installation_ready = local.standalone && try(local.spec.workspaces.installationReady, false)
 
@@ -98,7 +100,7 @@ resource "helm_release" "installation" {
           helm = {
             releaseName = "installation"
             valueFiles  = ["$values/installation.yaml"]
-            valuesObject = {
+            valuesObject = merge({
               controller = merge({
                 image = {
                   repository = "${local.registry}/nexus-workspaces/workspace-controller"
@@ -137,7 +139,21 @@ resource "helm_release" "installation" {
                   }
                 }
               } : {})
-            }
+              }, local.connect_cfg != null ? {
+              connect = {
+                proxy = {
+                  gatewaySectionName = "connect"
+                  image = {
+                    repository = "${local.registry}/quay.io/oauth2-proxy/oauth2-proxy"
+                    tag        = "v7.15.6"
+                    digest     = "sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048"
+                  }
+                }
+                credentialsSecret = {
+                  name = local.connect_secret
+                }
+              }
+            } : {})
           }
         },
       ]

@@ -2,15 +2,18 @@
 
 OpenTofu root (SPEC 4.7), applied after [`../wurzel`](../wurzel/README.md). It provides what the workspace layer needs before its controller starts, and nothing wider:
 
-- the realm `spec.identity.realm`, adopted from the chart's realm import (an `import` block);
-- the group tree of `spec.identity.groupScheme` for the Streams of `spec.identity.streams`, with the roles `admin` and `gitops`; memberships are set by a realm admin;
+- the realm `spec.identity.realm`, adopted from the chart's realm import (an `import` block) with `admin_permissions_enabled = true` (Keycloak 26.8.2 fine-grained admin permissions v2);
+- the group tree of `spec.identity.groupScheme` for the Streams of `spec.identity.streams`, with the roles `admin`, `gitops`, and `lead`; memberships are set by a realm admin, and nobody except the installation's identity admin can create groups (comma-free group paths invariant for `oauth2-proxy`);
+- per-Stream read-only FGAP v2 permissions for each Stream's `lead` group: `realm-management` `query-groups` only (never `view-users`, `query-users`, or `manage-*`), `["view", "view-members"]` strictly on that Stream's own group (`ebene2`) and leaf groups (`admin`, `gitops`, `lead`), and `["view"]` only (never `view-members`) on the shared factory parent (`ebene1`) so a Stream lead navigates only to their own Stream in Keycloak's Groups console and gets 403 on sibling Streams and `/users`;
 - the realm attribute `allowedProtocolMapperTypesForClientAdministrators` = `oidc-audience-mapper,oidc-group-membership-mapper,oidc-hardcoded-claim-mapper`: the controller holds `manage-clients` and no `manage-realm`, and Keycloak 26.8.2 lets such an administrator write only the mapper types listed there (`ProtocolMappersResource.requireManageProtocolMappers`);
 - the identity provider `host-kubernetes` (type `kubernetes`, issuer = the cluster's service account issuer, read from the EKS API);
 - the client `spec.identity.controllerClientId`: authenticator `federated-jwt`, bound to that provider and to the subject `system:serviceaccount:<controller namespace>:<controller service account>`, full scope off, default scopes exactly `basic` and `roles`, with the optional scope `kc-admin-api` that carries `manage-clients` and `manage-identity-providers` of `realm-management`;
+- optionally (when `spec.workspaces.connect` is set): the confidential connect page OIDC client `spec.workspaces.connect.clientId` (code flow with PKCE `S256`, redirect URI `https://<connectHost>[:<entryPort>]/oauth2/callback`, exhaustive default scopes `basic`, `profile`, `email`, empty optional scopes, full-path group mapper emitting `spec.identity.groupClaim` into ID token and userinfo), whose `client-secret` and 32-byte URL-safe base64 `cookie-secret` are generated ephemerally, stored write-only in Secrets Manager `fabrik/<factory>/<installation>/<controller namespace>/<credentialsSecretName>`, and read back ephemerally for `client_secret_wo`;
+- optionally (when `spec.core` is set): the enabled `bearerOnly` realm client `spec.core.kernelAudience` (all flows off, write-only unused `client_secret_wo`) targeted by each Stream's W5 RFC 8693 human token-exchange client;
 - the group `/forgejo` (Forgejo's login; the client `forgejo` and its mapper `group_paths` stay the chart's realm import's);
 - in an installation with an end only: the synthetic user `spec.identity.probeUser`. Its password is drawn by Secrets Manager during the apply, written write-only to the entry `fabrik/<factory>/<installation>/zentrale/probe-user` and read back from there into Keycloak, so both hold the same value after a failed apply too.
 
-**The layer's controller does the rest per Stream:** it creates and removes the identity provider of the Stream, the workload client `stream-<name>`, and the login client `stream-<name>-login` (public, code flow with PKCE) with its audience, group and `human` mappers. So this root writes no login client and no group mapper.
+**The layer's controller does the rest per Stream:** it creates and removes the identity provider of the Stream, the workload client `stream-<name>`, the login client `stream-<name>-login` (public, code flow with PKCE) with its audience, group and `human` mappers, and (with `core`) the token-exchange client `stream-<name>-kernel`. So this root writes no per-Stream login client.
 
 ## Start
 
@@ -27,7 +30,7 @@ Before OpenTofu runs `plan`, `apply`, `destroy`, or `refresh`, the unit's read-o
 
 ## What lands in its state
 
-No secret value. The controller's client gets a write-only random secret (`client_secret_wo`, version `1`); provider 5.10.0 then stores only the version and never reads the generated secret back (`provider/resource_keycloak_openid_client.go`, the branch on `client_secret_wo_version`). The client `realm-management`, read as a data source for its roles, is a bearer-only management client Keycloak creates without a secret (`KeycloakModelUtils.createManagementClient`). The Keycloak login and the probe user's password are ephemeral or write-only.
+No secret value. Every `keycloak_openid_client` (`controller`, optional `connect`, optional `kernel_audience`) supplies `client_secret_wo` with `client_secret_wo_version`, so provider 5.10.0 stores only the version and never writes a generated secret back into state (`provider/resource_keycloak_openid_client.go`, the branch on `client_secret_wo_version`). The client `realm-management`, read as a data source for its roles, is a bearer-only management client Keycloak creates without a secret (`KeycloakModelUtils.createManagementClient`), and `admin-permissions` is looked up via `data "keycloak_saml_client"` so provider 5.10.0 never requests `/client-secret` (avoiding Keycloak 26.8.2's HTTP 403 on internal clients and keeping state secret-free). The Keycloak login, the connect `client-secret`/`cookie-secret`, and the probe user's password are all ephemeral or write-only.
 
 ## Outputs
 
@@ -35,7 +38,7 @@ No secret value. The controller's client gets a write-only random secret (`clien
 
 ## Protection
 
-For an installation without an end the unit generates `prevent_destroy` on every resource of this root: a plan that would remove a Keycloak object stops.
+For an installation without an end the unit generates `prevent_destroy` on every Keycloak object and Secrets Manager secret container (`aws_secretsmanager_secret`) of this root: a plan that would remove one stops. `aws_secretsmanager_secret_version` is excluded from `prevent_destroy` so bumping `spec.workspaces.connect.secretVersion` rotates the secret version cleanly while keeping the container protected.
 
 ## Open on EKS
 
