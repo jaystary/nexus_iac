@@ -69,6 +69,7 @@
     [log]
     MODE = console
     LEVEL = warn
+    ROOT_PATH = /var/log/forgejo
   initialize.sh: |
     #!/bin/sh
     set -eu
@@ -187,6 +188,7 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: data, mountPath: /var/lib/gitea}
+            - {name: log, mountPath: /var/log/forgejo}
             - {name: config, mountPath: /etc/forgejo, readOnly: true}
             - {name: tls, mountPath: /var/run/tls, readOnly: true}
             - {name: issuer-ca, mountPath: /var/run/issuer-ca, readOnly: true}
@@ -226,6 +228,7 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: data, mountPath: /var/lib/gitea}
+            - {name: log, mountPath: /var/log/forgejo}
             - {name: config, mountPath: /etc/forgejo, readOnly: true}
             - {name: tls, mountPath: /var/run/tls, readOnly: true}
             - {name: issuer-ca, mountPath: /var/run/issuer-ca, readOnly: true}
@@ -235,6 +238,9 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim: {claimName: forgejo-data}
+        # Logs go to console, but forgejo doctor check requires a writable log root directory.
+        - name: log
+          emptyDir: {sizeLimit: 16Mi}
         - name: config
           configMap: {name: forgejo-config}
         - name: tls

@@ -300,6 +300,47 @@ class Render(unittest.TestCase):
             self.assertNotIn("postgres-rw", text)
             self.assertEqual(len([d for d in docs if kind_name(d)[0] == "Job" and kind_name(d)[1].startswith("datenbank-rollen-")]), 1)
 
+    def test_forgejo_provides_writable_log_root_under_restricted_pod_security(self):
+        def assert_log_root(docs, expect_admin, label):
+            objs = [o for o in (yaml.safe_load(d) for d in docs) if o]
+            cm = [o for o in objs if o["kind"] == "ConfigMap" and o["metadata"]["name"] == "forgejo-config"]
+            self.assertEqual(len(cm), 1, label)
+            app_ini = cm[0]["data"]["app.ini"]
+            self.assertRegex(app_ini, r"(?m)^\[log\]\n(?:[^\[]*\n)*MODE = console\n")
+            self.assertRegex(app_ini, r"(?m)^\[log\]\n(?:[^\[]*\n)*ROOT_PATH = /var/log/forgejo\n")
+
+            workloads = [o for o in objs if (o["kind"], o["metadata"]["name"]) in {("Deployment", "forgejo"), ("Job", "forgejo-admin")}]
+            expected_kinds = {("Deployment", "forgejo")} | ({("Job", "forgejo-admin")} if expect_admin else set())
+            self.assertEqual({(w["kind"], w["metadata"]["name"]) for w in workloads}, expected_kinds, label)
+            for wl in workloads:
+                pod_spec = wl["spec"]["template"]["spec"]
+                pod_sc = pod_spec.get("securityContext") or {}
+                self.assertIs(pod_sc.get("runAsNonRoot"), True, (label, wl["metadata"]["name"]))
+                self.assertEqual(pod_sc.get("fsGroup"), 1000, (label, wl["metadata"]["name"]))
+                self.assertEqual((pod_sc.get("seccompProfile") or {}).get("type"), "RuntimeDefault", (label, wl["metadata"]["name"]))
+                vols = {v["name"]: v for v in pod_spec.get("volumes") or []}
+                self.assertIn("log", vols, (label, wl["metadata"]["name"]))
+                self.assertIn("emptyDir", vols["log"], (label, wl["metadata"]["name"]))
+                self.assertTrue(vols["log"]["emptyDir"].get("sizeLimit"), (label, wl["metadata"]["name"]))
+                for container in (pod_spec.get("initContainers") or []) + (pod_spec.get("containers") or []):
+                    sc = container.get("securityContext") or {}
+                    self.assertIs(sc.get("allowPrivilegeEscalation"), False, (label, wl["metadata"]["name"], container["name"]))
+                    self.assertEqual((sc.get("capabilities") or {}).get("drop"), ["ALL"], (label, wl["metadata"]["name"], container["name"]))
+                    if wl["metadata"]["name"] == "forgejo-admin":
+                        self.assertIs(sc.get("readOnlyRootFilesystem"), True, (label, wl["metadata"]["name"], container["name"]))
+                    mounts = {m["name"]: m for m in container.get("volumeMounts") or []}
+                    self.assertIn("log", mounts, (label, wl["metadata"]["name"], container["name"]))
+                    self.assertEqual(mounts["log"]["mountPath"], "/var/log/forgejo")
+                    self.assertFalse(mounts["log"]["mountPath"].startswith("/var/lib/gitea"))
+                    self.assertFalse(mounts["log"].get("readOnly", False))
+
+        for name, docs in self.docs.items():
+            has_admin = bool(values(name).get("forgejoAdmin", {}).get("enabled"))
+            assert_log_root(docs, has_admin, name)
+            # Explicitly exercise both forgejoAdmin enabled and disabled renders.
+            assert_log_root(render(name, forgejoAdmin={"enabled": False, "netzCIDR": ""}), False, f"{name}:no-admin")
+            assert_log_root(render(name, forgejoAdmin={"enabled": True, "netzCIDR": "10.0.0.0/16"}), True, f"{name}:with-admin")
+
 
 if __name__ == "__main__":
     unittest.main()

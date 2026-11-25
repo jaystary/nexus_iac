@@ -189,12 +189,15 @@ spec:
             - {name: db, mountPath: /var/run/db, readOnly: true}
             - {name: security, mountPath: /var/run/security, readOnly: true}
             - {name: cli-data, mountPath: /var/lib/gitea}
+            - {name: log, mountPath: /var/log/forgejo}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: script
           configMap: {name: forgejo-admin, defaultMode: 0444}
         - name: cli-data
           emptyDir: {sizeLimit: 32Mi}
+        - name: log
+          emptyDir: {sizeLimit: 16Mi}
         - name: tmp
           emptyDir: {medium: Memory, sizeLimit: 32Mi}
         - name: api

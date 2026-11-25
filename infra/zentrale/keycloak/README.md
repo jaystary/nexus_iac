@@ -17,12 +17,13 @@ OpenTofu root (SPEC 4.7), applied after [`../wurzel`](../wurzel/README.md). It p
 The second step of a rollout (`tools/ausrollen/ausserhalb-iac.md`, A5.1): a plain `make ausrollen` leaves this unit out, since the provider reaches Keycloak only through a port-forward that exists after `../wurzel`. With `infra/tunnel.sh <installation>` running, each in its own terminal:
 
 ```bash
-kubectl --context "$INSTALLATION" -n zentrale port-forward --address 127.0.0.1 service/keycloak 18443:8443
-python3 infra/zentrale/wurzel/keycloak_proxy.py 18443   # prints its port <p>
+python3 infra/zentrale/wurzel/keycloak_proxy.py --context "$INSTALLATION"   # prints its port <p>; auto-reconnects across rollouts
 make ausrollen INSTALLATION="$INSTALLATION" KEYCLOAK_PROXY=http://127.0.0.1:<p>
 ```
 
-The unit hands `KEYCLOAK_PROXY` to its own run as `HTTPS_PROXY` (with `NO_PROXY=amazonaws.com,127.0.0.1,localhost`), so only the Keycloak provider goes through the proxy. A teardown never leaves the unit out: without the proxy it stops there, before the release goes. The provider logs in as Keycloak's bootstrap admin from the Secrets Manager entry `fabrik/<factory>/<installation>/zentrale/keycloak-bootstrap`, read as an ephemeral value; the PushSecret `keycloak-bootstrap` of the host chart makes it, and an installation with an end loses it at its teardown. A plan before cert-manager issued `keycloak-tls` stops with a message instead of an unverified connection.
+Alternatively, run a separate port-forward (`kubectl --context "$INSTALLATION" -n zentrale port-forward --address 127.0.0.1 service/keycloak 18443:8443`) and `python3 infra/zentrale/wurzel/keycloak_proxy.py 18443`, restarting the port-forward whenever Keycloak rolls.
+
+Before OpenTofu runs `plan`, `apply`, `destroy`, or `refresh`, the unit's read-only `before_hook` (`wait_ready.py`, configurable via `KEYCLOAK_WAIT_TIMEOUT` default 300 s and `KEYCLOAK_WAIT_INTERVAL` default 5 s) waits for `Deployment/keycloak` to complete its rolling update (skipped on teardown so a degraded `1/2` installation can still be destroyed; on a teardown rerun where `zentrale/keycloak` is already absent, the hook exits `0` without requiring `KEYCLOAK_PROXY`) and verifies HTTP `200` from `/realms/master/.well-known/openid-configuration` through `KEYCLOAK_PROXY` against `keycloak-tls`'s public CA from `CertificateRequest` (never reading a Secret). The unit hands `KEYCLOAK_PROXY` to its own run as `HTTPS_PROXY` (with `NO_PROXY=amazonaws.com,opentofu.org,github.com,githubusercontent.com,127.0.0.1,localhost`), so only the Keycloak provider goes through the proxy. A teardown never leaves the unit out: without the proxy the `before_hook` stops there, before the release goes. The provider logs in as Keycloak's bootstrap admin from the Secrets Manager entry `fabrik/<factory>/<installation>/zentrale/keycloak-bootstrap`, read as an ephemeral value; the PushSecret `keycloak-bootstrap` of the host chart makes it, and an installation with an end loses it at its teardown. A plan before cert-manager issued `keycloak-tls` stops with a message instead of an unverified connection.
 
 ## What lands in its state
 

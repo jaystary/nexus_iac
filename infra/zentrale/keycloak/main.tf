@@ -181,7 +181,7 @@ locals {
 # admin-cli in realm master with the bootstrap admin's username and password from the entry above.
 provider "keycloak" {
   # Always the Service's own name and port: the proxy of ../wurzel/keycloak_proxy.py admits exactly that CONNECT target and
-  # carries it to the installation's own forward (spec.zugang.keycloakPort, its local port argument).
+  # carries it to service/keycloak (--context <installation>, or a manual port-forward on spec.zugang.keycloakPort).
   url                 = local.base_url
   root_ca_certificate = local.keycloak_ca
   initial_login       = false
