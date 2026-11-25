@@ -9,7 +9,7 @@ Nothing runs on a developer's laptop. `make pre-ci` runs on CI runners on a buil
 `AGENTS.md` ("Proof") separates offline checks from the live AWS probe proof. Mapping those to the claim levels of the kernel's `REPORT.md` sections 4.1 to 4.3 (`proved`, `checked on the code within bounds`, `decided`, `tested`), every check in this repository is **tested**:
 
 - **Offline checks (`make pre-ci`):** tested on cases, static schemas, OpenTofu validation, Helm renders and golden diffs. By rule (`AGENTS.md`), offline tests are limited to four kinds — guards against data loss, access rules, input lints and generator drift — with no mock tests of AWS. In practice `make pre-ci` also runs unit tests for helper scripts, toolchain fetching, chart/render rules and mirror consumers (row "All Python unit tests" below).
-- **Live proof (probe installation):** tested on a real AWS probe installation (`plan`, `apply`, nine live checks, and `destroy` with inventory count 0). Only a live apply proves AWS IAM, networking, EKS, RDS, Secrets Manager, KMS and cluster add-on behaviour.
+- **Live proof (probe installation):** tested on a real AWS probe installation (`plan`, `apply`, the live checks of SPEC 9, and `destroy` with inventory count 0). Only a live apply proves AWS IAM, networking, EKS, RDS, Secrets Manager, KMS and cluster add-on behaviour.
 
 ## Offline: `make pre-ci`
 
@@ -43,7 +43,7 @@ input files (manifests, accounts, eingabe/*)
 | All Python unit tests | Tested: scripts, render rules, toolchain fetch, key/wait/proxy helpers, guards | all `*_test.py` and `tools/guard/test_guard.py` | `make pre-ci` | `pre-ci` | build server |
 | Comparison config lint | Tested: read-only comparison list parses cleanly | `tools/ausrollen/vergleich.py --check` | `make pre-ci` | `pre-ci` | build server |
 | Runbook names | Tested: every `make <target>` of the runbook is a Makefile target, and every repository path in its commands exists | `tools/ausrollen/runbook_test.py` | `make pre-ci` | `pre-ci` | build server |
-| Probe installation (live) | Tested on AWS: bring-up, 9 checks of SPEC 9, teardown to inventory 0 (KMS keys scheduled 7d); runs in [`probe-runs.md`](probe-runs.md) | `docs/SPEC.md` section 9, `tools/ausrollen/ausserhalb-iac.md` | `make ausrollen-plan`, `make ausrollen`, `make abbauen-plan`, `make abbauen` | none (by rule) | AWS probe (coordinator only) |
+| Probe installation (live) | Tested on AWS: bring-up from `main`, the checks each run in [`probe-runs.md`](probe-runs.md) lists (with what it did not run), Streams out through the Gate, teardown to inventory 0; KMS keys kept, scheduling them is the teardown's last step, on the owner's go | `docs/SPEC.md` section 9, `tools/ausrollen/ausserhalb-iac.md` | `make ausrollen-plan`, `make ausrollen`, `make abbauen-plan`, `make abbauen` | none (by rule) | AWS probe (coordinator only) |
 | Live declaration drift | Tested on AWS: fresh `infra/installation` render equals `origin/main:installation.yaml` in Forgejo; runs in [`probe-runs.md`](probe-runs.md) | `Makefile` (`installation-diff`) | `make installation-diff INSTALLATION=<name>` | none | live installation |
 | Live comparison | Not run on an installation of this repository: read-only comparison of a rolled-out installation against a reference | `tools/ausrollen/vergleich.py` | `python3 tools/ausrollen/vergleich.py lesen` / `vergleichen` | none | live installation, read-only |
 
@@ -62,7 +62,7 @@ grep -rn 'def test_' $(find . -name '*_test.py' -o -name 'test_*.py') | wc -l
 
 [`docs/SPEC.md` section 9](SPEC.md#9-the-live-proof) specifies the live proof: a standalone probe installation in `eu-central-1` with one `admin` Stream `probe`, brought up in dependency order (`infra/cell` -> `make spiegel` -> `make ausrollen` -> `infra/zentrale/keycloak` through `keycloak_proxy.py` -> bootstrap -> `infra/installation` -> `infra/cell-addons` -> `streams/probe.yaml`), followed by nine checks (Stream readiness, OIDC login, workload isolation, workload token acceptance, snapshot and restore using the workspace layer's restore runbook, layer preflight and `make installation-diff`, Argo CD sync, Forgejo status check, and teardown with inventory count 0 and KMS keys scheduled with a 7-day deletion window).
 
-Each run is recorded in [`probe-runs.md`](probe-runs.md). Only the coordinator runs commands against AWS, and every `apply` requires the owner's explicit approval (`AGENTS.md`). Pull-request proofs run on the pull request's head rebased on `main` (`AGENTS.md`); the full live proof of [`docs/SPEC.md` section 9](SPEC.md#9-the-live-proof) runs from `main`. Hourly billed objects in `eu-central-1` cost 0.32 USD/h (7.70 USD per 24 h; storage, snapshots, secrets, keys and data transfer are extra, `docs/SPEC.md` section 9).
+The runs from 25.11.2026 on are recorded in [`probe-runs.md`](probe-runs.md). Only the coordinator runs commands against AWS, and every `apply` requires the owner's explicit approval (`AGENTS.md`). Pull-request proofs run on the pull request's head rebased on `main` (`AGENTS.md`); the full live proof of [`docs/SPEC.md` section 9](SPEC.md#9-the-live-proof) runs from `main`. Hourly billed objects in `eu-central-1` cost 0.32 USD/h (7.70 USD per 24 h; storage, snapshots, secrets, keys and data transfer are extra, `docs/SPEC.md` section 9).
 
 ## Where it runs
 
@@ -95,7 +95,7 @@ Runbook sections in [`tools/ausrollen/ausserhalb-iac.md`](../tools/ausrollen/aus
 
 ## What this does not prove
 
-- **The probe record is written by hand:** [`probe-runs.md`](probe-runs.md) holds each run from its logs (commit, host chart, steps passed, faults fixed, teardown and inventory); nothing checks it against the logs, and the runs before it stand only in issue and pull request comments.
+- **The probe record is written by hand:** [`probe-runs.md`](probe-runs.md) holds the runs from 25.11.2026 on, from their logs (commit, host chart, steps passed, faults fixed, teardown and inventory); nothing checks it against the logs, and the runs before it stand only in issue and pull request comments.
 - **No scheduled drift check:** no CI workflow runs a periodic "plan shows no change" check on a standing installation (`.github/workflows/pre-ci.yml` runs `make pre-ci` only); until one stands, the check is the manual step under the table "Order of an installation" of `tools/ausrollen/ausserhalb-iac.md`.
 - **Runbook checked by names only:** `tools/ausrollen/runbook_test.py` checks that the targets and paths of `tools/ausrollen/ausserhalb-iac.md` exist, not that its steps work; only a probe run shows that.
 - **Narrow `tofu test` scope:** only provider-free helper modules have `.tftest.hcl` files (`infra/cell/kapazitaet`, `infra/datenbank/ed25519`); no root uses a mock provider.
