@@ -31,7 +31,7 @@ INSTALLATION=<installation> terragrunt apply addons.tfplan
 - Network: Argo CD's repo server may reach DNS, port 443, its Redis and the declaration repository (the pods behind the Service `forgejo` in `zentrale`, port 8444); the controller DNS, port 443, the repo server and Redis. No policy here selects CoreDNS for ingress.
 - `spec.argocd.reconciliationTimeout` and `.reconciliationJitter` set `timeout.reconciliation` and its jitter in `argocd-cm` (default 60s, no jitter).
 - Cluster access: `data.aws_eks_cluster` reads endpoint and CA fresh; the providers talk to `https://127.0.0.1:<spec.zugang.tunnelPort>` and verify the certificate and name of the EKS host; the token comes from `aws eks get-token`. A public endpoint fails the plan.
-- Rights: the application controller may write exactly the kinds of `rechte.json`; it deletes in a permanent installation only the workspace layer's kinds, which the layer prunes when a Stream goes, and in an installation with an end also what it may create, so that the cascade of `host` can remove it. `make pre-ci` holds `rechte.json` to the renders of the host chart and of the charts its Applications install (`rechte_test.py`): nothing missing, nothing more.
+- Rights: the application controller may write exactly the kinds of `rechte.json`; it deletes in a permanent installation only the workspace layer's kinds, which the layer prunes when a Stream goes, plus kinds carrying `Force=true` (`StorageClass`), and in an installation with an end also what it may create, so that the cascade of `host` can remove it. `make pre-ci` holds `rechte.json` to the renders of the host chart and of the charts its Applications install (`rechte_test.py`): nothing missing, nothing more.
 
 ## Operation
 

@@ -57,11 +57,6 @@ pruefungen:
     befehl: [tofu, -chdir=infra/spire/aws, state, list]
     beziehung: gleich-nach-namen
     weglassen: []
-  - id: spire-wurzel-job
-    schritt: spire-seed
-    befehl: [kubectl, --context, <installation>, get, jobs, spire-root-bootstrap, -n, spire, -o, 'jsonpath={.metadata.name} {.status.succeeded}']
-    beziehung: gleich
-    weglassen: []
   - id: zustand-external-secrets
     schritt: external-secrets
     befehl: [tofu, -chdir=infra/external-secrets, state, list]
@@ -315,8 +310,6 @@ ausnahmen:
   - schritt: cell-verzeichnis-gepusht
     grund: "Commit and push by the coordinator; its trace in the Cell is the revision Argo CD syncs, compared by bootstrap-quelle and the rows of bootstrap-sync."
   # The SPIRE order between the two passes (E23.342).
-  - schritt: spire-abbild
-    grund: "Reads a file of the repository, nothing in the Cell."
   - schritt: spire-server
     grund: "A person's render, committed and pushed by the coordinator; its trace in the Cell is the StatefulSet spire-server, compared by the row workloads."
   - schritt: bootstrap-sync-2

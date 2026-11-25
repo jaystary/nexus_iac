@@ -127,7 +127,7 @@ No root writes any of this as a file; the package's only per-installation output
 
 ## 3. What of the Cell model stays, what becomes unused
 
-Stays (host base the layer needs): `infra/konto`, `infra/konten`, `infra/cell` (network, EKS, node groups, keys, ECR, EBS), `infra/cell-addons` (Argo CD, ESO), `infra/spire/aws` only for `spireSchluessel: seeder`, `infra/external-secrets`, `infra/zentrale` (CNPG, Keycloak, Forgejo; Management Plane and Temporal parts are Factory-model), `infra/forgejo-sicherung`, `infra/spiegel`, `infra/gateways/endpoints` (if the core gateway still needs private STS/Secrets Manager), `ledger/aws` (CUR).
+Stays (host base the layer needs): `infra/konto`, `infra/konten`, `infra/cell` (network, EKS, node groups, keys, ECR, EBS), `infra/cell-addons` (Argo CD, ESO), `infra/spire/aws`, `infra/external-secrets`, `infra/zentrale` (CNPG, Keycloak, Forgejo; Management Plane and Temporal parts are Factory-model), `infra/forgejo-sicherung`, `infra/spiegel`, `infra/gateways/endpoints` (if the core gateway still needs private STS/Secrets Manager), `ledger/aws` (CUR).
 
 Unused by the layer (named, not proposed for deletion): `infra/fabriken` (Factory list from the Zentrale input), `infra/factory/owner-memory-schedule`, `infra/hold`, `infra/fragen`, `infra/lease`, `infra/ledger` (per-Cell ledger), `infra/digest`, `infra/context/memory`, `infra/saat`, `infra/bau-ci/*`, `infra/temporal`, `infra/zentrale/wurzel/charter.tf`, `infra/zentrale/rds` (Temporal RDS), the F `blaupause/factory-host` chart and the Factory vCluster `fab-<factory>`, `infra/cell/{twin,evidence,experiment-acceptance,pruefwurzel,ack}.tf`, the SCAD probe (P `infra/cell-addons/scad_probe.tf`).
 

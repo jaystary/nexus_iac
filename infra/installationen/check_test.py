@@ -5,8 +5,6 @@ import json
 import pathlib
 import unittest
 
-import json
-
 import check
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -87,6 +85,11 @@ class HostKeys(unittest.TestCase):
         one(self, lambda spec: spec.update(observability={"alertReceiver": "https://am.example.org/alerts", "alertReceiverTargetPort": 443}), "spec.observability.alertReceiverTargetPort")
         one(self, lambda spec: spec.update(observability={"alertReceiverTargetPort": 9093}), "spec.observability.alertReceiverTargetPort")
         one(self, lambda spec: spec.update(observability={"alertReceiver": "https://bad.svc", "alertReceiverTargetPort": 9093}), "spec.observability.alertReceiver")
+
+    def test_spire_key_mode_accepts_disk_only(self):
+        self.assertEqual(SCHEMA["properties"]["spec"]["properties"]["spireSchluessel"]["enum"], ["disk"])
+        self.assertEqual(findings(lambda spec: spec.update(spireSchluessel="disk")), [])
+        one(self, lambda spec: spec.update(spireSchluessel="other"), "$.spec.spireSchluessel")
 
 
 class IdentityHost(unittest.TestCase):

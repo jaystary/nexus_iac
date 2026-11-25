@@ -1,5 +1,6 @@
-# Storage and snapshot classes of the installation, encrypted with its EBS key (output ebs_key_arn of infra/cell). Parameters
-# are immutable, so a new key needs a new class.
+# Storage and snapshot classes of the installation, encrypted with its EBS key (output ebs_key_arn of infra/cell).
+# StorageClass parameters are immutable; gp3-retain sets Force=true,Replace=true so a parameter change deletes and recreates
+# the class without affecting already-bound volumes (a new key still needs a new class for existing volumes).
 {{- $key := printf "arn:aws:kms:%s:%s:key/%s" .Values.installation.region .Values.installation.konto .Values.rueck.ebsSchluessel }}
 {{- /* With grundlageVorForgejo the release of infra/zentrale/wurzel writes gp3; one writer. */}}
 {{- if not .Values.spec.grundlageVorForgejo }}
@@ -23,11 +24,16 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: gp3-retain
+  annotations:
+    # Delete and recreate the StorageClass when immutable parameters change; bound volumes are not affected.
+    argocd.argoproj.io/sync-options: Force=true,Replace=true
 provisioner: ebs.csi.aws.com
 parameters:
   type: gp3
   encrypted: "true"
   kmsKeyId: {{ $key }}
+  # Installation-scoped PVC tag so DLM policies in a shared AWS account match only this installation's volume (DLM ORs target_tags).
+  tagSpecification_1: "fabrik.example.org/installation-pvc={{ .Values.installation.name }}/{{ `{{ .PVCNamespace }}/{{ .PVCName }}` }}"
 reclaimPolicy: Retain
 volumeBindingMode: WaitForFirstConsumer
 allowVolumeExpansion: true
