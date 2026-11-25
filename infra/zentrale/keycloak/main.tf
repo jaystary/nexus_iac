@@ -288,12 +288,11 @@ resource "keycloak_openid_client" "controller" {
 }
 
 # Only a token the controller asks for with this scope opens the admin API, and only for clients and identity providers.
-# A token of the same client without it (as the Git service receives one) carries neither role.
-resource "keycloak_openid_client_scope" "admin_api" {
-  realm_id               = keycloak_realm.realm.id
-  name                   = "kc-admin-api"
-  description            = "Admin API for the workspace controller: manage-clients and manage-identity-providers"
-  include_in_token_scope = true
+# A token of the same client without it (as the Git service receives one) carries neither role. The scope is Keycloak's
+# own: every realm has it, and it puts the admin API's audience into the token; this root adds the two roles to it.
+data "keycloak_openid_client_scope" "admin_api" {
+  realm_id = keycloak_realm.realm.id
+  name     = "kc-admin-api"
 }
 
 data "keycloak_openid_client" "realm_management" {
@@ -311,7 +310,7 @@ data "keycloak_role" "admin_api" {
 resource "keycloak_generic_role_mapper" "admin_api" {
   for_each        = data.keycloak_role.admin_api
   realm_id        = keycloak_realm.realm.id
-  client_scope_id = keycloak_openid_client_scope.admin_api.id
+  client_scope_id = data.keycloak_openid_client_scope.admin_api.id
   role_id         = each.value.id
 }
 
@@ -327,7 +326,7 @@ resource "keycloak_openid_client_service_account_role" "controller" {
 resource "keycloak_openid_client_optional_scopes" "controller" {
   realm_id        = keycloak_realm.realm.id
   client_id       = keycloak_openid_client.controller.id
-  optional_scopes = [keycloak_openid_client_scope.admin_api.name]
+  optional_scopes = [data.keycloak_openid_client_scope.admin_api.name]
 }
 
 # Exhaustive too: a token of the controller carries its roles and the basic claims, none of the realm's profile scopes.
