@@ -31,11 +31,13 @@ exclude {
 
 terraform {
   # Only this unit goes through the proxy, and only towards Keycloak: AWS and the tunnel to the API server go direct.
+  # Terragrunt initialises inside plan and apply with the same environment, so the provider registry and its
+  # downloads go direct too; the proxy refuses every name but Keycloak's.
   extra_arguments "proxy" {
     commands = ["plan", "apply", "destroy", "refresh", "import", "output", "show", "state", "console"]
     env_vars = {
       HTTPS_PROXY = get_env("KEYCLOAK_PROXY", "")
-      NO_PROXY    = "amazonaws.com,127.0.0.1,localhost"
+      NO_PROXY    = "amazonaws.com,opentofu.org,github.com,githubusercontent.com,127.0.0.1,localhost"
     }
   }
 }
