@@ -356,39 +356,101 @@ After a real restore (no switch back): the restored instance keeps its deletion 
 
 ## Issue #10 (B3): rotation of the secrets
 
-The rotation of `docs/SPEC.md` 6.8, every 90 days *(proposal)*, by the Admin with `AWS_PROFILE` of an admin, `bash infra/tunnel.sh <installation>` open, and the two port-forwards and hosts lines of A5.3. Each new value goes from its maker to Secrets Manager through a pipe; none reaches a terminal, an argument or a file. The ExternalSecrets read it back, then one apply restarts what reads it. The hand copy of the Keycloak admin login (step 7 of the order above) is gone: the `PushSecret` `keycloak-bootstrap` writes the entry. Run every block in one `bash` with these lines first:
+The rotation of `docs/SPEC.md` 6.8, every 90 days *(proposal)*, by the Admin with `AWS_PROFILE` of an admin, `bash infra/tunnel.sh <installation>` open, and the two port-forwards and hosts lines of A5.3. Each new value goes from its maker to Secrets Manager through a pipe or a shell variable; none reaches a terminal, an argument or a file, and an empty value is never written (`put` refuses empty input). The ExternalSecrets read it back, then one apply restarts what reads it. Every step can run again after a failure and ends in the same state. The hand copy of the Keycloak admin login (step 7 of the order above) is gone: the `PushSecret` `keycloak-bootstrap` writes the entry. Run every step in one `bash` that first ran these lines:
 
 ```sh
 set -o pipefail
-I=<installation>; R=<region>; P=fabrik/<factory>/<installation>; REALM=<realm>; KC=https://<identity host>:8443
+I=<installation>; R=<region>; P=fabrik/<factory>/<installation>; REALM=<realm>; KC=https://keycloak.zentrale.svc.cluster.local:8443
+ES="keycloak-db forgejo-db forgejo-security forgejo-oidc keycloak-bootstrap"
 k() { kubectl --context "$I" "$@"; }
 sm() { aws secretsmanager --region "$R" "$@"; }
-neu() { sm get-random-password --password-length 43 --exclude-punctuation --query RandomPassword --output text; }
-wert() { sm get-secret-value --secret-id "$1" ${2:+--version-stage "$2"} --output json | jq -r '.SecretString // (.SecretBinary | @base64d)'; }   # a PushSecret writes binary, a person a string
+# A new value of 43 letters and digits, without a newline, or nothing and exit 1.
+neu() { local v; v=$(sm get-random-password --password-length 43 --exclude-punctuation --query RandomPassword --output text) && [ ${#v} -eq 43 ] && printf '%s' "$v"; }
+# The value of entry $1 in stage $2 (AWSCURRENT without it); a PushSecret writes binary, a person a string.
+wert() { sm get-secret-value --secret-id "$1" ${2:+--version-stage "$2"} --output json | jq -er '.SecretString // (.SecretBinary | @base64d)'; }
+# Writes stdin as a new version of entry $1 (further arguments go to put-secret-value) and prints its id; empty input writes nothing.
+put() { local d; d=$(cat) && [ -n "$d" ] && printf '%s' "$d" | sm put-secret-value --secret-id "$1" --secret-string file:///dev/stdin "${@:2}" --query VersionId --output text; }
+# The version id of entry $1 that holds stage $2, or nothing.
+stufe() { sm describe-secret --secret-id "$1" --output json | jq -r --arg s "$2" '.VersionIdsToStages | to_entries[] | select(.value | index($s)) | .key'; }
 CA=$(cd infra/zentrale/keycloak && INSTALLATION=$I terragrunt output -raw issuer_ca_pem)
 kc() { curl -sSf --cacert <(printf '%s\n' "$CA") "$@"; }
-token() { wert "$P/zentrale/keycloak-bootstrap" | jq -r '"grant_type=password&client_id=admin-cli&username=\(.username|@uri)&password=\(.password|@uri)"' | kc -d @- "$KC/realms/master/protocol/openid-connect/token" | jq -r .access_token; }
+# An admin token of the bootstrap login in stage $1 (AWSCURRENT without it), or nothing and a non-zero exit.
+token() { wert "$P/zentrale/keycloak-bootstrap" $1 | jq -r '"grant_type=password&client_id=admin-cli&username=\(.username|@uri)&password=\(.password|@uri)"' | kc -d @- "$KC/realms/master/protocol/openid-connect/token" | jq -er '.access_token // empty'; }
 auth() { printf 'Authorization: Bearer %s\n' "$T"; }
-hashes() { for s in keycloak-db forgejo-db forgejo-security forgejo-oidc keycloak-bootstrap; do k -n zentrale get secret "$s" -o jsonpath='{.metadata.annotations.reconcile\.external-secrets\.io/data-hash}{"\n"}'; done; }
+hashes() { local s; for s in $ES; do k -n zentrale get secret "$s" -o jsonpath='{.metadata.annotations.reconcile\.external-secrets\.io/data-hash}{"\n"}' || return 1; done; }
+# B3.4: a pending value of an earlier run stays, since Keycloak may hold it already; the run that set it is not repeated.
+b34() {
+  local S=$P/zentrale/keycloak-bootstrap alt neuv uid
+  alt=$(stufe "$S" AWSCURRENT) && [ -n "$alt" ] || return 1
+  neuv=$(stufe "$S" AWSPENDING) || return 1
+  if [ "$neuv" = "$alt" ]; then  # an earlier run stopped after the move: only the label is left
+    sm update-secret-version-stage --secret-id "$S" --version-stage AWSPENDING --remove-from-version-id "$neuv" >/dev/null && T=$(token) && echo 'login ok'
+    return
+  fi
+  if [ -z "$neuv" ]; then
+    neuv=$(neu | jq -Rc '{username: "bootstrap", password: .}' | put "$S" --version-stages AWSPENDING) && [ -n "$neuv" ] || return 1
+  fi
+  if ! T=$(token AWSPENDING); then  # Keycloak does not hold the pending value yet: the current login sets it
+    T=$(token) && uid=$(kc -H @<(auth) "$KC/admin/realms/master/users?username=bootstrap&exact=true" | jq -er '.[0].id') \
+      && wert "$S" AWSPENDING | jq -ce 'select((.password | length) == 43) | {type: "password", temporary: false, value: .password}' \
+      | kc -X PUT -H @<(auth) -H 'Content-Type: application/json' --data-binary @- "$KC/admin/realms/master/users/$uid/reset-password" \
+      && T=$(token AWSPENDING) || return 1
+  fi
+  sm update-secret-version-stage --secret-id "$S" --version-stage AWSCURRENT --move-to-version-id "$neuv" --remove-from-version-id "$alt" >/dev/null \
+    && sm update-secret-version-stage --secret-id "$S" --version-stage AWSPENDING --remove-from-version-id "$neuv" >/dev/null \
+    && T=$(token) && echo 'login ok'
+}
+# B3.5: waits up to 5 minutes until each of the five Secrets carries a new hash; a failed read counts as unchanged.
+warten() {
+  local i n=0
+  [ "$(printf '%s\n' "$vorher" | grep -c .)" -eq 5 ] || { echo 'B3.1 read no five hashes'; return 1; }
+  for i in $(seq 60); do
+    n=$(paste <(printf '%s\n' "$vorher") <(hashes) | awk -F'\t' 'NF == 2 && $2 != "" && $1 != $2' | wc -l | tr -d ' ')
+    [ "$n" -eq 5 ] && echo 'all five changed' && return 0
+    sleep 5
+  done
+  echo "only $n changed"; return 1
+}
 ```
 
 | # | Step | Who | Command | Expected |
 |---|---|---|---|---|
-| B3.1 | hashes before | Admin | `vorher=$(hashes); echo "$vorher" \| grep -c .` | `5` |
-| B3.2 | database roles and Forgejo keys: new values | Admin | `for u in keycloak forgejo; do neu \| jq -Rc --arg u "$u" '{username: $u, password: .}' \| sm put-secret-value --secret-id "$P/zentrale/$u-db" --secret-string file:///dev/stdin --query VersionId --output text; done`; then `wert "$P/zentrale/forgejo-security" \| jq -c --rawfile a <(neu) --rawfile b <(neu) '.["internal-token"] = ($a \| rtrimstr("\n")) \| .["jwt-secret"] = ($b \| rtrimstr("\n"))' \| sm put-secret-value --secret-id "$P/zentrale/forgejo-security" --secret-string file:///dev/stdin --query VersionId --output text` (`secret-key` stays: 6.2) | three version ids |
-| B3.3 | Forgejo's client secret: Keycloak makes it | Admin | `T=$(token); id=$(kc -H @<(auth) "$KC/admin/realms/$REALM/clients?clientId=forgejo" \| jq -r '.[0].id'); kc -X POST -H @<(auth) "$KC/admin/realms/$REALM/clients/$id/client-secret" \| jq -c '{"client-secret": .value}' \| sm put-secret-value --secret-id "$P/zentrale/forgejo-oidc" --secret-string file:///dev/stdin --query VersionId --output text`. From here until B3.6 a login to Forgejo fails; if the put fails, run the line again | a version id |
-| B3.4 | Keycloak's bootstrap admin: staged, then current | Admin | `T=$(token); uid=$(kc -H @<(auth) "$KC/admin/realms/master/users?username=bootstrap&exact=true" \| jq -r '.[0].id'); alt=$(sm describe-secret --secret-id "$P/zentrale/keycloak-bootstrap" --output json \| jq -r '.VersionIdsToStages \| to_entries[] \| select(.value \| index("AWSCURRENT")) \| .key'); neuv=$(neu \| jq -Rc '{username: "bootstrap", password: .}' \| sm put-secret-value --secret-id "$P/zentrale/keycloak-bootstrap" --secret-string file:///dev/stdin --version-stages AWSPENDING --query VersionId --output text); wert "$P/zentrale/keycloak-bootstrap" AWSPENDING \| jq -c '{type: "password", temporary: false, value: .password}' \| kc -X PUT -H @<(auth) -H 'Content-Type: application/json' --data-binary @- "$KC/admin/realms/master/users/$uid/reset-password" && sm update-secret-version-stage --secret-id "$P/zentrale/keycloak-bootstrap" --version-stage AWSCURRENT --move-to-version-id "$neuv" --remove-from-version-id "$alt" && T=$(token) && [ -n "$T" ] && [ "$T" != null ] && echo 'login ok'` | `login ok`; a failed reset leaves the old value current |
-| B3.5 | read back | Admin | `for s in keycloak-db forgejo-db forgejo-security forgejo-oidc keycloak-bootstrap; do k -n zentrale annotate externalsecret "$s" external-secrets.io/force-sync="$(date +%s)" --overwrite; done; k -n zentrale wait externalsecret --all --for=condition=Ready --timeout=120s; sleep 10; paste <(echo "$vorher") <(hashes) \| awk '$1 == $2' \| wc -l` | `0`: all five Secrets changed. Go on at once: a pod that restarts now takes a database password the database does not hold yet |
-| B3.6 | apply: roles first, then the restarts | Admin | `rotation: <n + 1>` in `infra/zentrale/eingabe/<installation>.yaml` (absent means 0), commit; `TG_FILTER=./infra/zentrale/wurzel make ausrollen INSTALLATION=$I`; then `k -n zentrale rollout status deploy/keycloak --timeout=600s && k -n zentrale rollout status deploy/forgejo --timeout=600s` | the plan changes only `helm_release.zentrale` (in place); the Job `datenbank-rollen-<new hash>` succeeds before the pods roll; both rollouts end with `successfully rolled out`; a person's Forgejo login through Keycloak works again (A5.3) |
-| B3.7 | Argo CD's token, the controller's token (issue #7) and the webhook key | Coordinator | `version: <n + 1>` (absent means 1) under `erzeugen.<controller namespace>.<webhookSecretName>` in `infra/external-secrets/eingabe/<installation>.yaml`, commit; `TG_FILTER=./infra/external-secrets make ausrollen INSTALLATION=$I`; `python3 infra/forgejo-bau/bootstrap.py --rotate $I`; `k -n argocd annotate externalsecret deklaration-repo external-secrets.io/force-sync="$(date +%s)" --overwrite`; with issue #7: the same for the ExternalSecrets of `<controller namespace>`, then `k -n <controller namespace> rollout restart deployment` | the plan changes one `aws_secretsmanager_secret_version.erzeugen` in place; the bootstrap prints `issued: token argocd-deklaration-…` and `done`; Argo CD's Applications stay `Synced` |
+| B3.1 | hashes before | Admin | `vorher=$(hashes); printf '%s\n' "$vorher" \| grep -c .` | `5` |
+| B3.2 | database roles and Forgejo keys: new values | Admin | `for u in keycloak forgejo; do neu \| jq -Rc --arg u "$u" '{username: $u, password: .}' \| put "$P/zentrale/$u-db" \|\| break; done; wert "$P/zentrale/forgejo-security" \| jq -ce --rawfile a <(neu) --rawfile b <(neu) 'select(($a \| length) == 43 and ($b \| length) == 43) \| .["internal-token"] = $a \| .["jwt-secret"] = $b' \| put "$P/zentrale/forgejo-security"` (`secret-key` stays: 6.2) | three version ids; fewer: run the line again |
+| B3.3 | Forgejo's client secret: Keycloak makes it | Admin | `T=$(token) && id=$(kc -H @<(auth) "$KC/admin/realms/$REALM/clients?clientId=forgejo" \| jq -er '.[0].id') && kc -X POST -H @<(auth) "$KC/admin/realms/$REALM/clients/$id/client-secret" \| jq -ce 'select((.value \| length) > 0) \| {"client-secret": .value}' \| put "$P/zentrale/forgejo-oidc"`. From here until B3.6 a login to Forgejo fails | a version id; none: run the line again, Keycloak makes another |
+| B3.4 | Keycloak's bootstrap admin: staged, set, then current | Admin | `b34` | `login ok`; after any failure run `b34` again: it finishes the pending value of the earlier run and never locks the login out |
+| B3.5 | read back | Admin | `for s in $ES; do k -n zentrale annotate externalsecret "$s" external-secrets.io/force-sync="$(date +%s)" --overwrite >/dev/null \|\| break; done; warten` | `all five changed`. Go on at once: a pod that restarts now takes a database password the database does not hold yet |
+| B3.6 | apply: roles first, then the restarts | Admin | `rotation: <n + 1>` in `infra/zentrale/eingabe/<installation>.yaml` (absent means 0), commit; `TG_FILTER=./infra/zentrale/wurzel make ausrollen INSTALLATION=$I`; then `k -n zentrale rollout status deploy/keycloak --timeout=600s && k -n zentrale rollout status deploy/forgejo --timeout=600s` | the plan changes only `helm_release.zentrale` (in place); the Job `datenbank-rollen-<new hash>` succeeds before the pods roll; both rollouts end with `successfully rolled out`. From the Job until both rollouts end, Keycloak and Forgejo can refuse logins for minutes: an old pod that opens a new database connection fails with the replaced password, and Forgejo's init container restarts until Keycloak is ready (`docs/SPEC.md` 6.8). The rollouts end both port-forwards of A5.3: start them again, then a person's Forgejo login through Keycloak works |
+| B3.7 | Argo CD's token, the controller's token (issue #7) and the webhook key | Coordinator | `version: <n + 1>` (absent means 1) under `erzeugen.<controller namespace>.<webhookSecretName>` in `infra/external-secrets/eingabe/<installation>.yaml`, commit; `TG_FILTER=./infra/external-secrets make ausrollen INSTALLATION=$I`; `python3 infra/forgejo-bau/bootstrap.py --rotate $I`; `k -n argocd annotate externalsecret deklaration-repo external-secrets.io/force-sync="$(date +%s)" --overwrite`; with issue #7: the same for the ExternalSecrets of `<controller namespace>`, then `k -n <controller namespace> rollout restart deployment` (every Deployment of that namespace) | the plan changes one `aws_secretsmanager_secret_version.erzeugen` in place; the bootstrap prints `issued: token argocd-deklaration-…` and `done`; Argo CD's Applications stay `Synced`. A failed bootstrap run: run `python3 infra/forgejo-bau/bootstrap.py $I` again, it replaces a stored token that no longer signs in |
 | B3.8 | the RDS master | nobody | RDS rotates it every 7 days; check `sm describe-secret --secret-id "$(aws rds describe-db-instances --region $R --db-instance-identifier $I-zentrale --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text)" --query '[RotationEnabled, RotationRules.AutomaticallyAfterDays]' --output text` | `True	7` |
 
 **The drill on a probe installation** (issue #10, run by the Coordinator on the owner's yes; it adds no AWS object beyond the Secrets Manager entries of the probe):
 
 1. `k get externalsecret,pushsecret -A`: every ExternalSecret `SecretSynced` and `True`, every PushSecret `Synced`: in `zentrale` five of each, in `observability` one of each, in `argocd` `deklaration-repo` and the repository credentials of `infra/cell-addons`.
-2. The bootstrap admin from Secrets Manager logs in: `T=$(token); [ -n "$T" ] && [ "$T" != null ] && echo 'login ok'` prints `login ok`.
+2. The bootstrap admin from Secrets Manager logs in: `T=$(token) && echo 'login ok'` prints `login ok`.
 3. Argo CD's token works: `fca() { k -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d; }; gt() { wert "$P/argocd/argocd-deklaration" $1 | curl -s -o /dev/null -w '%{http_code}\n' --cacert <(fca) -H @<(printf 'Authorization: token %s\n' "$(cat)") https://forgejo.zentrale.svc.cluster.local:8444/api/v1/user; }; gt` prints `200`.
-4. B3.1 to B3.8 once, with their expected output; also `sm rotate-secret --secret-id <master ARN of B3.8>`, then B3.6 once more: the Job logs in with the rotated master.
-5. After it: point 2 prints `login ok` with the new value; `gt` prints `200`, `gt AWSPREVIOUS` prints `401` (the old token went with its account); `k -n argocd get applications -o jsonpath='{range .items[*]}{.status.sync.status}{"\n"}{end}' | sort -u` prints `Synced`. With issue #7, a test delivery of the hook (`<id>` from `GET /api/v1/repos/<declarationRepo>/hooks`): `T=$(k -n zentrale get secret forgejo-bau-admin -o jsonpath='{.data.token}' | base64 -d); curl -s -o /dev/null -w '%{http_code}\n' --cacert <(fca) -X POST -H @<(printf 'Authorization: token %s\n' "$T") https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/<declarationRepo>/hooks/<id>/tests` prints `204`, and the controller logs the delivery as accepted (its log line is the layer's; unverified). Before the controller's restart the same delivery is refused: there is no overlap of two keys (`docs/SPEC.md` 12).
-6. No secret value in any state: `werte() { { sm list-secrets --filters Key=name,Values=$P/ --query 'SecretList[].Name' --output text | tr '\t' '\n'; aws rds describe-db-instances --region $R --db-instance-identifier $I-zentrale --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text; } | while read -r s; do wert "$s" | jq -r '(fromjson? // .) | if type == "object" then .[] else . end | select(type == "string" and length >= 16)'; done; }; for u in $(terragrunt find --no-tips); do printf '%s ' "$u"; (cd "$u" && INSTALLATION=$I terragrunt state pull --non-interactive 2>/dev/null) | grep -c -F -f <(werte); done` prints every unit with `0`. The values go through a pipe only; the length filter leaves out the user names.
+4. B3.1 to B3.8 once, with their expected output. Then the RDS master once by hand; the rotation is asynchronous, so the line waits up to 10 minutes until the new version is current: `m=$(aws rds describe-db-instances --region $R --db-instance-identifier $I-zentrale --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text) && v=$(sm rotate-secret --secret-id "$m" --query VersionId --output text) && for i in $(seq 60); do [ "$(stufe "$m" AWSCURRENT)" = "$v" ] && echo 'master rotated' && break; sleep 10; done` prints `master rotated`; then B3.6 once more: the Job logs in with the rotated master.
+5. After it, with the port-forwards of A5.3 started again: point 2 prints `login ok` with the new value; `gt` prints `200`, `gt AWSPREVIOUS` prints `401` (the old token went with its account); `k -n argocd get applications -o jsonpath='{range .items[*]}{.status.sync.status}{"\n"}{end}' | sort -u` prints `Synced`. With issue #7, a test delivery of the hook (`<id>` from `GET /api/v1/repos/<declarationRepo>/hooks`): `T=$(k -n zentrale get secret forgejo-bau-admin -o jsonpath='{.data.token}' | base64 -d); curl -s -o /dev/null -w '%{http_code}\n' --cacert <(fca) -X POST -H @<(printf 'Authorization: token %s\n' "$T") https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/<declarationRepo>/hooks/<id>/tests` prints `204`, and the controller logs the delivery as accepted (its log line is the layer's; unverified). Before the controller's restart the same delivery is refused: there is one key, no overlap (`docs/SPEC.md` 2.2, decision 17).
+6. No secret value in any state. `werte` prints every value of 16 characters or more of every entry under `$P/`, of the RDS master and of `zentrale/forgejo-bau-admin`, and fails when one of them gives none; `staat` fails when that fails or when a state pull fails, and else counts the hits:
+
+   ```sh
+   werte() {
+     k -n zentrale get secret forgejo-bau-admin -o jsonpath='{.data.token}' | base64 -d | grep -E '.{16}' || return 1
+     { sm list-secrets --filters Key=name,Values=$P/ --query 'SecretList[].Name' --output text | tr '\t' '\n'
+       aws rds describe-db-instances --region $R --db-instance-identifier $I-zentrale --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text; } \
+     | while read -r s; do
+         v=$(wert "$s" | jq -Rrs '. as $r | (($r | fromjson? | objects | .[] | strings) // ($r | rtrimstr("\n"))) | select(length >= 16)') && [ -n "$v" ] || { echo "no value: $s" >&2; exit 1; }
+         printf '%s\n' "$v"
+       done
+   }
+   staat() {
+     local w z
+     w=$(werte) || { echo 'values not read'; return 1; }
+     z=$(INSTALLATION=$I terragrunt run --all --non-interactive --log-level error --tf-forward-stdout -- state pull) || { echo 'a state pull failed'; return 1; }
+     printf 'values %s, states %s, hits %s\n' "$(printf '%s\n' "$w" | grep -c .)" "$(printf '%s\n' "$z" | grep -c '"terraform_version"')" "$(printf '%s\n' "$z" | grep -c -F -f <(printf '%s\n' "$w"))"
+   }
+   staat
+   ```
+
+   prints `values <n>, states <m>, hits 0`, with `<m>` the number of units `make ausrollen-plan INSTALLATION=$I` lists. `jq -R` reads Argo CD's token, which is no JSON document, as it is; the values stay in shell variables and pipes; the length filter leaves out the user names.
 7. Teardown right after: `make abbauen INSTALLATION=$I` exits 0; `sm list-secrets --filters Key=name,Values=$P/ --query 'length(SecretList)'` prints `0`; OpenTofu state and KMS keys stay.
