@@ -944,7 +944,7 @@
               }
             },
             "groupScheme": {
-              "description": "How a Stream's group path is formed from {factory}, {stream} and {role}: identity.groupScheme of the layer's installation.yaml. infra/zentrale/keycloak builds the group tree of streams with it and reads three levels.",
+              "description": "How a Stream's group path is formed from {factory}, {stream} and {role}: identity.groupScheme of the layer's installation.yaml. infra/zentrale/keycloak builds the group tree of the declared Streams with it and reads three levels.",
               "type": "string",
               "pattern": "^(/[a-z0-9{}-]+){3}$",
               "x-wirkung": {
@@ -964,7 +964,7 @@
               }
             },
             "streams": {
-              "description": "Streams whose groups <groupScheme> with the roles admin, gitops, and lead infra/zentrale/keycloak creates (proposal: the layer's controller creates no group, and the realm root does not read the declaration repository). Memberships are set by a realm admin; each Stream's lead group receives a read-only FGAP v2 role limited strictly to that Stream's groups.",
+              "description": "Stream names that the manifest's own checks keep apart from the connect host and the adapters' names. Not the source of any group: infra/zentrale/keycloak makes the groups of every declared Stream from the Stream namespaces (the layer's SPEC.md 5.7).",
               "type": "array",
               "uniqueItems": true,
               "default": [],

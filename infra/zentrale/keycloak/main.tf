@@ -2,10 +2,11 @@
 # layer needs before its controller starts, and nothing wider. The controller itself registers each Stream: one identity
 # provider, the workload client stream-<name>, the login client stream-<name>-login (with its audience, group and human
 # mappers), and (with spec.core) the token-exchange client stream-<name>-kernel targeting the bearerOnly kernelAudience
-# client declared here. This root writes no per-Stream login client; it writes the Stream group tree (with per-Stream
-# read-only FGAP v2 permissions for each Stream's lead group), the controller client, the optional installation-wide connect
-# page OIDC client (when spec.workspaces.connect is set), and the optional bearerOnly kernelAudience client (when spec.core
-# is set). Every secret stays write-only or ephemeral: zero secret values enter OpenTofu state.
+# client declared here. This root writes no per-Stream login client; it writes the group tree of every declared Stream,
+# read from the Stream namespaces (with per-Stream read-only FGAP v2 permissions for each Stream's lead group), the
+# controller client, the optional installation-wide connect page OIDC client (when spec.workspaces.connect is set), and the
+# optional bearerOnly kernelAudience client (when spec.core is set). Every secret stays write-only or ephemeral: zero secret
+# values enter OpenTofu state.
 # Keycloak is reached by its Service name through the port-forward and the proxy of ../wurzel/keycloak_proxy.py (README).
 terraform {
   required_version = ">= 1.11.0"
@@ -50,9 +51,12 @@ locals {
   base_url = "https://${local.spec.eintritt.identityHost}:8443"
 
   # The layer's two Stream access roles (admin, gitops) plus the read-only Stream lead group (SPEC 4.7, Issue #59).
-  rollen  = ["admin", "gitops", "lead"]
-  streams = toset(try(local.identity.streams, []))
-  # The groups of spec.identity.streams by spec.identity.groupScheme, as paths without the leading slash.
+  rollen       = ["admin", "gitops", "lead"]
+  label_prefix = local.spec.workspaces.labelPrefix
+  # By index: the read's objects are a tuple that neither coalesce() nor a conditional unifies with [].
+  stream_namespaces = [for i in range(try(length(data.kubernetes_resources.streams.objects), 0)) : data.kubernetes_resources.streams.objects[i]]
+  streams           = toset([for ns in local.stream_namespaces : ns.metadata.labels["${local.label_prefix}/stream"]])
+  # The groups of the declared Streams by spec.identity.groupScheme, as paths without the leading slash.
   blaetter = toset(flatten([for s in local.streams : [for r in local.rollen : trimprefix(
     replace(replace(replace(local.identity.groupScheme, "{factory}", local.spec.factory), "{stream}", s), "{role}", r), "/"
   )]]))
@@ -139,8 +143,8 @@ data "aws_eks_cluster" "cell" {
       error_message = "spec.workspaces.connect.clientId must not start with stream- and must be distinct from controllerClientId, forgejo, and kernelAudience."
     }
     precondition {
-      condition     = local.connect == null || (can(regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", local.connect_host_label)) && !contains(local.streams, local.connect_host_label))
-      error_message = "spec.workspaces.connect hostname must equal <dnsLabel>.<spec.eintritt.domain> and must not collide with spec.identity.streams."
+      condition     = local.connect == null || can(regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", local.connect_host_label))
+      error_message = "spec.workspaces.connect hostname must equal <dnsLabel>.<spec.eintritt.domain>."
     }
     precondition {
       condition     = local.connect == null || (local.connect_secret_name != local.controller.webhookSecretName && local.connect_secret_name != "git-token")
@@ -154,9 +158,10 @@ data "aws_eks_cluster" "cell" {
       condition     = !var.abbau || var.endet
       error_message = "abbau is true only for a throw-away installation (endet = true)."
     }
+    # Checked on the names only: a Stream's groups exist once its namespace does, and keycloak_user_groups.probe joins those.
     precondition {
-      condition     = local.probe == null || length(setsubtract(toset(try(local.probe.groups, [])), toset(concat([for p in local.blaetter : "/${p}"], ["/forgejo"])))) == 0
-      error_message = "spec.identity.probeUser.groups names only /forgejo and groups of spec.identity.groupScheme for spec.identity.streams."
+      condition     = local.probe == null || alltrue([for g in try(local.probe.groups, []) : g == "/forgejo" || can(regex("^/${local.spec.factory}/[a-z][a-z0-9-]{0,62}/(admin|gitops|lead)$", g))])
+      error_message = "spec.identity.probeUser.groups names only /forgejo and groups /<factory>/<stream>/<admin|gitops|lead> of spec.identity.groupScheme."
     }
   }
 }
@@ -171,6 +176,21 @@ provider "kubernetes" {
     api_version = "client.authentication.k8s.io/v1beta1"
     command     = "aws"
     args        = ["eks", "get-token", "--cluster-name", var.installation, "--region", local.spec.region]
+  }
+}
+
+# The declared Streams, as delivery renders them: one namespace stream-<name> per Stream file, labelled with the Stream and
+# the installation, kept in every lifecycle and removed only by the Stream's deletion step (the layer's SPEC 4.4 item 1,
+# 4.6, 5.7). The groups follow the declarations through this read, one apply after a Stream's namespace appears.
+data "kubernetes_resources" "streams" {
+  api_version    = "v1"
+  kind           = "Namespace"
+  label_selector = "${local.label_prefix}/installation=${var.installation},${local.label_prefix}/stream"
+  lifecycle {
+    postcondition {
+      condition     = local.connect == null || !contains([for i in range(try(length(self.objects), 0)) : self.objects[i].metadata.labels["${local.label_prefix}/stream"]], local.connect_host_label)
+      error_message = "spec.workspaces.connect hostname must not collide with a declared Stream."
+    }
   }
 }
 
@@ -293,8 +313,9 @@ resource "keycloak_realm" "realm" {
   }
 }
 
-# The group tree of spec.identity.groupScheme for the Streams of spec.identity.streams. Memberships belong to a realm admin;
-# the controller's scope reaches no group.
+# The group tree of spec.identity.groupScheme for the declared Streams: this root is its one writer (the layer's SPEC 5.7).
+# Memberships belong to a realm admin; the controller's scope reaches no group. A Stream whose namespace this read no longer
+# sees loses its groups with their members, which prevent_destroy refuses in an installation without an end.
 resource "keycloak_group" "ebene1" {
   for_each = local.ebene1
   realm_id = keycloak_realm.realm.id
@@ -635,13 +656,16 @@ resource "keycloak_user" "probe" {
   }
 }
 
+locals {
+  probe_group_ids = merge({ for p, group in keycloak_group.blatt : "/${p}" => group.id }, { "/forgejo" = keycloak_group.forgejo.id })
+}
+
 resource "keycloak_user_groups" "probe" {
   count    = local.probe == null ? 0 : 1
   realm_id = keycloak_realm.realm.id
   user_id  = keycloak_user.probe[0].id
-  group_ids = [for g in local.probe.groups : merge(
-    { for p, group in keycloak_group.blatt : "/${p}" => group.id }, { "/forgejo" = keycloak_group.forgejo.id }
-  )[g]]
+  # A Stream group joins once the Stream is declared and this root applied again.
+  group_ids  = [for g in local.probe.groups : local.probe_group_ids[g] if contains(keys(local.probe_group_ids), g)]
   exhaustive = true
 }
 
