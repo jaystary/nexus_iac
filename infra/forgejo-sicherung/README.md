@@ -13,7 +13,8 @@ limited to that volume, its key and the policy's own snapshots. Each snapshot ca
 
 Part of `make ausrollen`, after `infra/zentrale/wurzel` (the volume exists once Forgejo has started). Destroyed before
 the Zentrale. DLM keeps its snapshots when the policy goes: a probe's teardown deletes them by the listed step
-(`tools/ausrollen/ausserhalb-iac.md`, B1.7).
+(`tools/ausrollen/ausserhalb-iac.md`, "Abbau einer Cell", step 2a). The unit needs Forgejo running: while it is
+scaled to 0 no volume is in use and its plan stops (B1.4 says when).
 
 ## Restore
 

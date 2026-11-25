@@ -91,7 +91,7 @@ No decision of the owner is open. *(decision n)* in the text below marks what re
  │ │   per Stream: stream-<name> { vc-<name>, boundary, CoreDNS } ← TLSRoute ← entry       ││
  │ │ core (decision 6): core gateway (layer's choice) · kernel-node (K kernel/deploy)     ││
  │ └──────────────────────────────────────────────────────────────────────────────────────┘│
- │ ECR spiegel/* paket/* · S3 backups · KMS keys · Secrets Manager                           │
+ │ ECR spiegel/* paket/* · KMS keys · Secrets Manager                                        │
  └──────────────────────────────────────────────────────────────────────────────────────────┘
  people: Session Manager tunnel to the private EKS endpoint (infra/tunnel.sh) → kubectl port-forward
          → Service of the Gateway `entry` (a Stream's API server) and Service of Keycloak (login)
@@ -316,7 +316,7 @@ One generator: the output-only root `infra/installation`. Its `dependency` block
 - **Target and solution:** single replica: Forgejo says it "is not HA-ready yet" (<https://code.forgejo.org/forgejo-helm/forgejo-helm/src/branch/main/docs/ha-setup.md>). Backup as the vendor describes: database with its native tool, the data directory, and the secrets of `app.ini` (<https://forgejo.org/docs/latest/admin/setup/backup/>); `forgejo dump` is not used for restore, its SQL re-import has known bugs (<https://forgejo.org/docs/latest/admin/upgrade/>).
 - **Availability:** one pod; an outage stops declaration changes and syncs only (L `SPEC.md` §10.2).
 - **Data:** repositories on `forgejo-data` (class `gp3`: `Retain` in a permanent installation, `Delete` in one with an end), database `forgejo` on RDS.
-- **Backup and restore:** DLM policy hourly, 48 kept, enabled in every installation, a probe too (`infra/forgejo-sicherung`, release 1's DLM pattern without the bucket, the dump jobs' roles and the readback marker): it targets the attached volume of the claim, found by the EBS CSI tags `kubernetes.io/created-for/pvc/name = forgejo-data` and its namespace and cluster, through a tag of its own, so a restored volume takes over at the next apply; each snapshot carries `kubernetes.io/created-for/pvc/name = forgejo-data` and the installation's tags; a probe's teardown deletes them by a listed step, because DLM keeps them when the policy goes. RDS point in time aligned to the snapshot time. The steps: `tools/ausrollen/ausserhalb-iac.md`, B1. Drill: new PVC from a snapshot, RDS restored to the same minute, Forgejo started, `forgejo doctor check --all` clean and the declaration repository's `main` at the expected commit.
+- **Backup and restore:** DLM policy hourly, 48 kept, enabled in every installation, a probe too (`infra/forgejo-sicherung`, release 1's DLM pattern without the bucket, the dump jobs' roles and the readback marker): it targets the attached volume of the claim, found by the EBS CSI tags `kubernetes.io/created-for/pvc/name = forgejo-data` and its namespace and cluster, through a tag of its own, so a restored volume takes over at the next apply; each snapshot carries `kubernetes.io/created-for/pvc/name = forgejo-data` and the installation's tags; a probe's teardown deletes them by a listed step, because DLM keeps them when the policy goes. RDS point in time to the snapshot's start time; the two are no atomic copy (section 7). The steps: `tools/ausrollen/ausserhalb-iac.md`, B1. Drill: new PVC from a snapshot, RDS restored to the same minute, Forgejo started, `forgejo doctor check --all` clean and the declaration repository's `main` at the expected commit.
 - **Secrets:** `SECRET_KEY`, `INTERNAL_TOKEN`, `JWT_SECRET` generated once by ESO, pushed to Secrets Manager, mounted by `*_URI` file references as today.
 - **Upgrade:** LTS patch by digest; a line change (15 to a later LTS) after a drill on a probe.
 - **Exposure:** in-cluster HTTPS; people reach it through the entry with a `TLSRoute` `git` *(proposal)*.
@@ -417,14 +417,19 @@ Where the Zentrale's state lives and what restores it (B1):
 
 | State | Lives in | Restored by |
 |---|---|---|
-| Keycloak: users, memberships, sessions, the clients the controller makes | RDS database `keycloak` | RDS point-in-time restore and `spec.datenbank.endpunkt` |
+| Keycloak: users, memberships, persistent user sessions, the clients the controller makes | RDS database `keycloak` | RDS point-in-time restore and `spec.datenbank.endpunkt` |
 | Keycloak: realm, group tree, identity provider, controller client | code in `infra/zentrale/keycloak` and the chart's realm import, and the same database | a new apply; the database as above |
-| Keycloak: cache | memory of the two pods (`ispn`) | the other pod; a new pod joins |
-| Forgejo: repositories, attachments | volume of the claim `forgejo-data` | a DLM snapshot into a new claim |
+| Keycloak: cache, authentication sessions in flight, action tokens | memory of the two pods (`ispn`) | the other pod; a new pod joins; when both go, a login in flight starts again |
+| Forgejo: repositories and the data directory (attachments, LFS objects, avatars, packages) | volume of the claim `forgejo-data` (`/var/lib/gitea`) | a DLM snapshot into a new claim |
 | Forgejo: users, organisations, pull requests, branch rules, webhooks, tokens | RDS database `forgejo` | RDS point-in-time restore to the snapshot's time |
 | Secrets of both (database roles, Forgejo keys, OIDC client, bootstrap admin) | Secrets Manager, written once by `PushSecret` | the `ExternalSecret` reads them back into a rebuilt cluster |
 | RDS master login | Secrets Manager, managed by RDS per instance | a restored instance gets its own |
+| Argo CD's token for the declaration repository (`argocd/argocd-deklaration`) | Secrets Manager, written by `infra/forgejo-bau/bootstrap.py`; its hash in the database `forgejo` | its `ExternalSecret`; a database restored to a minute before the token was minted refuses it |
+| Forgejo's admin token (`zentrale/forgejo-bau-admin`) | a Secret in the cluster only; its hash in the database `forgejo` | not backed up: a rebuilt cluster mints a new one, and the old one stays valid until an admin removes it by the name the Job printed |
+| Password of the synthetic user (`zentrale/probe-user`, installation with an end) | Secrets Manager, written by `infra/zentrale/keycloak`; Keycloak's copy in the database `keycloak` | the same entry; the database as above |
 | The installation's CA and certificates | Secrets in the cluster (cert-manager) | not backed up: a rebuilt cluster issues a new CA, whose public part is handed out again (`issuer_ca_pem`) |
+
+Forgejo's database and its volume are restored separately and may stand at different moments: DLM snapshots the mounted volume while Forgejo writes (crash-consistent), and RDS replays to the snapshot's start time. A write near that moment can leave rows that name commits, branches or pull requests the repositories lack, or refs the database does not list. `forgejo doctor check --all` reports through its check `synchronize-repo-heads` a repository whose default branch in the database has no commit, which stays for a person, and a HEAD that points elsewhere, which `--fix` repairs; whether another check reports a branch or pull request row without its commit is not read *(proposal)*. The drill shows the aligned case (B1.3 writes only after the snapshot); after a real restore under writes the difference is accepted *(decision 4)*.
 
 ## 8. Work packages
 
