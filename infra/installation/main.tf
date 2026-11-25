@@ -49,6 +49,11 @@ locals {
     }
   }
 
+  # Match infra/host/chart/vorlagen/karpenter/pools.yaml and infra/installationen/{installation.schema.json,check.py}:
+  # nestedVirtualization defaults to true everywhere; when spec.knoten.sandboxed is declared, omitted instanceFamilies defaults to ["m7i"].
+  sandboxed_nested_virtualization = var.sandboxed == null ? true : var.sandboxed.nestedVirtualization
+  sandboxed_instance_families     = var.sandboxed == null ? null : var.sandboxed.instanceFamilies
+
   identity = merge(
     {
       issuer      = var.identity_issuer
@@ -134,11 +139,17 @@ locals {
           "${var.workspaces.labelPrefix}/pool" = "shared"
         }
       }
-      own = {
-        provisioner        = "karpenter"
-        nodeClass          = "default"
-        sandboxedNodeClass = "sandboxed"
-      }
+      own = merge(
+        {
+          provisioner                   = "karpenter"
+          nodeClass                     = "default"
+          sandboxedNodeClass            = "sandboxed"
+          sandboxedNestedVirtualization = local.sandboxed_nested_virtualization
+        },
+        local.sandboxed_instance_families != null ? {
+          sandboxedInstanceFamilies = local.sandboxed_instance_families
+        } : {},
+      )
     }
     runtimes = {
       allowed   = var.workspaces.runtimesAllowed

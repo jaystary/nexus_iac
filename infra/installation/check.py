@@ -267,6 +267,24 @@ class InstallationRootTests(unittest.TestCase):
         inst = yaml.safe_load(rendered)["installation"]
         self.assertNotIn("core", inst)
         self.assertEqual(inst["identity"]["tokenProxyPath"], "/identity/token")
+        # Sandboxed bridge invariant: nordwind forwards nestedVirtualization=true and instanceFamilies=[m7i].
+        self.assertIs(inst["pools"]["own"]["sandboxedNestedVirtualization"], True)
+        self.assertEqual(inst["pools"]["own"]["sandboxedInstanceFamilies"], ["m7i"])
+
+    def _render_manifest_inputs(self, manifest: dict) -> dict:
+        name = manifest["metadata"]["name"]
+        with tempfile.TemporaryDirectory(prefix=f"nw-inst-{name}-") as tmp:
+            fake_repo = pathlib.Path(tmp)
+            subprocess.run(["git", "-C", str(fake_repo), "init", "-q"], check=True)
+            (fake_repo / "infra" / "installationen").mkdir(parents=True)
+            shutil.copy2(REPO_DIR / "infra" / "root.hcl", fake_repo / "infra" / "root.hcl")
+            shutil.copytree(REPO_DIR / "infra" / "konten", fake_repo / "infra" / "konten")
+            shutil.copytree(ROOT_DIR, fake_repo / "infra" / "installation")
+            (fake_repo / "infra" / "installationen" / f"{name}.yaml").write_text(
+                yaml.safe_dump(manifest, sort_keys=False),
+                encoding="utf-8",
+            )
+            return terragrunt_inputs(self.terragrunt, name, unit_dir=fake_repo / "infra" / "installation")
 
     def _core_enabled_inputs(self) -> dict:
         manifest = second_installation_manifest()
@@ -298,18 +316,88 @@ class InstallationRootTests(unittest.TestCase):
             },
             "signer": {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"},
         }
-        with tempfile.TemporaryDirectory(prefix="nw-inst-core-") as tmp:
-            fake_repo = pathlib.Path(tmp)
-            subprocess.run(["git", "-C", str(fake_repo), "init", "-q"], check=True)
-            (fake_repo / "infra" / "installationen").mkdir(parents=True)
-            shutil.copy2(REPO_DIR / "infra" / "root.hcl", fake_repo / "infra" / "root.hcl")
-            shutil.copytree(REPO_DIR / "infra" / "konten", fake_repo / "infra" / "konten")
-            shutil.copytree(ROOT_DIR, fake_repo / "infra" / "installation")
-            (fake_repo / "infra" / "installationen" / "suedsee.yaml").write_text(
-                yaml.safe_dump(manifest, sort_keys=False),
-                encoding="utf-8",
-            )
-            return terragrunt_inputs(self.terragrunt, "suedsee", unit_dir=fake_repo / "infra" / "installation")
+        return self._render_manifest_inputs(manifest)
+
+    def test_sandboxed_bare_metal_defaults_and_explicit_families(self):
+        """Bare-metal spec.knoten.sandboxed (nestedVirtualization=false) forwards default [m7i] when omitted and explicit families when set."""
+        manifest = second_installation_manifest()
+        manifest["spec"]["knoten"]["sandboxed"] = {"nestedVirtualization": False}
+        inputs = self._render_manifest_inputs(manifest)
+        rc, rendered, err = render_with_tofu(self.tofu, inputs)
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+        self.assertEqual(jv_rc, 0, jv_out)
+        own = yaml.safe_load(rendered)["installation"]["pools"]["own"]
+        self.assertEqual(own["provisioner"], "karpenter")
+        self.assertEqual(own["nodeClass"], "default")
+        self.assertEqual(own["sandboxedNodeClass"], "sandboxed")
+        self.assertIs(own["sandboxedNestedVirtualization"], False)
+        self.assertEqual(own["sandboxedInstanceFamilies"], ["m7i"])
+
+        manifest_with_families = second_installation_manifest()
+        manifest_with_families["spec"]["knoten"]["sandboxed"] = {
+            "nestedVirtualization": False,
+            "instanceFamilies": ["m7i", "c7i"],
+        }
+        rc, rendered, err = render_with_tofu(self.tofu, self._render_manifest_inputs(manifest_with_families))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+        self.assertEqual(jv_rc, 0, jv_out)
+        own = yaml.safe_load(rendered)["installation"]["pools"]["own"]
+        self.assertIs(own["sandboxedNestedVirtualization"], False)
+        self.assertEqual(own["sandboxedInstanceFamilies"], ["m7i", "c7i"])
+
+    def test_sandboxed_omitted_and_default_nested_virtualization(self):
+        """Absent spec.knoten.sandboxed defaults nestedVirtualization=true and omits families; declared sandboxed defaults families to [m7i]."""
+        manifest_absent = second_installation_manifest()
+        manifest_absent["spec"]["knoten"].pop("sandboxed", None)
+        rc, rendered, err = render_with_tofu(self.tofu, self._render_manifest_inputs(manifest_absent))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+        self.assertEqual(jv_rc, 0, jv_out)
+        own = yaml.safe_load(rendered)["installation"]["pools"]["own"]
+        self.assertIs(own["sandboxedNestedVirtualization"], True)
+        self.assertNotIn("sandboxedInstanceFamilies", own)
+
+        manifest_families_only = second_installation_manifest()
+        manifest_families_only["spec"]["knoten"]["sandboxed"] = {"instanceFamilies": ["c7i", "r7i"]}
+        rc, rendered, err = render_with_tofu(self.tofu, self._render_manifest_inputs(manifest_families_only))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+        self.assertEqual(jv_rc, 0, jv_out)
+        own = yaml.safe_load(rendered)["installation"]["pools"]["own"]
+        self.assertIs(own["sandboxedNestedVirtualization"], True)
+        self.assertEqual(own["sandboxedInstanceFamilies"], ["c7i", "r7i"])
+
+        base_inputs = terragrunt_inputs(self.terragrunt, "nordwind")
+        for sb_val in ({}, {"nestedVirtualization": None}, {"nestedVirtualization": True}, {"instanceFamilies": None}):
+            rc, rendered, err = render_with_tofu(self.tofu, dict(base_inputs, sandboxed=sb_val))
+            self.assertEqual(rc, 0, err)
+            jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+            self.assertEqual(jv_rc, 0, jv_out)
+            own = yaml.safe_load(rendered)["installation"]["pools"]["own"]
+            self.assertIs(own["sandboxedNestedVirtualization"], True)
+            self.assertEqual(own["sandboxedInstanceFamilies"], ["m7i"])
+
+    def test_sandboxed_empty_and_invalid_families_rejected(self):
+        """Empty, malformed, duplicate, or >16 instanceFamilies entries fail closed."""
+        base_inputs = terragrunt_inputs(self.terragrunt, "nordwind")
+
+        invalid_cases = (
+            [],
+            ["m7i-flex"],
+            ["m7i", "m7i"],
+            [f"m{i}i" for i in range(1, 18)],
+            ["m"],
+            ["m" + "7" * 16],
+            ["M7i"],
+            ["m7i", None],
+        )
+        for bad_families in invalid_cases:
+            bad_inputs = dict(base_inputs, sandboxed={"nestedVirtualization": True, "instanceFamilies": bad_families})
+            rc, _, err = render_with_tofu(self.tofu, bad_inputs)
+            self.assertNotEqual(rc, 0, f"expected OpenTofu validation failure for {bad_families}")
+            self.assertIn("sandboxed.instanceFamilies", err)
 
     def test_core_enabled_installation_validates_against_schema(self):
         """Render a spec.core installation through Terragrunt + OpenTofu and validate core.* against jv."""
@@ -350,18 +438,7 @@ class InstallationRootTests(unittest.TestCase):
 
     def test_second_installation_through_unit_without_example_names(self):
         """Render a disjoint second installation manifest through the real Terragrunt unit and OpenTofu."""
-        with tempfile.TemporaryDirectory(prefix="nw-inst-second-") as tmp:
-            fake_repo = pathlib.Path(tmp)
-            subprocess.run(["git", "-C", str(fake_repo), "init", "-q"], check=True)
-            (fake_repo / "infra" / "installationen").mkdir(parents=True)
-            shutil.copy2(REPO_DIR / "infra" / "root.hcl", fake_repo / "infra" / "root.hcl")
-            shutil.copytree(REPO_DIR / "infra" / "konten", fake_repo / "infra" / "konten")
-            shutil.copytree(ROOT_DIR, fake_repo / "infra" / "installation")
-            (fake_repo / "infra" / "installationen" / "suedsee.yaml").write_text(
-                yaml.safe_dump(second_installation_manifest(), sort_keys=False),
-                encoding="utf-8",
-            )
-            inputs = terragrunt_inputs(self.terragrunt, "suedsee", unit_dir=fake_repo / "infra" / "installation")
+        inputs = self._render_manifest_inputs(second_installation_manifest())
 
         rc, rendered, err = render_with_tofu(self.tofu, inputs)
         self.assertEqual(rc, 0, err)

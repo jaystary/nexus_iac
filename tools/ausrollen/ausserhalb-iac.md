@@ -926,6 +926,347 @@ Upgrade order on a running installation when rolling out `host-chart` `0.1.14`, 
 | 4 | Apply `infra/cell-addons` | Coordinator | `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>` (enables Argo CD `controller.metrics`, applies `argocd-default-deny-ingress` + strict ingress policies, and updates `Application/host` to `0.1.14`) |
 | 5 | Sync and verify live signals | Coordinator | Wait for `Application/host` and `Application/observability` to report `Synced/Healthy`; confirm `otel-node` logs zero `/stats/summary` timeouts, query all six ceiling signal groups through `<metrics_query_url>/api/v1/query`, and with at least one Stream active confirm `<metrics_query_url>/api/v1/rules` lists `workspace.host.ceilings` (10 rules) with `WorkspaceHostCeilingMetricsAbsent` `inactive` |
 
+## B5 · Kata, the sandboxed class and own pools (issue #12)
+
+Live AWS proof of Kata Containers (`kata-clh-runtime-rs`), `EC2NodeClass/sandboxed` (nested virtualization on `m7i`), per-Stream own-pool `NodePool` provisioning, kernel separation, `shared`-pool isolation, and scale-to-zero on `sleeping` (`docs/SPEC.md` 4.1, issue #12).
+
+Needs: a throw-away installation with A6.4 complete (`host` and `installation` both `Synced/Healthy`, `installation.yaml` on `main` carrying `pools.own.sandboxedNestedVirtualization: true` and `pools.own.sandboxedInstanceFamilies: [m7i]`), `kata-probe` listed in `spec.identity.streams` with the logging-in user (`probeUser` or human) a member of `/<factory>/kata-probe/admin`, `bash infra/tunnel.sh <installation>` running, the port-forwards (`service/forgejo 8444:8444`, `service/entry 9443:443`, `service/keycloak 8443:8443`) plus the `/etc/hosts` lines of Issue #5 step 3a, and `$I`, `$R`, `$F`, `$REPO`, `$CA`, `$TOK`, and `fapi` from A6.3.
+
+**1. Declare `kata-probe` (`pool: own`, `runtime: sandboxed`, `size: small`, `usesKernel: false`) via PR, merge, and verify `vc-kata-probe` and `NodePool/workspace-own-kata-probe`:**
+
+```sh
+(
+  set -eu
+  KATA_YAML=$(cat <<'EOF'
+schema: workspaces/v1
+stream:
+  name: kata-probe
+  lifecycle: active
+  size: small
+  pool: own
+  runtime: sandboxed
+  access: admin
+  usesKernel: false
+  dataClass: normal
+  modelTokensPerDay: 1000000
+  offers: []
+  reaches: []
+  ring: 0
+EOF
+  )
+  SHA=$(fapi -X POST -d "$(jq -nc --arg c "$(printf '%s\n' "$KATA_YAML" | base64 | tr -d '\n')" \
+    '{branch:"main",new_branch:"b5-add-kata-probe",message:"feat: add stream kata-probe",content:$c}')" \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/kata-probe.yaml" | jq -er '.commit.sha')
+  PR=$(fapi -X POST -d '{"title":"Add stream kata-probe","head":"b5-add-kata-probe","base":"main"}' \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
+  STATE=pending
+  for _ in $(seq 30); do
+    STATE=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status" \
+      | jq -r --arg ctx "<statusContext>/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+    case "$STATE" in success|failure|error) break ;; esac
+    sleep 5
+  done
+  echo "PR #$PR status=$STATE"
+  test "$STATE" = "success"
+  fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge" >/dev/null
+
+  kubectl --context "$I" -n stream-kata-probe wait sts/vc-kata-probe --for=create --timeout=300s
+  kubectl --context "$I" -n stream-kata-probe wait sts/vc-kata-probe --for=jsonpath='{.status.readyReplicas}'=1 --timeout=600s
+  kubectl --context "$I" wait nodepool.karpenter.sh/workspace-own-kata-probe --for=create --timeout=120s
+  kubectl --context "$I" -n argocd get application -l <labelPrefix>/stream=kata-probe \
+    -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status}{"\n"}{end}'
+  NP_JSON=$(kubectl --context "$I" get nodepool.karpenter.sh workspace-own-kata-probe -o json)
+  printf '%s\n' "$NP_JSON" | jq -er '
+    {
+      limits: .spec.limits,
+      nodeClass: .spec.template.spec.nodeClassRef.name,
+      runtimeLabel: .spec.template.metadata.labels["<labelPrefix>/runtime"],
+      instanceFamilies: ([.spec.template.spec.requirements[] | select(.key == "karpenter.k8s.aws/instance-family") | .values] | first)
+    }
+    | . as $o
+    | if ($o.limits.cpu == "4" and $o.limits.memory == "16Gi" and $o.nodeClass == "sandboxed"
+          and $o.runtimeLabel == "sandboxed" and $o.instanceFamilies == ["m7i"])
+      then $o else error("unexpected NodePool spec: \($o)") end'
+)
+```
+
+Expected output: `PR #<n> status=success`, `statefulset.apps/vc-kata-probe condition met`, `stream-kata-probe=Synced/Healthy`, and the `NodePool` summary showing `limits: {"cpu": "4", "memory": "16Gi"}`, `nodeClass: "sandboxed"`, `runtimeLabel: "sandboxed"`, `instanceFamilies: ["m7i"]`.
+
+**2. Run a `restricted` workload pod inside `vc-kata-probe` and verify Kata scheduling on `EC2NodeClass/sandboxed` (`m7i`):**
+
+Log in to `vc-kata-probe` via `svc/entry` (pinning the live TLS serving certificate as in A6.6 step 3; `$KATA_CA_DIR` is removed in step 6; if `oidc-login` returns `invalid_client` immediately after step 1, wait one `workspace-controller` resync cycle for `stream-kata-probe-login` to appear in Keycloak and retry), create pod `kata-check` using the mirrored Alpine digest (`infra/spiegel/images.txt`), and verify the synced host pod schedules with `runtimeClassName: kata-clh-runtime-rs` onto a `sandboxed` `m7i` node. While `kata-check` waits for `Ready`, inspect `kubectl --context "$I" -n kata-system get pods -o wide` and `kubectl --context "$I" -n stream-kata-probe get events --sort-by=.lastTimestamp` if needed to confirm `kata-deploy` connects to the API server and any pod attempt before the shim is installed records `FailedCreatePodSandBox` without falling back to `runc` (`docs/SPEC.md` §8 B5):
+
+```sh
+KATA_CA_DIR=$(mktemp -d)
+kubectl --context "$I" -n <controllerNs> get configmap git-ca -o jsonpath='{.data.ca\.crt}' > "$KATA_CA_DIR/inst-ca.pem"
+(openssl s_client -connect 127.0.0.1:9443 -servername "kata-probe.<domain>" </dev/null 2>/dev/null || true) \
+  | openssl x509 > "$KATA_CA_DIR/kata-probe-ca.pem"
+KATA_TOK=$(kubectl oidc-login get-token \
+  --oidc-issuer-url="https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm>" \
+  --oidc-client-id=stream-kata-probe-login --oidc-pkce-method=S256 \
+  --certificate-authority="$KATA_CA_DIR/inst-ca.pem" | jq -er '.status.token')
+kvk() { kubectl --server=https://127.0.0.1:9443 --tls-server-name="kata-probe.<domain>" \
+  --certificate-authority="$KATA_CA_DIR/kata-probe-ca.pem" --token="$KATA_TOK" "$@"; }
+
+REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
+ALPINE="$REGISTRY/spiegel/mirror.gcr.io/library/alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6"
+kvk -n default delete pod kata-check --ignore-not-found
+kvk -n default run kata-check --image="$ALPINE" --restart=Never --overrides="$(jq -nc --arg img "$ALPINE" '{
+  spec:{automountServiceAccountToken:false,terminationGracePeriodSeconds:10,
+  securityContext:{runAsNonRoot:true,runAsUser:1000,seccompProfile:{type:"RuntimeDefault"}},
+  containers:[{name:"kata-check",image:$img,command:["sleep","1800"],
+  securityContext:{allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]}}}]}}')"
+kvk -n default wait pod/kata-check --for=condition=Ready --timeout=600s
+
+HOST_POD=$(kubectl --context "$I" -n stream-kata-probe get pod kata-check-x-default-x-vc-kata-probe -o jsonpath='{.metadata.name}')
+test "$HOST_POD" = "kata-check-x-default-x-vc-kata-probe" \
+  && RC=$(kubectl --context "$I" -n stream-kata-probe get pod "$HOST_POD" -o jsonpath='{.spec.runtimeClassName}') \
+  && NODE=$(kubectl --context "$I" -n stream-kata-probe get pod "$HOST_POD" -o jsonpath='{.spec.nodeName}') \
+  && NODE_CLASS=$(kubectl --context "$I" get node "$NODE" -o jsonpath='{.metadata.labels.karpenter\.k8s\.aws/ec2nodeclass}') \
+  && INST_TYPE=$(kubectl --context "$I" get node "$NODE" -o jsonpath='{.metadata.labels.node\.kubernetes\.io/instance-type}') \
+  && printf 'pod=%s runtimeClass=%s node=%s nodeClass=%s instanceType=%s\n' "$HOST_POD" "$RC" "$NODE" "$NODE_CLASS" "$INST_TYPE" \
+  && test "$RC" = "kata-clh-runtime-rs" \
+  && test "$NODE_CLASS" = "sandboxed" \
+  && case "$INST_TYPE" in m7i.*) true ;; *) echo "unexpected instance type: $INST_TYPE" >&2; false ;; esac
+```
+
+Expected output: `pod/kata-check condition met`, followed by `pod=kata-check-x-default-x-vc-kata-probe runtimeClass=kata-clh-runtime-rs node=<node> nodeClass=sandboxed instanceType=<m7i-type>`, where `<m7i-type>` is an `m7i` type within the pool's 4 vCPU (for example `m7i.large` or `m7i.xlarge`, under the `4 CPU / 16Gi` pool ceiling).
+
+**3. Confirm micro-VM guest kernel differs from host node kernel:**
+
+```sh
+POD_KERNEL=$(kvk -n default exec kata-check -- uname -r)
+HOST_KERNEL=$(kubectl --context "$I" get node "$NODE" -o jsonpath='{.status.nodeInfo.kernelVersion}')
+printf 'pod_kernel=%s\nhost_kernel=%s\n' "$POD_KERNEL" "$HOST_KERNEL"
+test -n "$POD_KERNEL" && test -n "$HOST_KERNEL" && test "$POD_KERNEL" != "$HOST_KERNEL"
+```
+
+Expected output: two distinct kernel strings (`pod_kernel` is the Kata micro-VM guest kernel, `host_kernel` is the host AL2023 kernel).
+
+**4. Negative check: Kata pod on `shared` stays `Pending`:**
+
+Create a temporary `restricted` pod requesting `runtimeClassName: kata-clh-runtime-rs` with `nodeSelector: {<labelPrefix>/pool: shared}` in temporary namespace `kata-shared-neg` (removed on `EXIT`), confirming kube-apiserver merges `<labelPrefix>/runtime: sandboxed` from the `RuntimeClass` and the pod stays `Pending` (`Unschedulable`) because no `shared` node carries that label. (If `stream-probe` from A6.6 is still active, a pod created inside `vc-probe` with `runtimeClassName: kata-clh-runtime-rs` hits the same `Pending` state because A2 admits `kata-clh-runtime-rs` on `shared` while `NodePool/shared` omits `<labelPrefix>/runtime: sandboxed`.)
+
+```sh
+(
+  set -eu
+  REGISTRY=${REGISTRY:-$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)}
+  ALPINE="$REGISTRY/spiegel/mirror.gcr.io/library/alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6"
+  cleanup() {
+    kubectl --context "$I" delete namespace kata-shared-neg --ignore-not-found >/dev/null || true
+  }
+  trap cleanup EXIT
+
+  kubectl --context "$I" apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kata-shared-neg
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: default
+  namespace: kata-shared-neg
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kata-on-shared
+  namespace: kata-shared-neg
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  runtimeClassName: kata-clh-runtime-rs
+  nodeSelector:
+    <labelPrefix>/pool: shared
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: check
+      image: $ALPINE
+      command: ["sleep", "60"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+EOF
+
+  kubectl --context "$I" -n kata-shared-neg wait pod/kata-on-shared --for=condition=PodScheduled=False --timeout=60s
+  sleep 15
+  kubectl --context "$I" -n kata-shared-neg get pod kata-on-shared -o json \
+    | jq -er '
+        ([.status.conditions[]? | select(.type == "PodScheduled")] | first) as $c
+        | {
+            phase: .status.phase,
+            nodeName: (.spec.nodeName // ""),
+            runtimeSelector: (.spec.nodeSelector["<labelPrefix>/runtime"] // ""),
+            poolSelector: (.spec.nodeSelector["<labelPrefix>/pool"] // ""),
+            scheduledStatus: ($c.status // ""),
+            reason: ($c.reason // "")
+          }
+        | . as $o
+        | if ($o.phase == "Pending" and $o.nodeName == "" and $o.runtimeSelector == "sandboxed"
+              and $o.poolSelector == "shared" and $o.scheduledStatus == "False" and $o.reason == "Unschedulable")
+          then $o else error("expected Pending/Unschedulable pod on shared: \($o)") end'
+)
+```
+
+Expected output: `pod/kata-on-shared condition met`, followed by JSON showing `phase: "Pending"`, `nodeName: ""`, `runtimeSelector: "sandboxed"`, `poolSelector: "shared"`, `scheduledStatus: "False"`, `reason: "Unschedulable"`.
+
+**5. Sleep `kata-probe` via PR and verify own-pool scale-to-zero:**
+
+Transition `streams/kata-probe.yaml` from `lifecycle: active` to `lifecycle: sleeping` via PR and merge. Argo CD scales `vc-kata-probe` to `0`, `workspace-controller` evicts the synced workload pod once the control plane stops, and Karpenter terminates the `NodeClaim` after `consolidateAfter: 1m` + drain:
+
+```sh
+(
+  set -eu
+  CUR_JSON=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/kata-probe.yaml?ref=main")
+  FILE_SHA=$(printf '%s' "$CUR_JSON" | jq -er '.sha')
+  SLEEP_YAML=$(printf '%s' "$CUR_JSON" | jq -er '.content' | tr -d '\r\n' | base64 -d | sed 's/^  lifecycle: active$/  lifecycle: sleeping/')
+  printf '%s\n' "$SLEEP_YAML" | grep -q '^  lifecycle: sleeping$'
+  SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$FILE_SHA" --arg c "$(printf '%s\n' "$SLEEP_YAML" | base64 | tr -d '\n')" \
+    '{sha:$sha,branch:"main",new_branch:"b5-sleep-kata-probe",message:"chore: sleep stream kata-probe",content:$c}')" \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/kata-probe.yaml" | jq -er '.commit.sha')
+  PR=$(fapi -X POST -d '{"title":"Sleep stream kata-probe","head":"b5-sleep-kata-probe","base":"main"}' \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
+  STATE=pending
+  for _ in $(seq 30); do
+    STATE=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status" \
+      | jq -r --arg ctx "<statusContext>/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+    case "$STATE" in success|failure|error) break ;; esac
+    sleep 5
+  done
+  echo "PR #$PR status=$STATE"
+  test "$STATE" = "success"
+  fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge" >/dev/null
+
+  kubectl --context "$I" -n stream-kata-probe wait pod -l app=vcluster --for=delete --timeout=300s
+  kubectl --context "$I" -n stream-kata-probe wait pod -l vcluster.loft.sh/managed-by=vc-kata-probe --for=delete --timeout=300s
+  CLAIMS=pending
+  for _ in $(seq 60); do
+    CLAIMS=$(kubectl --context "$I" get nodeclaims.karpenter.sh -l karpenter.sh/nodepool=workspace-own-kata-probe -o jsonpath='{.items[*].metadata.name}')
+    [ -z "$CLAIMS" ] && break
+    sleep 5
+  done
+  echo "remaining_nodeclaims=${CLAIMS:-none}"
+  test -z "$CLAIMS"
+)
+```
+
+Expected output: `PR #<n> status=success`, `vc-kata-probe` and synced workload pods deleted, and `remaining_nodeclaims=none` within the pool's consolidation window (`consolidateAfter: 1m` + drain).
+
+**6. Clean up `kata-probe` (`detached` -> tombstone PR -> delete namespace):**
+
+(6a) Detach `kata-probe` via PR, merge, and wait for `AppProject/stream-kata-probe`, `NodePool/workspace-own-kata-probe`, and controller `detached_prune_status` (`ready_for_deletion=true`):
+
+```sh
+(
+  set -eu
+  CUR_JSON=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/kata-probe.yaml?ref=main")
+  FILE_SHA=$(printf '%s' "$CUR_JSON" | jq -er '.sha')
+  DETACH_YAML=$(printf '%s' "$CUR_JSON" | jq -er '.content' | tr -d '\r\n' | base64 -d | sed 's/^  lifecycle: .*/  lifecycle: detached/')
+  printf '%s\n' "$DETACH_YAML" | grep -q '^  lifecycle: detached$'
+  SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$FILE_SHA" --arg c "$(printf '%s\n' "$DETACH_YAML" | base64 | tr -d '\n')" \
+    '{sha:$sha,branch:"main",new_branch:"b5-detach-kata-probe",message:"chore: detach stream kata-probe",content:$c}')" \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/kata-probe.yaml" | jq -er '.commit.sha')
+  PR=$(fapi -X POST -d '{"title":"Detach stream kata-probe","head":"b5-detach-kata-probe","base":"main"}' \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
+  STATE=pending
+  for _ in $(seq 30); do
+    STATE=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status" \
+      | jq -r --arg ctx "<statusContext>/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+    case "$STATE" in success|failure|error) break ;; esac
+    sleep 5
+  done
+  echo "PR #$PR status=$STATE"
+  test "$STATE" = "success"
+  fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge" >/dev/null
+
+  kubectl --context "$I" -n argocd wait appproject/stream-kata-probe --for=delete --timeout=300s
+  kubectl --context "$I" wait nodepool.karpenter.sh/workspace-own-kata-probe --for=delete --timeout=300s
+  kubectl --context "$I" -n stream-kata-probe wait pod -l app=vcluster --for=delete --timeout=300s
+  READY=false
+  for _ in $(seq 18); do
+    if kubectl --context "$I" -n <controllerNs> logs -l app.kubernetes.io/name=workspace-controller --all-containers=true --since=10m --tail=-1 \
+      | jq -Rre 'sub("^\\[[^]]+\\] "; "") | fromjson? | objects | ((.fields | objects | select(has("event"))) // .) | select(.event == "detached_prune_status" and .stream == "kata-probe" and .ready_for_deletion == true)' >/dev/null; then
+      READY=true
+      break
+    fi
+    sleep 5
+  done
+  echo "detached_prune_status ready_for_deletion=$READY"
+  test "$READY" = "true"
+)
+```
+
+(6b) Remove `streams/kata-probe.yaml` and append `kata-probe` to `tombstones.yaml` (preserving any existing tombstones) on one branch, merge, then delete snapshots, `namespace/stream-kata-probe`, and `$KATA_CA_DIR`:
+
+```sh
+(
+  set -eu
+  FILE_SHA=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/kata-probe.yaml?ref=main" | jq -er '.sha')
+  TOMB_JSON=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/tombstones.yaml?ref=main")
+  TOMB_SHA=$(printf '%s' "$TOMB_JSON" | jq -er '.sha')
+  TOMB_CUR=$(printf '%s' "$TOMB_JSON" | jq -er '.content' | tr -d '\r\n' | base64 -d)
+  fapi -X DELETE -d "$(jq -nc --arg sha "$FILE_SHA" \
+    '{sha:$sha,branch:"main",new_branch:"b5-delete-kata-probe",message:"chore: remove detached stream kata-probe"}')" \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/kata-probe.yaml" | jq -er '.commit.sha' >/dev/null
+  TOMB_NEW=$(printf '%s\n' "$TOMB_CUR" | python3 -c '
+import re, sys
+items = []
+for line in sys.stdin:
+    line = line.split("#", 1)[0].strip()
+    m = re.match(r"^tombstones:\s*\[(.*)\]$", line)
+    if m:
+        items.extend(x.strip().strip("\"\x27") for x in m.group(1).split(",") if x.strip())
+    elif line.startswith("- "):
+        v = line[2:].strip().strip("\"\x27")
+        if v:
+            items.append(v)
+if "kata-probe" not in items:
+    items.append("kata-probe")
+sys.stdout.write("schema: workspaces/v1\ntombstones:\n" + "".join(f"  - {x}\n" for x in dict.fromkeys(items)))
+')
+  TOMB_CONTENT=$(printf '%s\n' "$TOMB_NEW" | base64 | tr -d '\n')
+  SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$TOMB_SHA" --arg c "$TOMB_CONTENT" \
+    '{sha:$sha,branch:"b5-delete-kata-probe",message:"chore: tombstone stream kata-probe",content:$c}')" \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/tombstones.yaml" | jq -er '.commit.sha')
+  PR=$(fapi -X POST -d '{"title":"Remove and tombstone stream kata-probe","head":"b5-delete-kata-probe","base":"main"}' \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
+  STATE=pending
+  for _ in $(seq 30); do
+    STATE=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status" \
+      | jq -r --arg ctx "<statusContext>/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+    case "$STATE" in success|failure|error) break ;; esac
+    sleep 5
+  done
+  echo "PR #$PR status=$STATE"
+  test "$STATE" = "success"
+  fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge" >/dev/null
+
+  kubectl --context "$I" -n argocd wait application/stream-kata-probe --for=delete --timeout=300s
+  kubectl --context "$I" -n stream-kata-probe delete volumesnapshot --all --ignore-not-found
+  kubectl --context "$I" label namespace stream-kata-probe <labelPrefix>/deletion-approved=true --overwrite
+  kubectl --context "$I" delete namespace stream-kata-probe --timeout=600s
+  if [ -n "${KATA_CA_DIR:-}" ]; then rm -rf "$KATA_CA_DIR"; fi
+)
+```
+
+Expected output: `application.argoproj.io/stream-kata-probe condition met`, then `namespace "stream-kata-probe" deleted`. For full throw-away installation teardown right after, run A6.6 step 7 (2)-(3) (`make abbauen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>`, remove retained volumes and DLM snapshots, confirm `Abbau einer Cell` step `4` counts `0` instances and volumes, and keep OpenTofu state and KMS keys / schedule key deletion per `Abbau einer Cell` step `5`).
+
 ## B6 · Core gateway and kernel (issue #13)
 
 Steps outside OpenTofu for publishing the unpublished `nexus_v2` kernel OCI artifacts, enabling `spec.core.kernelReady`, proving the live core gateway + kernel + EKS Pod Identity S3 blob write/read-back + Mimir TLS trust + OTLP Stream enrichment on a throw-away installation, and tearing it down cleanly (`docs/SPEC.md` 4.11, 6.10, 6.11, 8). Run with `bash infra/tunnel.sh <installation>` open in another terminal.

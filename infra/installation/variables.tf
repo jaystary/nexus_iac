@@ -131,6 +131,24 @@ variable "git_declaration_repo_url" {
   description = "Declaration repository HTTPS URL from infra/zentrale/wurzel output declaration_repo_url."
 }
 
+variable "sandboxed" {
+  type = object({
+    nestedVirtualization = optional(bool, true)
+    instanceFamilies     = optional(list(string), ["m7i"])
+  })
+  default     = null
+  description = "Optional spec.knoten.sandboxed settings from the installation manifest; omitted nestedVirtualization defaults to true (matching EC2NodeClass sandboxed), and when sandboxed is declared, omitted instanceFamilies defaults to [\"m7i\"] (matching installation.schema.json and the capacity checks)."
+  validation {
+    condition = var.sandboxed == null ? true : (
+      length(var.sandboxed.instanceFamilies) >= 1 &&
+      length(var.sandboxed.instanceFamilies) <= 16 &&
+      length(distinct(var.sandboxed.instanceFamilies)) == length(var.sandboxed.instanceFamilies) &&
+      alltrue([for f in var.sandboxed.instanceFamilies : can(regex("^[a-z][a-z0-9]{1,15}$", f))])
+    )
+    error_message = "sandboxed.instanceFamilies must contain 1..16 unique lowercase EC2 instance family names matching ^[a-z][a-z0-9]{1,15}$ (matching installation.schema.json)."
+  }
+}
+
 variable "core" {
   type = object({
     kernelAudience = string
