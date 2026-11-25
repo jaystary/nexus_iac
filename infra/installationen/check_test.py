@@ -182,6 +182,13 @@ class WorkspacesKeys(unittest.TestCase):
     def test_hosted_model_clearance_must_be_in_data_classes(self):
         one(self, lambda spec: spec["workspaces"].update(hostedModelClearance="restricted"), "hostedModelClearance")
 
+    def test_runtimes_allowed_must_include_sandboxed_runtime(self):
+        self.assertEqual(findings(lambda spec: spec["workspaces"].update(runtimesAllowed=["runc", "kata-clh-runtime-rs"])), [])
+        found = findings(lambda spec: spec["workspaces"].update(runtimesAllowed=["runc"]))
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("spec.workspaces.runtimesAllowed", found[0])
+        self.assertIn("kata-clh-runtime-rs", found[0])
+
     def test_installation_chart_commit_must_match_layer_pin(self):
         one(
             self,

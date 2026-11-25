@@ -208,7 +208,7 @@ def second_installation_manifest() -> dict:
         "hostedModelClearance": "internal",
         "declassifications": [{"stream": "versand", "service": "export-api", "outputDataClass": "open"}],
         "snapshots": {"everyHours": 12, "keep": 14},
-        "runtimesAllowed": ["runc"],
+        "runtimesAllowed": ["runc", "kata-clh-runtime-rs"],
     }
     return manifest
 
@@ -287,7 +287,7 @@ class InstallationRootTests(unittest.TestCase):
         inst = yaml.safe_load(rendered)["installation"]
         self.assertEqual(inst["registry"]["url"], "oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/spiegel")
         self.assertEqual(sorted(inst["rings"].keys()), ["0", "1"])
-        self.assertEqual(inst["runtimes"]["allowed"], ["runc"])
+        self.assertEqual(inst["runtimes"]["allowed"], ["runc", "kata-clh-runtime-rs"])
         self.assertEqual(len(inst["declassifications"]), 1)
         self.assertEqual(
             inst["pools"]["controlPlane"]["tolerations"],
@@ -304,6 +304,107 @@ class InstallationRootTests(unittest.TestCase):
         jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, broken_yaml)
         self.assertNotEqual(jv_rc, 0, "expected jv validation failure when volumeSnapshotClass is removed")
         self.assertIn("volumeSnapshotClass", jv_out)
+
+    def test_plan_and_show_json_through_terragrunt(self):
+        """Exercise the exact installation-diff plan + show -json Terragrunt flow offline against a local backend."""
+        with tempfile.TemporaryDirectory(prefix="nw-inst-show-") as tmp:
+            base = pathlib.Path(tmp).resolve()
+            fake_repo = base / "repo"
+            fake_home = base / "home"
+            fake_home.mkdir()
+            subprocess.run(["git", "init", "-q", str(fake_repo)], check=True)
+
+            raw_root = (REPO_DIR / "infra" / "root.hcl").read_text(encoding="utf-8")
+            local_root = re.sub(r'(?ms)^remote_state\s*\{.*?\n\}\n?', "", raw_root)
+            self.assertNotEqual(local_root, raw_root)
+            (fake_repo / "infra").mkdir(parents=True)
+            (fake_repo / "infra" / "root.hcl").write_text(local_root, encoding="utf-8")
+
+            shutil.copytree(REPO_DIR / "infra" / "installationen", fake_repo / "infra" / "installationen")
+            shutil.copytree(REPO_DIR / "infra" / "konten", fake_repo / "infra" / "konten")
+            (fake_repo / "infra" / "spiegel").mkdir(parents=True)
+            shutil.copy2(IMAGES_TXT, fake_repo / "infra" / "spiegel" / "images.txt")
+
+            inst_dir = fake_repo / "infra" / "installation"
+            inst_dir.mkdir(parents=True)
+            # Keep terragrunt.hcl verbatim so skip_outputs and mock_outputs_allowed_terraform_commands are tested as committed.
+            shutil.copy2(ROOT_DIR / "terragrunt.hcl", inst_dir / "terragrunt.hcl")
+            shutil.copy2(ROOT_DIR / "variables.tf", inst_dir / "variables.tf")
+            shutil.copy2(ROOT_DIR / "outputs.tf", inst_dir / "outputs.tf")
+            raw_main = (ROOT_DIR / "main.tf").read_text(encoding="utf-8")
+            local_main = re.sub(r'(?ms)^\s*backend\s+"s3"\s*\{.*?\n\s*\}\n?', "", raw_main)
+            self.assertNotEqual(local_main, raw_main)
+            (inst_dir / "main.tf").write_text(local_main, encoding="utf-8")
+
+            stubs = {
+                "infra/cell": (
+                    'output "registry" { value = "999988887777.dkr.ecr.eu-central-1.amazonaws.com/stub" }\n'
+                    'output "steuerung_selector" { value = { "ws.nordwind.example.org/pool" = "steuerung" } }\n'
+                ),
+                "infra/zentrale/wurzel": (
+                    'output "api_url" { value = "https://forgejo.zentrale.svc.cluster.local:8444/api/v1" }\n'
+                    'output "declaration_repo_url" { value = "https://forgejo.zentrale.svc.cluster.local:8444/stub-org/declarations.git" }\n'
+                ),
+                "infra/zentrale/keycloak": (
+                    'output "issuer" { value = "https://keycloak.zentrale.svc.cluster.local:8443/realms/stub-realm" }\n'
+                    'output "admin_url" { value = "https://keycloak.zentrale.svc.cluster.local:8443/admin/realms/stub-realm" }\n'
+                    'output "issuer_ca_pem" { value = "-----BEGIN CERTIFICATE-----\\nU1RVQg==\\n-----END CERTIFICATE-----\\n" }\n'
+                ),
+            }
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if not k.startswith(("AWS_", "TF_", "TG_", "TERRAGRUNT_")) and k != "KEYCLOAK_PROXY"
+            }
+            env["AWS_EC2_METADATA_DISABLED"] = "true"
+            env["KUBECONFIG"] = "/dev/null"
+            env["HOME"] = str(fake_home)
+            env["INSTALLATION"] = "nordwind"
+            env["INSTALLATION_DIFF"] = "1"
+            env["TG_NO_COLOR"] = "true"
+            env["TF_IN_AUTOMATION"] = "1"
+
+            for rel, tf in stubs.items():
+                stub_dir = fake_repo / rel
+                stub_dir.mkdir(parents=True)
+                (stub_dir / "terragrunt.hcl").write_text("# stub upstream unit\n", encoding="utf-8")
+                (stub_dir / "main.tf").write_text(tf, encoding="utf-8")
+                subprocess.run([self.tofu, "init", "-input=false", "-no-color"], cwd=stub_dir, env=env, check=True, capture_output=True)
+                subprocess.run([self.tofu, "apply", "-auto-approve", "-input=false", "-no-color"], cwd=stub_dir, env=env, check=True, capture_output=True)
+
+            tg_base = [self.terragrunt, "run", "--working-dir", str(inst_dir), "--non-interactive", "--no-tips"]
+            for cmd in (["init", "-no-color"], ["workspace", "select", "-or-create", "nordwind"]):
+                proc = subprocess.run(tg_base + ["--"] + cmd, env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+            plan_file = base / "plan"
+            tg_diff = [
+                self.terragrunt, "run", "--working-dir", str(inst_dir),
+                "--non-interactive", "--tf-forward-stdout", "--log-level", "error", "--no-tips",
+            ]
+            plan_proc = subprocess.run(
+                tg_diff + ["--", "plan", "-lock=false", f"-out={plan_file}", "-no-color"],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(plan_proc.returncode, 0, plan_proc.stdout + plan_proc.stderr)
+
+            # Drop upstream states so `show -json` proves both skip_outputs=true and mock_outputs_allowed_terraform_commands.
+            for rel in stubs:
+                (fake_repo / rel / "terraform.tfstate").unlink()
+
+            show_proc = subprocess.run(
+                tg_diff + ["--", "show", "-json", str(plan_file)],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(show_proc.returncode, 0, show_proc.stdout + show_proc.stderr)
+            rendered = json.loads(show_proc.stdout)["planned_values"]["outputs"]["installation_yaml"]["value"]
+
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+        self.assertEqual(jv_rc, 0, jv_out)
+        inst = yaml.safe_load(rendered)["installation"]
+        self.assertEqual(inst["registry"]["url"], "oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/stub/spiegel")
+        self.assertEqual(inst["identity"]["issuer"], "https://keycloak.zentrale.svc.cluster.local:8443/realms/stub-realm")
+        self.assertEqual(inst["git"]["declarationRepo"], "https://forgejo.zentrale.svc.cluster.local:8444/stub-org/declarations.git")
 
 
 def main(argv=None) -> int:
