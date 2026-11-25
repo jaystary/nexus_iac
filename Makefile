@@ -108,7 +108,11 @@ pre-ci: toolchain
 	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml >"$(WORK)/zentrale.yaml"
 	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml "$(WORK)/zentrale.yaml"
 	@# Every line of the mirror list has a consumer, and every mirror reference of the tree and the renders is a line of it.
-	$(PYTHON) infra/spiegel/consumers.py infra/spiegel/images.txt "$(WORK)"/children/*.yaml "$(WORK)/zentrale.yaml" "$(WORK)/second.yaml" "$(WORK)/second-observability.yaml"
+	@# The Zentrale renders once more with the Forgejo admin Job, which the example input leaves out; any CIDR renders it.
+	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml \
+	  --set forgejoAdmin.enabled=true --set forgejoAdmin.netzCIDR=10.0.0.0/16 >"$(WORK)/zentrale-admin.yaml"
+	$(PYTHON) infra/spiegel/consumers.py infra/spiegel/images.txt $(HOST_GOLDEN) "$(WORK)"/children/*.yaml "$(WORK)/zentrale-admin.yaml" \
+	  "$(WORK)/second.yaml" "$(WORK)/second-observability.yaml"
 	$(PYTHON) infra/external-secrets/access_check.py $(BEISPIEL) $(HOST_GOLDEN) "$(WORK)/zentrale.yaml"
 	$(PYTHON) infra/host/chart/ci/kata_test.py
 	$(PYTHON) infra/cell-addons/declaration_url_test.py

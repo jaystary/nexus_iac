@@ -57,8 +57,27 @@ IMAGE_RELEASES = {
     "ghcr.io/loft-sh/kubernetes:v1.35.10@sha256:6113017f3f3508497063a82c3b3b553f5b9475c4383dbbe2a4d5479a47141286": "2026-10-28T19:07:57Z",
     "docker.io/coredns/coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26": "2026-10-21T03:28:00Z",
     "docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67": "2026-11-05T19:24:34Z",
+    # Read from the registries on 2026-11-25 the same way (each an index with linux/arm64).
+    "mirror.gcr.io/library/alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6": "2026-09-17T20:37:05Z",
+    # Without its tag, whose build time of twelve digits the guard would read as an account number.
+    "ghcr.io/cloudnative-pg/postgresql@sha256:5efb66993894055f0aa50bd94337c6c4ff2e2129f4d433c527151aebbf283fb0": "2026-10-12T08:36:05Z",
+    "quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526": "2026-11-17T09:29:36Z",
+    "quay.io/cilium/operator-generic:v1.20.5@sha256:c6e7de6665aa9701db86c4fe46828a75a0d167afe084a9ffb5bce34b2c4fa8c4": "2026-11-17T09:29:41Z",
+    "quay.io/cilium/cilium-envoy:v1.39.6-1794557904-dee711ff0e84b106edd0abcdd71961af1b870359@sha256:bdef13043ebaa7b9dcd8e3a86be41080bb5369e017cd759a12daf89e2b8fafe7": "2026-11-13T15:50:07Z",
+    "codeberg.org/forgejo/forgejo:15.0.11-rootless@sha256:3cd6bc2b74c87cbde0a0fd527c9665cb416f5a0540dee54fe5afb3fa2df9f40c": "2026-10-26T15:56:39Z",
+    # The GitHub release keycloak/keycloak 26.8.2 (published_at): the project rebuilt the image index on 2026-11-19 (its
+    # arm64 created), which is the pinned digest; the release, not the rebuild, is what the 7 days measure here.
+    "quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3": "2026-11-05T16:00:19Z",
 }
-IMAGE_REPOSITORIES = tuple(sorted({pin.split(":", 1)[0] + ":" for pin in IMAGE_RELEASES}))
+
+
+def untagged(pin):
+    """<source>@<digest>: the digest names the image, the tag adds nothing."""
+    return pin.split("@")[0].rsplit(":", 1)[0] + "@" + pin.rsplit("@", 1)[-1]
+
+
+IMAGE_RELEASES = {untagged(pin): instant for pin, instant in IMAGE_RELEASES.items()}
+IMAGE_REPOSITORIES = tuple(sorted({pin.split("@")[0] + ":" for pin in IMAGE_RELEASES}))
 
 KATA_REPOSITORY = "quay.io/kata-containers/kata-deploy"
 KATA_PIN = KATA_REPOSITORY + ":4.3.1@sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a"
@@ -98,10 +117,13 @@ def check(catalog, now):
                 seen.add(repository)
     found = False
     charts = set()
+    known = set(CHART_RELEASES) | set(OBSERVABILITY_PINS) | {KATA_PIN}
     for raw in catalog.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
+        if line not in known and untagged(line) not in IMAGE_RELEASES:
+            raise ValueError("A mirror line without its release entry in age.py (fail closed)")
         if line.startswith(CHART_REPOSITORIES):
             if line in charts or line not in CHART_RELEASES:
                 raise ValueError("Only the exact single approved chart pins are allowed")
@@ -109,9 +131,9 @@ def check(catalog, now):
                 raise ValueError("Chart mirror closed: the minimum release age is not reached")
             charts.add(line)
         if line.startswith(IMAGE_REPOSITORIES):
-            if line not in IMAGE_RELEASES:
+            if untagged(line) not in IMAGE_RELEASES:
                 raise ValueError("An image of the host without its creation instant in age.py IMAGE_RELEASES")
-            if now < release_time_ceiling(IMAGE_RELEASES[line]) + CHART_MIN_AGE:
+            if now < release_time_ceiling(IMAGE_RELEASES[untagged(line)]) + CHART_MIN_AGE:
                 raise ValueError("Image mirror closed: the minimum age is not reached")
         if line.startswith(KATA_REPOSITORY):
             if found or line != KATA_PIN:

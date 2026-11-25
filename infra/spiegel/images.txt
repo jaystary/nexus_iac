@@ -2,7 +2,6 @@
 # Add an image only when it is at least 14 days old; record the check in docs/specs/00-pruefbericht.md.
 # Format: <registry>/<path>:<tag>@sha256:<digest>
 # A line stays only while something runs it: a file of this repository or the workspace layer (infra/spiegel/consumers.py).
-registry.k8s.io/pause:3.10.1@sha256:278fb9dbcca9518083ad1e11276933a2e96f23de604a3a08cc3c80002767d24c
 ghcr.io/loft-sh/vcluster-oss:0.38.0@sha256:d8214360f7c1c62eabce0f15ca39d5a701b95bfb82b4a4bc0e9233f591e7f3d4
 ghcr.io/loft-sh/kubernetes:v1.36.6@sha256:967b956bd407adcacc5e6323bb20346c58e190d8a292cc63dea7cef60b5e9cbc
 ghcr.io/loft-sh/kubernetes:v1.35.10@sha256:6113017f3f3508497063a82c3b3b553f5b9475c4383dbbe2a4d5479a47141286
