@@ -46,6 +46,7 @@ pre-ci: toolchain
 	$(PYTHON) infra/cell/no_name_literals_test.py
 	$(PYTHON) infra/zentrale/wurzel/keycloak_proxy_test.py
 	$(PYTHON) infra/zentrale/wurzel/kern_db_wait_test.py
+	$(PYTHON) infra/zentrale/keycloak/wait_ready_test.py
 	$(PYTHON) infra/zentrale/render_test.py
 	$(PYTHON) infra/forgejo-bau/schicht_test.py
 	$(PYTHON) infra/external-secrets/access_check_test.py

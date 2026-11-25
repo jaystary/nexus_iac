@@ -30,6 +30,20 @@ exclude {
 }
 
 terraform {
+  # Wait for Deployment/keycloak rollout completion and a verified OIDC discovery 200 through KEYCLOAK_PROXY before
+  # provider "keycloak" sends its first token request; Helm's wait returns at 1/2 pods under maxUnavailable=1 (issue #8).
+  # Teardown (zerstoeren) skips the strict 2/2 rollout wait so a degraded 1/2 installation can still be destroyed.
+  before_hook "keycloak_ready" {
+    commands = ["plan", "apply", "destroy", "refresh"]
+    execute = concat([
+      "python3",
+      "${get_terragrunt_dir()}/wait_ready.py",
+      "--installation", include.root.locals.installation,
+      "--host", include.root.locals.manifest.spec.eintritt.identityHost,
+      "--proxy", get_env("KEYCLOAK_PROXY", ""),
+    ], include.root.locals.zerstoeren ? ["--skip-rollout-wait"] : [])
+  }
+
   # Only this unit goes through the proxy, and only towards Keycloak: AWS and the tunnel to the API server go direct.
   # Terragrunt initialises inside plan and apply with the same environment, so the provider registry and its
   # downloads go direct too; the proxy refuses every name but Keycloak's.
