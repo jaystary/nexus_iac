@@ -10,9 +10,10 @@ separation is a second installation.
 ## Status
 
 Starting material from release 1 of the Cell model (`factory-iac`) and the host chart of the Factory repository.
-**Nothing in this repository has been planned or applied from here yet.** Some roots still carry parts of the Factory
-model; `docs/origin.md` lists every such place and the issue that removes it, and the mapping of the rename from `cell`
-to `installation`. Every root validates offline (`make pre-ci`).
+Throwaway probe installations have been planned, applied, checked, and torn down from here (recorded in merged pull
+requests and `tools/ausrollen/ausserhalb-iac.md`); no standing installation exists. Some roots still carry parts of the
+Factory model; `docs/origin.md` lists every such place and the issue that removes it, and the mapping of the rename
+from `cell` to `installation`. Every root validates offline (`make pre-ci`).
 
 ## The picture, in words
 
@@ -37,6 +38,7 @@ to `installation`. Every root validates offline (`make pre-ci`).
 
 ```
 docs/SPEC.md                 the requirement
+docs/testing.md              how the installation base is checked
 docs/gap.md                  the comparison the specification started from
 docs/origin.md               where the starting material comes from, what was left out, what still depends on a Factory checkout
 docs/release-1/              README and walkthrough of release 1, as reference for the copied roots
@@ -77,7 +79,7 @@ German names in paths and inputs come from the starting material (`installatione
 
 - The requirement is [`docs/SPEC.md`](docs/SPEC.md). Its work packages A0 to B7 are the issues of this repository.
 - One issue, one branch, one pull request. The pull request carries each proof bullet with its command and output.
-- `make pre-ci` is the one check before review; it needs Python 3, `make`, `git` and network for the first fetch.
+- `make pre-ci` is the one check before review; it needs Python 3, `make`, `git` and network for the first fetch ([`docs/testing.md`](docs/testing.md)).
 - The workflow `pre-ci` runs a pull request's code as the runner's user on the shared build server, with the shared
   cache writable: accepted for this private repository with trusted authors only, so there is no isolation between runs.
 - Proof is plan and apply on a throwaway probe installation, torn down right after. Only the coordinator runs anything

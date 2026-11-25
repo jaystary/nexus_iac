@@ -103,6 +103,50 @@ class GuardTest(unittest.TestCase):
             code = guard.main([])
         self.assertEqual((code, out.getvalue()), (0, ""))
 
+    def test_testing_doc_fails_when_ci_job_is_removed(self):
+        doc = "| Method | Where | Command | CI job |\n|---|---|---|---|\n| Guard | `tools/guard/` | `make pre-ci` | `pre-ci` |\n"
+        wf = "name: pre-ci\njobs:\n  pre-ci:\n    runs-on: nexus-build\n"
+        mk = "pre-ci:\n\tpython3 tools/guard/guard.py\ntoolchain:\n\techo fetch\n"
+        self.assertEqual(
+            Tree(self, {"docs/testing.md": doc, ".github/workflows/pre-ci.yml": wf, "Makefile": mk}, {}).run(),
+            (0, ""),
+        )
+        # Job still appears in Command (`make pre-ci`) but is missing from CI job cell.
+        without_job = doc.replace("| `pre-ci` |", "| none |")
+        code, out = Tree(
+            self, {"docs/testing.md": without_job, ".github/workflows/pre-ci.yml": wf, "Makefile": mk}, {}
+        ).run()
+        self.assertEqual(code, 1)
+        self.assertIn("omits CI job `pre-ci`", out)
+
+    def test_testing_doc_fails_when_target_is_named_elsewhere_without_make(self):
+        doc = (
+            "See `ausrollen` in prose.\n"
+            "| Method | Where | Command | CI job |\n|---|---|---|---|\n"
+            "| Guard | `tools/guard/` | `make pre-ci` | `pre-ci` |\n"
+            "| Compare | `tools/ausrollen/vergleich.py` | `python3 tools/ausrollen/vergleich.py` | none |\n"
+        )
+        wf = "name: pre-ci\njobs:\n  pre-ci:\n    runs-on: nexus-build\n"
+        mk = "pre-ci:\n\tpython3 tools/guard/guard.py\nausrollen:\n\tterragrunt run --all -- apply\n"
+        code, out = Tree(
+            self, {"docs/testing.md": doc, ".github/workflows/pre-ci.yml": wf, "Makefile": mk}, {}
+        ).run()
+        self.assertEqual(code, 1)
+        self.assertIn("omits `make ausrollen` in `Command`", out)
+
+    def test_testing_doc_fails_on_unparseable_workflow_and_unrun_python_test(self):
+        doc = "| Method | Where | Command | CI job |\n|---|---|---|---|\n| Guard | `tools/guard/` | `make pre-ci` | `pre-ci` |\n"
+        wf = "name: broken\nnot_jobs: []\n"
+        mk = "# infra/a_test.py\npre-ci:\n\tpython3 tools/guard/guard.py\n"
+        code, out = Tree(
+            self,
+            {"docs/testing.md": doc, ".github/workflows/pre-ci.yml": wf, "Makefile": mk, "infra/a_test.py": ""},
+            {},
+        ).run()
+        self.assertEqual(code, 1)
+        self.assertIn("no parseable jobs", out)
+        self.assertIn("`infra/a_test.py` is not in `pre-ci` recipe", out)
+
 
 if __name__ == "__main__":
     unittest.main()
