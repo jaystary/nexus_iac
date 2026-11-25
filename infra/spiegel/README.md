@@ -9,30 +9,22 @@ so a change under `infra/host/chart` or `infra/host/observability` raises that c
 (used by `make pre-ci` to render the SPIRE chart). The versions in force are the lines of `images.txt` (Argo CD chart
 10.18.0, External Secrets 2.15.0); `age.py` holds charts to `CHART_RELEASES` and the host's images to `IMAGE_RELEASES`.
 A line stays only while something runs it: `consumers.py` (in `make pre-ci`) fails on a line whose source or digest no file
-of this repository names, outside `docs/`, this directory and READMEs, and that is not one of the workspace layer's images
-in its list `LAYER` (each with its reason), and on a mirror reference in the tree or the renders that is not a line here.
-Removing a line removes its ECR repository with the next apply of `infra/cell` (`tools/ausrollen/ausserhalb-iac.md`, issue #4).
+Git tracks names, outside `docs/`, this directory and READMEs, and that is not one of the workspace layer's images in its
+list `LAYER` (each with its reason); on a mirror reference in the tree or the renders that is not a line here, or whose
+digest is not its line's (per-architecture images in `CHILDREN` excepted); and on a render without an object. `age.py`
+fails closed: a line without its release entry is refused. Removing a line removes its ECR repository with the next apply
+of `infra/cell` (`tools/ausrollen/ausserhalb-iac.md`, A1 step 8).
 The sections below describe the starting material.
 
 `images.txt` ist der gemeinsame Source-Katalog. Das vorhandene permanente Cell-Modul erzeugt pro Repository genau ein ECR-Repository mit unveränderlichen Tags und Scan-on-push; Cell99 erzeugt keines. `make spiegel` kopiert mit dem vorhandenen Root-Werkzeug digesttreu in den eigenen Account. Es gibt keinen Modellaufruf und keine zusätzliche IAM-Rolle.
 
-Kata4.3.1 ist durch die am02.11.2026 ausdrücklich genehmigte E-39-Altersausnahme freigegeben, ausschließlich für die exakte Chart-/Index-/AMD64-Child-/Config-Tuple in `infra/kata/upstream.json`. `age.py` enthält den festen Source-Entscheid `E-39` und prüft den unveränderten einzelnen Imageindex vor AWS-/Registryzugriff. Kein CLI-/Env-Skip, keine vom Aufrufer gewählte Uhrzeit. Veränderte/mehrfache Kata-Pins oder unbekannte Entscheidungen werden abgelehnt. Ohne Source-Entscheid gilt weiter04.11.2026 21:47:55UTC. E39 ersetzt keine Signature-/SBOM-/Scan-/Mirror-/Runtime-Abnahme und erweitert keine Rolle oder Image-Pushberechtigung.
+Kata4.3.1 ist durch die am02.11.2026 ausdrücklich genehmigte E-39-Altersausnahme freigegeben, ausschließlich für den exakten Index in `age.py` (`KATA_PIN`). `age.py` enthält den festen Source-Entscheid `E-39` und prüft den unveränderten einzelnen Imageindex vor AWS-/Registryzugriff. Kein CLI-/Env-Skip, keine vom Aufrufer gewählte Uhrzeit. Veränderte/mehrfache Kata-Pins oder unbekannte Entscheidungen werden abgelehnt. Ohne Source-Entscheid gilt weiter04.11.2026 21:47:55UTC. E39 ersetzt keine Signature-/SBOM-/Scan-/Mirror-/Runtime-Abnahme und erweitert keine Rolle oder Image-Pushberechtigung.
 
 Der Gate liest den begrenzten Katalog einmal; der Spiegel verwendet anschließend genau diese geprüften Bytes. Credentials bleiben im bestehenden temporären Auth-Verzeichnis und werden danach entfernt. Die übrigen Katalog-Pins und deren bereits dokumentierte Lieferketten-/Ausnahmeverfahren werden nicht neu bewertet oder gelockert.
 
-`spiegel/age_test.py` prüft reine Datumsgrenzen einschließlich einer Mikrosekunde vor Reife, Pin-/Duplikat-/Clock-Verweigerung, den echten28-Einträge-Katalog und Übereinstimmung mit `infra/kata/upstream.json` sowie den exakten eindeutigen OpenShell0.1.4-Sandbox- und Gatewaypin; die vorhandenen nativen CLI-Fixtures behalten Copy/AlreadyPresent/Mismatch/AuthCleanup und prüfen Ablehnung vor jedem AWS-Aufruf. `infra/cell/shared_ownership.tftest.hcl` prüft28 permanente Spiegel mit exaktem Kata-/Sandbox-/Gatewaynamen,Immutable/Scan und weiterhin0 für Cell99. Keine lokalen Tests oder produktiven Accounttests.
+E-36 nahm die Observability-Indizes Mimir 3.2.4 und Collector 0.164.0 an; `age.py` verweigert abweichende oder
+doppelte Pins dieser zwei Repositories vor AWS-/Registryzugriff. E-36 ersetzt keine Herkunfts-/Advisory-/Runtime-Abnahme.
 
-
-E-36 ergänzt ausschließlich die fünf bereits angenommenen Observability-Indizes
-(Mimir3.2.4, Tempo3.0.5, Loki3.7.9, Grafana13.2.5, Collector0.164.0).
-`age.py` verweigert abweichende oder doppelte Pins dieser fünf Repositories vor
-AWS-/Registryzugriff. Der normale AMD64-Image-Lieferpfad liegt in
-`infra/observability/mirror.py`; genau fünf weitere unveränderliche Scan-on-Push-
-Repositories gehören dem bestehenden Cell01-Owner, weiterhin keine Cell99.
-Der allgemeine Spiegel-Caller bleibt ein Root-Betriebsweg und wird für diesen
-Slice nicht zusätzlich gestartet. E-36 ersetzt keine Herkunfts-/Advisory-/
-Runtime-Abnahme. Der bestehende Image-Worker erhält nur die fünf festen
-zusätzlichen Pushziele, keine neuen Actions oder Rollen.
 ## Helm-Charts als OCI-Artefakte (E14.10)
 
 Die Charts von Argo CD (`argo-cd` 10.11.6) und vCluster (`vcluster` 0.37.3, für E0.5b) stehen im Katalog wie Images, mit Tag und Manifest-Digest, und liegen im Spiegel unter `spiegel/<Quelle>`: `ghcr.io/argoproj/argo-helm/argo-cd`, `charts.loft.sh/vcluster`. Die Wurzeln ziehen sie nur von dort, per Digest (`oci://<registry>/spiegel/<Quelle>@sha256:…`), nie von GitHub oder einem Chart-Index: [`infra/cell-addons`](../cell-addons/README.md) und [`infra/zentrale/wurzel`](../zentrale/README.md).
