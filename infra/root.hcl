@@ -59,8 +59,8 @@ download_dir = "${get_env("HOME")}/.cache/terragrunt-units/${substr(sha1(get_rep
 prevent_destroy = !local.endet
 
 terraform {
-  # Terragrunt runs every unit in a copy under its .terragrunt-cache; the roots read inputs beside them (../installationen, tags.yaml,
-  # blaupause/, streams/), so the copy is the repository at the unit's path, without the trees no root reads.
+  # Terragrunt runs every unit in a copy under its .terragrunt-cache; the roots read inputs beside them (../installationen,
+  # tags.yaml), so the copy is the repository at the unit's path, without the trees no root reads.
   source = "${get_repo_root()}//${get_path_from_repo_root()}"
   # No root reads these trees.
   exclude_from_copy = ["docs/**", "tools/**"]

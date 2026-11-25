@@ -12,7 +12,7 @@ OBSERVABILITY_PINS = (
 )
 
 # E14.10: Helm charts are OCI artifacts in the catalog. Each exact pin carries its release instant (GitHub release);
-# the mirror stays closed until the minimum age has passed. shortcut: 7 days until the Blaupause v1 acceptance (E-76 point 10), 14 days afterwards.
+# the mirror stays closed until the minimum age has passed: 7 days, the rule of AGENTS.md.
 CHART_MIN_AGE = datetime.timedelta(days=7)
 CHART_RELEASES = {
     "ghcr.io/argoproj/argo-helm/argo-cd:10.18.0@sha256:b9e529e96ae02d215dd4a3d354a40f7f393f4a3379337114de5926f99b7ac52e":

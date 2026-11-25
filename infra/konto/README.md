@@ -22,7 +22,7 @@ Einzige Eingabe ist die Account-Datei [`infra/konten/<account>.yaml`](../konten/
 | `spec.budgetDeckel.kursdatum` | Provenienz des Kurses und Budget-Tag | gültiges `YYYY-MM-DD` | jederzeit | `2026-10-30`, der Tag am bestehenden Budget (gelesen im Plan vom 18.11.2026) |
 | `spec.budgetDeckel.periodeAb` | bestehender Periodenbeginn, UTC-Mitternacht | gültiges `YYYY-MM-DD` | nie | `2026-10-01` |
 | `spec.budgetDeckel.schwellenProzent` | ACTUAL-Warnungen bei GREATER_THAN | 1–5 verschiedene Zahlen > 0 und ≤ 100 | jederzeit | 50, 80, 100; unverändert |
-| `spec.budgetDeckel.empfaengerSecret` | Secrets-Manager-Name, `x-secret-ref`; reine Adresse in SecretString | Name, keine Adresse/kein ARN | jederzeit | `fabrik/pilot/budget-empfaenger` *(Vorschlag)*; Admin muss Secret erst anlegen |
+| `spec.budgetDeckel.empfaengerSecret` | Secrets-Manager-Name, `x-secret-ref`; reine Adresse in SecretString | Name, keine Adresse/kein ARN | jederzeit | `fabrik/werk/budget-empfaenger` (the example account file) *(Vorschlag)*; Admin muss Secret erst anlegen |
 | `spec.budgetDeckel.installationen` | erfasste Cell- und EKS-Cluster-Tags, Tax ausgeschlossen | nichtleere eindeutige Liste von Cell-Namen | jederzeit | je erfasster Cell `<installation>` |
 | `spec.budgetDeckel.uebernehmen` | vorhandenes Monatsbudget importieren | `true`, `false` (Default) | jederzeit | `true` |
 | `spec.costAllocationTags.{factory,installation,stream,task,agent,eksCluster}.schluessel` | exakt sechs bekannte Kostentags | `fabrik.example.org/{factory,installation,stream,task,agent}`, `aws:eks:cluster-name` | jederzeit | bisherige Aktivierungsliste |
@@ -201,8 +201,7 @@ Erwarteter erster Plan für das Konto der Cell 01: `aws_iam_policy.loeschschutz`
 
 ## Prüfung
 
-- `python3 infra/konten/check.py` (in `make lint`): jede Account-Datei gegen das Schema, Dateiname gleich `metadata.name`, jedes Schema-Feld mit seinen Teilen; `python3 infra/konten/check_test.py` belegt Negativbeispiele und vergleicht mit `jsonschema` und PyYAML, wenn installiert.
-- `bash infra/konto/verify-tofu.sh` (in `make test-tofu`): `tofu validate` und `tofu test` mit Mock-Provider gegen den synthetischen Account [`tests/123456789012.yaml`](tests/123456789012.yaml) (andere ID und Region). Die Budgettests prüfen zusätzlich Betrag/Abrundung, Schwellen, reine Secret-Adresse, Filter, sechs aktive Keys und leere Import-Mengen. Ein tatsächlicher Import lässt sich in `tofu test` nicht prüfen; den Beweis liefert ausschließlich der Plan oben.
+- `python3 infra/konten/check.py` (in `make pre-ci`): jede Account-Datei gegen das Schema, Dateiname gleich `metadata.name`, jedes Schema-Feld mit seinen Teilen; `python3 infra/konten/check_test.py` belegt Negativbeispiele und vergleicht mit `jsonschema` und PyYAML, wenn installiert.
 
 ## Pins und feste Entscheidungen
 

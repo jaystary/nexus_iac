@@ -484,7 +484,7 @@
           }
         },
         "grundlageVorForgejo": {
-          "description": "Was die Zentrale vor ihrem Forgejo braucht, kommt ohne Argo CD: cert-manager als EKS-Add-on aus infra/cell, die StorageClass gp3 aus dem Release zentrale der Wurzel infra/zentrale/wurzel; das Verzeichnis der Cell aus blaupause/cell-host rendert dann weder die Application cert-manager mit ihrem Namespace noch gp3 (ein Schreiber je Objekt). Jede neue Cell setzt es, denn Argo CD synct aus dem Forgejo der Zentrale; Cell 01 bleibt bei false, sie hat beides aus Argo CD (Spec 11, Reihenfolge einer leeren Cell, E23.342).",
+          "description": "What the Zentrale needs before its Forgejo comes without Argo CD: cert-manager as the EKS add-on of infra/cell, the StorageClass gp3 from the release zentrale of the root infra/zentrale/wurzel; the host chart then renders no gp3 (one writer per object). Every new installation sets it, because Argo CD syncs from the Zentrale's Forgejo.",
           "type": "boolean",
           "default": false,
           "x-wirkung": {"kosten": "keine: das Add-on kostet nichts, seine Pods laufen auf den Systemknoten", "riskClass": null, "aenderbar": "mit-neuaufbau", "text": "Änderbar nur vor dem ersten Apply der Zentrale; danach hätte cert-manager oder gp3 zwei Schreiber. Früher verweigerte infra/zentrale/wurzel/plan_guard.py, gp3 an einem bestehenden Release hinzuzufügen oder zu entfernen."}
@@ -503,13 +503,6 @@
           "default": "zellschluessel",
           "x-wirkung": {"kosten": "zellschluessel: 1 USD im Monat für den einen Schlüssel; je-dienst: 1 USD im Monat je Schlüssel, einer je Factory für AgentCore Memory dazu (Vorschlag: Listenpreis KMS, nicht aus der AWS Pricing API erhoben)", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "Ein Wechsel ersetzt jede AgentCore Memory der Cell; der Plan von infra/spire/aws bricht an prevent_destroy des alten Schlüssels ab, die Memory-Wurzel des Factory-Modells plante dessen Löschung; eine Cell mit alten Schlüsseln im State wird darum neu aufgebaut, nie umgestellt."}
         },
-        "cellHost": {
-          "description": "Woher Argo CD die Objekte der Cell nimmt, die keiner Factory gehören: verzeichnis synct das committete Verzeichnis blaupause/cells/<installation>/, das tools/cell_host/render.py aus der Rücklesedatei schreibt (Cell 01); chart lässt Argo CD das Chart blaupause/cell-host selbst rendern, mit den Werten, die infra/cell-addons aus den Ausgaben der Wurzeln und den öffentlichen Objekten der laufenden Cell in die Application bootstrap schreibt (GitOps Bridge; Spec 11, Cell als Terragrunt-Unit). Mit chart gibt es weder Rücklesedatei noch Verzeichnis der Cell; jede neue Cell nimmt es, nur Cell 01 setzt verzeichnis.",
-          "type": "string",
-          "enum": ["verzeichnis", "chart"],
-          "default": "chart",
-          "x-wirkung": {"kosten": "keine: dieselben Objekte, nur ein anderer Weg dahin", "riskClass": null, "aenderbar": "mit-neuaufbau", "text": "Der Wechsel ersetzt die Application bootstrap; ihre Objekte bleiben, Argo CD übernimmt sie unter demselben Namen. Cell 01 bleibt bei verzeichnis, bis der Inhaber den Wechsel freigibt."}
-        },
         "namen": {
           "description": "Kontoweite Namen der Cell (Spec 11, Kontoweite Namen): Jede Wurzel bildet die Namen, die im Account oder in der Region eindeutig sein müssen und den Cell-Namen nicht tragen, aus praefix nach der Vorlage in infra/installationen/namen.json. Pflicht für eine dauerhafte Cell, verboten für eine Wegwerfprobe (sie nutzt die Namen der Cell aus wiederaufbauVon); infra/installationen/check.py verlangt verschiedene Präfixe je Account.",
           "type": "object",
@@ -519,7 +512,7 @@
           "x-wirkung": {"kosten": "keine", "riskClass": 3, "aenderbar": "nie"},
           "properties": {
             "praefix": {
-              "description": "Präfix der kontoweiten Namen: 2 bis 16 Kleinbuchstaben und Ziffern, ohne Bindestrich (AgentCore Memory erlaubt keinen). Cell 01 trägt pilot, damit ihre heutigen Namen (leases-pilot, mem_pilot) bleiben.",
+              "description": "Präfix der kontoweiten Namen: 2 bis 16 Kleinbuchstaben und Ziffern, ohne Bindestrich (AgentCore Memory erlaubt keinen).",
               "type": "string",
               "pattern": "^[a-z][a-z0-9]{1,15}$",
               "x-wirkung": {"kosten": "keine; ein Wechsel ersetzt jede Ressource mit einem solchen Namen und verliert ihre Daten", "riskClass": 3, "aenderbar": "nie"}

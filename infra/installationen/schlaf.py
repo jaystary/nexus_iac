@@ -5,7 +5,7 @@ usage:
   schlaf.py vorher INSTALLATION STAND_JSON        before sleep: exit 1 with named reasons, else writes the stand to STAND_JSON
   schlaf.py wach INSTALLATION STAND_JSON START    after wake: waits until all of the stand is back (exit 0) or the deadline (exit 1);
                                           START is the UTC epoch second taken before the apply
-Reads only: `aws ... describe-*`, `kubectl get`, `pgrep` (Invariant 9); no model (Invariant 8). Standard library only.
+Reads only: `aws ... describe-*`, `kubectl get` (Invariant 9); no model (Invariant 8). Standard library only.
 """
 import collections
 import json
@@ -17,8 +17,6 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 BASE_GROUPS = {"system-ondemand", "steuerung-ondemand"}
-FINISHED_WORKFLOW = {"Succeeded", "Failed", "Error"}
-ROLE_TEST = r"node .*abnahme/unternehmen/e2e\.mjs"
 HEALTHY_POSTGRES = "Cluster in healthy state"
 TAKT, FRIST = 20, 45 * 60  # seconds (Vorschlag, Spec 11)
 
@@ -35,24 +33,22 @@ def require(condition, message):
 def run(command):
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=60)
-        if result.returncode and not (command[0] == "pgrep" and result.returncode == 1):  # pgrep: 1 is no process
+        if result.returncode:
             raise Refused(f"{' '.join(command[:4])} failed: {result.stderr.strip()[:200]}")
-        return result.stdout.split() if command[0] == "pgrep" else json.loads(result.stdout)
+        return json.loads(result.stdout)
     except (subprocess.SubprocessError, ValueError) as error:
         raise Refused(f"{' '.join(command[:4])}: {type(error).__name__}") from None
 
 
 def reader(cell, region):
-    """The only commands the checks run: AWS describe calls, kubectl get, pgrep."""
+    """The only commands the checks run: AWS describe calls and kubectl get."""
     def read(tool, *arguments):
         if tool == "aws":
             require(arguments[1].startswith("describe-"), "aws reads only")
             return run(["aws", "--region", region, "--output", "json", "--no-cli-pager", *arguments])
-        if tool == "kubectl":
-            require(arguments[0] == "get", "kubectl reads only")
-            return run(["kubectl", "--context", cell, "--request-timeout=20s", *arguments, "-o", "json"])
-        require(tool == "pgrep", "unknown read")
-        return run(["pgrep", *arguments])
+        require(tool == "kubectl", "unknown read")
+        require(arguments[0] == "get", "kubectl reads only")
+        return run(["kubectl", "--context", cell, "--request-timeout=20s", *arguments, "-o", "json"])
     return read
 
 
@@ -121,15 +117,6 @@ def vorher(read, cell):
         what = (f"Karpenter-Knoten des Pools {found['karpenter.sh/nodepool']}" if "karpenter.sh/nodepool" in found
                 else found.get("Name") or found.get("eks:nodegroup-name") or "ohne Namen")
         reasons.append(f"instanz: {item['InstanceId']} {what}")
-    for workflow in items(read, "workflows.argoproj.io", "-n", "bau-ci"):
-        phase = workflow.get("status", {}).get("phase")
-        if phase not in FINISHED_WORKFLOW:
-            reasons.append(f"bau-ci: Workflow {name(workflow)} {phase or 'ohne Phase'}")
-    for pod in items(read, "pods", "-n", "fab-pilot"):
-        if "-x-stream-" in pod["metadata"]["name"] and pod.get("status", {}).get("phase") in {"Pending", "Running"}:
-            reasons.append(f"task: Pod {name(pod)} {pod['status']['phase']}")
-    if read("pgrep", "-f", ROLE_TEST):
-        reasons.append("rollentest: infra/zentrale/abnahme/unternehmen/e2e.mjs läuft auf diesem Rechner")
     apps = items(read, "applications.argoproj.io", "-n", "argocd")
     for app in apps:
         if app.get("status", {}).get("operationState", {}).get("phase") == "Running":

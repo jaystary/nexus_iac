@@ -1,15 +1,25 @@
 # tools/ausrollen
 
-Was zum Ausrollen und Abbau einer Cell neben den Terragrunt-Einheiten liegt ([Spec 11](../../docs/specs/11-cell-template.md), Abschnitte „Ausrollen einer Cell (E23.321)“, „Vergleich zweier Cells“ und „Abbau einer Cell (E23.321)“). Ausgerollt und abgebaut wird mit `make ausrollen`, `make ausrollen-plan`, `make abbauen-plan` und `make abbauen` (`terragrunt run --all` über die Einheiten, die `infra/root.hcl` einbinden; Entscheidung des Inhabers 18.11.2026). Der frühere Runner `ausrollen.py` mit seiner Liste `infra/ausrollen.yaml` ist gelöscht.
+What lies beside the Terragrunt units for rolling an installation out and tearing it down. Roll-out and teardown are
+`make ausrollen`, `make ausrollen-plan`, `make abbauen-plan` and `make abbauen` (one `terragrunt run --all` over the
+units that include `infra/root.hcl`).
 
-## Zweck
+## Purpose
 
-- [`ausserhalb-iac.md`](ausserhalb-iac.md): alles, was noch von Hand oder per Skript außerhalb von IaC geschieht, je mit Ticket, und die geordneten Schritte zwischen den Läufen von `make ausrollen` und beim Abbau, je mit dem genauen Befehl und dem, was er freigibt.
-- `vergleich.py`: vergleicht eine ausgerollte Cell nach der Prüfliste `infra/ausrollen-vergleich.yaml` nur lesend mit Cell 01. Eine `tofu`-Prüfung liest den State über die Einheit ihrer Wurzel (`terragrunt run --no-auto-init`), also mit Workspace und Datenordner aus `infra/root.hcl`.
+- [`ausserhalb-iac.md`](ausserhalb-iac.md): every step a person takes outside OpenTofu, in order, each with its exact
+  command and the check after it.
+- `runbook_test.py`: checks that every `make <target>` of `ausserhalb-iac.md` is a Makefile target and every repository
+  path in its commands exists. It runs in `make pre-ci`.
+- `vergleich.py`: compares a rolled-out installation read-only with another by the list `infra/ausrollen-vergleich.yaml`.
+  A `tofu` check reads a unit's state through Terragrunt (`terragrunt run --no-auto-init`), so with the workspace and
+  data directory of `infra/root.hcl`.
+- `children.py`, `render_check.py`, `valuesobject.py`, `otelcol_validate.py`, `schluessel_test.py`: the offline render
+  checks of `make pre-ci` (`docs/testing.md`).
 
 ## Start
 
-Mit `AWS_PROFILE=fabrik-admin`, Tunnel der Cell offen (`infra/tunnel.sh <installation>`), Terragrunt nach `infra/README.md` auf `PATH` oder in `TERRAGRUNT`, vorher `make ausrollen-plan INSTALLATION=<installation>` für beide Cells (initialisiert jede Einheit):
+With an admin AWS profile, the installation's tunnel open (`infra/tunnel.sh <installation>`), and
+`make ausrollen-plan INSTALLATION=<installation>` run first for both installations (it initialises every unit):
 
 ```sh
 python3 tools/ausrollen/vergleich.py --check
@@ -17,11 +27,13 @@ python3 tools/ausrollen/vergleich.py lesen --installation <installation> --out .
 python3 tools/ausrollen/vergleich.py vergleichen --a <dir-a> --b <dir-b> --out .artifacts/ausrollen/vergleich/ergebnis.json
 ```
 
-## Konfiguration
+## Configuration
 
-- `infra/ausrollen-vergleich.yaml` mit Schema `infra/ausrollen-vergleich.schema.json`: die Prüfungen.
-- `infra/installationen/<installation>.yaml` und `infra/konten/<account>.yaml`: Namen, Account, Region und Merkmale der Cell.
+- `infra/ausrollen-vergleich.yaml` with its schema `infra/ausrollen-vergleich.schema.json`: the checks.
+- `infra/installationen/<installation>.yaml` and `infra/konten/<account>.yaml`: names, account, region and features of
+  the installation.
 
-## Betrieb in Mode C
+## Operation without a model
 
-Kein Modell im Pfad (Invariante 8): `vergleich.py` ist Python der Standardbibliothek über `kubectl`, die AWS CLI und Terragrunt, nur lesend. Fällt der Cluster oder AWS aus, steht die Prüfung als `nicht-gelesen`, nie als `gleich`.
+No model is in the path: `vergleich.py` is standard-library Python over `kubectl`, the AWS CLI and Terragrunt, and only
+reads. When the cluster or AWS fails, a check stands as `nicht-gelesen`, never as `gleich`.

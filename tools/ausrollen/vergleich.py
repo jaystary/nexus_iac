@@ -491,8 +491,8 @@ def _prefix(value):
 
 def foreign(zeilen, own, other):
     """Lines that carry a name the other Cell owns and this one does not: nothing of the other Cell appears here.
-    shortcut: a bare prefix equal to this Cell's Factory name (Cell 01: pilot) cannot be told apart and is not searched;
-    its derived names (leases-pilot, fabrik/pilot) are."""
+    shortcut: a bare prefix equal to this Cell's Factory name (a Factory werk: werk) cannot be told apart and is not searched;
+    its derived names (leases-werk, fabrik/werk) are."""
     words = [(_prefix if k == "<praefix>" else _word)(v) for k, v in other.items() if k not in SHARED and v not in own.values()]
     return [line for line in zeilen if any(w.search(line) for w in words)]
 

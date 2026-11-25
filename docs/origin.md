@@ -8,15 +8,15 @@ of `docs/SPEC.md` section 8; each is one issue of this repository, filed in that
 
 | Tree here | Source | Commit | Path there |
 |---|---|---|---|
-| `.gitignore`, `infra/` (except `infra/host/`), `ledger/aws/`, `tools/ausrollen/`, `docs/handover-betrieb-haertung.md` | `factory-iac`, release 1 of the Cell model | `5db1d6ca48c5a9b097927201de7fe8ef658e4483` (2026-11-22), exported from the Factory repository at `f1f037f801918bbad4708d42f6a5408dba120dee` | the same path |
-| `docs/release-1/README.md`, `docs/release-1/AGENTS.md` | `factory-iac`, same commit | as above | `README.md`, `AGENTS.md` (the top-level names belong to this repository's own files) |
+| `.gitignore`, `infra/` (except `infra/host/`), `ledger/aws/`, `tools/ausrollen/`, `docs/handover-betrieb-haertung.md` (removed by B7) | `factory-iac`, release 1 of the Cell model | `5db1d6ca48c5a9b097927201de7fe8ef658e4483` (2026-11-22), exported from the Factory repository at `f1f037f801918bbad4708d42f6a5408dba120dee` | the same path |
+| `docs/release-1/README.md`, `docs/release-1/AGENTS.md` (removed by B7) | `factory-iac`, same commit | as above | `README.md`, `AGENTS.md` (the top-level names belong to this repository's own files) |
 | `infra/host/chart/` | the Factory repository | `f1f037f801918bbad4708d42f6a5408dba120dee` | `blaupause/cell-host/`, each file at the same path below it |
 | `infra/host/chart/vorlagen/basis/images-aus-ecr.yaml` | the Factory repository | same | `infra/basis/images-aus-ecr.yaml` |
 | `infra/host/observability/` | the Factory repository | same | `infra/observability/chart/` |
 
 159 files come from the package and 43 from the Factory repository. Every package file had the sha256 that the package's
 manifest `paket.json` records for it. Where the specification writes **P** `<path>`, read `<path>` here (`README.md` and
-`AGENTS.md` of P are under `docs/release-1/`); **F** `blaupause/cell-host/<path>` is `infra/host/chart/<path>`.
+`AGENTS.md` of P are those of `factory-iac` at the commit above); **F** `blaupause/cell-host/<path>` is `infra/host/chart/<path>`.
 
 The host chart keeps the paths it had (`vorlagen/addons/karpenter/…`). The target paths of section 4.0 of the
 specification (`vorlagen/karpenter/…`) are part of package A3, together with the template changes they need.
@@ -57,8 +57,8 @@ Kept although section 4.0 replaces them, as the pattern for what replaces them: 
 
 ## Private-data check of the copied tree
 
-- AWS account numbers: `999988887777` (the package's placeholder) in 9 files; `123456789012` (the account of AWS's own
-  documentation examples) in `infra/konto/README.md` and `infra/zentrale/README.md`; the real number named above, whose two
+- AWS account numbers: `999988887777` (the package's placeholder) in 9 files; the example account of AWS's own
+  documentation in `infra/konto/README.md` and `infra/zentrale/README.md` (both since removed); the real number named above, whose two
   files were left out. Other 12-digit runs are build timestamps of image tags and file times, and a zero UUID.
 - Home paths: none with a user name. `$HOME/.local/share/…` and `~/.local/share/…` appear in three READMEs.
 - Names of people, e-mail addresses: none.
@@ -109,7 +109,7 @@ Left as they are, on purpose:
 
 ## What still depends on a Factory checkout
 
-The package's README (`docs/release-1/README.md`, "What the package reads from the Factory repository") lists every read.
+The package's README (`README.md` of `factory-iac` at the commit above, "What the package reads from the Factory repository") lists every read.
 This repository must end with none.
 
 | Read in the Factory repository | Files here that still carry it | Removed by |
@@ -136,3 +136,6 @@ Factories from `keycloak.factories` of its Zentrale input in place of module `fa
 example installations; `infra/cell-addons/factory-host.json` is empty, so no input names the Cell model's running Cell;
 the host chart lost its unused `release` values (keys of the Factory's `fabrik-cell`, among them a provenance string
 of `stellwerk/rbac-matrix.yaml`), whose template was left out.
+
+B7 removed the copies of the package's `README.md`, `AGENTS.md` and `docs/handover-betrieb-haertung.md`: they stay in
+`factory-iac` at `5db1d6ca48c5a9b097927201de7fe8ef658e4483`, and nothing here reads them.

@@ -21,7 +21,7 @@ Eine Datei je Cell, `<installation>.yaml`; der Dateiname ist der Name der Cell u
 | `spec.knoten.podPidsLimit` | Kubelet `podPidsLimit` of every node of the managed node groups and Karpenter `EC2NodeClass` objects | optional, 1 to 4096; default 4096 | any time; replaces the nodes one by one |
 | `spec.workspaces.labelPrefix` | Prefix of the layer's labels, `labelPrefix` of `installation.yaml` | DNS name; required | with a rebuild |
 | `spec.zugang.breakGlassRole` | IAM role that is cluster admin by its own access entry, beside `admins` | optional, role ARN of the account, none of `admins` | any time |
-| `spec.namen.praefix` | Präfix der kontoweiten Namen dieser Cell nach `namen.json` (Lease-Tabelle, Memory, Owner-Memory); Cell 01 trägt `pilot`, ihre Namen bleiben | Pflicht für eine dauerhafte Cell, 2–16 Kleinbuchstaben und Ziffern, je Account verschieden; eine Wegwerfprobe hat kein `namen` | nie |
+| `spec.namen.praefix` | Präfix der kontoweiten Namen dieser Cell nach `namen.json` (Lease-Tabelle, Memory, Owner-Memory) | Pflicht für eine dauerhafte Cell, 2–16 Kleinbuchstaben und Ziffern, je Account verschieden; eine Wegwerfprobe hat kein `namen` | nie |
 | `spec.trustDomain` | Trust domain of this installation's SPIRE root, read by `infra/spire/aws` and the host chart's SPIRE Application | Required for every installation without `wiederaufbauVon`, a DNS name, distinct across all installations in the repository (docs/SPEC.md 4.5); forbidden for a disposable rebuild (`wiederaufbauVon`), which keeps its owner's | nie |
 | `spec.registry` | Image-Registry: `account`, `region`, `pfad`, `art` (`eigen` legt `spiegel/*` und `paket/*` an, `vorhanden` nutzt die der Cell mit `eigen`) ([Spec 11](../../docs/specs/11-cell-template.md#kontoweite-namen-e23321)) | Pflicht für eine dauerhafte Cell; Account und Region der Cell; `pfad` (etwa `<installation>/`) steht vor jedem Repository und in der Basis `registry`, leer ist er mit `eigen` in einem Account mit `kontoObjekte: vorhanden` verweigert (docs/SPEC.md 4.9); je Account, Region und `pfad` genau eine Cell mit `eigen`; eine Wegwerfprobe hat keine | mit Neuaufbau |
 | `spec.eksSecretsEncryption` | optionale KMS-Umschlagverschlüsselung für Kubernetes Secrets im EKS-Cluster mit dem Cell-KMS-Schlüssel (`infra/cell/eks.tf`, E13.147): `{ aktiv: true }` | optional, `{ aktiv: boolean }`; Default `false`; mit `wiederaufbauVon` unzulässig | mit Neuaufbau (EKS erlaubt kein nachträgliches Entfernen oder Umhängen) |
@@ -49,18 +49,6 @@ Kosten und Risk Class je Feld stehen im Schema. Nicht im Manifest, weil feste En
 2. `make lint` (oder `python3 infra/installationen/check.py`) prüft jedes Manifest gegen das Schema, den Dateinamen gegen `metadata.name` und die `tunnelPort`-Werte auf Eindeutigkeit.
 3. `make preflight`, `make plan`, `make apply` mit `INSTALLATION=<installation>` (über `infra/cell.sh`); die Preconditions in `infra/cell/identity.tf` sind die zweite Sperre und prüfen zusätzlich, was ein Schema nicht kann: Admin-ARNs im eigenen Account, Name gleich `<typ>-<region>`, Netz der Probe disjunkt zur Quelle, Quelle dauerhaft.
 4. Weiter mit Tunnel, Spiegel und Basis wie im [README der Wurzel](../../README.md).
-
-### Eine weitere Factory in einer laufenden Cell (E23.316)
-
-Die Liste der Factories einer Cell hat genau eine Quelle: `keycloak.factories` in `infra/zentrale/eingabe/<installation>.yaml`, soweit `blaupause/cells/<installation>/factories/<factory>.yaml` besteht ([`infra/fabriken`](../fabriken/main.tf)). Jede Wurzel unten folgt ihr; keine nennt eine Factory von Hand. Mit Tunnel (`infra/tunnel.sh <installation>`) und `AWS_PROFILE=fabrik-admin`, im Hauptcheckout nach dem Merge, jeder Schritt Plan, Prüfung, Apply des geprüften Plans:
-
-1. **Eingabe.** Die Factory in `keycloak.factories` der Eingabe der Zentrale (Streams, Gruppen) und ihr Manifest unter `blaupause/cells/<installation>/factories/`; Merge und Root-Push. `bootstrap` synct das Manifest, der Factory Operator legt ihren vCluster `fab-<factory>` an.
-2. **Zentrale.** `INSTALLATION=<installation> terragrunt plan` in `infra/zentrale/wurzel`, dann `apply <installation>`: Gruppen und Clients in Keycloak, Temporal-Namespaces, Secrets-Container der Factory. Wartet auf 1.
-3. **Secrets-Rollen.** `infra/external-secrets` wie in [seinem README](../external-secrets/README.md) (`tofu plan -var eingabe=… -out`, `tofu apply`): die Rollen der Namespaces der Factory. Wartet auf 2, denn die Rollen nennen die Container.
-4. **Lease und Memory** sind Wurzeln des Factory-Modells und nicht in diesem Repository ([`docs/origin.md`](../../docs/origin.md)).
-5. **Host-Objekte.** `infra/cell-addons/addons.sh plan <installation>`, dann `apply <installation>`: das AppProject nimmt `fab-<factory>` auf, das ApplicationSet `factory-host` bekommt das Element der Factory, die Application `factory-host-<factory>` synct ihre Host-Objekte ([README](../cell-addons/README.md#host-objekte-je-factory-applicationset-factory-host-e23316)). Wartet auf 2 und 3, denn ihre Pods brauchen Clients und Secrets.
-
-Fünf Applies in vier Wurzeln und der Zentrale, weil jede einen eigenen State, Guard und Schreiber hat; eine Wurzel für alle hätte einen State über Keycloak-, Tabellen- und Argo-CD-Objekte. Einen Wrapper, der sie in dieser Reihenfolge plant und anwendet, gibt es nicht *(Lücke)*: `infra/cell.sh` treibt nur die Cell-Wurzel, Lease und Memory laufen ohne Wrapper und ohne Plan-Guard. Die Lauf-Wurzeln `infra/tasks/gate`, `infra/tasks/aktion`, `infra/openshell-gateway/workspace` und `infra/gateways/aws` gehören nicht zum Aufbau; sie nehmen die Factory aus der Eingabe ihres Laufs. Noch an `pilot` gebunden und deshalb Handarbeit für eine weitere Factory: `infra/tasks/fenster.py` wählt für `infra/gateways/aws` keinen Workspace der Factory, `infra/gateways/e42-aws-input.py` und `infra/openshell-gateway/workspace_bootstrap.py` rendern nur `pilot`, und `infra/tasks/gate/eingabe.json` bindet nur die Gates von `pilot`.
 
 ## Systemknoten ändern
 
@@ -158,11 +146,11 @@ Solange die Cell schläft, scheitern `infra/tunnel.sh` („no running system nod
 3. **Vorher prüfen und Apply** in einem Befehl, mit laufendem Tunnel, damit zwischen Prüfung und Apply nichts Neues startet. Die Prüfung liest nur; der Stand liegt außerhalb von `/tmp`, weil ein Neustart des Laptops `/tmp` leert. Erst stoppt die NAT-Instanz, dann leert EKS die Knoten; der Tunnel bricht dabei ab.
 
    ```sh
-   stand="$HOME/.local/share/sfa/schlaf/$INSTALLATION.json"
+   stand=".artifacts/schlaf/$INSTALLATION.json"
    date -u +%H:%M:%S; python3 infra/installationen/schlaf.py vorher "$INSTALLATION" "$stand" && make apply; date -u +%H:%M:%S
    ```
 
-   Erwartet: `Schlaf frei: Stand mit … Volumes, … Workloads, … Applications`, danach der Apply. Sonst nennt `Schlaf verweigert:` jeden Grund (`instanz`, `bau-ci`, `task`, `rollentest`, `argocd`, `pdb`, `lesen`; Tabelle in Spec 11), und nichts wird angewandt. Abwarten, bis Runde, Task-Lauf, Sync oder Rollentest fertig sind und Karpenter den Pool `ci` geleert hat, dann denselben Befehl erneut; der gespeicherte Plan bleibt gültig, solange `make plan` nicht neu lief. Nie etwas löschen oder skalieren. Wird der Schlaf aufgegeben, schließt `postgresWartung: false` das Wartungsfenster aus Schritt 1 wieder (wie in Schritt 5 des Aufwachens), und `betrieb` kommt zurück auf `wach`.
+   Erwartet: `Schlaf frei: Stand mit … Volumes, … Workloads, … Applications`, danach der Apply. Sonst nennt `Schlaf verweigert:` jeden Grund (`instanz`, `argocd`, `pdb`, `lesen`), und nichts wird angewandt. Abwarten, bis der Sync fertig ist und Karpenter seine Knoten geleert hat, dann denselben Befehl erneut; der gespeicherte Plan bleibt gültig, solange `make plan` nicht neu lief. Nie etwas löschen oder skalieren. Wird der Schlaf aufgegeben, schließt `postgresWartung: false` das Wartungsfenster aus Schritt 1 wieder (wie in Schritt 5 des Aufwachens), und `betrieb` kommt zurück auf `wach`.
 
 4. **Rücklesung**, nur AWS:
 
@@ -187,7 +175,7 @@ Solange die Cell schläft, scheitern `infra/tunnel.sh` („no running system nod
 
    ```sh
    export AWS_PROFILE=fabrik-admin INSTALLATION=<installation>
-   stand="$HOME/.local/share/sfa/schlaf/$INSTALLATION.json"
+   stand=".artifacts/schlaf/$INSTALLATION.json"
    python3 infra/installationen/check.py
    make plan
    TF_WORKSPACE="$INSTALLATION" TF_DATA_DIR="$PWD/infra/cell/.terraform/installations/$INSTALLATION" tofu -chdir=infra/cell show -json "$INSTALLATION.tfplan" |

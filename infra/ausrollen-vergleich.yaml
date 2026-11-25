@@ -10,7 +10,7 @@
 # So exit 0 means: every difference is one the two Cells' inputs declare; any other line still fails its check.
 apiVersion: fabrik.example.org/v1alpha1
 kind: AusrollenVergleich
-# Where a Factory name stands as that name (templates of blaupause/, infra/external-secrets): only there, and as a whole
+# Where a Factory name stands as that name (the objects Argo CD syncs, infra/external-secrets): only there, and as a whole
 # field, is it replaced, never inside another literal (namespace eso-probe keeps its name in every Cell).
 factoryNamen: [fab-<factory>, kontext-<factory>, factory-<factory>, factory_<factory>, factory-operator-<factory>, <factory>/,
                <factory>-host-, <factory>-hookd-, <factory>-blueprint-, e42-hookd-<factory>, stream-vorschlag-<factory>,
@@ -110,7 +110,7 @@ pruefungen:
     befehl: [aws, eks, list-pod-identity-associations, --cluster-name, <installation>, --region, <region>, --query, 'associations[].[namespace,serviceAccount]', --output, text]
     beziehung: gleich-nach-namen
     weglassen: []
-  # What Argo CD syncs from blaupause/cells/<installation>/ once bootstrap is Synced and Healthy.
+  # What Argo CD syncs once bootstrap is Synced and Healthy.
   - id: namensraeume
     schritt: bootstrap-sync
     befehl: [kubectl, --context, <installation>, get, namespaces, -o, 'jsonpath={range .items[*]}{.metadata.name} {.metadata.labels.pod-security\.kubernetes\.io/enforce}{"\n"}{end}']

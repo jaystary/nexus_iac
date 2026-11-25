@@ -16,10 +16,13 @@ Not read: `tools/guard/` itself (its tests plant one fault per rule).
 
 ## The baseline
 
-The starting material carries such names and a few twelve-digit timestamps. `baseline.json` holds their count per rule
-and file. A count above the baseline, or a hit in a file the baseline does not name, fails with exit 1 and prints file,
-line and rule. A count below the baseline fails too, until `python3 tools/guard/guard.py --update` lowers it; `--update`
-never raises a count and never adds a file. So the baseline only shrinks, and it is empty when the last name is gone (B7).
+`baseline.json` holds the count of accepted hits per rule and file. Two are left: the twelve-digit build timestamp in
+the tag of the CloudNativePG PostgreSQL image, in `infra/spiegel/images.txt` and `infra/zentrale/values.yaml`. The tag
+is the image's real name upstream, and the runbook finds the image's line by it.
+
+A count above the baseline, or a hit in a file the baseline does not name, fails with exit 1 and prints file, line and
+rule. A count below the baseline fails too, until `python3 tools/guard/guard.py --update` lowers it; `--update`
+never raises a count and never adds a file. So the baseline only shrinks.
 
 A file with baseline hits that is renamed is a new file to the guard. Remove the hits in the same change. If that is
 not possible, move its entry in `baseline.json` by hand and say so in the pull request; the reviewer checks that the
