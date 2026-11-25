@@ -89,6 +89,18 @@ def kind_name(doc):
     return (kind.group(1) if kind else "", name.group(1) if name else "")
 
 
+
+def secret_writing_hooks(objs, namespace):
+    """Hook Jobs whose ServiceAccount a Role or ClusterRole lets create, update or patch Secrets; namespace is the release's."""
+    schreibende = {r["metadata"]["name"] for r in objs if r["kind"] in ("Role", "ClusterRole") and any(
+        {"secrets", "*"} & set(x.get("resources") or []) and {"create", "update", "patch", "*"} & set(x.get("verbs") or [])
+        for x in r.get("rules") or [])}
+    konten = {(s.get("namespace") or b["metadata"].get("namespace") or namespace, s["name"]) for b in objs
+              if b["kind"] in ("RoleBinding", "ClusterRoleBinding") and b["roleRef"]["name"] in schreibende
+              for s in b.get("subjects") or [] if s["kind"] == "ServiceAccount"}
+    return {j["metadata"]["name"] for j in objs if j["kind"] == "Job" and "helm.sh/hook" in (j["metadata"].get("annotations") or {})
+            and (j["metadata"].get("namespace") or namespace, j["spec"]["template"]["spec"].get("serviceAccountName", "default")) in konten}
+
 class Render(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -130,16 +142,16 @@ class Render(unittest.TestCase):
             for o in objs:
                 if o["kind"] == "Secret":
                     self.assertFalse(o.get("data") or o.get("stringData"), (name, o["metadata"]["name"]))
-            schreibende = {r["metadata"]["name"] for r in objs if r["kind"] in ("Role", "ClusterRole") and any(
-                "secrets" in x.get("resources", []) and {"create", "update", "patch", "*"} & set(x.get("verbs", []))
-                for x in r.get("rules") or [])}
-            konten = {(s.get("namespace") or b["metadata"].get("namespace"), s["name"]) for b in objs
-                      if b["kind"] in ("RoleBinding", "ClusterRoleBinding") and b["roleRef"]["name"] in schreibende
-                      for s in b.get("subjects") or [] if s["kind"] == "ServiceAccount"}
-            hooks = {j["metadata"]["name"] for j in objs if j["kind"] == "Job"
-                     and "helm.sh/hook" in (j["metadata"].get("annotations") or {})
-                     and (j["metadata"].get("namespace", "zentrale"), j["spec"]["template"]["spec"].get("serviceAccountName", "default")) in konten}
+            hooks = secret_writing_hooks(objs, "argocd" if name == "host" else "zentrale")
             self.assertLessEqual(hooks, {"forgejo-admin"}, name)
+
+    def test_a_planted_secret_writing_hook_is_found(self):
+        # A wildcard resource and a binding without metadata.namespace (the form of keycloak.yaml) still count.
+        role = {"kind": "Role", "metadata": {"name": "w"}, "rules": [{"resources": ["*"], "verbs": ["create"]}]}
+        binding = {"kind": "RoleBinding", "metadata": {"name": "w"}, "roleRef": {"name": "w"}, "subjects": [{"kind": "ServiceAccount", "name": "h"}]}
+        job = {"kind": "Job", "metadata": {"name": "j", "annotations": {"helm.sh/hook": "pre-upgrade"}},
+               "spec": {"template": {"spec": {"serviceAccountName": "h"}}}}
+        self.assertEqual(secret_writing_hooks([role, binding, job], "zentrale"), {"j"})
 
     def test_the_certificate_carries_the_service_name_and_a_distinct_identity_host(self):
         service = "keycloak.zentrale.svc.cluster.local"
