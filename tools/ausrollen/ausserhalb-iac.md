@@ -3009,11 +3009,11 @@ YAML
   run_from_node_template() {
     local pod_name="$1" subcmd="$2"
     kubectl --context "$I" -n core delete pod "$pod_name" --ignore-not-found >/dev/null
-    kubectl --context "$I" -n core get deploy nexus-kernel-node -o json \
-      | python3 - "$pod_name" "$subcmd" "$MANIFEST" <<'PY' | kubectl --context "$I" -n core apply -f - >/dev/null
+    kubectl --context "$I" -n core get deploy nexus-kernel-node -o json > "$WORK/node-deploy.json" || return 1
+    python3 - "$pod_name" "$subcmd" "$MANIFEST" "$WORK/node-deploy.json" <<'PY' | kubectl --context "$I" -n core apply -f - >/dev/null
 import json, sys
-pod_name, subcmd, manifest = sys.argv[1:4]
-dep = json.load(sys.stdin)
+pod_name, subcmd, manifest, dep_file = sys.argv[1:5]
+dep = json.load(open(dep_file))
 tmpl = dep["spec"]["template"]
 spec = tmpl["spec"]
 spec["restartPolicy"] = "Never"
@@ -3056,7 +3056,7 @@ PY
       kubectl --context "$I" -n core logs "$pod_name" -c node --tail=50 >&2 || true
       return 1
     fi
-    kubectl --context "$I" -n core logs "$pod_name" -c node | tail -n 1
+    kubectl --context "$I" -n core logs "$pod_name" -c node | grep '"projections":' | tail -n 1
   }
 
   RESTORE_OUT=$(run_from_node_template b6-restore-probe restore)
