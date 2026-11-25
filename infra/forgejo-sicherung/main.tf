@@ -24,10 +24,25 @@ variable "installation" {
   }
 }
 
+variable "endet" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "true for a throw-away installation (root.hcl, endet); guards abbau = true against hand runs on permanent installations."
+}
+
+variable "abbau" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "true only during throw-away teardown (root.hcl, abbau): skips the live EBS volume lookup so a destroy plan or partial-teardown rerun succeeds even after the Zentrale volume is gone."
+}
+
 locals {
   spec      = yamldecode(file("${path.module}/../installationen/${var.installation}.yaml")).spec
-  volume    = data.aws_ebs_volume.forgejo
-  snapshots = "arn:aws:ec2:${local.spec.region}::snapshot/*"
+  region    = data.aws_region.current.region
+  volume    = var.abbau ? { id = "", kms_key_id = "" } : data.aws_ebs_volume.forgejo[0]
+  snapshots = "arn:aws:ec2:${local.region}::snapshot/*"
   # DLM targets by tag across the whole account and region, so a tag of our own selects exactly this volume; a volume
   # restored from a snapshot never carries it (copy_tags = false).
   target_key = "fabrik:forgejo-sicherung"
@@ -42,12 +57,12 @@ locals {
   })
   # The statements of the snapshot run, narrowed to this volume and its key.
   dlm_create = [
-    { Sid = "Describe", Effect = "Allow", Action = ["ec2:DescribeVolumes", "ec2:DescribeInstances", "ec2:DescribeSnapshots", "ec2:DescribeTags"], Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = local.spec.region } } },
-    { Sid = "SnapshotOnlyForgejoData", Effect = "Allow", Action = ["ec2:CreateSnapshot"], Resource = ["arn:aws:ec2:${local.spec.region}:${local.spec.account}:volume/${local.volume.id}", local.snapshots] },
+    { Sid = "Describe", Effect = "Allow", Action = ["ec2:DescribeVolumes", "ec2:DescribeInstances", "ec2:DescribeSnapshots", "ec2:DescribeTags"], Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = local.region } } },
+    { Sid = "SnapshotOnlyForgejoData", Effect = "Allow", Action = ["ec2:CreateSnapshot"], Resource = ["arn:aws:ec2:${local.region}:${local.spec.account}:volume/${local.volume.id}", local.snapshots] },
     { Sid = "TagSnapshots", Effect = "Allow", Action = ["ec2:CreateTags"], Resource = local.snapshots },
-    { Sid = "DLMManagedSchedule", Effect = "Allow", Action = ["events:PutRule", "events:DeleteRule", "events:DescribeRule", "events:EnableRule", "events:DisableRule", "events:ListTargetsByRule", "events:PutTargets", "events:RemoveTargets"], Resource = "arn:aws:events:${local.spec.region}:${local.spec.account}:rule/AwsDataLifecycleRule.managed-cwe.*" },
-    { Sid = "VolumeKey", Effect = "Allow", Action = ["kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"], Resource = local.volume.kms_key_id, Condition = { StringEquals = { "kms:ViaService" = "ec2.${local.spec.region}.amazonaws.com" } } },
-    { Sid = "VolumeKeyGrant", Effect = "Allow", Action = ["kms:CreateGrant"], Resource = local.volume.kms_key_id, Condition = { Bool = { "kms:GrantIsForAWSResource" = "true" }, StringEquals = { "kms:ViaService" = "ec2.${local.spec.region}.amazonaws.com" } } }
+    { Sid = "DLMManagedSchedule", Effect = "Allow", Action = ["events:PutRule", "events:DeleteRule", "events:DescribeRule", "events:EnableRule", "events:DisableRule", "events:ListTargetsByRule", "events:PutTargets", "events:RemoveTargets"], Resource = "arn:aws:events:${local.region}:${local.spec.account}:rule/AwsDataLifecycleRule.managed-cwe.*" },
+    { Sid = "VolumeKey", Effect = "Allow", Action = ["kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"], Resource = local.volume.kms_key_id, Condition = { StringEquals = { "kms:ViaService" = "ec2.${local.region}.amazonaws.com" } } },
+    { Sid = "VolumeKeyGrant", Effect = "Allow", Action = ["kms:CreateGrant"], Resource = local.volume.kms_key_id, Condition = { Bool = { "kms:GrantIsForAWSResource" = "true" }, StringEquals = { "kms:ViaService" = "ec2.${local.region}.amazonaws.com" } } }
   ]
 }
 
@@ -57,10 +72,27 @@ provider "aws" {
   default_tags { tags = local.tags }
 }
 
+# Pure in-memory AWS provider lookup (zero network calls) so workspace and throw-away preconditions stay enforced even
+# when var.abbau = true skips data.aws_ebs_volume.forgejo.
+data "aws_region" "current" {
+  lifecycle {
+    precondition {
+      # A hand run in another installation's workspace would plan against that installation's state.
+      condition     = terraform.workspace == var.installation
+      error_message = "The workspace is the installation itself."
+    }
+    precondition {
+      condition     = !var.abbau || var.endet
+      error_message = "abbau is true only for a throw-away installation (endet = true)."
+    }
+  }
+}
+
 # Found by its claim, never by a pinned ID. Only the attached volume: after a restore into a new claim the original stays
 # detached beside it (reclaim policy Retain), and the next apply moves the policy to the restored one. A second match stops
 # the plan.
 data "aws_ebs_volume" "forgejo" {
+  count = var.abbau ? 0 : 1
   filter {
     name   = "tag:kubernetes.io/created-for/pvc/namespace"
     values = ["zentrale"]
@@ -94,6 +126,12 @@ resource "aws_ec2_tag" "ziel" {
   resource_id = local.volume.id
   key         = local.target_key
   value       = local.volume.id
+  lifecycle {
+    precondition {
+      condition     = !var.abbau
+      error_message = "abbau=true is allowed only on throw-away teardown (destroy), never on apply."
+    }
+  }
 }
 
 resource "aws_iam_role" "dlm" {
@@ -143,6 +181,12 @@ resource "aws_dlm_lifecycle_policy" "forgejo" {
     }
   }
   depends_on = [aws_iam_role_policy.dlm_create, aws_ec2_tag.ziel]
+  lifecycle {
+    precondition {
+      condition     = !var.abbau
+      error_message = "abbau=true is allowed only on throw-away teardown (destroy), never on apply."
+    }
+  }
 }
 
 # The policy ID exists only after creation; retention may delete nothing but this policy's snapshots of this volume.

@@ -30,8 +30,9 @@ The workspace is the installation's name; every value comes from its manifest
 - **Karpenter's AWS side** (`karpenter.tf`): the cluster's OIDC provider, the controller role for the service account
   `karpenter/karpenter` under a permissions boundary (its own statements, nothing outside the region but IAM reads and
   the price list), launching only into the installation's private subnets and cluster security group with its own
-  instance profile, the node instance profile, the grant for Spot root volumes. The controller, the NodePools and
-  the `EC2NodeClass` objects come from the host chart.
+  instance profile (read-only `iam:GetInstanceProfile` covers both that declared profile and Karpenter v1.15.0's
+  legacy `<installation>_*` cleanup check during `EC2NodeClass` finalization), the node instance profile, the grant
+  for Spot root volumes. The controller, the NodePools and the `EC2NodeClass` objects come from the host chart.
 - **Storage** (`speicher.tf`): the installation's KMS key and the EBS CSI role with its boundary, limited to volumes
   and snapshots that carry the installation tag.
 - **Registry** (`spiegel.tf`): with `spec.registry.art: eigen`, one repository `<pfad>spiegel/<image>` per line of

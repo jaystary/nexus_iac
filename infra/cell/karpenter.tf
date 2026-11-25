@@ -165,10 +165,16 @@ locals {
       Resource = "*"
     },
     {
-      Sid      = "AllowInstanceProfileRead"
-      Effect   = "Allow"
-      Action   = "iam:GetInstanceProfile"
-      Resource = aws_iam_instance_profile.karpenter_node.arn
+      Sid    = "AllowInstanceProfileRead"
+      Effect = "Allow"
+      Action = "iam:GetInstanceProfile"
+      # Declared instance profile plus Karpenter v1.15.0's legacy generated profile name (<clusterName>_<hash>,
+      # pkg/apis/v1/ec2nodeclass.go LegacyInstanceProfileName), which EC2NodeClass finalization unconditionally checks
+      # with iam:GetInstanceProfile expecting NoSuchEntity rather than 403 AccessDenied.
+      Resource = [
+        aws_iam_instance_profile.karpenter_node.arn,
+        "arn:aws:iam::${local.spec.account}:instance-profile/${local.name}_*",
+      ]
     },
     {
       Sid      = "AllowCellVolumeKey"

@@ -73,4 +73,5 @@ generate "keycloak_bleibt" {
 inputs = {
   installation = include.root.locals.installation
   endet        = include.root.locals.endet
+  abbau        = include.root.locals.abbau
 }

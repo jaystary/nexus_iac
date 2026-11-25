@@ -15,7 +15,7 @@ provider "kubernetes" {
 # Forgejo moves to the installation's data node with datenknoten; without a Ready node of that pool it stays Pending after
 # Recreate removed the running pod.
 data "kubernetes_resources" "datenknoten" {
-  count          = try(local.eingabe.datenknoten, false) ? 1 : 0
+  count          = !var.abbau && try(local.eingabe.datenknoten, false) ? 1 : 0
   api_version    = "v1"
   kind           = "Node"
   label_selector = "fabrik.example.org/node-pool=zentrale-daten"
