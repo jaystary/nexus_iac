@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Packs a chart without OCI upstream (temporal, vcluster, spire) as an OCI chart and copies it into the mirror (E14.10).
+# Packs a chart without OCI upstream (vcluster, spire) as an OCI chart and copies it into the mirror (E14.10).
 # With host or observability it packs this checkout's chart of that name and copies it to paket/<chart name>.
-# usage: infra/spiegel/chart-oci.sh <registry> temporal|vcluster|spire|host|observability   (Root, from the repository root; needs helm 4, crane, aws, curl, python3)
+# usage: infra/spiegel/chart-oci.sh <registry> vcluster|spire|host|observability   (Root, from the repository root; needs helm 4, crane, aws, curl, python3)
 # <registry> is the output registry of infra/cell: the ECR host with the installation's path.
 # With --archive=<dir> in place of <registry> it only writes the checked archive into <dir> and touches no registry
 # (tools/ausrollen/children.py renders the chart from it).
@@ -11,7 +11,7 @@
 set -euo pipefail
 # The pinned crane and helm of make toolchain, also when the script runs without make.
 PATH="$(python3 "$(dirname "$0")/../../tools/toolchain/fetch.py" --dir)/bin:$PATH"
-usage='usage: chart-oci.sh <registry>|--archive=<dir> temporal|vcluster|spire|host|observability'
+usage='usage: chart-oci.sh <registry>|--archive=<dir> vcluster|spire|host|observability'
 archive=
 if [[ $# == 2 && $1 == --archive=?* ]]; then
   archive=${1#--archive=}
@@ -23,13 +23,6 @@ registry=$1
 here=$(cd "$(dirname "$0")" && pwd)
 # mtime (UTC, touch -t) is the chart's publication instant from the upstream index, without the fraction.
 case $2 in
-  temporal)
-    source=go.temporal.io/helm-charts/temporal
-    version=1.7.0
-    url=https://github.com/temporalio/helm-charts/releases/download/temporal-1.7.0/temporal-1.7.0.tgz
-    sha256=f7b443f637b71fcbddd12900e5be9fe4c18cf741495d7b2cb247670681bf57d4
-    mtime=202609120121.06
-    ;;
   vcluster)
     source=charts.loft.sh/vcluster
     version=0.38.0

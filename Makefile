@@ -178,5 +178,5 @@ spiegel: toolchain
 	@test -n "$(INSTALLATION)" || { echo "usage: make $@ INSTALLATION=<installation>" >&2; exit 2; }
 	@set -eu; registry=$$(cd infra/cell && terragrunt output -raw registry); \
 	  region=$$($(PYTHON) -c 'import sys; sys.path.insert(0, "infra/installationen"); import check; print(check.parse_yaml(open(sys.argv[1]).read())["spec"]["region"])' "infra/installationen/$(INSTALLATION).yaml"); \
-	  for chart in temporal vcluster spire host observability; do infra/spiegel/chart-oci.sh "$$registry" $$chart; done; \
+	  for chart in vcluster spire host observability; do infra/spiegel/chart-oci.sh "$$registry" $$chart; done; \
 	  infra/spiegel.sh "$$registry" "$$region"

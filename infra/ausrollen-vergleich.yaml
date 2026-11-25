@@ -296,8 +296,6 @@ ausnahmen:
     grund: "Only for a Cell with an enrolled Owner Memory volume (nurMitEingabe), which an empty Cell does not have."
   - schritt: spiegel-npm
     grund: "Once per account (jeKonto): a further Cell of the same account does not run it."
-  - schritt: bau-ci
-    grund: "Once per account (jeKonto): CI of this repository without the Cell in its names."
   # The render steps of the Cell's directory (spec 11, "Verzeichnis der Cell als Render (E23.321)") and their waits.
   - schritt: digest-plattform
     grund: "Writes files in git only (Invariant 9), nothing in the Cell; what Argo CD syncs from them is compared by the rows of bootstrap-sync (workloads, externalsecrets, netzregeln)."
