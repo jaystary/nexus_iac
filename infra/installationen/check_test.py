@@ -883,7 +883,12 @@ class CoreKeys(unittest.TestCase):
 
         def utf8_long_rule_name(spec):
             valid_gate(spec)
-            spec["core"]["gate"]["rules"]["rules"][0]["name"] = "ä" * 101  # 101 chars, 202 UTF-8 bytes
+            spec["core"]["gate"]["rules"]["rules"].append({
+                "name": "ä" * 101,  # 101 chars, 202 UTF-8 bytes
+                "gilt": 'art == "code"',
+                "regel": "true",
+                "meldung": "m1",
+            })
             spec["core"]["gate"]["digest"] = "sha256:" + hashlib.sha256(
                 check._canonical_json_bytes(spec["core"]["gate"]["rules"])
             ).hexdigest()
@@ -903,6 +908,195 @@ class CoreKeys(unittest.TestCase):
                 spec["core"] = sample_core()
                 spec["workspaces"]["controller"]["namespace"] = ns
             one(self, collide, "reserved core namespaces")
+
+        def adapter_prefix_ctrl(spec):
+            spec["workspaces"]["controller"]["namespace"] = "adapter-ctrl"
+        one(self, adapter_prefix_ctrl, "$.spec.workspaces.controller.namespace")
+
+    def test_w1_binding_adapters_and_gate_classes_validated(self):
+        import hashlib
+        import tempfile
+        from unittest import mock
+
+        valid_chart = {"version": "0.1.0", "digest": "sha256:" + "d" * 64}
+        valid_adapters = [
+            {"name": "bestand-adapter", "port": 8443},
+            {"name": "rechnung-adapter", "port": 9444},
+        ]
+
+        def with_adapters(spec):
+            spec["core"] = sample_core()
+            spec["core"]["adapterChart"] = copy.deepcopy(valid_chart)
+            spec["core"]["adapters"] = copy.deepcopy(valid_adapters)
+
+        # Against the current pinned layer schema (without installation.core.adapters), spec.core.adapterChart and
+        # non-empty spec.core.adapters are refused fail-closed; spec.core without them (or with empty adapters: []) passes.
+        self.assertFalse(check.layer_schema_supports_core_adapters())
+        self.assertEqual(findings(lambda spec: spec.update(core={**sample_core(), "adapters": []})), [])
+        one(
+            self,
+            lambda spec: spec.update(core={**sample_core(), "adapterChart": copy.deepcopy(valid_chart)}),
+            "spec.core.adapterChart is refused until the pinned layer schema",
+        )
+        one(
+            self,
+            lambda spec: spec.update(core={**sample_core(), "adapterChart": copy.deepcopy(valid_chart), "adapters": []}),
+            "spec.core.adapterChart is refused until the pinned layer schema",
+        )
+        both_refused = findings(with_adapters)
+        self.assertEqual(len(both_refused), 2, both_refused)
+        self.assertTrue(any("spec.core.adapterChart is refused until the pinned layer schema" in f for f in both_refused), both_refused)
+        self.assertTrue(any("spec.core.adapters is refused until the pinned layer schema" in f for f in both_refused), both_refused)
+        adapters_only_refused = findings(lambda spec: spec.update(core={**sample_core(), "adapters": copy.deepcopy(valid_adapters)}))
+        self.assertTrue(any("spec.core.adapters is refused until the pinned layer schema" in f for f in adapters_only_refused), adapters_only_refused)
+        self.assertTrue(any("spec.core.adapterChart is required" in f for f in adapters_only_refused), adapters_only_refused)
+
+        # kernelPath and controllerPath refuse reserved adapter/ SPIFFE prefix regardless of the layer schema pin.
+        for field in ("kernelPath", "controllerPath"):
+            for bad_path in ("adapter", "adapter/bestand"):
+                def bad_spiffe_path(spec, fld=field, p=bad_path):
+                    spec["core"] = sample_core()
+                    spec["core"][fld] = p
+                with self.subTest(field=field, path=bad_path):
+                    one(self, bad_spiffe_path, "reserved adapter/ SPIFFE path")
+
+        # Once the pinned layer schema defines installation.core.adapters (nexus-workspaces#104), the pin refusal lifts
+        # cleanly and every W1 adapter & Gate class-floor check applies.
+        w1_layer_schema = json.loads(check.LAYER_SCHEMA.read_text(encoding="utf-8"))
+        w1_layer_schema["properties"]["installation"]["properties"]["core"]["properties"]["adapters"] = {"type": "object"}
+        with tempfile.TemporaryDirectory(prefix="nw-w1-schema-") as tmp:
+            w1_schema_path = pathlib.Path(tmp) / "installation.schema.json"
+            w1_schema_path.write_text(json.dumps(w1_layer_schema), encoding="utf-8")
+            with mock.patch.object(check, "LAYER_SCHEMA", w1_schema_path):
+                self.assertTrue(check.layer_schema_supports_core_adapters())
+                self.assertEqual(findings(with_adapters), [])
+
+                # adapterChart with empty adapters list (or omitted adapters) is valid for bootstrap before first adapter.
+                def chart_only_empty(spec):
+                    spec["core"] = sample_core()
+                    spec["core"]["adapterChart"] = copy.deepcopy(valid_chart)
+                    spec["core"]["adapters"] = []
+                self.assertEqual(findings(chart_only_empty), [])
+
+                def chart_only_omitted(spec):
+                    spec["core"] = sample_core()
+                    spec["core"]["adapterChart"] = copy.deepcopy(valid_chart)
+                self.assertEqual(findings(chart_only_omitted), [])
+
+                # Non-empty adapters without adapterChart fails closed.
+                def missing_adapter_chart(spec):
+                    spec["core"] = sample_core()
+                    spec["core"]["adapters"] = copy.deepcopy(valid_adapters)
+                one(self, missing_adapter_chart, "spec.core.adapterChart is required when spec.core.adapters is non-empty")
+
+                # Zero digest in adapterChart refused.
+                def zero_adapter_chart_digest(spec):
+                    with_adapters(spec)
+                    spec["core"]["adapterChart"]["digest"] = "sha256:" + "0" * 64
+                one(self, zero_adapter_chart_digest, "$.spec.core.adapterChart.digest")
+
+                # Duplicate adapter names refused even when ports differ.
+                def dup_adapter_name_diff_port(spec):
+                    with_adapters(spec)
+                    spec["core"]["adapters"] = [
+                        {"name": "bestand-adapter", "port": 8443},
+                        {"name": "bestand-adapter", "port": 9444},
+                    ]
+                one(self, dup_adapter_name_diff_port, "is duplicated")
+
+                # Invalid adapter names and ports refused by schema.
+                for bad_name in ("a" * 46, "BadName", "1adapter", "bad-"):
+                    def bad_adapter_name(spec, n=bad_name):
+                        with_adapters(spec)
+                        spec["core"]["adapters"] = [{"name": n, "port": 8443}]
+                    with self.subTest(bad_name=bad_name):
+                        self.assertTrue(any("$.spec.core.adapters[0].name" in f for f in findings(bad_adapter_name)))
+
+                for bad_port in (0, 443, 1023, 65536):
+                    def bad_adapter_port(spec, p=bad_port):
+                        with_adapters(spec)
+                        spec["core"]["adapters"] = [{"name": "bestand-adapter", "port": p}]
+                    with self.subTest(bad_port=bad_port):
+                        one(self, bad_adapter_port, "$.spec.core.adapters[0].port")
+
+                # Reserved host namespaces, controller namespace, and Stream names refused.
+                for reserved in ("core", "core-gateway", "zentrale", "kube-system", "spire", "ws-ctrl"):
+                    def reserved_adapter(spec, r=reserved):
+                        with_adapters(spec)
+                        spec["core"]["adapters"] = [{"name": r, "port": 8443}]
+                    with self.subTest(reserved=reserved):
+                        one(self, reserved_adapter, "collides with a reserved host namespace")
+
+                def stream_collision(spec):
+                    with_adapters(spec)
+                    spec["identity"]["streams"] = ["alpha"]
+                    spec["core"]["adapters"] = [{"name": "alpha", "port": 8443}]
+                one(self, stream_collision, "collides with Stream 'alpha'")
+
+                # Custom spec.core.gate must stay fail-closed (non-empty rules + required.{code,authority} + D21/W2 + W1 class floors).
+                def build_gate(classes, rules=None, required=None):
+                    bundle = {
+                        "classes": classes,
+                        "names": {"evidenz.befugnis.grant": "int", "evidenz.code.approved": "int"},
+                        "required": required if required is not None else {"authority": ["authority-no-grant"], "code": ["code-peer-approvals"]},
+                        "rules": rules if rules is not None else [
+                            {"name": "code-peer-approvals", "gilt": 'art == "code"', "regel": "evidenz.code.approved >= 1 && (klasse < 3 || evidenz.code.approved >= 2)", "meldung": "peer approvals required"},
+                            {"name": "authority-no-grant", "gilt": 'art == "authority"', "regel": "evidenz.befugnis.grant == 0", "meldung": "no grants"},
+                        ],
+                    }
+                    return {"digest": "sha256:" + hashlib.sha256(check._canonical_json_bytes(bundle)).hexdigest(), "rules": bundle}
+
+                valid_w1_classes = {
+                    "adapters/*/adapter.yaml": 3,
+                    "adapters/*/binding.json": 2,
+                    "adapters/*/keys.json": 2,
+                    "enterprise/*": 3,
+                    "installation.yaml": 3,
+                    "kernel/enterprise.generated.yaml": 2,
+                    "tombstones.yaml": 3,
+                }
+
+                def valid_custom_gate_with_adapters(spec):
+                    with_adapters(spec)
+                    spec["core"]["gate"] = build_gate(valid_w1_classes)
+                self.assertEqual(findings(valid_custom_gate_with_adapters), [])
+
+                def empty_custom_gate_rules(spec):
+                    with_adapters(spec)
+                    spec["core"]["gate"] = build_gate(valid_w1_classes, rules=[], required={})
+                self.assertTrue(any("spec.core.gate.rules.rules must be non-empty" in f for f in findings(empty_custom_gate_rules)))
+
+                def missing_required_code_rule(spec):
+                    with_adapters(spec)
+                    spec["core"]["gate"] = build_gate(valid_w1_classes, required={"authority": ["authority-no-grant"]})
+                one(self, missing_required_code_rule, "spec.core.gate.rules.required.code must be non-empty")
+
+                def unknown_required_rule(spec):
+                    with_adapters(spec)
+                    spec["core"]["gate"] = build_gate(valid_w1_classes, required={"authority": ["authority-no-grant"], "code": ["no-such-rule"]})
+                one(self, unknown_required_rule, "references unknown rule 'no-such-rule'")
+
+                for key, bad_val in (
+                    ("installation.yaml", 2),
+                    ("tombstones.yaml", None),
+                    ("enterprise/*", 2),
+                    ("kernel/enterprise.generated.yaml", 1),
+                    ("adapters/*/adapter.yaml", None),
+                    ("adapters/*/adapter.yaml", 2),
+                    ("adapters/*/binding.json", None),
+                    ("adapters/*/binding.json", 1),
+                    ("adapters/*/keys.json", 1),
+                ):
+                    def weakened_gate(spec, k=key, v=bad_val):
+                        with_adapters(spec)
+                        cls = dict(valid_w1_classes)
+                        if v is None:
+                            cls.pop(k)
+                        else:
+                            cls[k] = v
+                        spec["core"]["gate"] = build_gate(cls)
+                    with self.subTest(key=key, bad_val=bad_val):
+                        one(self, weakened_gate, f"spec.core.gate.rules.classes[{key!r}]")
 
     def test_spec_core_forbidden_on_disposable_rebuild(self):
         def add_core_rebuild(spec):

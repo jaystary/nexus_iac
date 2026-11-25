@@ -168,10 +168,24 @@ locals {
     declassifications = var.workspaces.declassifications
   }
 
-  # Optional core block (SPEC.md 4.11, 5, 6.10, Issue #13): emitted only when spec.core is declared.
+  # Optional W1 binding-adapter runtime slot (SPEC.md 4.11, 5, Issue #49, nexus-workspaces SPEC.md §8.5):
+  # emitted only when spec.core is declared AND spec.core.adapterChart (or non-empty spec.core.adapters) is configured.
+  installation_core_adapters = var.core == null ? {} : (
+    var.core.adapterChart == null && length(coalesce(var.core.adapters, [])) == 0 ? {} : {
+      adapters = {
+        adapterChart       = "oci://${local.spiegel_base}/nexus-workspaces/charts/adapter:${var.core.adapterChart.version}@${var.core.adapterChart.digest}"
+        spiffeHelperImage  = "${local.spiegel_base}/${local.mirror_by_tag["ghcr.io/spiffe/spiffe-helper:0.12.3"]}"
+        podSecurityVersion = "v${var.kubernetes_minor}"
+        declared           = [for a in coalesce(var.core.adapters, []) : { name = a.name, port = a.port }]
+        nodeSelector       = var.system_selector
+      }
+    }
+  )
+
+  # Optional core block (SPEC.md 4.11, 5, 6.10, Issues #13, #49): emitted only when spec.core is declared.
   # workspace-controller queries core.metricsQuery directly with ?query=..., so /api/v1/query is appended to metrics_query_url.
   installation_core = var.core == null ? {} : {
-    core = {
+    core = merge({
       kernel = {
         service = "core/nexus-kernel-node"
         port    = 8443
@@ -208,7 +222,7 @@ locals {
       spiffeTrustBundleConfigMap = var.spiffe_bundle_configmap
       metricsQuery               = "${trimsuffix(var.metrics_query_url, "/")}/api/v1/query"
       usageKinds                 = var.core.usageKinds
-    }
+    }, local.installation_core_adapters)
   }
 
   installation_doc = {

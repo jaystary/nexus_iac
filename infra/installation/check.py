@@ -12,6 +12,7 @@ using the toolchain-pinned `jv` binary.
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -453,6 +454,191 @@ class InstallationRootTests(unittest.TestCase):
         self.assertEqual(core["controllerSpiffeId"], "spiffe://suedsee.example.org/core/workspace-controller")
         self.assertEqual(core["spiffeTrustBundleConfigMap"], "spire/spire-bundle")
         self.assertEqual(core["metricsQuery"], "https://mimir.observability.svc.cluster.local:9009/prometheus/api/v1/query")
+        self.assertNotIn("adapters", core)
+
+    def _w1_extended_schema(self, tmp_dir: pathlib.Path) -> pathlib.Path:
+        """Return a Draft 2020-12 copy of the pinned schema extended strictly with W1 core.adapters (SPEC.md §4.2, §8.5)."""
+        schema = copy.deepcopy(json.loads(SCHEMA_FILE.read_text(encoding="utf-8")))
+        schema["properties"]["installation"]["properties"]["core"]["properties"]["adapters"] = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["adapterChart", "spiffeHelperImage", "podSecurityVersion", "declared", "nodeSelector"],
+            "properties": {
+                "adapterChart": {"$ref": "#/$defs/ociChartRef"},
+                "spiffeHelperImage": {"$ref": "#/$defs/pinnedImageRef"},
+                "podSecurityVersion": {
+                    "type": "string",
+                    "pattern": r"^v1\.(?:29|[3-9][0-9])$",
+                },
+                "declared": {
+                    "type": "array",
+                    "uniqueItems": True,
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["name", "port"],
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1, "maxLength": 45, "pattern": r"^[a-z](?:[a-z0-9-]{0,43}[a-z0-9])?$"},
+                            "port": {"type": "integer", "minimum": 1024, "maximum": 65535},
+                        },
+                    },
+                },
+                "nodeSelector": {"$ref": "#/$defs/k8sLabelMap"},
+                "tolerations": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "uniqueItems": True,
+                    "items": {"$ref": "#/$defs/k8sToleration"},
+                },
+            },
+        }
+        out_path = tmp_dir / "installation-w1.schema.json"
+        out_path.write_text(json.dumps(schema), encoding="utf-8")
+        return out_path
+
+    def test_w1_core_adapters_render_validation_and_cross_component_parity(self):
+        """Verify installation.core.adapters emission, disjoint nodeSelector, OpenTofu validation guards, exact
+        1-to-1 parity with Application/kernel egress.adapters, and that model-gateway-internal never admits adapter-* (Issue #49)."""
+        helm_bin = require_tool("helm")
+        manifest = second_installation_manifest()
+        manifest["spec"]["core"] = {
+            "kernelReady": True,
+            "kernelAudience": "nexus-kernel",
+            "kernelPath": "core/kernel",
+            "controllerPath": "core/workspace-controller",
+            "tokenProxyPath": "/oidc/token",
+            "usageKinds": {
+                "cpu": {"name": "workspace-cpu", "unit": "mcpu-s"},
+                "memory": {"name": "workspace-memory", "unit": "mib-s"},
+                "storage": {"name": "workspace-storage", "unit": "gib-h"},
+                "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
+            },
+            "kernelChart": {
+                "commit": "5ae84e02b77e1023823203c61d15f15aff50fc8e",
+                "version": "0.1.0",
+                "digest": "sha256:" + "a" * 64,
+            },
+            "kernelImage": {"tag": "0.1.0", "digest": "sha256:" + "b" * 64},
+            "signer": {"kms": True, "key": "node-1"},
+            "adapterChart": {"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+            "adapters": [
+                {"name": "bestand-adapter", "port": 8443},
+                {"name": "rechnung-adapter", "port": 9444},
+            ],
+        }
+        inputs = self._render_manifest_inputs(manifest)
+        rc, rendered, err = render_with_tofu(self.tofu, inputs)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("nordwind", rendered)
+
+        pinned_core_props = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))["properties"]["installation"]["properties"]["core"]["properties"]
+        with tempfile.TemporaryDirectory(prefix="nw-inst-w1-") as tmp:
+            tmp_path = pathlib.Path(tmp)
+            if "adapters" in pinned_core_props:
+                w1_schema = SCHEMA_FILE
+            else:
+                # Current pinned schema refuses installation.core.adapters fail-closed (matching infra/installationen/check.py
+                # until the layer pin moves to nexus-workspaces#104); verify that refusal, then validate the W1 shape
+                # against a local W1 fixture schema.
+                jv_pin_rc, jv_pin_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+                self.assertNotEqual(jv_pin_rc, 0, "expected pinned schema without core.adapters to refuse installation.core.adapters")
+                self.assertIn("adapters", jv_pin_out)
+                w1_schema = self._w1_extended_schema(tmp_path)
+            jv_rc, jv_out = jv_validate(self.jv, w1_schema, rendered)
+            self.assertEqual(jv_rc, 0, jv_out)
+
+            inst = yaml.safe_load(rendered)["installation"]
+            adapters_cfg = inst["core"]["adapters"]
+            self.assertEqual(
+                adapters_cfg["adapterChart"],
+                "oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/spiegel/nexus-workspaces/charts/adapter:0.1.0@sha256:" + "d" * 64,
+            )
+            self.assertEqual(
+                adapters_cfg["spiffeHelperImage"],
+                "999988887777.dkr.ecr.eu-central-1.amazonaws.com/spiegel/ghcr.io/spiffe/spiffe-helper:0.12.3@sha256:58f28329f6be32ab5a80248931845157d858f0aebdf7e462217a43f019e3452f",
+            )
+            self.assertEqual(adapters_cfg["podSecurityVersion"], "v1.36")
+            self.assertEqual(adapters_cfg["declared"], manifest["spec"]["core"]["adapters"])
+            self.assertEqual(adapters_cfg["nodeSelector"], {"eks.amazonaws.com/nodegroup": "system-ondemand"})
+            self.assertNotEqual(adapters_cfg["nodeSelector"], inst["pools"]["shared"]["nodeSelector"])
+            self.assertNotEqual(adapters_cfg["nodeSelector"], inst["pools"]["controlPlane"]["nodeSelector"])
+            self.assertNotIn(f"{inst['labelPrefix']}/pool", adapters_cfg["nodeSelector"])
+
+            # Cross-component parity: render host chart from the EXACT same manifest and prove 1-to-1 parity.
+            manifest_file = tmp_path / "suedsee.yaml"
+            manifest_file.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+            host_vals = yaml.safe_load((REPO_DIR / "infra/host/chart/ci/nordwind-values.yaml").read_text(encoding="utf-8"))
+            core_vals = yaml.safe_load((REPO_DIR / "infra/host/chart/ci/core-values.yaml").read_text(encoding="utf-8"))
+            host_vals["derived"]["registry"] = "999988887777.dkr.ecr.eu-central-1.amazonaws.com"
+            host_vals["rueck"].update(core_vals["rueck"])
+            host_vals_file = tmp_path / "host-values.yaml"
+            host_vals_file.write_text(yaml.safe_dump(host_vals, sort_keys=False), encoding="utf-8")
+            helm_proc = subprocess.run(
+                [
+                    helm_bin, "template", "t", "--namespace", "argocd",
+                    str(REPO_DIR / "infra/host/chart"),
+                    "-f", str(manifest_file),
+                    "-f", str(host_vals_file),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            host_docs = {
+                (d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]): d
+                for d in yaml.safe_load_all(helm_proc.stdout)
+                if isinstance(d, dict) and d.get("kind")
+            }
+            kernel_egress_adapters = host_docs[("Application", "argocd", "kernel")]["spec"]["sources"][1]["helm"]["valuesObject"]["egress"]["adapters"]
+            egress_declared = [
+                {
+                    "name": r["to"][0]["namespaceSelector"]["matchLabels"][f"{inst['labelPrefix']}/adapter"],
+                    "port": r["ports"][0]["port"],
+                }
+                for r in kernel_egress_adapters[1:]
+            ]
+            self.assertEqual(egress_declared, adapters_cfg["declared"])
+            gw_from = host_docs[("NetworkPolicy", "core-gateway", "model-gateway-internal")]["spec"]["ingress"][0]["from"]
+            self.assertEqual(len(gw_from), 1)
+            self.assertEqual(gw_from[0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"], "core")
+            self.assertNotIn("adapter-", yaml.safe_dump(gw_from))
+
+            # Empty adapters with adapterChart set emits declared: [] cleanly, and explicit null system_selector
+            # falls back safely to the default system-ondemand selector (nullable = false).
+            empty_manifest = copy.deepcopy(manifest)
+            empty_manifest["spec"]["core"]["adapters"] = []
+            empty_inputs = self._render_manifest_inputs(empty_manifest)
+            empty_inputs["system_selector"] = None
+            rc_e, rendered_e, err_e = render_with_tofu(self.tofu, empty_inputs)
+            self.assertEqual(rc_e, 0, err_e)
+            jv_e_rc, jv_e_out = jv_validate(self.jv, w1_schema, rendered_e)
+            self.assertEqual(jv_e_rc, 0, jv_e_out)
+            empty_adapters_cfg = yaml.safe_load(rendered_e)["installation"]["core"]["adapters"]
+            self.assertEqual(empty_adapters_cfg["declared"], [])
+            self.assertEqual(empty_adapters_cfg["nodeSelector"], {"eks.amazonaws.com/nodegroup": "system-ondemand"})
+
+        # Negative OpenTofu variable validation guards.
+        bad_cases = (
+            ("missing-adapter-chart", lambda inp: inp["core"].update(adapterChart=None), "core.adapters"),
+            ("zero-adapter-chart-digest", lambda inp: inp["core"].update(adapterChart={"version": "0.1.0", "digest": "sha256:" + "0" * 64}), "core.adapters"),
+            ("dup-adapter-name", lambda inp: inp["core"].update(adapters=[{"name": "bestand-adapter", "port": 8443}, {"name": "bestand-adapter", "port": 9444}]), "core.adapters"),
+            ("low-port", lambda inp: inp["core"].update(adapters=[{"name": "bestand-adapter", "port": 443}]), "core.adapters"),
+            ("float-port", lambda inp: inp["core"].update(adapters=[{"name": "bestand-adapter", "port": 8443.5}]), "core.adapters"),
+            ("null-port", lambda inp: inp["core"].update(adapters=[{"name": "bestand-adapter", "port": None}]), "core.adapters"),
+            ("reserved-name", lambda inp: inp["core"].update(adapters=[{"name": "kube-system", "port": 8443}]), "core.adapters"),
+            ("stream-collision", lambda inp: inp["core"].update(adapters=[{"name": "versand", "port": 8443}]), "core.adapters"),
+            ("empty-system-selector", lambda inp: inp.update(system_selector={}), "system_selector"),
+            ("overlap-shared-selector", lambda inp: inp.update(system_selector={"ws.suedsee.example.org/pool": "shared"}), "system_selector"),
+            ("overlap-control-plane-selector", lambda inp: inp.update(system_selector={"ws.suedsee.example.org/pool": "steuerung"}), "system_selector"),
+            ("overlap-own-pool-stream-selector", lambda inp: inp.update(system_selector={"ws.suedsee.example.org/pool": "versand"}), "system_selector"),
+        )
+        for label, mutate, expected in bad_cases:
+            bad_inputs = copy.deepcopy(inputs)
+            mutate(bad_inputs)
+            rc_b, _, err_b = render_with_tofu(self.tofu, bad_inputs)
+            self.assertNotEqual(rc_b, 0, f"expected OpenTofu validation failure for {label}")
+            self.assertIn(expected, err_b, f"{label}: missing {expected!r} in {err_b}")
 
     def test_negative_removed_core_key_fails_naming_key(self):
         main_tf = (ROOT_DIR / "main.tf").read_text(encoding="utf-8")

@@ -11,6 +11,40 @@
 {{- if .Values.spec.core }}
 {{- $core := .Values.spec.core }}
 {{- $ctrlNs := dig "workspaces" "controller" "namespace" "workspace-controller" .Values.spec }}
+{{- if or (eq $ctrlNs "core") (eq $ctrlNs "core-gateway") (hasPrefix "stream-" $ctrlNs) (hasPrefix "adapter-" $ctrlNs) }}
+{{- fail (printf "spec.workspaces.controller.namespace %q must not collide with reserved host/stream/adapter namespaces" $ctrlNs) }}
+{{- end }}
+{{- range $pathField := list (list "kernelPath" $core.kernelPath) (list "controllerPath" $core.controllerPath) }}
+{{- $pfName := index $pathField 0 }}
+{{- $pfVal := index $pathField 1 }}
+{{- if or (eq $pfVal "stream") (hasPrefix "stream/" $pfVal) }}
+{{- fail (printf "spec.core.%s %q must not use reserved stream/ SPIFFE path" $pfName $pfVal) }}
+{{- end }}
+{{- if or (eq $pfVal "adapter") (hasPrefix "adapter/" $pfVal) }}
+{{- fail (printf "spec.core.%s %q must not use reserved adapter/ SPIFFE path" $pfName $pfVal) }}
+{{- end }}
+{{- end }}
+{{- $adapters := $core.adapters | default list }}
+{{- $hasAdaptersSlot := or (gt (len $adapters) 0) (not (empty $core.adapterChart)) }}
+{{- if and (gt (len $adapters) 0) (empty $core.adapterChart) }}
+{{- fail "spec.core.adapterChart is required when spec.core.adapters is non-empty" }}
+{{- end }}
+{{- $reservedNamespaces := list "agentgateway-system" "argocd" "cert-manager" "core" "core-gateway" "default" "external-secrets" "karpenter" "kata-system" "kube-node-lease" "kube-public" "kube-system" "observability" "spire" "zentrale" }}
+{{- $declaredStreams := dig "identity" "streams" (list) .Values.spec }}
+{{- $seenAdapters := dict }}
+{{- range $adapter := $adapters }}
+{{- $aName := $adapter.name }}
+{{- if hasKey $seenAdapters $aName }}
+{{- fail (printf "spec.core.adapters duplicates adapter name %q" $aName) }}
+{{- end }}
+{{- $_ := set $seenAdapters $aName true }}
+{{- if or (has $aName $reservedNamespaces) (eq $aName $ctrlNs) }}
+{{- fail (printf "spec.core.adapters name %q collides with a reserved host namespace" $aName) }}
+{{- end }}
+{{- if has $aName $declaredStreams }}
+{{- fail (printf "spec.core.adapters name %q collides with Stream %q in spec.identity.streams" $aName $aName) }}
+{{- end }}
+{{- end }}
 {{- $realm := dig "identity" "realm" "" .Values.spec }}
 {{- $declRepo := dig "git" "declarationRepo" "" .Values.spec }}
 {{- if not $declRepo }}
@@ -45,9 +79,33 @@
 {{- end }}
 {{- $pubTask := $publish.task | default "betrieb/authority" }}
 {{- $pubMax := int ($publish.max | default 786423) }}
-{{- /* Installation-owned declarations.gate (W2 Gate Option 2): custom schema-checked bundle or pinned fail-closed empty bundle. */ -}}
-{{- $gateDigest := "sha256:da506c8a9c8a9f31aa00eaeef23d49764b9ace97158a1a0a7aa628e6d446b0fb" }}
-{{- $gateRules := dict "rules" list }}
+{{- /* Installation-owned declarations.gate (W2 Gate Option 2 + W1 #49): custom schema-checked bundle or default D21+W2+W1 bundle. */ -}}
+{{- $gateRules := dict
+      "classes" (dict
+        "adapters/*/adapter.yaml" 3
+        "adapters/*/binding.json" 2
+        "adapters/*/keys.json" 2
+        "enterprise/*" 3
+        "installation.yaml" 3
+        "kernel/enterprise.generated.yaml" 2
+        "tombstones.yaml" 3)
+      "names" (dict
+        "evidenz.befugnis.grant" "int"
+        "evidenz.code.approved" "int")
+      "required" (dict
+        "authority" (list "authority-no-grant")
+        "code" (list "code-peer-approvals"))
+      "rules" (list
+        (dict
+          "name" "code-peer-approvals"
+          "gilt" "art == \"code\""
+          "regel" "evidenz.code.approved >= 1 && (klasse < 3 || evidenz.code.approved >= 2)"
+          "meldung" "class 3 changes require at least two non-author approvals; class 0-2 changes require at least one")
+        (dict
+          "name" "authority-no-grant"
+          "gilt" "art == \"authority\""
+          "regel" "evidenz.befugnis.grant == 0"
+          "meldung" "authority grant count must be zero")) }}
 {{- with $core.gate }}
 {{- $gateRules = .rules }}
 {{- /* Guard UTF-8 vs UTF-16 map key order parity (all keys < U+E000 sort identically in UTF-8 and RFC 8785 UTF-16). */ -}}
@@ -55,16 +113,6 @@
 {{- if regexMatch "[\uE000-\U0010FFFF]" $clsKey }}
 {{- fail (printf "spec.core.gate.rules.classes key %q contains a code point >= U+E000 (incompatible with UTF-8/UTF-16 canonical key ordering)" $clsKey) }}
 {{- end }}
-{{- end }}
-{{- /* Backslash-safe unescaping of Go json.Marshal HTML/separator escapes so literal \\u003c etc. are never corrupted. */ -}}
-{{- $gateSegs := list }}
-{{- range $seg := splitList "\\\\" ($gateRules | toJson) }}
-{{- $gateSegs = append $gateSegs ($seg | replace "\\u003c" "<" | replace "\\u003e" ">" | replace "\\u0026" "&" | replace "\\u2028" "\u2028" | replace "\\u2029" "\u2029") }}
-{{- end }}
-{{- $gateCanon := join "\\\\" $gateSegs }}
-{{- $gateGot := printf "sha256:%s" ($gateCanon | sha256sum) }}
-{{- if ne $gateGot .digest }}
-{{- fail (printf "spec.core.gate.digest (%s) does not match canonical JSON sha256 (%s)" .digest $gateGot) }}
 {{- end }}
 {{- $seenGateRules := dict }}
 {{- range $r := ($gateRules.rules | default list) }}
@@ -89,7 +137,57 @@
 {{- end }}
 {{- end }}
 {{- end }}
-{{- $gateDigest = .digest }}
+{{- end }}
+{{- /* Backslash-safe unescaping of Go json.Marshal HTML/separator escapes so literal \\u003c etc. are never corrupted. */ -}}
+{{- $gateSegs := list }}
+{{- range $seg := splitList "\\\\" ($gateRules | toJson) }}
+{{- $gateSegs = append $gateSegs ($seg | replace "\\u003c" "<" | replace "\\u003e" ">" | replace "\\u0026" "&" | replace "\\u2028" "\u2028" | replace "\\u2029" "\u2029") }}
+{{- end }}
+{{- $gateCanon := join "\\\\" $gateSegs }}
+{{- $gateDigest := printf "sha256:%s" ($gateCanon | sha256sum) }}
+{{- with $core.gate }}
+{{- if ne $gateDigest .digest }}
+{{- fail (printf "spec.core.gate.digest (%s) does not match canonical JSON sha256 (%s)" .digest $gateDigest) }}
+{{- end }}
+{{- /* Guard against fail-open custom Gate bundles (kernel-core evaluates empty results to open=true) and class-floor weakening. */ -}}
+{{- if eq (len ($gateRules.rules | default list)) 0 }}
+{{- fail "spec.core.gate.rules.rules must be non-empty (empty rules fail open in kernel-core)" }}
+{{- end }}
+{{- $reqMap := $gateRules.required | default dict }}
+{{- range $reqKind := list "code" "authority" }}
+{{- $reqList := index $reqMap $reqKind | default list }}
+{{- if eq (len $reqList) 0 }}
+{{- fail (printf "spec.core.gate.rules.required.%s must be non-empty" $reqKind) }}
+{{- end }}
+{{- end }}
+{{- $gateRuleNames := dict }}
+{{- range $r := ($gateRules.rules | default list) }}
+{{- $_ := set $gateRuleNames $r.name true }}
+{{- end }}
+{{- range $kindName, $reqNames := $reqMap }}
+{{- range $reqName := ($reqNames | default list) }}
+{{- if not (hasKey $gateRuleNames $reqName) }}
+{{- fail (printf "spec.core.gate.rules.required.%s references unknown rule %q" $kindName $reqName) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $cls := $gateRules.classes | default dict }}
+{{- range $reqCls := list (list "installation.yaml" 3) (list "tombstones.yaml" 3) (list "enterprise/*" 3) (list "kernel/enterprise.generated.yaml" 2) }}
+{{- $k := index $reqCls 0 }}
+{{- $min := index $reqCls 1 }}
+{{- if or (not (hasKey $cls $k)) (lt (int (index $cls $k)) $min) }}
+{{- fail (printf "spec.core.gate.rules.classes[%q] must be >= %d (D21/W2 class floor)" $k $min) }}
+{{- end }}
+{{- end }}
+{{- if $hasAdaptersSlot }}
+{{- range $reqCls := list (list "adapters/*/adapter.yaml" 3) (list "adapters/*/binding.json" 2) (list "adapters/*/keys.json" 2) }}
+{{- $k := index $reqCls 0 }}
+{{- $min := index $reqCls 1 }}
+{{- if or (not (hasKey $cls $k)) (lt (int (index $cls $k)) $min) }}
+{{- fail (printf "spec.core.gate.rules.classes[%q] must be >= %d when W1 binding adapters are enabled" $k $min) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- /* Installation-owned call rights -> top-level installationCalls (never declarations.calls, matching nexus_v2@5ae84e0 N13i). */ -}}
 {{- $ctrlSpiffe := printf "spiffe://%s/%s" $td $core.controllerPath }}
@@ -483,6 +581,22 @@ spec:
                 ports:
                   - protocol: TCP
                     port: 9443
+              {{- range $adapter := $adapters }}
+              - to:
+                  - namespaceSelector:
+                      matchLabels:
+                        kubernetes.io/metadata.name: {{ printf "adapter-%s" $adapter.name | quote }}
+                        {{ printf "%s/installation" $.Values.installation.labelPrefix | quote }}: {{ $.Values.installation.name | quote }}
+                        {{ printf "%s/adapter" $.Values.installation.labelPrefix | quote }}: {{ $adapter.name | quote }}
+                    podSelector:
+                      matchLabels:
+                        app.kubernetes.io/name: binding-adapter
+                        app.kubernetes.io/instance: {{ $adapter.name | quote }}
+                        {{ printf "%s/adapter" $.Values.installation.labelPrefix | quote }}: {{ $adapter.name | quote }}
+                ports:
+                  - protocol: TCP
+                    port: {{ int $adapter.port }}
+              {{- end }}
   destination:
     server: https://kubernetes.default.svc
     namespace: core
