@@ -1,0 +1,189 @@
+# Example installation manifest with the enterprise data classes, Factory, and Streams matching
+# nexus-enterprise fixtures/installations/harbor/ (Issue #50). Every coordinate and digest is invented.
+apiVersion: fabrik.example.org/v1alpha1
+kind: Installation
+metadata:
+  name: harbor
+spec:
+  template:
+    name: cell
+    version: 0.1.0
+  typ: bau
+  trustDomain: harbor.example
+  groesse: XS
+  systemKnoten: 1
+  natTyp: t4g.nano
+  kubernetes:
+    minor: "1.36"
+    # The default versions of EKS for 1.36 in eu-central-1, read on 2026-11-24 (infra/cell/README.md, "Versions"). The
+    # node release is the newest whose release notes are at least 7 days old (awslabs/amazon-eks-ami v20261112).
+    nodeRelease: 1.36.5-20261112
+    addons:
+      vpcCni: v1.22.4-eksbuild.14
+      kubeProxy: v1.36.0-eksbuild.65
+      coredns: v1.14.7-eksbuild.35
+      podIdentity: v1.4.1-eksbuild.3
+      # shortcut: upstream v1.68.1 was released 2026-11-18, under 7 days on the day it was read; replace it by the eksbuild of
+      # v1.68.0 from describe-addon-versions before a probe applies it earlier than 2026-11-25.
+      ebsCsi: v1.68.1-eksbuild.1
+      snapshotController: v8.7.0-eksbuild.5
+      certManager: v1.21.3-eksbuild.1
+  knoten:
+    steuerung:
+      typ: t4g.medium
+      min: 1
+      max: 1
+    podPidsLimit: 4096
+    shared:
+      limits:
+        cpu: "10"
+        memory: 64Gi
+    # Proposal: x86_64 nested virtualization on m7i (m7i.xlarge, 4 vCPU) instead of .metal.
+    sandboxed:
+      nestedVirtualization: true
+      instanceFamilies:
+        - m7i
+  workspaces:
+    labelPrefix: workspaces.harbor.example
+    installationReady: false
+    installationChart:
+      commit: 544fabf3f2569bf650695086c8e0f0ba63ae03c4
+      version: 0.1.1
+      digest: sha256:3333333333333333333333333333333333333333333333333333333333333333
+    controller:
+      namespace: ws-ctrl
+      serviceAccount: workspace-controller-sa
+      webhookSecretName: git-webhook-hmac
+      image:
+        tag: 0.1.0
+        digest: sha256:4444444444444444444444444444444444444444444444444444444444444444
+    catalogSources: []
+    modelTokensPerDay: 10000000
+    capacity:
+      cpu: "16"
+      memory: 64Gi
+    sizes:
+      small:
+        controlPlane:
+          cpu: 500m
+          memory: 1Gi
+          storage: 5Gi
+          ephemeralStorage: 2Gi
+        workloads:
+          cpu: "2"
+          memory: 4Gi
+          storage: 20Gi
+          ephemeralStorage: 10Gi
+          pods: 30
+          claims: 10
+          objects: 50
+    rings:
+      "0":
+        vclusterVersion: 0.38.0
+        boundaryChart:
+          version: 0.1.0
+          digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+        kubernetesVersion: 1.36.6
+        corednsVersion: 1.15.0
+        snapshotVersion: 3.14.10-alpine3.24
+    dataClasses:
+      - public
+      - normal
+      - vertraulich
+      - streng-vertraulich
+    hostedModelClearance: normal
+    snapshots:
+      everyHours: 24
+      keep: 7
+    runtimesAllowed:
+      - runc
+      - kata-clh-runtime-rs
+  grundlageVorForgejo: true
+  account: "999988887777"
+  region: eu-central-1
+  namen:
+    praefix: harbor
+  registry:
+    account: "999988887777"
+    region: eu-central-1
+    pfad: harbor/
+    art: eigen
+  netz:
+    cidr: 10.62.0.0/16
+    serviceCidr: 172.20.0.0/16
+    cni: chained
+  zugang:
+    admins:
+      - arn:aws:iam::999988887777:user/fabrik-admin
+    tunnelPort: 8452
+  datenklasse: synthetisch
+  connectivity: 0
+  budgetDeckel:
+    euroProMonat: 350
+  lebensdauer: dauerhaft
+  factory: harbor
+  host:
+    chart:
+      version: 0.1.15
+      digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+    observability:
+      version: 0.1.4
+      digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+  # Issue A5: database, identity service and Git of the Zentrale.
+  datenbank:
+    klasse: db.t4g.micro
+    version: "18.6"
+    speicherGb: 20
+    sicherungTage: 7
+  eintritt:
+    identityHost: keycloak.zentrale.svc.cluster.local
+    domain: streams.harbor.internal
+  identity:
+    realm: harbor
+    groupClaim: groups
+    groupScheme: /{factory}/{stream}/{role}
+    controllerClientId: workspace-controller
+    streams:
+      - unternehmen
+      - kai-daten
+  git:
+    declarationRepo: harbor/declarations
+    statusContext: workspace
+  # Issue #13 / #50: core coordinates for enterprise Streams using the kernel.
+  core:
+    kernelReady: false
+    kernelAudience: nexus-kernel
+    kernelPath: core/kernel
+    controllerPath: workspace-controller
+    tokenProxyPath: /oidc/token
+    usageKinds:
+      cpu:
+        name: host-cpu
+        unit: mcpu-s
+      memory:
+        name: host-memory
+        unit: mib-s
+      storage:
+        name: host-storage
+        unit: gib-h
+      ownNode:
+        name: host-node
+        unit: node-s
+    kernelChart:
+      version: 0.1.0
+      digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    kernelImage:
+      tag: 0.1.0
+      digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    keyList:
+      digest: sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4
+      list:
+        keys:
+          - id: node-1
+            scheme: ed25519
+            public: 22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add
+            kinds:
+              - gate
+              - checkpoint
+              - report
+            from: "1970-01-01T00:00:00Z"
