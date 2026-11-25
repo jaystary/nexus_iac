@@ -68,6 +68,9 @@
     "own":
       "nodeClass": "default"
       "provisioner": "karpenter"
+      "sandboxedInstanceFamilies":
+      - "m7i"
+      "sandboxedNestedVirtualization": true
       "sandboxedNodeClass": "sandboxed"
     "shared":
       "nodeSelector":

@@ -167,7 +167,12 @@ class CapacityLimits(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("does not support x86_64 bare-metal", res.stderr)
 
-        # Flex family without .metal sizes (m7i-flex) is refused in bare-metal mode.
+        # Hyphenated -flex families (m7i-flex) are refused in both nested-virt and bare-metal modes (aligned with layer schema).
+        flex_nested = self.manifest.replace("        - m7i", "        - m7i-flex", 1)
+        res = run_check(self.account, flex_nested)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("does not support AWS EC2 nested virtualization", res.stderr)
+
         flex_metal = self.manifest.replace("nestedVirtualization: true", "nestedVirtualization: false", 1).replace("        - m7i", "        - m7i-flex", 1)
         res = run_check(self.account, flex_metal)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)

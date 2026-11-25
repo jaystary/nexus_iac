@@ -74,13 +74,23 @@ class HostKeys(unittest.TestCase):
         self.assertIn("spec.registry.pfad", found[0])
 
     def test_the_sandboxed_node_class_input(self):
+        import re
+        for family in check.NESTED_VIRTUALIZATION_FAMILIES | check.X86_METAL_FAMILIES:
+            self.assertRegex(family, r"^[a-z][a-z0-9]{1,15}$")
         self.assertEqual(findings(lambda spec: spec["knoten"].pop("sandboxed", None)), [])
+        self.assertEqual(findings(lambda spec: spec["knoten"].update(sandboxed={})), [])
         self.assertEqual(findings(lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": False, "instanceFamilies": ["m7i", "c7i"]})), [])
-        self.assertEqual(findings(lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": True, "instanceFamilies": ["m7i", "m8i", "c7i-flex"]})), [])
+        self.assertEqual(findings(lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": True, "instanceFamilies": ["m7i", "m8i", "c7i"]})), [])
         one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": True, "instanceFamilies": ["m7g"]}), "does not support AWS EC2 nested virtualization")
         one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": True, "instanceFamilies": ["m6i"]}), "does not support AWS EC2 nested virtualization")
         one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": False, "instanceFamilies": ["m7g"]}), "does not support x86_64 bare-metal")
-        one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": False, "instanceFamilies": ["m7i-flex"]}), "does not support x86_64 bare-metal")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": False, "instanceFamilies": ["t3"]}), "does not support x86_64 bare-metal")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": True, "instanceFamilies": ["m7i-flex"]}), "$.spec.knoten.sandboxed.instanceFamilies[0]")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": True, "instanceFamilies": ["c7i-flex"]}), "$.spec.knoten.sandboxed.instanceFamilies[0]")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": False, "instanceFamilies": ["m7i-flex"]}), "$.spec.knoten.sandboxed.instanceFamilies[0]")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": False, "instanceFamilies": sorted(check.X86_METAL_FAMILIES)[:17]}), "$.spec.knoten.sandboxed.instanceFamilies")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": True, "instanceFamilies": ["m"]}), "$.spec.knoten.sandboxed.instanceFamilies[0]")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": True, "instanceFamilies": ["m" + "7" * 16]}), "$.spec.knoten.sandboxed.instanceFamilies[0]")
         one(self, lambda spec: spec["knoten"].update(sandboxed={"nestedVirtualization": "enabled"}), "$.spec.knoten.sandboxed.nestedVirtualization")
         one(self, lambda spec: spec["knoten"].update(sandboxed={"instanceFamilies": []}), "$.spec.knoten.sandboxed.instanceFamilies")
         one(self, lambda spec: spec["knoten"].update(sandboxed={"instanceFamilies": ["m7i", "m7i"]}), "$.spec.knoten.sandboxed.instanceFamilies")

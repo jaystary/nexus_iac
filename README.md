@@ -26,7 +26,7 @@ to `installation`. Every root validates offline (`make pre-ci`).
 - **One output-only root** (`infra/installation`, to come) computes **`installation.yaml`**, the one file the
   workspace layer reads. It reaches the declaration repository in Forgejo by a pull request, never by OpenTofu.
 - **Every setting of an installation comes from an input file with a schema**: the installation manifest, the account
-  file and one input per root. The tool pins in `tools/toolchain/versions.json` are checked by `fetch.py` itself. No name of an installation, account, Factory or Stream is bound in code. Note: `spec.knoten.sandboxed.instanceFamilies` is validated offline against AWS EC2 nested-virtualization / `.metal` support and `spec.kapazitaet`, but has no runtime effect through `nexus-workspaces` commit `ff12418` (`charts/boundary/templates/nodepool.yaml`); it takes effect once the layer's `nodepool.yaml` follow-up merges to render `karpenter.k8s.aws/instance-family` from it.
+  file and one input per root. The tool pins in `tools/toolchain/versions.json` are checked by `fetch.py` itself. No name of an installation, account, Factory or Stream is bound in code. `spec.knoten.sandboxed` (`nestedVirtualization`, `instanceFamilies`) is validated offline against AWS EC2 nested-virtualization / `.metal` support and `spec.kapazitaet`, and forwarded by `infra/installation` into `installation.yaml` `pools.own` for the layer's boundary `NodePool`.
 - **Network.** Nothing inbound. Outbound: an internet gateway and a NAT instance (an EC2 instance, not a managed NAT
   gateway), plus the S3 gateway endpoint; no paid interface endpoint. The EKS endpoint is private.
 - **People** reach the host through a Session Manager tunnel (`infra/tunnel.sh`) and a Stream through

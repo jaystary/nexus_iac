@@ -35,12 +35,13 @@ IDENTITY_HOST = "keycloak.zentrale.svc.cluster.local"
 SANDBOXED_RUNTIME = "kata-clh-runtime-rs"
 WERTE = ("enum", "const", "pattern", "minimum", "maximum", "exclusiveMinimum", "format")
 DEFAULT_SANDBOXED_FAMILIES = ["m7i"]
-# AWS EC2 nested virtualization supported families (x86_64 Intel on Nitro):
+# AWS EC2 nested virtualization supported families (x86_64 Intel on Nitro),
+# excluding hyphenated -flex families rejected by the layer schema (^[a-z][a-z0-9]{1,15}$):
 # https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/amazon-ec2-nested-virtualization.html (read 2026-11-25)
 NESTED_VIRTUALIZATION_FAMILIES = frozenset({
-    "m7i", "m7i-flex", "m8i", "m8id", "m8i-flex",
-    "c7i", "c7i-flex", "c8i", "c8id", "c8i-flex",
-    "r7i", "r7iz", "r8i", "r8id", "r8i-flex", "x8i",
+    "m7i", "m8i", "m8id",
+    "c7i", "c8i", "c8id",
+    "r7i", "r7iz", "r8i", "r8id", "x8i",
     "i7i", "i7ie",
 })
 # x86_64 EC2 families offering .metal sizes in eu-central-1 (AWS EC2 price list, 2026-11-24;
@@ -368,11 +369,13 @@ def sandboxed_family_check(prefix, sandboxed, strict_types=False):
         return None, [], ([f"{prefix}spec.knoten.sandboxed.nestedVirtualization {nested!r} must be a boolean"] if strict_types else [])
     if not isinstance(families, list) or not families or not all(isinstance(f, str) and f for f in families):
         return None, [], ([f"{prefix}spec.knoten.sandboxed.instanceFamilies must be a non-empty list of family names"] if strict_types else [])
+    if strict_types and len(families) > 16:
+        return None, [], [f"{prefix}spec.knoten.sandboxed.instanceFamilies must contain at most 16 entries"]
     allowed = NESTED_VIRTUALIZATION_FAMILIES if nested else X86_METAL_FAMILIES
     why = "AWS EC2 nested virtualization (x86_64)" if nested else "x86_64 bare-metal (.metal) Kata pools"
     supported, findings = [], []
     for family in families:
-        if not strict_types and not re.fullmatch(r"[a-z][0-9]+[a-z0-9-]*", family):
+        if not strict_types and not re.fullmatch(r"[a-z][a-z0-9]{1,15}", family):
             continue
         if family not in allowed:
             findings.append(f"{prefix}spec.knoten.sandboxed.instanceFamilies includes {family!r}, which does not support {why}")
