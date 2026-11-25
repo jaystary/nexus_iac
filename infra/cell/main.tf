@@ -1,4 +1,4 @@
-# Cell Template (docs/specs/11-cell-template.md). The workspace name selects the cell manifest.
+# The Cell root of an installation. The workspace name selects the installation manifest.
 
 terraform {
   required_version = ">= 1.11.0"
@@ -27,7 +27,7 @@ locals {
   addons       = local.spec.kubernetes.addons
   node_release = local.spec.kubernetes.nodeRelease
 
-  # Only XS exists so far; S/M/L bring Karpenter pools (spec 11). The node count is spec.systemKnoten (identity.tf).
+  # Only XS exists so far; S/M/L bring Karpenter pools. The node count is spec.systemKnoten (identity.tf).
   groessen = {
     XS = { instance_type = "t4g.large", capacity = "ON_DEMAND" }
   }
@@ -35,7 +35,7 @@ locals {
 }
 
 # The render of the Cell's directory reads security_group_id, certificate_authority and karpenter_subnet_id back
-# (tools/cell_host/render.py, SOURCES; spec 11 "Verzeichnis der Cell als Render"). The CA is null where a provider gives
+# (tools/cell_host/render.py, SOURCES). The CA is null where a provider gives
 # none, as the mock providers of the tests do.
 output "cluster" {
   value = {
@@ -113,7 +113,7 @@ output "nat_instance" {
   value = aws_instance.nat.id
 }
 
-# infra/installationen/schlaf.py reads it before and after a plan: a change to schlaf, or from it, is a sleep or wake plan (spec 11).
+# infra/installationen/schlaf.py reads it before and after a plan: a change to schlaf, or from it, is a sleep or wake plan.
 output "betrieb" {
   value = local.betrieb
 }

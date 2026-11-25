@@ -44,6 +44,6 @@ For an installation without an end the unit generates `prevent_destroy` on every
 
 Keycloak's `kubernetes` identity provider was tried by the layer on k3s only. On EKS the issuer of service account tokens is a public URL of AWS, and Keycloak 26.8.2 sends its pod's token to the key endpoint whenever the token's issuer is the configured one, which that endpoint refuses (<https://github.com/keycloak/keycloak/issues/54193>). The Keycloak pod therefore mounts no token, and Keycloak asks without one (`KubernetesJwksEndpointLoader`). The first apply on a probe checks it with the controller's token request; if Keycloak still cannot load the keys, the fallback is an identity provider of type `oidc` on the issuer's `jwks_uri`.
 
-## Mode C
+## Operation without a model
 
 No model takes part.

@@ -1,4 +1,4 @@
-# CUR 2.0 collection (spec 25). SCAD and cost-tag activation are payer prerequisites.
+# CUR 2.0 collection. SCAD and cost-tag activation are payer prerequisites.
 
 locals {
   cost_prefix = "cur"

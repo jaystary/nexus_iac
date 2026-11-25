@@ -59,6 +59,14 @@ class GuardTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn(f"infra/a.tf:1: {rule}: ", out)
 
+    def test_a_timestamp_in_a_pinned_image_tag_is_no_account_number(self):
+        tag = "image: ghcr.io/example/postgresql:18.6-202610120828-system@sha256:" + "a" * 64 + "\n"
+        self.assertEqual(Tree(self, {"values.yaml": tag}, {}).run(), (0, ""))
+        bare = "timestamp: 202610120828\nunpinned: ghcr.io/example/postgresql:18.6-202610120828-system\n"
+        code, out = Tree(self, {"values.yaml": bare}, {}).run()
+        self.assertEqual(code, 1)
+        self.assertEqual(out.count(": account: 202610120828"), 2)
+
     def test_names_pass_in_docs_but_private_data_does_not(self):
         self.assertEqual(Tree(self, {"docs/a.md": PLANTED["factory-name"] + PLANTED["cell-name"]}, {}).run()[0], 0)
         self.assertEqual(Tree(self, {"docs/a.md": PLANTED["account"]}, {}).run()[0], 1)
@@ -146,6 +154,21 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no parseable jobs", out)
         self.assertIn("`infra/a_test.py` is not in `pre-ci` recipe", out)
+
+    def test_testing_doc_fails_when_an_aws_row_cites_no_probe_record(self):
+        doc = (
+            "| Method | Claim | Where | Command | CI job |\n|---|---|---|---|---|\n"
+            "| Guard | Tested: names | `tools/guard/` | `make pre-ci` | `pre-ci` |\n"
+            "| Probe | Tested on AWS: bring-up ([record](probe-runs.md)) | `docs/SPEC.md` | `make ausrollen` | none |\n"
+        )
+        wf = "name: pre-ci\njobs:\n  pre-ci:\n    runs-on: nexus-build\n"
+        mk = "pre-ci:\n\tpython3 tools/guard/guard.py\nausrollen:\n\tterragrunt run --all -- apply\n"
+        files = {"docs/testing.md": doc, ".github/workflows/pre-ci.yml": wf, "Makefile": mk}
+        self.assertEqual(Tree(self, files, {}).run(), (0, ""))
+        files["docs/testing.md"] = doc.replace(" ([record](probe-runs.md))", "")
+        code, out = Tree(self, files, {}).run()
+        self.assertEqual(code, 1)
+        self.assertIn("row `Probe` claims a test on AWS and does not cite `docs/probe-runs.md`", out)
 
 
 if __name__ == "__main__":

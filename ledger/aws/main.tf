@@ -150,7 +150,7 @@ resource "aws_athena_workgroup" "ledger" {
   }
   lifecycle {
     precondition {
-      # Review 17.11.: a hand run in another Cell's workspace would plan against that Cell's state (spec 11).
+      # Review 17.11.: a hand run in another Cell's workspace would plan against that Cell's state.
       condition     = terraform.workspace == var.installation
       error_message = "The workspace is the installation itself."
     }

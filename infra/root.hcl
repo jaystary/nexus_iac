@@ -1,4 +1,4 @@
-# What every unit of a Cell shares (spec 11, "Ausrollen einer Cell (E23.321)"; decided by the owner 18.11.2026): each
+# What every unit of a Cell shares (decided by the owner 18.11.2026): each
 # OpenTofu root has its unit infra/<root>/terragrunt.hcl, which includes this file. The Cell comes from INSTALLATION; its manifest
 # infra/installationen/<installation>.yaml and the account file it names are the only source of names, account, region and state bucket.
 locals {
@@ -55,12 +55,12 @@ remote_state {
 # One directory per checkout (worktrees differ), per Cell and per unit.
 download_dir = "${get_env("HOME")}/.cache/terragrunt-units/${substr(sha1(get_repo_root()), 0, 8)}/${local.installation}/${path_relative_to_include()}"
 
-# A permanent Cell is never torn down (spec 11, "Abbau einer Cell"); the IAM deny of infra/konto holds the same.
+# A permanent Cell is never torn down; the IAM deny of infra/konto holds the same.
 prevent_destroy = !local.endet
 
 terraform {
-  # Terragrunt runs every unit in a copy under its .terragrunt-cache; the roots read inputs beside them (../installationen, tags.yaml,
-  # blaupause/, streams/), so the copy is the repository at the unit's path, without the trees no root reads.
+  # Terragrunt runs every unit in a copy under its .terragrunt-cache; the roots read inputs beside them (../installationen,
+  # tags.yaml), so the copy is the repository at the unit's path, without the trees no root reads.
   source = "${get_repo_root()}//${get_path_from_repo_root()}"
   # No root reads these trees.
   exclude_from_copy = ["docs/**", "tools/**"]

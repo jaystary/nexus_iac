@@ -5,7 +5,7 @@ Live rollout and restore behaviour against AWS EKS + Keycloak is proven on the p
 - Terragrunt render config: terragrunt render --json succeeds offline (KUBECONFIG=/dev/null, KEYCLOAK_PROXY unset) and
   renders before_hook "keycloak_ready" on plan/apply/destroy/refresh invoking wait_ready.py without touching state, and
   passes --skip-rollout-wait only on teardown so a degraded 1/2 installation can still be destroyed.
-- Access rule (Invariant 3): wait_ready.py never reads Kubernetes Secrets, never accepts a CA override env var, never
+- Access rule (no secret held): wait_ready.py never reads Kubernetes Secrets, never accepts a CA override env var, never
   calls get-secret-value, scrubs proxy env vars from kubectl, and never disables TLS certificate or hostname verification.
 - Input lint: strict loopback-only proxy URL validation, integer env var validation, fail-fast on empty KEYCLOAK_PROXY.
 - Rollout & CA selection guards: partial rollout (1/2 pods under maxUnavailable=1) and scaled-to-0 Deployments are never

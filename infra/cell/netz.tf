@@ -1,4 +1,4 @@
-# Network layer, test variant (spec 05 Schritt 1): private subnets, egress through one NAT instance.
+# Network layer, test variant: private subnets, egress through one NAT instance.
 
 data "aws_availability_zones" "available" {
   state = "available"
@@ -139,22 +139,22 @@ resource "aws_instance" "nat" {
   # Package installation needs the public subnet's internet route on first creation.
   depends_on = [aws_route_table_association.nat]
   lifecycle {
-    # Stopped (spec 11, "Schlaf der Cell 01") the instance has no public address and AWS reads false; the start assigns a new one.
+    # Stopped, the instance has no public address and AWS reads false; the start assigns a new one.
     ignore_changes = [associate_public_ip_address]
   }
 }
 
-# The run state of the NAT instance (spec 11, "Schlaf der Cell 01"): stop and start in place; destroying it leaves the instance as it is.
-# shortcut: disposable Cells skip it, since the rebuild guard infra/cell_rebuild.py admits no aws_ec2_instance_state in their plan; add it there when a probe sleeps.
+# The run state of the NAT instance: stop and start in place; destroying it leaves the instance as it is.
+# shortcut: a disposable installation (spec.wiederaufbauVon) skips it, a rule of the older rebuild guard; drop the condition when such a probe sleeps.
 resource "aws_ec2_instance_state" "nat" {
   count       = local.disposable_installation ? 0 : 1
   instance_id = aws_instance.nat.id
   state       = local.schlaf ? "stopped" : "running"
 }
 
-# AWS creates the cluster security group and the NAT instance's primary ENI without our tags (Spec 03); aws_ec2_tag adds them
+# AWS creates the cluster security group and the NAT instance's primary ENI without our tags; aws_ec2_tag adds them
 # per tag and leaves both objects unchanged.
-# shortcut: disposable Cells skip it, since the rebuild guard infra/cell_rebuild.py admits no aws_ec2_tag in their plan; add the addresses there.
+# shortcut: a disposable installation (spec.wiederaufbauVon) skips it, a rule of the older rebuild guard; drop the condition when such a probe needs the tags.
 resource "aws_ec2_tag" "owner" {
   for_each = local.disposable_installation ? {} : {
     for pair in setproduct(["cluster_sg", "nat_eni"], keys(local.installation_volume_tags)) : join("/", pair) => pair

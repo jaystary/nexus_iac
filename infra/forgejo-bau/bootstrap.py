@@ -21,7 +21,7 @@ and makes it again with one new token in Secrets Manager.
 make (method and path, never a body). It reaches the installation's Forgejo through its own
 `kubectl --context INSTALLATION -n zentrale port-forward service/forgejo :8444` on a free local port, closed at the end;
 --connect names another loopback forward.
-The admin token and the CA come from Kubernetes Secrets at run time, never from a file or an argument (Invariant 3);
+The admin token and the CA come from Kubernetes Secrets at run time, never from a file or an argument;
 no secret value is ever printed. Exit 0 done, 1 Forgejo or cluster failed, 2 input refused.
 """
 import argparse
@@ -872,7 +872,7 @@ def verbindung(text):
 def weiterleitung(installation):
     """Own port-forward to the Forgejo of installation on a free local port: never the fixed port a person may hold open
     for another installation."""
-    starte = subprocess.Popen  # a process, no file: the token never touches a file (Invariant 3)
+    starte = subprocess.Popen  # a process, no file: the token never touches a file
     # On SIGTERM or SIGHUP without a handler Python ends without finally and the forward stays.
     vorher = {s: signal.signal(s, lambda *_: sys.exit(1)) for s in (signal.SIGTERM, signal.SIGHUP)}
     prozess = None

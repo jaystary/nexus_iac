@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packs a chart without OCI upstream (vcluster, spire) as an OCI chart and copies it into the mirror (E14.10).
+# Packs a chart without OCI upstream (vcluster, spire) as an OCI chart and copies it into the mirror.
 # With host or observability it packs this checkout's chart of that name and copies it to paket/<chart name>.
 # usage: infra/spiegel/chart-oci.sh <registry> vcluster|spire|host|observability   (Root, from the repository root; needs helm 4, crane, aws, curl, python3)
 # <registry> is the output registry of infra/cell: the ECR host with the installation's path.

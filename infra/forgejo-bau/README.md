@@ -47,7 +47,7 @@ technical accounts — and only then deletes the old hook(s). A plain run with o
 a plain rerun that finds a dead or missing token recreates the technical account so stale tokens never accumulate, and
 repairs drifted or duplicate hooks.
 
-## Operation in Mode C
+## Operation without a model
 
 No model is involved: the script is a fixed sequence of REST calls, Forgejo's CLI for the token, and the AWS CLI for
 Secrets Manager. Exit 0 done, 1 Forgejo or cluster failed, 2 input refused. Its test is `schicht_test.py` (in `make pre-ci`).

@@ -1,4 +1,4 @@
-# The one capacity rule of spec.kapazitaet of the account file (E-89, spec 11 E6.12; docs/SPEC.md 4.1): managed node groups
+# The one capacity rule of spec.kapazitaet of the account file (docs/SPEC.md 4.1): managed node groups
 # at max_size, the NAT instance, and declared Karpenter pool CPU limits (shared, and sandboxed when it declares limits) are
 # checked as one sum against spec.kapazitaet.vcpuGesamt. Both infra/cell/main.tf and infra/konten/check.py call this module,
 # and kapazitaet.tftest.hcl checks it offline.

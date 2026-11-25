@@ -1,4 +1,4 @@
-# The account's one state: state bucket, budget and cost tags (spec 11). In an empty account its first apply needs local
+# The account's one state: state bucket, budget and cost tags. In an empty account its first apply needs local
 # state, then the move (README.md); every Cell of the account keeps its state in the bucket, so it is never torn down.
 include "root" {
   path   = find_in_parent_folders("root.hcl")

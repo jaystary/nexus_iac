@@ -22,7 +22,7 @@ the AWS backup resources (`infra/spire/aws/`).
   across the account, `StorageClass/gp3-retain` (`infra/host/chart/vorlagen/speicher/speicherklassen.yaml`) tags each
   volume with `fabrik.example.org/installation-pvc = <installation>/<namespace>/<pvc>` via `tagSpecification_1`, and DLM
   targets only `fabrik.example.org/installation-pvc = <installation>/spire/spire-data-spire-server-0` so it never
-  touches Cell 01 or another installation in the same AWS account. The execution role:
+  touches another installation in the same AWS account. The execution role:
   - narrows `ec2:CreateSnapshot` on volumes to `fabrik.example.org/installation`, `fabrik.example.org/installation-pvc`,
     `kubernetes.io/created-for/pvc/namespace = spire`, and `kubernetes.io/created-for/pvc/name = spire-data-spire-server-0`;
   - narrows `ec2:CreateSnapshot` and `ec2:CreateTags` on snapshots to `aws:RequestTag/fabrik.example.org/installation`
@@ -83,7 +83,7 @@ SPIRE Servers must be upgraded before SPIRE Agents, and each upgrade is limited 
 `spire-server` first (wait until `pod/spire-server-0` is `Ready` on the new version) before updating the `spire-agent`
 image digest and rolling the agent DaemonSet.
 
-## Mode C operation
+## Operation without a model
 
 The OpenTofu root, DLM schedule, Argo CD Application, and restore procedure are deterministic and require no model.
 `rebootstrap_mode = "never"` fails closed if the server ever starts with an empty datastore instead of a restored

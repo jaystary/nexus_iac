@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Check every installation manifest in infra/installationen against installation.schema.json (Spec 55 P1, AK-55 Schema-Konvention).
+"""Check every installation manifest in infra/installationen against installation.schema.json.
 
     check.py [MANIFEST...]     default: every infra/installationen/*.yaml; exit 1 on a finding
     check.py --ende INSTALLATION [IDENTITY_JSON]
-                               print the end date of a throw-away Cell (spec 11, "Abbau einer Cell"), exit 2 for every other
+                               print the end date of a throw-away Cell, exit 2 for every other
                                Cell; IDENTITY_JSON (tofu output -json cell_identity of infra/cell) must carry the same date
 
 Also checks the schema itself: every field carries description, an allowed-value keyword, default or required
@@ -245,7 +245,7 @@ def validate_schema(doc, schema_path=SCHEMA):
 
 
 def schema_findings(schema, path="$"):
-    """Spec 55 section 4 point 2: the parts every field carries."""
+    """The parts every field carries."""
     out = []
     for name, f in schema.get("properties", {}).items():
         p = f"{path}.{name}"
@@ -276,7 +276,7 @@ def dig(doc, *keys):
 
 
 def namen(doc):
-    """The account-wide names of a permanent Cell: each rule of namen.json with its prefix (spec 11, "Kontoweite Namen")."""
+    """The account-wide names of a permanent Cell: each rule of namen.json with its prefix."""
     praefix = doc["spec"]["namen"]["praefix"]
     return {k: v.replace("<praefix>", praefix) for k, v in json.loads(NAMEN.read_text(encoding="utf-8")).items()}
 
@@ -300,7 +300,7 @@ def datum(value):
 
 
 def ende_grund(doc, konto):
-    """Why a Cell is no throw-away Cell, or None (spec 11, "Abbau einer Cell"). Decided at birth by its input alone: a real date
+    """Why a Cell is no throw-away Cell, or None. Decided at birth by its input alone: a real date
     in lebensdauer, no wiederaufbauVon, not the kontoweiteInstallation of an account of ours. The same closed rule as endet in
     infra/root.hcl and infra/cell/identity.tf: whatever it cannot read keeps the installation."""
     name, spec = dig(doc, "metadata", "name"), doc.get("spec", {})
@@ -1039,7 +1039,7 @@ def manifest_findings(paths, schema):
             if port in ports:
                 out.append(f"{path.name}: tunnelPort {port} is also used by {ports[port]}")
             ports[port] = path.name
-        # Account-wide names (spec 11): one owner per registry, one prefix and one state without workspace per account.
+        # Account-wide names: one owner per registry, one prefix and one state without workspace per account.
         account, registry = dig(doc, "spec", "account"), dig(doc, "spec", "registry")
         if isinstance(registry, dict):
             where = f"{registry.get('account')}/{registry.get('region')}/{registry.get('pfad')}"

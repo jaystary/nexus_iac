@@ -23,6 +23,6 @@ Part of `make ausrollen`, after `infra/cell` and `infra/cell-addons`, before `in
 
 `rds-ca/eu-central-1-bundle.pem` is AWS's certificate bundle of the region (<https://truststore.pki.rds.amazonaws.com/eu-central-1/eu-central-1-bundle.pem>).
 
-## Mode C
+## Operation without a model
 
 No model takes part.

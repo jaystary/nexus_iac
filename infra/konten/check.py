@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check every account file in infra/konten against konto.schema.json (Spec 55 P3).
+"""Check every account file in infra/konten against konto.schema.json.
 
     check.py [ACCOUNT_FILE...]       default: every infra/konten/*.yaml; exit 1 on a finding
     check.py --wert ACCOUNT_FILE PATH print one value (PATH like spec.quote.vcpuOnDemand) of a valid file; exit 1 otherwise
@@ -70,7 +70,7 @@ def file_findings(path, schema):
 
 
 def owner_findings(path, doc):
-    """The account's kontoweiteInstallation is a permanent Cell of infra/installationen beside infra/konten in this account (spec 11)."""
+    """The account's kontoweiteInstallation is a permanent Cell of infra/installationen beside infra/konten in this account."""
     owner, account = installationen.dig(doc, "spec", "kontoweiteInstallation"), installationen.dig(doc, "metadata", "name")
     if owner is None:
         return [f"{path.name}: kontoweiteInstallation missing; the account needs one owner of its account-wide objects"]

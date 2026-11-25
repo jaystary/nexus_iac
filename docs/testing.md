@@ -9,7 +9,7 @@ Nothing runs on a developer's laptop. `make pre-ci` runs on CI runners on a buil
 `AGENTS.md` ("Proof") separates offline checks from the live AWS probe proof. Mapping those to the claim levels of the kernel's `REPORT.md` sections 4.1 to 4.3 (`proved`, `checked on the code within bounds`, `decided`, `tested`), every check in this repository is **tested**:
 
 - **Offline checks (`make pre-ci`):** tested on cases, static schemas, OpenTofu validation, Helm renders and golden diffs. By rule (`AGENTS.md`), offline tests are limited to four kinds — guards against data loss, access rules, input lints and generator drift — with no mock tests of AWS. In practice `make pre-ci` also runs unit tests for helper scripts, toolchain fetching, chart/render rules and mirror consumers (row "All Python unit tests" below).
-- **Live proof (probe installation):** tested on a real AWS probe installation (`plan`, `apply`, nine live checks, and `destroy` with inventory count 0). Only a live apply proves AWS IAM, networking, EKS, RDS, Secrets Manager, KMS and cluster add-on behaviour.
+- **Live proof (probe installation):** tested on a real AWS probe installation (`plan`, `apply`, the live checks of SPEC 9, and `destroy` with inventory count 0). Only a live apply proves AWS IAM, networking, EKS, RDS, Secrets Manager, KMS and cluster add-on behaviour.
 
 ## Offline: `make pre-ci`
 
@@ -42,9 +42,10 @@ input files (manifests, accounts, eingabe/*)
 | Render and mirror checks | Tested: mirror images, Service/DNS rules, child charts, `otelcol-contrib validate`, mirror age and consumers | `tools/ausrollen/render_check.py`, `children.py`, `otelcol_validate.py`, `infra/spiegel/age.py`, `consumers.py` | `make pre-ci` | `pre-ci` | build server |
 | All Python unit tests | Tested: scripts, render rules, toolchain fetch, key/wait/proxy helpers, guards | all `*_test.py` and `tools/guard/test_guard.py` | `make pre-ci` | `pre-ci` | build server |
 | Comparison config lint | Tested: read-only comparison list parses cleanly | `tools/ausrollen/vergleich.py --check` | `make pre-ci` | `pre-ci` | build server |
-| Probe installation (live) | Tested on AWS: bring-up, 9 checks of SPEC 9, teardown to inventory 0 (KMS keys scheduled 7d) | `docs/SPEC.md` section 9, `tools/ausrollen/ausserhalb-iac.md` | `make ausrollen-plan`, `make ausrollen`, `make abbauen-plan`, `make abbauen` | none (by rule) | AWS probe (coordinator only) |
-| Live declaration drift | Tested on AWS: fresh `infra/installation` render equals `origin/main:installation.yaml` in Forgejo | `Makefile` (`installation-diff`) | `make installation-diff INSTALLATION=<name>` | none | live installation |
-| Live comparison | Tested on AWS: read-only comparison of a rolled-out installation against a reference | `tools/ausrollen/vergleich.py` | `python3 tools/ausrollen/vergleich.py lesen` / `vergleichen` | none | live installation, read-only |
+| Runbook names | Tested: every `make <target>` of the runbook is a Makefile target, and every repository path in its commands exists | `tools/ausrollen/runbook_test.py` | `make pre-ci` | `pre-ci` | build server |
+| Probe installation (live) | Tested on AWS: bring-up from `main`, the checks each run in [`probe-runs.md`](probe-runs.md) lists (with what it did not run), Streams out through the Gate, teardown to inventory 0; KMS keys kept, scheduling them is the teardown's last step, on the owner's go | `docs/SPEC.md` section 9, `tools/ausrollen/ausserhalb-iac.md` | `make ausrollen-plan`, `make ausrollen`, `make abbauen-plan`, `make abbauen` | none (by rule) | AWS probe (coordinator only) |
+| Live declaration drift | Tested on AWS: fresh `infra/installation` render equals `origin/main:installation.yaml` in Forgejo; runs in [`probe-runs.md`](probe-runs.md) | `Makefile` (`installation-diff`) | `make installation-diff INSTALLATION=<name>` | none | live installation |
+| Live comparison | Not run on an installation of this repository: read-only comparison of a rolled-out installation against a reference | `tools/ausrollen/vergleich.py` | `python3 tools/ausrollen/vergleich.py lesen` / `vergleichen` | none | live installation, read-only |
 
 To count current OpenTofu roots, Terragrunt units, `.tftest.hcl` files and runs, charts, and Python tests from the repository root:
 
@@ -61,7 +62,7 @@ grep -rn 'def test_' $(find . -name '*_test.py' -o -name 'test_*.py') | wc -l
 
 [`docs/SPEC.md` section 9](SPEC.md#9-the-live-proof) specifies the live proof: a standalone probe installation in `eu-central-1` with one `admin` Stream `probe`, brought up in dependency order (`infra/cell` -> `make spiegel` -> `make ausrollen` -> `infra/zentrale/keycloak` through `keycloak_proxy.py` -> bootstrap -> `infra/installation` -> `infra/cell-addons` -> `streams/probe.yaml`), followed by nine checks (Stream readiness, OIDC login, workload isolation, workload token acceptance, snapshot and restore using the workspace layer's restore runbook, layer preflight and `make installation-diff`, Argo CD sync, Forgejo status check, and teardown with inventory count 0 and KMS keys scheduled with a 7-day deletion window).
 
-Only the coordinator runs commands against AWS, and every `apply` requires the owner's explicit approval (`AGENTS.md`). Pull-request proofs run on the pull request's head rebased on `main` (`AGENTS.md`); the full live proof of [`docs/SPEC.md` section 9](SPEC.md#9-the-live-proof) runs from `main`. Hourly billed objects in `eu-central-1` cost 0.32 USD/h (7.70 USD per 24 h; storage, snapshots, secrets, keys and data transfer are extra, `docs/SPEC.md` section 9).
+The runs from 25.11.2026 on are recorded in [`probe-runs.md`](probe-runs.md). Only the coordinator runs commands against AWS, and every `apply` requires the owner's explicit approval (`AGENTS.md`). Pull-request proofs run on the pull request's head rebased on `main` (`AGENTS.md`); the full live proof of [`docs/SPEC.md` section 9](SPEC.md#9-the-live-proof) runs from `main`. Hourly billed objects in `eu-central-1` cost 0.32 USD/h (7.70 USD per 24 h; storage, snapshots, secrets, keys and data transfer are extra, `docs/SPEC.md` section 9).
 
 ## Where it runs
 
@@ -94,14 +95,14 @@ Runbook sections in [`tools/ausrollen/ausserhalb-iac.md`](../tools/ausrollen/aus
 
 ## What this does not prove
 
-- **No in-repo probe record:** live probe runs are recorded only in pull request bodies; no file in Git records which commit was last proven live or its run outputs.
-- **No scheduled drift check:** no CI workflow runs a periodic "plan shows no change" check on a standing installation (`.github/workflows/pre-ci.yml` runs `make pre-ci` only).
-- **Unchecked runbook:** nothing checks `tools/ausrollen/ausserhalb-iac.md` against the current units, and `tools/ausrollen/README.md` is German and still describes the older Cell model.
+- **The probe record is written by hand:** [`probe-runs.md`](probe-runs.md) holds the runs from 25.11.2026 on, from their logs (commit, host chart, steps passed, faults fixed, teardown and inventory); nothing checks it against the logs, and the runs before it stand only in issue and pull request comments.
+- **No scheduled drift check:** no CI workflow runs a periodic "plan shows no change" check on a standing installation (`.github/workflows/pre-ci.yml` runs `make pre-ci` only); until one stands, the check is the manual step under the table "Order of an installation" of `tools/ausrollen/ausserhalb-iac.md`.
+- **Runbook checked by names only:** `tools/ausrollen/runbook_test.py` checks that the targets and paths of `tools/ausrollen/ausserhalb-iac.md` exist, not that its steps work; only a probe run shows that.
 - **Narrow `tofu test` scope:** only provider-free helper modules have `.tftest.hcl` files (`infra/cell/kapazitaet`, `infra/datenbank/ed25519`); no root uses a mock provider.
 - **Open live points:** [`docs/SPEC.md` section 12](SPEC.md#12-open-points) lists AWS-side behaviour not yet proven live (including Cilium L7 chaining on EKS 1.36, `aws_kms` SPIRE key manager, and KMS kernel signing).
 - **No branch protection on `main`:** waiting for green `pre-ci` and review is enforced by the coordinator, not by GitHub.
 
 ## Kept in step
 
-- `tools/guard/guard.py` (run first in `make pre-ci`) checks the method table in this file: every workflow file in `.github/workflows/` must parse jobs and every CI job must appear in `CI job`; every `Makefile` target outside its explicit non-checking exclude list (`toolchain`, `spiegel`, `host-golden`) must appear as `make <target>` in `Command`; every `make <target>` in `Command` must exist in `Makefile`; every `*.tftest.hcl` must be named in `Where`; and every tracked Python test file outside `tools/guard/` (`*_test.py`, `test_*.py`) must appear in a `pre-ci` recipe line of `Makefile` (`tools/guard/` itself is excluded from `guard.py`'s file scan and run via `unittest discover -s tools/guard` in `pre-ci`).
-- `tools/guard/test_guard.py` verifies that removing a CI job, removing `make <target>` while keeping the target name elsewhere, or leaving a Python test file out of the `pre-ci` recipe makes the guard fail.
+- `tools/guard/guard.py` (run first in `make pre-ci`) checks the method table in this file: every workflow file in `.github/workflows/` must parse jobs and every CI job must appear in `CI job`; every `Makefile` target outside its explicit non-checking exclude list (`toolchain`, `spiegel`, `host-golden`) must appear as `make <target>` in `Command`; every `make <target>` in `Command` must exist in `Makefile`; every `*.tftest.hcl` must be named in `Where`; every row whose `Claim` starts with `Tested on AWS` must cite `probe-runs.md`; and every tracked Python test file outside `tools/guard/` (`*_test.py`, `test_*.py`) must appear in a `pre-ci` recipe line of `Makefile` (`tools/guard/` itself is excluded from `guard.py`'s file scan and run via `unittest discover -s tools/guard` in `pre-ci`).
+- `tools/guard/test_guard.py` verifies that removing a CI job, removing `make <target>` while keeping the target name elsewhere, leaving a Python test file out of the `pre-ci` recipe, or a `Tested on AWS` row without `probe-runs.md` makes the guard fail.

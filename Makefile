@@ -61,6 +61,7 @@ pre-ci: toolchain
 	$(PYTHON) infra/spire/aws/destroy_exclude_test.py
 	$(PYTHON) infra/datenbank/destroy_exclude_test.py
 	$(PYTHON) tools/ausrollen/vergleich.py --check
+	$(PYTHON) tools/ausrollen/runbook_test.py
 	$(PYTHON) tools/toolchain/fetch_test.py
 	$(PYTHON) infra/host/observability/render_test.py
 	$(PYTHON) tools/ausrollen/otelcol_validate_test.py

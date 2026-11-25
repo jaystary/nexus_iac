@@ -1,4 +1,4 @@
-# Pflicht-Tags jeder AWS-Ressource (Spec 03 Abschnitt 3, E-229 Punkte 4 und 5); Schema daneben: tags.schema.json.
+# Pflicht-Tags jeder AWS-Ressource; Schema daneben: tags.schema.json.
 # Jede OpenTofu-Wurzel rendert diese Datei mit templatefile() in die default_tags ihres AWS-Providers und setzt dabei den
 # Platzhalter eigner; tools/tags/lint.py weist eine Wurzel ab, die das nicht tut. Ein neuer Schlüssel mit festem Wert
 # erreicht beim nächsten Plan jede Wurzel; ein neuer Platzhalter lässt den Plan jeder Wurzel scheitern, bis sie ihn setzt.

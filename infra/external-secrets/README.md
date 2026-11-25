@@ -28,6 +28,6 @@ One variable `eingabe`: `eingabe/<installation>.yaml` with `installation`, `name
 
 `python3 infra/external-secrets/access_check.py <installation> <render>...` (part of `make pre-ci`) holds the access rule as declared data: each role reads only its namespace's prefix, and every store, `ExternalSecret` and `PushSecret` of the host chart and the release `zentrale` stays inside the prefix of its own namespace. Every line of `main.tf` that grants or bounds access is written out in the checker, so a change shows in review; an `erzeugen` entry without fields or with a `version` below 1 fails. `access_check_test.py` plants one counter-example per rule.
 
-## Mode C and outages
+## Operation without a model, and outages
 
 No step needs a model. If Secrets Manager or STS fails, the last written Kubernetes Secrets stay (`deletionPolicy: Retain`) and pods go on running; new values come after the outage. Cost *(proposal)*: 0.40 USD per secret and month.
