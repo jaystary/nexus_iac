@@ -345,14 +345,12 @@ Expected output: `schema infra/installation/schema/installation.schema.json: ok`
 
 ### A6.3 · First PR (`installation.yaml`), local clone `<decl>`, and status requirement
 
-Needs: A5.2 (`python3 infra/forgejo-bau/bootstrap.py <installation>` already ran) and A6.2. Open `kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/forgejo 8444:8444` in another terminal, then run this shared setup once in your working shell (used by both Form A and Form B as well as A6.4 and A6.6). Wait for `ConfigMap/<controllerNs>/git-ca` and for `deploy/workspace-controller` to finish rolling out first (the ConfigMap appears ~1 min after the full apply once `Application/host` syncs `rueck.zentraleCa`, and the controller mounts `git-ca` as a non-optional volume so it sits in mount backoff until then) before opening the first pull request:
+Needs: A5.2 (`python3 infra/forgejo-bau/bootstrap.py <installation>` already ran) and A6.2. Open `kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/forgejo 8444:8444` in another terminal, then run this shared setup once in your working shell (used by both Form A and Form B as well as A6.4 and A6.6). Wait for `ConfigMap/<controllerNs>/git-ca` first (it appears ~1 min after the full apply once `Application/host` syncs `rueck.zentraleCa`) before opening the first pull request. `deploy/workspace-controller` does not exist yet: `Application/installation` makes it only after `installationReady: true`, so its wait is in A6.4 (B6.2 step 3 with `spec.core`):
 
 ```sh
 I=<installation>; R=<region>; F=<factory>; REPO=<owner>/<repository>; CTRL_NS=<controllerNs>
 i=0; until kubectl --context "$I" -n "$CTRL_NS" get configmap git-ca >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for ConfigMap/$CTRL_NS/git-ca" >&2; break; }; sleep 2; done
 kubectl --context "$I" -n "$CTRL_NS" get configmap git-ca >/dev/null
-i=0; until kubectl --context "$I" -n "$CTRL_NS" get deploy workspace-controller >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for deploy/$CTRL_NS/workspace-controller" >&2; break; }; sleep 2; done
-kubectl --context "$I" -n "$CTRL_NS" rollout status deploy/workspace-controller --timeout=300s
 CA=$(mktemp)
 kubectl --context "$I" -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "$CA"
 RO_TOK=$(aws secretsmanager get-secret-value --region "$R" --secret-id "fabrik/$F/$I/argocd/argocd-deklaration" --query SecretString --output text | tr -d '\r\n')
@@ -417,12 +415,15 @@ TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>
 i=0; until kubectl --context <installation> -n argocd get application host installation >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for Applications host/installation" >&2; break; }; sleep 2; done
 kubectl --context <installation> -n argocd get application host installation \
   -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status}{"\n"}{end}'
+i=0; until kubectl --context <installation> -n <controllerNs> get deploy workspace-controller >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for deploy/<controllerNs>/workspace-controller" >&2; break; }; sleep 2; done
+kubectl --context <installation> -n <controllerNs> rollout status deploy/workspace-controller --timeout=300s
 ```
 
 Expected output:
 ```text
 host=Synced/Healthy
 installation=Synced/Healthy
+deployment "workspace-controller" successfully rolled out
 ```
 
 (If `host` was just upgraded to `0.1.12` or later and `ExternalSecret/git-token` in `<controllerNs>` is still waiting on retry backoff, run the force-sync command in A5.2.) Because this step edits `infra/installationen/<installation>.yaml` and applies only `infra/cell-addons`, finish with a full `make ausrollen INSTALLATION=<installation>` (passing `KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>` if the Keycloak proxy is running) so `infra/cell`'s `cell_identity.manifest_sha256` output updates (`0` resource changes) and subsequent `make ausrollen-plan` is clean.
@@ -436,6 +437,40 @@ make installation-diff INSTALLATION=<installation>
 ```
 
 Expected output: empty output, exit `0` (compares a fresh `tofu plan`/`show` render of `infra/installation`'s inputs against `origin/main:installation.yaml`; exits `1` with unified diff on any drift). Subsequent changes to `installation.yaml` go through a pull request on the declaration repository.
+
+Then fact 4 of "Installation ready" (`docs/SPEC.md` section 3): from a temporary pod in host namespace `zentrale` (admitted by `NetworkPolicy/zentrale-keycloak`), the realm's discovery document answers `200` under the installation CA, and its `issuer` equals `installation.identity.issuer` of `installation.yaml` on `main` (read from `<decl>`). The CA comes from public `ConfigMap/<controllerNs>/git-ca` over stdin; the `EXIT` trap removes the pod:
+
+```sh
+(
+  set -eu
+  I=<installation>
+  WANT=$(awk -F'"' '$2 == "issuer" {print $4; exit}' ".artifacts/ausrollen/$I/deklaration/installation.yaml")
+  ISSUER_CA=$(kubectl --context "$I" -n <controllerNs> get configmap git-ca -o jsonpath='{.data.ca\.crt}')
+  test -n "$WANT" && test -n "$ISSUER_CA"
+  REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
+  PY_IMG="$REGISTRY/spiegel/docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67"
+  trap 'kubectl --context "$I" -n zentrale delete pod issuer-check --ignore-not-found >/dev/null || true' EXIT
+  kubectl --context "$I" -n zentrale delete pod issuer-check --ignore-not-found >/dev/null
+  kubectl --context "$I" -n zentrale run issuer-check --image="$PY_IMG" --restart=Never --overrides="$(jq -nc --arg img "$PY_IMG" '{
+    spec:{automountServiceAccountToken:false,terminationGracePeriodSeconds:1,
+    securityContext:{runAsNonRoot:true,runAsUser:1000,seccompProfile:{type:"RuntimeDefault"}},
+    containers:[{name:"issuer-check",image:$img,command:["sleep","120"],
+    securityContext:{allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]}}}]}}')" >/dev/null
+  kubectl --context "$I" -n zentrale wait pod/issuer-check --for=condition=Ready --timeout=120s >/dev/null
+  printf '%s\n' "$ISSUER_CA" | kubectl --context "$I" -n zentrale exec -i issuer-check -- python3 -B -c '
+import json, ssl, sys, urllib.request
+url, want = sys.argv[1], sys.argv[2]
+ctx = ssl.create_default_context(cadata=sys.stdin.read())
+with urllib.request.urlopen(url, context=ctx, timeout=15) as r:
+    status, issuer = r.status, json.load(r).get("issuer", "")
+print(f"discovery HTTP {status} issuer {issuer} matches={issuer == want}")
+if status != 200 or issuer != want:
+    raise SystemExit(1)
+' "https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm>/.well-known/openid-configuration" "$WANT"
+)
+```
+
+Expected output: `discovery HTTP 200 issuer https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm> matches=True`.
 
 ### A6.6 · Live proof and clean teardown (`docs/SPEC.md` section 9)
 
@@ -1460,7 +1495,11 @@ i=0; until kubectl --context "$I" -n core get deploy nexus-kernel-node >/dev/nul
 kubectl --context "$I" -n core wait deploy/nexus-kernel-node --for=condition=Available --timeout=300s
 i=0; until [ -n "$(kubectl --context "$I" -n core get pod -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node -o name 2>/dev/null)" ]; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for nexus-kernel-node pod" >&2; break; }; sleep 2; done
 kubectl --context "$I" -n core wait pod -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node --for=condition=Ready --timeout=300s
+i=0; until kubectl --context "$I" -n "<controllerNs>" get deploy workspace-controller >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for deploy/workspace-controller" >&2; break; }; sleep 2; done
+kubectl --context "$I" -n "<controllerNs>" rollout status deploy/workspace-controller --timeout=300s
 ```
+
+Expected output: `host=Synced/Healthy`, `kernel=Synced/Healthy`, `installation=Synced/Healthy`, `model-gateway=True`, `model-gateway-internal=True`, `condition met` for the Deployment and the pod, then `deployment "workspace-controller" successfully rolled out`.
 
 4a. Verify the rendered node input with `kernel-node check` (N59b; prints `{"loaded":"/etc/nexus/input/input.json","skipped":["database","listen"]}` using `NEXUS_NODE_INPUT` from the pod environment, and can also be run offline against any rendered input via `NEXUS_NODE_INPUT=<input.json> kernel-node check`), the EKS Pod Identity association and Cilium rule, and Mimir TLS trust (`ConfigMap/metrics-ca`) + `ConfigMap/nexus-cell-key-list` in `<controllerNs>`:
 
