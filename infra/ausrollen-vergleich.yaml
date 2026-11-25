@@ -11,7 +11,7 @@
 apiVersion: fabrik.example.org/v1alpha1
 kind: AusrollenVergleich
 # Where a Factory name stands as that name (templates of blaupause/, infra/external-secrets): only there, and as a whole
-# field, is it replaced, never inside another literal (namespace eso-probe, node pool m1-pilot keep their names in every Cell).
+# field, is it replaced, never inside another literal (namespace eso-probe keeps its name in every Cell).
 factoryNamen: [fab-<factory>, kontext-<factory>, factory-<factory>, factory_<factory>, factory-operator-<factory>, <factory>/,
                <factory>-host-, <factory>-hookd-, <factory>-blueprint-, e42-hookd-<factory>, stream-vorschlag-<factory>,
                teilen-<factory>, fabrik-simulation-<factory>, token-broker-ausfuehrer-<factory>]

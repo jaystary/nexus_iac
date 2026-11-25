@@ -1,5 +1,5 @@
-# Kata 4.3.1 (CLH/runtime-rs) for nodes that carry the label <labelPrefix>/kata=true, which only the node class sandboxed
-# sets. The DaemonSet keeps OnDelete, so a change here never restarts containerd on its own.
+# Kata 4.3.1 (CLH/runtime-rs) for nodes that carry the label <labelPrefix>/runtime=sandboxed from the own-pool NodePool
+# template. The DaemonSet keeps OnDelete, so a change here never restarts containerd on its own.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -76,9 +76,9 @@ spec:
       resources:
       - nodes
   validations:
-  - expression: has(oldObject.metadata.labels) && '{{ .Values.installation.labelPrefix }}/kata' in oldObject.metadata.labels && oldObject.metadata.labels['{{ .Values.installation.labelPrefix }}/kata']
-      == 'true'
-    message: Kata installer may change only nodes labelled for Kata
+  - expression: has(oldObject.metadata.labels) && '{{ .Values.installation.labelPrefix }}/runtime' in oldObject.metadata.labels && oldObject.metadata.labels['{{ .Values.installation.labelPrefix }}/runtime']
+      == 'sandboxed'
+    message: Kata installer may change only nodes labelled for the sandboxed runtime
   - expression: object.spec == oldObject.spec
     message: Kata installer may not change a node spec
   - expression: has(object.metadata.labels) && object.metadata.labels.all(k, (k.startsWith('katacontainers.io/') || k.startsWith('kata-deploy.katacontainers.io/'))
@@ -330,11 +330,15 @@ spec:
           name: custom-configs
           readOnly: true
       nodeSelector:
-        {{ .Values.installation.labelPrefix }}/kata: 'true'
-        kubernetes.io/arch: amd64
+        {{ .Values.installation.labelPrefix }}/runtime: sandboxed
       priorityClassName: system-node-critical
       serviceAccountName: kata-deploy-sa
       terminationGracePeriodSeconds: 600
+      # Own pools taint their nodes with <labelPrefix>/pool=<stream>:NoSchedule; nodeSelector keeps this installer on sandboxed nodes only.
+      tolerations:
+      - effect: NoSchedule
+        key: {{ .Values.installation.labelPrefix }}/pool
+        operator: Exists
       volumes:
       - emptyDir: {}
         name: tmp
@@ -389,8 +393,6 @@ spec:
           name: kata-deploy-custom-configs
         name: custom-configs
   updateStrategy:
-    rollingUpdate:
-      maxUnavailable: 1
     type: OnDelete
 ---
 apiVersion: node.k8s.io/v1
@@ -413,7 +415,4 @@ overhead:
     memory: 130Mi
 scheduling:
   nodeSelector:
-    {{ .Values.installation.labelPrefix }}/kata: 'true'
-    kata-deploy.katacontainers.io/default: 'true'
-    katacontainers.io/kata-runtime: 'true'
-    kubernetes.io/arch: amd64
+    {{ .Values.installation.labelPrefix }}/runtime: sandboxed

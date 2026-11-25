@@ -18,7 +18,7 @@
       "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
     },
     "factoryNamen": {
-      "description": "Die Namensformen, in denen der Name der Factory einer Cell als dieser Name steht, je mit <factory> genau einmal und Text daneben (fab-<factory>, <factory>/). Nur dort und als ganzes Feld (zwischen Leerraum, Anführungszeichen, =, :, Klammern und Komma, nie nach /) wird er bei gleich-nach-namen ersetzt, nie als Teil eines anderen Namens (eso-probe, m1-pilot). Eine fehlende Form zeigt sich als Abweichung, nie als Gleichheit.",
+      "description": "Die Namensformen, in denen der Name der Factory einer Cell als dieser Name steht, je mit <factory> genau einmal und Text daneben (fab-<factory>, <factory>/). Nur dort und als ganzes Feld (zwischen Leerraum, Anführungszeichen, =, :, Klammern und Komma, nie nach /) wird er bei gleich-nach-namen ersetzt, nie als Teil eines anderen Namens (eso-probe). Eine fehlende Form zeigt sich als Abweichung, nie als Gleichheit.",
       "type": "array",
       "minItems": 1,
       "uniqueItems": true,

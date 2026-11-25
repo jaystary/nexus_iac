@@ -98,6 +98,25 @@
                   }
                 }
               }
+            },
+            "sandboxed": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "nestedVirtualization": {
+                  "type": "boolean",
+                  "description": "Absent, true: sets cpuOptions.nestedVirtualization: enabled on EC2NodeClass sandboxed."
+                },
+                "instanceFamilies": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z][0-9]+[a-z0-9-]*$"
+                  }
+                }
+              }
             }
           }
         },

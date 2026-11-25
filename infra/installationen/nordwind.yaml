@@ -34,8 +34,13 @@ spec:
     podPidsLimit: 4096
     shared:
       limits:
-        cpu: "16"
+        cpu: "10"
         memory: 64Gi
+    # Proposal: x86_64 nested virtualization on m7i (m7i.xlarge, 4 vCPU) instead of .metal.
+    sandboxed:
+      nestedVirtualization: true
+      instanceFamilies:
+        - m7i
   workspaces:
     labelPrefix: ws.nordwind.example.org
     controller:
@@ -68,7 +73,7 @@ spec:
   factory: werk
   host:
     chart:
-      version: 0.1.10
+      version: 0.1.11
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     observability:
       version: 0.1.1

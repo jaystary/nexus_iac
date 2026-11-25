@@ -455,7 +455,7 @@ def _word(value):
 def _factory(value, forms):
     """Where a Factory name stands as that name: a whole field (between blanks, quotes, =, :, brackets and commas, never
     after a /), or in one of the declared forms (factoryNamen: fab-<factory>, <factory>/), which start a name. Never as a
-    word inside another literal (eso-probe, m1-pilot, /eso-probe/probe), which stays as it is in both Cells."""
+    word inside another literal (eso-probe, /eso-probe/probe), which stays as it is in both Cells."""
     v = re.escape(value)
     out = [re.compile(rf"(?<![^\s\"'=:\[{{(,])(){v}()(?![^\s\"'\]}}),:])")]
     for form in forms:
