@@ -471,10 +471,13 @@ Expected output: `statefulset.apps/vc-probe condition met`, and `stream-probe=Sy
 
 **3. Human login (`kubectl oidc-login`), `auth whoami`, and `get ns` through `svc/entry`:**
 
+Read the installation CA from public `ConfigMap/<controllerNs>/git-ca` (the `zentrale-ca` certificate shared by Forgejo and Keycloak) and pin the Stream API server's live TLS serving certificate from the handshake through `svc/entry` instead of reading `Secret/zentrale-ca` or `Secret/vc-probe` (keeps private keys off the operator's machine; `kubectl` still enforces the pinned certificate's validity and `probe.<domain>` SAN; `$CA_DIR` is removed in step 6):
+
 ```sh
 CA_DIR=$(mktemp -d)
-kubectl --context "$I" -n zentrale get secret zentrale-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > "$CA_DIR/inst-ca.pem"
-kubectl --context "$I" -n stream-probe get secret vc-probe -o jsonpath='{.data.certificate-authority}' | base64 -d > "$CA_DIR/probe-ca.pem"
+kubectl --context "$I" -n <controllerNs> get configmap git-ca -o jsonpath='{.data.ca\.crt}' > "$CA_DIR/inst-ca.pem"
+(openssl s_client -connect 127.0.0.1:9443 -servername "probe.<domain>" </dev/null 2>/dev/null || true) \
+  | openssl x509 > "$CA_DIR/probe-ca.pem"
 ID_TOK=$(kubectl oidc-login get-token \
   --oidc-issuer-url="https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm>" \
   --oidc-client-id=stream-probe-login --oidc-pkce-method=S256 \
@@ -504,6 +507,89 @@ vk -n default delete pod iso-check --ignore-not-found
 ```
 
 Expected output: `dns_rc=2` (no IP printed) and `wget: download timed out` with `api_rc=1`.
+
+**4a. Workload OIDC token exchange (`docs/SPEC.md` section 9 check 4):**
+
+Create ServiceAccount `workload` in the virtual cluster's `default` namespace (if absent), mint a 600 s projected token with the realm issuer as `--audience` (note: issue #7 and `docs/SPEC.md` section 9 check 4 say `--audience <stream client>`, but the workspace layer configures Keycloak's per-Stream identity provider to expect the realm issuer), and post it as `client_assertion` from a temporary pod in host namespace `zentrale` (admitted by `NetworkPolicy/zentrale-keycloak`). The public CA comes from `ConfigMap/<controllerNs>/git-ca` (the `zentrale-ca` certificate shared by Forgejo and Keycloak, reading no Secret); both token and CA pass over stdin, never argv or stdout, and only the HTTP status and decoded `azp` claim are printed. The subshell `EXIT` trap removes `pod/oidc-check` and deletes `serviceaccount/workload` if this step created it:
+
+```sh
+(
+  set -eu
+  STREAM=probe
+  ISSUER="https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm>"
+  REGISTRY=${REGISTRY:-$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)}
+  PY_IMG="$REGISTRY/spiegel/docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67"
+  CREATED_SA=0
+  cleanup() {
+    kubectl --context "$I" -n zentrale delete pod oidc-check --ignore-not-found >/dev/null || true
+    if [ "$CREATED_SA" -eq 1 ]; then
+      vk -n default delete serviceaccount workload --ignore-not-found >/dev/null || true
+    fi
+  }
+  trap cleanup EXIT
+
+  if ! vk -n default get serviceaccount workload >/dev/null 2>&1; then
+    vk -n default create serviceaccount workload >/dev/null
+    CREATED_SA=1
+  fi
+  WT=$(vk -n default create token workload --audience "$ISSUER" --duration 600s)
+  ISSUER_CA=$(kubectl --context "$I" -n <controllerNs> get configmap git-ca -o jsonpath='{.data.ca\.crt}')
+  test -n "$WT" && test -n "$ISSUER_CA"
+
+  kubectl --context "$I" -n zentrale delete pod oidc-check --ignore-not-found >/dev/null
+  kubectl --context "$I" -n zentrale run oidc-check --image="$PY_IMG" --restart=Never --overrides="$(jq -nc --arg img "$PY_IMG" '{
+    spec:{automountServiceAccountToken:false,terminationGracePeriodSeconds:1,
+    securityContext:{runAsNonRoot:true,runAsUser:1000,seccompProfile:{type:"RuntimeDefault"}},
+    containers:[{name:"oidc-check",image:$img,command:["sleep","300"],
+    securityContext:{allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]}}}]}}')" >/dev/null
+  kubectl --context "$I" -n zentrale wait pod/oidc-check --for=condition=Ready --timeout=120s >/dev/null
+
+  printf '%s\n%s\n' "$WT" "$ISSUER_CA" | kubectl --context "$I" -n zentrale exec -i oidc-check -- \
+    python3 -B -c '
+import base64, json, ssl, sys, urllib.error, urllib.parse, urllib.request
+issuer, client_id = sys.argv[1], sys.argv[2]
+token, ca = sys.stdin.read().split("\n", 1)
+token, ca = token.strip(), ca.strip()
+if not token or not ca:
+    raise SystemExit("missing workload token or issuer CA")
+body = urllib.parse.urlencode({
+    "grant_type": "client_credentials",
+    "client_id": client_id,
+    "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+    "client_assertion": token,
+}).encode()
+req = urllib.request.Request(
+    issuer.rstrip("/") + "/protocol/openid-connect/token",
+    data=body,
+    headers={"Content-Type": "application/x-www-form-urlencoded"},
+    method="POST",
+)
+ctx = ssl.create_default_context(cadata=ca)
+try:
+    with urllib.request.urlopen(req, context=ctx, timeout=15) as r:
+        status, data = r.status, json.loads(r.read().decode("utf-8"))
+except urllib.error.HTTPError as e:
+    raw = e.read().decode("utf-8", "replace")
+    try:
+        err = json.loads(raw)
+        detail = " ".join(x for x in (err.get("error", ""), err.get("error_description", "")) if x) if isinstance(err, dict) else e.reason
+    except Exception:
+        detail = e.reason
+    print(f"HTTP {e.code} {detail}".strip())
+    raise SystemExit(1)
+parts = data.get("access_token", "").split(".")
+if len(parts) < 2:
+    raise SystemExit(f"HTTP {status} missing JWT access_token")
+seg = parts[1] + "=" * (-len(parts[1]) % 4)
+azp = json.loads(base64.urlsafe_b64decode(seg).decode("utf-8")).get("azp", "")
+print(f"HTTP {status} azp: {azp}")
+if status != 200 or azp != client_id:
+    raise SystemExit(1)
+' "$ISSUER" "stream-$STREAM"
+)
+```
+
+Expected output: `HTTP 200 azp: stream-probe` (for another Stream `<name>`, set `STREAM=<name>` and expect `azp: stream-<name>`).
 
 **5. Snapshot and restore drill:**
 
@@ -535,56 +621,81 @@ Expected output: all three checks (`preflight --dry-run`, `preflight --check-k8s
 
 **7. Clean teardown (throw-away installation only):**
 
-(1a) Detach `probe` via PR, wait for `<statusContext>/check`, merge, and wait for `detached` sync (scales `vc-probe` to 0 and prunes `AppProject/stream-probe`, `TLSRoute`, and syncer RBAC while the controller removes Keycloak client `stream-probe-login`):
+(1a) Detach `probe` via PR, wait for `<statusContext>/check`, merge, and wait for `detached` sync (scales `vc-probe` to 0 and prunes `AppProject/stream-probe`, `TLSRoute`, and syncer RBAC while the controller removes Keycloak client `stream-probe-login`), then wait up to 90 s for the controller's `detached_prune_status` log for `probe` to report `"ready_for_deletion":true` so identity cleanup completes before (1b):
 
 ```sh
-FILE_SHA=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml?ref=main" | jq -er '.sha')
-DETACH_YAML=$(printf '%s\n' "$PROBE_YAML" | sed 's/lifecycle: active/lifecycle: detached/')
-SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$FILE_SHA" --arg c "$(printf '%s\n' "$DETACH_YAML" | base64 | tr -d '\n')" \
-  '{sha:$sha,branch:"main",new_branch:"a6-detach-probe",message:"chore: detach stream probe",content:$c}')" \
-  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml" | jq -er '.commit.sha')
-PR=$(fapi -X POST -d '{"title":"Detach stream probe","head":"a6-detach-probe","base":"main"}' \
-  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
-for _ in $(seq 30); do
-  STATE=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status" \
-    | jq -r --arg ctx "<statusContext>/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
-  [ "$STATE" = "success" ] && break
-  sleep 5
-done
-test "$STATE" = "success" && fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
-  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge"
-kubectl --context "$I" -n argocd wait appproject/stream-probe --for=delete --timeout=300s
-kubectl --context "$I" -n stream-probe wait pod -l app=vcluster --for=delete --timeout=300s
+(
+  set -eu
+  FILE_SHA=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml?ref=main" | jq -er '.sha')
+  DETACH_YAML=$(printf '%s\n' "$PROBE_YAML" | sed 's/lifecycle: active/lifecycle: detached/')
+  SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$FILE_SHA" --arg c "$(printf '%s\n' "$DETACH_YAML" | base64 | tr -d '\n')" \
+    '{sha:$sha,branch:"main",new_branch:"a6-detach-probe",message:"chore: detach stream probe",content:$c}')" \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml" | jq -er '.commit.sha')
+  PR=$(fapi -X POST -d '{"title":"Detach stream probe","head":"a6-detach-probe","base":"main"}' \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
+  STATE=pending
+  for _ in $(seq 30); do
+    STATE=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status" \
+      | jq -r --arg ctx "<statusContext>/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+    case "$STATE" in success|failure|error) break ;; esac
+    sleep 5
+  done
+  echo "PR #$PR status=$STATE"
+  test "$STATE" = "success"
+  fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge" >/dev/null
+  kubectl --context "$I" -n argocd wait appproject/stream-probe --for=delete --timeout=300s
+  kubectl --context "$I" -n stream-probe wait pod -l app=vcluster --for=delete --timeout=300s
+  READY=false
+  for _ in $(seq 18); do
+    if kubectl --context "$I" -n <controllerNs> logs -l app.kubernetes.io/name=workspace-controller --all-containers=true --since=10m --tail=-1 \
+      | jq -Rre 'sub("^\\[[^]]+\\] "; "") | fromjson? | objects | ((.fields | objects | select(has("event"))) // .) | select(.event == "detached_prune_status" and .stream == "probe" and .ready_for_deletion == true)' >/dev/null; then
+      READY=true
+      break
+    fi
+    sleep 5
+  done
+  echo "detached_prune_status ready_for_deletion=$READY"
+  test "$READY" = "true"
+)
 ```
 
-(1b) Open and merge a second PR on one branch removing `streams/probe.yaml` and adding `probe` to `tombstones.yaml` so `ApplicationSet/workspace-streams` deletes `Application/stream-probe` itself (preserving cluster resources via `preserveResourcesOnDeletion: true`) and does not recreate it, then delete the Stream's snapshots and namespace:
+Expected output: `PR #<n> status=success`, `appproject.argoproj.io/stream-probe condition met`, `pod/vc-probe-0 condition met`, and `detached_prune_status ready_for_deletion=true`.
+
+(1b) Open and merge a second PR on one branch removing `streams/probe.yaml` and adding `probe` to `tombstones.yaml` so `ApplicationSet/workspace-streams` deletes `Application/stream-probe` itself (preserving cluster resources via `preserveResourcesOnDeletion: true`) and does not recreate it, then delete the Stream's snapshots and namespace. Runs in a `set -eu` subshell so a failed `<statusContext>/check` stops immediately and never merges or deletes snapshots or `namespace/stream-probe`:
 
 ```sh
-FILE_SHA=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml?ref=main" | jq -er '.sha')
-TOMB_SHA=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/tombstones.yaml?ref=main" | jq -er '.sha')
-fapi -X DELETE -d "$(jq -nc --arg sha "$FILE_SHA" \
-  '{sha:$sha,branch:"main",new_branch:"a6-delete-probe",message:"chore: remove detached stream probe"}')" \
-  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml" | jq -r '.commit.sha'
-TOMB_CONTENT=$(printf 'schema: workspaces/v1\ntombstones:\n  - probe\n' | base64 | tr -d '\n')
-SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$TOMB_SHA" --arg c "$TOMB_CONTENT" \
-  '{sha:$sha,branch:"a6-delete-probe",message:"chore: tombstone stream probe",content:$c}')" \
-  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/tombstones.yaml" | jq -er '.commit.sha')
-PR=$(fapi -X POST -d '{"title":"Remove and tombstone stream probe","head":"a6-delete-probe","base":"main"}' \
-  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
-for _ in $(seq 30); do
-  STATE=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status" \
-    | jq -r --arg ctx "<statusContext>/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
-  [ "$STATE" = "success" ] && break
-  sleep 5
-done
-test "$STATE" = "success" && fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
-  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge"
+(
+  set -eu
+  FILE_SHA=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml?ref=main" | jq -er '.sha')
+  TOMB_SHA=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/tombstones.yaml?ref=main" | jq -er '.sha')
+  fapi -X DELETE -d "$(jq -nc --arg sha "$FILE_SHA" \
+    '{sha:$sha,branch:"main",new_branch:"a6-delete-probe",message:"chore: remove detached stream probe"}')" \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml" | jq -er '.commit.sha' >/dev/null
+  TOMB_CONTENT=$(printf 'schema: workspaces/v1\ntombstones:\n  - probe\n' | base64 | tr -d '\n')
+  SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$TOMB_SHA" --arg c "$TOMB_CONTENT" \
+    '{sha:$sha,branch:"a6-delete-probe",message:"chore: tombstone stream probe",content:$c}')" \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/tombstones.yaml" | jq -er '.commit.sha')
+  PR=$(fapi -X POST -d '{"title":"Remove and tombstone stream probe","head":"a6-delete-probe","base":"main"}' \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
+  STATE=pending
+  for _ in $(seq 30); do
+    STATE=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status" \
+      | jq -r --arg ctx "<statusContext>/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+    case "$STATE" in success|failure|error) break ;; esac
+    sleep 5
+  done
+  echo "PR #$PR status=$STATE"
+  test "$STATE" = "success"
+  fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
+    "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge" >/dev/null
 
-kubectl --context "$I" -n argocd wait application/stream-probe --for=delete --timeout=300s
-kubectl --context "$I" -n stream-probe delete volumesnapshot --all --ignore-not-found
-kubectl --context "$I" label namespace stream-probe <labelPrefix>/deletion-approved=true --overwrite
-kubectl --context "$I" delete namespace stream-probe
-rm -f "$CA"
+  kubectl --context "$I" -n argocd wait application/stream-probe --for=delete --timeout=300s
+  kubectl --context "$I" -n stream-probe delete volumesnapshot --all --ignore-not-found
+  kubectl --context "$I" label namespace stream-probe <labelPrefix>/deletion-approved=true --overwrite
+  kubectl --context "$I" delete namespace stream-probe
+  rm -f "$CA"
+)
 ```
 
 Expected output: `application.argoproj.io/stream-probe condition met`, then `namespace "stream-probe" deleted`.
