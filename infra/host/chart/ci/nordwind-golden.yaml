@@ -68386,6 +68386,8 @@ spec:
       volumeType: gp3
     rootVolume: true
   instanceProfile: nordwind-karpenter-node
+  kubelet:
+    maxPods: 110
   metadataOptions:
     httpEndpoint: enabled
     httpProtocolIPv6: disabled
@@ -68428,6 +68430,8 @@ spec:
       volumeType: gp3
     rootVolume: true
   instanceProfile: nordwind-karpenter-node
+  kubelet:
+    maxPods: 110
   metadataOptions:
     httpEndpoint: enabled
     httpProtocolIPv6: disabled

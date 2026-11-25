@@ -4,6 +4,8 @@ locals {
   steuerung_min = try(local.steuerung.min, 1)
   pool_label    = "${local.spec.workspaces.labelPrefix}/pool"
   # AL2023 reads its kubelet settings from a NodeConfig; EKS merges this part with the one it writes for the cluster.
+  # The YAML comment in it also rolls both groups once on a running installation, because EKS recomputes the maxPods it
+  # writes only on a launch template or AMI update (docs/verified.md point 9).
   node_user_data = base64encode(<<-EOT
     MIME-Version: 1.0
     Content-Type: multipart/mixed; boundary="BOUNDARY"
@@ -11,6 +13,7 @@ locals {
     --BOUNDARY
     Content-Type: application/node.eks.aws
 
+    # No maxPods here: EKS writes it for a managed node group and follows the VPC CNI's prefix delegation (infra/cell/eks.tf).
     apiVersion: node.eks.aws/v1alpha1
     kind: NodeConfig
     spec:
