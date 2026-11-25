@@ -1356,19 +1356,19 @@ Steps outside OpenTofu for publishing the unpublished `nexus_v2` kernel OCI arti
 
 **Key rotation and replacement (`#45`):** When replacing or rotating `aws_kms_key.kern_signer`, assign a new `spec.core.signer.key` `id` to the new KMS key and move the previous key's public entry into `spec.core.keyList` with an `until` timestamp (the host chart's `kern.keyListJson` template merges the active KMS key ahead of historical entries in `spec.core.keyList` for both `Application/kernel` and `ConfigMap/nexus-cell-key-list`). Never rebuild an installation name on a KMS key that was scheduled for deletion without first preserving the old key's public entry in `spec.core.keyList`: without it, historical records signed by the old key stop verifying — which the verifier reports as a loss of proof, not a forgery.
 
-### B6.1 · Push the `nexus_v2` kernel OCI artifacts (pinned commit `5ae84e02b77e1023823203c61d15f15aff50fc8e`)
+### B6.1 · Push the `nexus_v2` kernel OCI artifacts (pinned commit `0851cfc18ce08b3b364132c31ffd60fa8ceda601`)
 
-**Host chart version compatibility (`#46`, `#49`):** host chart `0.1.18` (`>= 0.1.17`) passes `installationCalls`, `forge.declarations`, W1 binding-adapter `egress.adapters`, and default D21+W2+W1 `declarations.gate` in `Application/kernel` `valuesObject` and pins the **exact** `nexus_v2` commit `5ae84e02b77e1023823203c61d15f15aff50fc8e` recorded in `infra/host/chart/ci/kernel-contract/PIN.json` (`spec.core.kernelChart.commit` is checked against `PIN.json` in `infra/installationen/check.py` and as a precondition on `helm_release.host` in `infra/cell-addons/host.tf`; earlier `aa6c67a` / `1dc0962` charts apply only to host chart `<= 0.1.16`, and moving to a newer kernel commit requires a pin-update PR updating `PIN.json` and passing the `values.schema.json` walk guard).
+**Host chart version compatibility (`#46`, `#49`):** host chart `0.1.19` (`>= 0.1.17`) passes `installationCalls`, `forge.declarations`, `secrets.viewsKey: ""`, W1 binding-adapter `egress.adapters`, and default D21+W2+W1 `declarations.gate` in `Application/kernel` `valuesObject` and pins the **exact** `nexus_v2` commit `0851cfc18ce08b3b364132c31ffd60fa8ceda601` (image index digest `sha256:fce54d972819c2cfeec1508dc1186b69b5511e94f8ba4db3d778d475cd3230b1`) recorded in `infra/host/chart/ci/kernel-contract/PIN.json` (`spec.core.kernelChart.commit` is checked against `PIN.json` in `infra/installationen/check.py` and as a precondition on `helm_release.host` in `infra/cell-addons/host.tf`; earlier `aa6c67a` / `1dc0962` charts apply only to host chart `<= 0.1.16`, and moving to a newer kernel commit requires a pin-update PR updating `PIN.json` and passing the `values.schema.json` walk guard).
 
-Needs: `infra/cell` applied (`spiegel/nexus-v2/{charts/nexus-kernel,kernel-node}` repositories exist in ECR), a local checkout `<kernelDir>` of `nexus_v2` at exact pinned commit `5ae84e02b77e1023823203c61d15f15aff50fc8e`, and the matching build server handover artifacts under `/opt/nexus-kernel/5ae84e02b77e1023823203c61d15f15aff50fc8e/` (`SHA256SUMS`) and `/opt/nexus-kernel-image/5ae84e02b77e1023823203c61d15f15aff50fc8e/` (`DIGESTS`, `kernel.tar`, `.cdx.json`, `.provenance.json`, `SHA256SUMS`).
+Needs: `infra/cell` applied (`spiegel/nexus-v2/{charts/nexus-kernel,kernel-node}` repositories exist in ECR), a local checkout `<kernelDir>` of `nexus_v2` at exact pinned commit `0851cfc18ce08b3b364132c31ffd60fa8ceda601`, and the matching build server handover artifacts under `/opt/nexus-kernel/0851cfc18ce08b3b364132c31ffd60fa8ceda601/` (`SHA256SUMS`) and `/opt/nexus-kernel-image/0851cfc18ce08b3b364132c31ffd60fa8ceda601/` (`DIGESTS`, `kernel.tar`, `.cdx.json`, `.provenance.json`, `SHA256SUMS`).
 
-Verify the handover checksums on the build server (`(cd /opt/nexus-kernel/5ae84e02b77e1023823203c61d15f15aff50fc8e && sha256sum -c SHA256SUMS)` and `(cd /opt/nexus-kernel-image/5ae84e02b77e1023823203c61d15f15aff50fc8e && sha256sum -c SHA256SUMS)`), copy `/opt/nexus-kernel-image/5ae84e02b77e1023823203c61d15f15aff50fc8e/kernel.tar` locally as `<kernelImageTar>`, then push both OCI artifacts to ECR (on a reused ECR repository with immutable tags, re-pushing a second commit at the same `Chart.yaml` version requires a fresh installation prefix or a bumped chart version):
+Verify the handover checksums on the build server (`(cd /opt/nexus-kernel/0851cfc18ce08b3b364132c31ffd60fa8ceda601 && sha256sum -c SHA256SUMS)` and `(cd /opt/nexus-kernel-image/0851cfc18ce08b3b364132c31ffd60fa8ceda601 && sha256sum -c SHA256SUMS)`), copy `/opt/nexus-kernel-image/0851cfc18ce08b3b364132c31ffd60fa8ceda601/kernel.tar` locally as `<kernelImageTar>`, then push both OCI artifacts to ECR (on a reused ECR repository with immutable tags, re-pushing a second commit at the same `Chart.yaml` version requires a fresh installation prefix or a bumped chart version):
 
 ```sh
 (
   set -euo pipefail
   I="<installation>"; R="<region>"; KERNEL_DIR="<kernelDir>"
-  KERNEL_COMMIT="5ae84e02b77e1023823203c61d15f15aff50fc8e"   # exact commit pinned in infra/host/chart/ci/kernel-contract/PIN.json
+  KERNEL_COMMIT="0851cfc18ce08b3b364132c31ffd60fa8ceda601"   # exact commit pinned in infra/host/chart/ci/kernel-contract/PIN.json
   KERNEL_IMAGE_TAR="<kernelImageTar>"   # copied from /opt/nexus-kernel-image/$KERNEL_COMMIT/kernel.tar
   TOOLCHAIN=$(python3 tools/toolchain/fetch.py --dir)
   export PATH="$TOOLCHAIN/bin:$PATH"
@@ -1396,7 +1396,7 @@ Verify the handover checksums on the build server (`(cd /opt/nexus-kernel/5ae84e
 )
 ```
 
-Confirm `IMG_DIGEST` matches the handover `DIGESTS` entry for `$KERNEL_COMMIT`. Set `spec.core.kernelChart` (`{commit: 5ae84e02b77e1023823203c61d15f15aff50fc8e, version, digest}` matching `infra/host/chart/ci/kernel-contract/PIN.json`), `spec.core.kernelImage`, and `spec.core.signer` in `infra/installationen/<installation>.yaml`: for AWS KMS signing (`#45`), set `spec.core.signer: {kms: true, key: <non-example-id>}` (default `kinds: [gate, checkpoint]`; omit `spec.core.keyList` so the declared KMS public key flows automatically from `infra/datenbank`); for a signing-off probe, set `spec.core.keyList` (active key with kinds `gate` and `checkpoint`) and `spec.core.signer: {endpoint: signer-unconfigured.core.invalid:8080, key: <non-example-id>}` (never an `example-*` key ID, which `nexus_v2` and the schemas refuse). For the B6.2 step 4b S3 write/read-back proof, also set `spec.core.publish` (`chain: authority/blobs`, `task: betrieb/authority`, `max: 786423`, `subjects: ["spiffe://<trustDomain>/core/b6-publish-probe"]`). Keep `spec.core.kernelReady: false` and `spec.workspaces.installationReady: false` during pass 1 until after `infra/datenbank`, `infra/zentrale/wurzel`, and `forgejo-bau/bootstrap.py` run. Add `core: [forge-token]` to `namensraeume` and `core: [kern-migration-db, kern-node-db]` to `uebernahme` in `infra/external-secrets/eingabe/<installation>.yaml` so ESO creates the `forge-token` Secrets Manager container (filled by `infra/forgejo-bau/bootstrap.py` for account `nexus-kernel-git`) and allows the `core` `PushSecret`s for `kern_owner`/`kern_node` (namespace `core` is never granted `rds!db-*`).
+Confirm `IMG_DIGEST` matches the handover `DIGESTS` entry and `infra/host/chart/ci/kernel-contract/PIN.json` `.imageDigest` (`sha256:fce54d972819c2cfeec1508dc1186b69b5511e94f8ba4db3d778d475cd3230b1`) for `$KERNEL_COMMIT`. Set `spec.core.kernelChart` (`{commit: 0851cfc18ce08b3b364132c31ffd60fa8ceda601, version, digest}` matching `infra/host/chart/ci/kernel-contract/PIN.json`), `spec.core.kernelImage`, and `spec.core.signer` in `infra/installationen/<installation>.yaml`: for AWS KMS signing (`#45`), set `spec.core.signer: {kms: true, key: <non-example-id>}` (default `kinds: [gate, checkpoint]`; omit `spec.core.keyList` so the declared KMS public key flows automatically from `infra/datenbank`); for a signing-off probe, set `spec.core.keyList` (active key with kinds `gate` and `checkpoint`) and `spec.core.signer: {endpoint: signer-unconfigured.core.invalid:8080, key: <non-example-id>}` (never an `example-*` key ID, which `nexus_v2` and the schemas refuse). For the B6.2 step 4b S3 write/read-back proof, also set `spec.core.publish` (`chain: authority/blobs`, `task: betrieb/authority`, `max: 786423`, `subjects: ["spiffe://<trustDomain>/core/b6-publish-probe"]`). Keep `spec.core.kernelReady: false` and `spec.workspaces.installationReady: false` during pass 1 until after `infra/datenbank`, `infra/zentrale/wurzel`, and `forgejo-bau/bootstrap.py` run. Add `core: [forge-token]` to `namensraeume` and `core: [kern-migration-db, kern-node-db]` to `uebernahme` in `infra/external-secrets/eingabe/<installation>.yaml` so ESO creates the `forge-token` Secrets Manager container (filled by `infra/forgejo-bau/bootstrap.py` for account `nexus-kernel-git`) and allows the `core` `PushSecret`s for `kern_owner`/`kern_node` (namespace `core` is never granted `rds!db-*`).
 
 ### B6.2 · Enable `kernelReady`, deliver `installation.yaml`, and verify core gateway, kernel, S3 Pod Identity, and Mimir TLS
 
@@ -1874,7 +1874,71 @@ YAML
 
 Expected output (the last line `publish_ok …` is the only success signal): `aws:kms <bytes>` followed by `publish_ok count=0->1 key=<64-hex> bytes=<bytes>`.
 
-4c. **Live AWS KMS Ed25519 signing proof (`#45`, requires pinned `nexus_v2@5ae84e02b77e1023823203c61d15f15aff50fc8e` on host chart `>= 0.1.17` / `0.1.18`, or `1dc0962` on host chart `<= 0.1.16`, and `spec.core.signer.kms: true`):** verify that `infra/datenbank` output `kern_signer.public_key_hex` equals the declared key in both `ConfigMap/nexus-cell-key-list` and `ConfigMap/nexus-kernel-input`, confirm `kernel-node` passes `/readyz` 200 and `kernel-node check`, and exercise both a real `POST /v1/gate` (`aenderung.entschieden`) signature (via a real declaration-repo PR evaluated by `workspace-controller`, or via a temporary probe holding a `gate` right) and a real `POST /v1/checkpoint` signature verified strictly against `kern_signer.public_key_hex` (requires `pynacl` or `cryptography` locally, or `openssl pkeyutl -verify` against `aws kms get-public-key`):
+**Probe reviewing accounts (required for `4c` and `4d` under host chart `>= 0.1.18` default Gate bundle):** on a headless probe, create two invented non-admin reviewing accounts (`pruefer-eins`, `pruefer-zwei`, emails `@example.invalid`, random unused passwords via `openssl rand`) using the probe's `zentrale/forgejo-bau-admin` token and grant each `write` collaborator access on `<owner>/<repository>` (required by Forgejo for official `APPROVED` reviews; they are not added to team `deklaration`, so they cannot merge to `main`; requires the A6.3 port-forward `kubectl --context "$I" -n zentrale port-forward --address 127.0.0.1 service/forgejo 8444:8444`):
+
+```sh
+(
+  set -euo pipefail
+  I="<installation>"; REPO="<owner>/<repository>"
+  WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+  CA="$WORK/forgejo-ca.crt"
+  kubectl --context "$I" -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "$CA"
+  umask 077
+  printf 'Authorization: token %s\n' \
+    "$(kubectl --context "$I" -n zentrale get secret forgejo-bau-admin -o jsonpath='{.data.token}' | base64 -d | tr -d '\r\n')" \
+    > "$WORK/admin.hdr"
+  fadmin() {
+    curl -sSf --cacert "$CA" --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 \
+      -H "@$WORK/admin.hdr" -H 'Content-Type: application/json' "$@"
+  }
+  for u in pruefer-eins pruefer-zwei; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$CA" \
+      --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 \
+      -H "@$WORK/admin.hdr" "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/users/$u")
+    if [ "$code" = "404" ]; then
+      PW=$(openssl rand -base64 24)
+      fadmin -X POST \
+        -d "$(jq -nc --arg u "$u" --arg e "${u}@example.invalid" --arg p "$PW" \
+          '{username:$u,email:$e,password:$p,must_change_password:false,visibility:"private",send_notify:false}')" \
+        "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/admin/users" >/dev/null
+    elif [ "$code" != "200" ]; then
+      printf 'unexpected HTTP %s checking user %s\n' "$code" "$u" >&2; exit 1
+    fi
+    fadmin -X PUT -d '{"permission":"write"}' \
+      "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/collaborators/$u" >/dev/null
+    printf 'reviewer_ready user=%s repo=%s permission=write\n' "$u" "$REPO"
+  done
+)
+```
+
+Expected output: two `reviewer_ready user=pruefer-eins|pruefer-zwei repo=<owner>/<repository> permission=write` lines. To submit official non-author `APPROVED` reviews on a declaration-repo PR (`PR="<prNumber>"`, authored by `<probeUser>`) — because Forgejo disables HTTP Basic Auth (`ENABLE_BASIC_AUTHENTICATION = false`) — mint a short-lived `write:repository` token per reviewer via Forgejo's pod CLI (matching A6.3 Form B; tokens live only inside `$WORK` with `umask 077` and are removed on exit):
+
+```sh
+(
+  set -euo pipefail
+  I="<installation>"; REPO="<owner>/<repository>"; PR="<prNumber>"
+  WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+  CA="$WORK/forgejo-ca.crt"
+  kubectl --context "$I" -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "$CA"
+  umask 077
+  for u in pruefer-eins pruefer-zwei; do
+    TOK=$(kubectl --context "$I" -n zentrale exec deploy/forgejo -c forgejo -- \
+      /app/gitea/forgejo-cli --config /etc/forgejo/app.ini admin user generate-access-token \
+      --username "$u" --token-name "b6-review-$(openssl rand -hex 4)" --scopes write:repository --raw | tr -d '\r\n')
+    printf 'Authorization: token %s\n' "$TOK" > "$WORK/$u.hdr"
+    RESULT=$(curl -sSf --cacert "$CA" --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 \
+      -H "@$WORK/$u.hdr" -H 'Content-Type: application/json' -X POST \
+      -d '{"event":"APPROVED","body":"probe peer review"}' \
+      "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/reviews" \
+      | jq -er '"\(.state) official=\(.official)"')
+    printf 'review_submitted pr=%s user=%s %s\n' "$PR" "$u" "$RESULT"
+  done
+)
+```
+
+Expected output: two `review_submitted pr=<prNumber> user=pruefer-eins|pruefer-zwei APPROVED official=true` lines (use a single reviewer for Class 0–2 PRs or both for Class 3 PRs).
+
+4c. **Live AWS KMS Ed25519 signing proof (`#45`, requires pinned `nexus_v2@0851cfc18ce08b3b364132c31ffd60fa8ceda601` on host chart `0.1.19`, or `1dc0962` on host chart `<= 0.1.16`, and `spec.core.signer.kms: true`):** verify that `infra/datenbank` output `kern_signer.public_key_hex` equals the declared key in both `ConfigMap/nexus-cell-key-list` and `ConfigMap/nexus-kernel-input`, confirm `kernel-node` passes `/readyz` 200 and `kernel-node check`, and exercise both a real `POST /v1/gate` (`aenderung.entschieden`) signature (via a real declaration-repo PR evaluated by `workspace-controller`, or via a temporary probe holding a `gate` right) and a real `POST /v1/checkpoint` signature verified strictly against `kern_signer.public_key_hex` (requires `pynacl` or `cryptography` locally, or `openssl pkeyutl -verify` against `aws kms get-public-key`):
 
 ```sh
 (
@@ -1905,7 +1969,7 @@ Expected output (the last line `publish_ok …` is the only success signal): `aw
 
 Then from a caller holding `gate` (e.g. `workspace-controller` on a declaration-repo PR) and a caller granted the `checkpoint` right in `spec.core.operatorCalls` (rendered into `installationCalls`), capture the returned `POST /v1/gate` (`aenderung.entschieden`, signed over raw 32-byte `digest`) and `POST /v1/checkpoint` (`note`, a C2SP signed note carrying the trailing Ed25519 signature line) receipts and verify both Ed25519 signatures strictly against the raw 32-byte key `$PUB_HEX` from `ConfigMap/nexus-cell-key-list` (confirming `aenderung.entschieden` and checkpoint verification both pass against the declared KMS key and zero Secrets hold a signing key: `kubectl --context <installation> -n core get secret -o name` lists only `kern-db-ca`, `kern-migration-db`, `kern-node-db`, `forge-token`). **Default Gate bundle note (host chart `>= 0.1.18`):** `Application/kernel` now renders the default D21 + W2 + W1 Gate bundle instead of `rules: []` — enforcing `code-peer-approvals` (**1 non-author approval** for Class 0–2 PRs such as `streams/<name>.yaml` or `kernel/enterprise.generated.yaml`, and **2 non-author approvals from two distinct reviewing accounts** for Class 3 PRs touching `installation.yaml`, `tombstones.yaml`, or `enterprise/*`) plus `authority-no-grant` (`evidenz.befugnis.grant == 0`). A declaration-repo PR evaluated by `workspace-controller` that changes `installation.yaml` therefore needs **two distinct non-author reviewing accounts** to pass (`open: true`), whereas a Stream PR (`streams/<name>.yaml`) needs **one non-author reviewing account** (both passing and refused `POST /v1/gate` decisions return a KMS-signed `aenderung.entschieden` receipt).
 
-4d. **Exporting `valuesObject` for `bind` check 9 / E2E Property 6 and live multi-source `kernel/enterprise.generated.yaml` proof (`#46`, requires pinned `nexus_v2@5ae84e02b77e1023823203c61d15f15aff50fc8e` chart/image):** `Application/kernel` reads optional `$declaration/kernel/enterprise.generated.yaml` from `spec.sources[0]` (`git.declarationRepo` at `main`, `ignoreMissingValueFiles: true`) beneath `spec.sources[1].helm.valuesObject`. Export the live installation `valuesObject` (strictly non-secret values; Secrets are named only) to a standalone file outside `git.declarationRepo` for offline `bind` check 9 and E2E Property 6 `checksum/input` recomputation:
+4d. **Exporting `valuesObject` for `bind` check 9 / E2E Property 6 and live multi-source `kernel/enterprise.generated.yaml` proof (`#46`, requires pinned `nexus_v2@0851cfc18ce08b3b364132c31ffd60fa8ceda601` chart/image):** `Application/kernel` reads optional `$declaration/kernel/enterprise.generated.yaml` from `spec.sources[0]` (`git.declarationRepo` at `main`, `ignoreMissingValueFiles: true`) beneath `spec.sources[1].helm.valuesObject`. Export the live installation `valuesObject` (strictly non-secret values; Secrets are named only) to a standalone file outside `git.declarationRepo` for offline `bind` check 9 and E2E Property 6 `checksum/input` recomputation:
 
 ```sh
 # Live cluster export (outside git.declarationRepo):
@@ -1919,7 +1983,7 @@ To prove `#46` live on AWS: merge a PR updating `kernel/enterprise.generated.yam
 (
   set -euo pipefail
   I="<installation>"; EXPECTED_DECL_REPO="<owner/repo>"; EXPECTED_REV="<merged-commit-sha>"
-  KERNEL_CHART_DIR="<kernelDir>/kernel/deploy"   # checked out at exact pinned commit 5ae84e02b77e1023823203c61d15f15aff50fc8e
+  KERNEL_CHART_DIR="<kernelDir>/kernel/deploy"   # checked out at exact pinned commit 0851cfc18ce08b3b364132c31ffd60fa8ceda601
   DECL_REPO_DIR="<declRepoClone>"                # local clone with $EXPECTED_REV fetched
   TOOLCHAIN=$(python3 tools/toolchain/fetch.py --dir)
   export PATH="$TOOLCHAIN/bin:$PATH"

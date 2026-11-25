@@ -1239,7 +1239,7 @@
               ]
             },
             "publish": {
-              "description": "Optional POST /v1/publish declaration (nexus_v2@5ae84e0 N58a/N13i, Issue #46): overrides declarations.publish (chain, task, max) and optionally grants extra non-Stream, non-controller subjects the publish right in installationCalls (never declarations.calls). When omitted, Application/kernel still renders deterministic defaults (chain: authority/blobs, task: betrieb/authority, max: 786423) required by nexus_v2@5ae84e0 for workspace-controller's built-in publish right.",
+              "description": "Optional POST /v1/publish declaration (nexus_v2@0851cfc N58a/N13i, Issue #46): overrides declarations.publish (chain, task, max) and optionally grants extra non-Stream, non-controller subjects the publish right in installationCalls (never declarations.calls). When omitted, Application/kernel still renders deterministic defaults (chain: authority/blobs, task: betrieb/authority, max: 786423) required by nexus_v2@0851cfc for workspace-controller's built-in publish right.",
               "type": "object",
               "additionalProperties": false,
               "required": ["chain", "task", "max"],
@@ -1248,7 +1248,7 @@
               "properties": {
                 "chain": {"description": "Journal chain for blob.veroeffentlicht publication records; must not be 'installation'.", "type": "string", "pattern": "^[A-Za-z0-9._/-]{1,128}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "mit-neuaufbau"}},
                 "task": {"description": "Task identifier recorded on publication journal entries.", "type": "string", "pattern": "^[A-Za-z0-9._/-]{1,128}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                "max": {"description": "Maximum decoded blob size in bytes accepted by POST /v1/publish (1 to 786423, matching nexus_v2@5ae84e0).", "type": "integer", "minimum": 1, "maximum": 786423, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                "max": {"description": "Maximum decoded blob size in bytes accepted by POST /v1/publish (1 to 786423, matching nexus_v2@0851cfc).", "type": "integer", "minimum": 1, "maximum": 786423, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                 "subjects": {
                   "description": "Optional list of additional caller subjects (e.g. SPIFFE IDs outside stream/ and distinct from controllerPath) granted the publish right in installationCalls.",
                   "type": "array",
@@ -1260,7 +1260,7 @@
               }
             },
             "operatorCalls": {
-              "description": "Optional installation-owned operator, release, and governance call rights rendered into top-level installationCalls of nexus-kernel (nexus_v2@5ae84e0 N13i, W2 SPEC.md 8.4, Issue #46), keeping declarations.calls strictly for kernel/enterprise.generated.yaml. Never names workspace-controller's SPIFFE ID or binds {stream} outside spiffe://<trustDomain>/stream/{stream}.",
+              "description": "Optional installation-owned operator, release, and governance call rights rendered into top-level installationCalls of nexus-kernel (nexus_v2@0851cfc N13i, W2 SPEC.md 8.4, Issue #46), keeping declarations.calls strictly for kernel/enterprise.generated.yaml. Never names workspace-controller's SPIFFE ID or binds {stream} outside spiffe://<trustDomain>/stream/{stream}.",
               "type": "array",
               "default": [],
               "uniqueItems": true,

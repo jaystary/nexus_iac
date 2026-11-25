@@ -119,6 +119,9 @@ secrets:
   objectStore: ""
   # Optional, key `token`: the access token of the forge.
   forgeToken: ""
+  # Feature: N21a. Optional, key `key`: the cursor key of the views, 64 lower-case hex digits;
+  # needed with `declarations.views`, the same for every replica.
+  viewsKey: ""
 
 # The SVID from SPIRE in place of `secrets.svid`: spiffe-helper (spiffe/spiffe-helper) by
 # digest, which writes the three files of the SVID from the Workload API socket `socket` of the
