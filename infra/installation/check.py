@@ -350,11 +350,11 @@ class InstallationRootTests(unittest.TestCase):
                 "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
             },
             "kernelChart": {
-                "commit": "0851cfc18ce08b3b364132c31ffd60fa8ceda601",
-                "version": "0.1.0",
+                "commit": "60f28c5c4b04dd9a89e27edf3c68471c289cec51",
+                "version": "0.2.0",
                 "digest": "sha256:" + "a" * 64,
             },
-            "kernelImage": {"tag": "0.1.0", "digest": "sha256:fce54d972819c2cfeec1508dc1186b69b5511e94f8ba4db3d778d475cd3230b1"},
+            "kernelImage": {"tag": "0.2.0-60f28c5", "digest": "sha256:c22e2b918bfffa9f087630df6f3c4c1cb92ca2a355ec7524b3a33205fab2b8f2"},
             "signer": {"kms": True, "key": "node-1"},
         }
         return self._render_manifest_inputs(manifest)
@@ -526,11 +526,11 @@ class InstallationRootTests(unittest.TestCase):
                 "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
             },
             "kernelChart": {
-                "commit": "0851cfc18ce08b3b364132c31ffd60fa8ceda601",
-                "version": "0.1.0",
+                "commit": "60f28c5c4b04dd9a89e27edf3c68471c289cec51",
+                "version": "0.2.0",
                 "digest": "sha256:" + "a" * 64,
             },
-            "kernelImage": {"tag": "0.1.0", "digest": "sha256:fce54d972819c2cfeec1508dc1186b69b5511e94f8ba4db3d778d475cd3230b1"},
+            "kernelImage": {"tag": "0.2.0-60f28c5", "digest": "sha256:c22e2b918bfffa9f087630df6f3c4c1cb92ca2a355ec7524b3a33205fab2b8f2"},
             "signer": {"kms": True, "key": "node-1"},
             "adapterChart": {"version": "0.1.0", "digest": "sha256:" + "d" * 64},
             "adapters": [

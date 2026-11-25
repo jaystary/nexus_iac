@@ -16,7 +16,12 @@ values and the declarations of the Factory:
   capabilities of `streams.reads` in its own Stream;
 - the node's own SPIFFE id is `spiffe_id` (N55a), from `installation.kernel`; it and the
   controller's are paths of segments, neither under `stream/`, and not the same;
-- every member it renders, and `forge`, is the chart's: `declarations` brings none of them;
+- every member it renders, and `forge`, `svid` and `views_key`, is the chart's: `declarations`
+  brings none of them; `svid`, the directory of the SVID it mounts, where `declarations.adapters`
+  names an adapter, which the node calls with it;
+  it copies the members of `declarations` that `$declared` lists and no other, the list of
+  `values.schema.json`, so a values file merged under the installation's own puts no other
+  member into the input, also where the schema is skipped (#215);
 - the chains are the layer's scheme, with `{factory}` and `{stream}`;
 - the files it reads stand where the Deployment mounts them: the SVID of the node, the key set of
   the identity service that the key-set job writes, the roots of the forge;
@@ -143,10 +148,17 @@ the declarations never bring it, and empty none, so every such change closes. */
 {{- else if hasKey .Values.declarations "views" -}}
 {{- fail "declarations.views needs secrets.viewsKey, the Secret of the cursor key" -}}
 {{- end -}}
+{{- if .Values.declarations.adapters -}}
+{{- $_ := set $input "svid" $svid -}}
+{{- end -}}
 {{- $_ := required "declarations.keys is the key list of the Cell" .Values.declarations.keys -}}
+{{- $declared := list "adapters" "authority" "bindings" "capabilities" "duties" "flow" "four_eyes" "gate" "heal" "inbound" "keys" "new_runs" "obligations" "principles" "publish" "questions" "rule_sets" "tables" "views" "windows" -}}
 {{- range $member, $value := omit .Values.declarations "calls" -}}
-{{- if or (hasKey $input $member) (eq $member "forge") (eq $member "views_key") -}}
+{{- if or (hasKey $input $member) (has $member (list "forge" "svid" "views_key")) -}}
 {{- fail (printf "declarations.%s is the chart's: it comes from the values of the installation" $member) -}}
+{{- end -}}
+{{- if not (has $member $declared) -}}
+{{- fail (printf "declarations.%s is no member of the node input an installation brings" $member) -}}
 {{- end -}}
 {{- $_ := set $input $member $value -}}
 {{- end -}}

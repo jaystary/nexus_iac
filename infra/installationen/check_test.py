@@ -301,8 +301,8 @@ def sample_core():
             "storage": {"name": "workspace-storage", "unit": "gib-h"},
             "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
         },
-        "kernelChart": {"commit": check.kernel_pin_commit(), "version": "0.1.0", "digest": "sha256:" + "a" * 64},
-        "kernelImage": {"tag": "0.1.0", "digest": "sha256:" + "b" * 64},
+        "kernelChart": {"commit": check.kernel_pin_commit(), "version": "0.2.0", "digest": "sha256:" + "a" * 64},
+        "kernelImage": {"tag": "0.2.0-60f28c5", "digest": "sha256:" + "b" * 64},
         "keyList": {
             "digest": "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4",
             "list": {
@@ -338,7 +338,7 @@ class CoreKeys(unittest.TestCase):
 
         def short_commit(spec):
             spec["core"] = sample_core()
-            spec["core"]["kernelChart"]["commit"] = "0851cfc"
+            spec["core"]["kernelChart"]["commit"] = "60f28c5"
         one(self, short_commit, "$.spec.core.kernelChart.commit")
 
     def test_spiffe_paths_forbid_stream_prefix_and_collision(self):
@@ -653,7 +653,7 @@ class CoreKeys(unittest.TestCase):
             }
         self.assertEqual(findings(valid_publish), [])
 
-        # subjects is optional (controller's built-in publish right comes from nexus_v2@0851cfc).
+        # subjects is optional (controller's built-in publish right comes from nexus_v2@60f28c5).
         def valid_publish_no_subjects(spec):
             valid_publish(spec)
             spec["core"]["publish"].pop("subjects")
