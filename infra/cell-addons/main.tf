@@ -269,7 +269,12 @@ locals {
       # Argo CD's Helm release remains the single writer of argocd-tls-certs-cm (no second writer in infra/zentrale).
       local.forgejo_ca != null ? { tls = { certificates = { "forgejo.zentrale.svc.cluster.local" = "${local.forgejo_ca}\n" } } } : {}
     )
-    controller     = merge({ image = local.argocd_image, resources = local.steuerung }, local.standalone ? { clusterRoleRules = { enabled = true, rules = local.controller_rules } } : null)
+    controller = merge({
+      image     = local.argocd_image
+      resources = local.steuerung
+      # Expose only the plain ClusterIP metrics Service (argocd-application-controller-metrics:8082); no ServiceMonitor or rules.
+      metrics = { enabled = true, serviceMonitor = { enabled = false }, rules = { enabled = false } }
+    }, local.standalone ? { clusterRoleRules = { enabled = true, rules = local.controller_rules } } : null)
     repoServer     = { image = local.argocd_image, resources = local.large, copyutil = { resources = local.init } }
     applicationSet = { image = local.argocd_image, resources = local.small }
     redis          = { image = local.redis_image, resources = local.small }
@@ -321,6 +326,64 @@ locals {
             ports = [{ protocol = "TCP", port = 8443 }]
         }] : [])
       }
+      }, {
+      # Default-deny ingress for every pod in argocd (including argocd-applicationset-controller and redis-secret-init);
+      # the explicit component ingress policies below open only the required internal and metrics ports.
+      apiVersion = "networking.k8s.io/v1"
+      kind       = "NetworkPolicy"
+      metadata   = { name = "argocd-default-deny-ingress", namespace = "argocd" }
+      spec = {
+        podSelector = {}
+        policyTypes = ["Ingress"]
+      }
+      }, {
+      # Strict ingress for Argo CD controller metrics (TCP 8082): only otel-collector in observability may scrape it.
+      apiVersion = "networking.k8s.io/v1"
+      kind       = "NetworkPolicy"
+      metadata   = { name = "argocd-application-controller-ingress", namespace = "argocd" }
+      spec = {
+        podSelector = { matchLabels = { "app.kubernetes.io/name" = "argocd-application-controller" } }
+        policyTypes = ["Ingress"]
+        ingress = [{
+          from = [{
+            namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "observability" } }
+            podSelector       = { matchLabels = { "app.kubernetes.io/name" = "otel-collector" } }
+          }]
+          ports = [{ protocol = "TCP", port = 8082 }]
+        }]
+      }
+      }, {
+      # Strict ingress for the repo server (TCP 8081): only Argo CD's own application and ApplicationSet controllers.
+      apiVersion = "networking.k8s.io/v1"
+      kind       = "NetworkPolicy"
+      metadata   = { name = "argocd-repo-server-ingress", namespace = "argocd" }
+      spec = {
+        podSelector = { matchLabels = { "app.kubernetes.io/name" = "argocd-repo-server" } }
+        policyTypes = ["Ingress"]
+        ingress = [{
+          from = [
+            { podSelector = { matchLabels = { "app.kubernetes.io/name" = "argocd-application-controller" } } },
+            { podSelector = { matchLabels = { "app.kubernetes.io/name" = "argocd-applicationset-controller" } } },
+          ]
+          ports = [{ protocol = "TCP", port = 8081 }]
+        }]
+      }
+      }, {
+      # Strict ingress for Redis (TCP 6379): only Argo CD's own repo server and application controller.
+      apiVersion = "networking.k8s.io/v1"
+      kind       = "NetworkPolicy"
+      metadata   = { name = "argocd-redis-ingress", namespace = "argocd" }
+      spec = {
+        podSelector = { matchLabels = { "app.kubernetes.io/name" = "argocd-redis" } }
+        policyTypes = ["Ingress"]
+        ingress = [{
+          from = [
+            { podSelector = { matchLabels = { "app.kubernetes.io/name" = "argocd-repo-server" } } },
+            { podSelector = { matchLabels = { "app.kubernetes.io/name" = "argocd-application-controller" } } },
+          ]
+          ports = [{ protocol = "TCP", port = 6379 }]
+        }]
+      }
     }]
   })]
 }
@@ -333,7 +396,7 @@ data "helm_template" "argocd" {
   chart     = local.chart
   values    = local.values
   # Client-only with the cluster's version: the install dry run behind validate refuses the objects the release adopts
-  # (helm_template has no take_ownership), and the chart reads no other capability than the version while metrics are off.
+  # (helm_template has no take_ownership), and with serviceMonitor/rules off the chart reads no other capability than the version.
   validate     = false
   kube_version = data.aws_eks_cluster.cell.version
 

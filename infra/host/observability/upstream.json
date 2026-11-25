@@ -1,7 +1,7 @@
 {
   "adoption_decision": {
     "id": "B4",
-    "scope": "OTel Collector 0.164.0, Mimir 3.2.4, and Grafana Alloy v1.22.0 exact upstream multi-arch indices and child digests",
+    "scope": "OTel Collector 0.164.0, Mimir 3.2.4, Grafana Alloy v1.22.0, and kube-state-metrics v2.20.0 exact upstream multi-arch indices and child digests",
     "status": "approved"
   },
   "architecture": "linux/arm64",
@@ -63,6 +63,28 @@
       "upstream_signature_and_provenance_verified": false,
       "version": "0.164.0"
     },
+    "kube-state-metrics": {
+      "age_origin_utc": "2026-08-18T08:46:24Z",
+      "amd64_config_digest": "sha256:a635e3d8e1a4f75a18349bdea3fccfcf84ac6da920eeed1eb3313d8065ab7bdd",
+      "amd64_digest": "sha256:01171220c7c059afc85034ffe687bfe7249e41c0cc46fbe9a5128503ceee3016",
+      "amd64_image_config_created_at": "2026-08-18T08:18:08.037235512Z",
+      "amd64_index_child_config_bytes_verified": true,
+      "arm64_config_digest": "sha256:4958a04e95bf9d38669390cd7a338fdafac47467ec655e476649a910eefa539e",
+      "arm64_digest": "sha256:92b46557c71ecac53825772e4827dbcd9fca876b1950060f8fb2f2ef0d7a27af",
+      "ecr_repository": "spiegel/registry.k8s.io/kube-state-metrics/kube-state-metrics",
+      "image_config_created_at": "2026-08-18T08:26:30.547861643Z",
+      "immutable_index_child_config_bytes_verified": true,
+      "license": "Apache-2.0",
+      "license_url": "https://github.com/kubernetes/kube-state-metrics/blob/4ffeda2ef866b0fef372849825a803296483b336/LICENSE",
+      "minimum_age_eligible_at": "2026-08-25T08:46:24Z",
+      "release_published_at": "2026-08-18T08:46:24Z",
+      "release_url": "https://github.com/kubernetes/kube-state-metrics/releases/tag/v2.20.0",
+      "runtime_acceptance": false,
+      "source": "registry.k8s.io/kube-state-metrics/kube-state-metrics@sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b",
+      "upstream_git_commit": "4ffeda2ef866b0fef372849825a803296483b336",
+      "upstream_signature_and_provenance_verified": false,
+      "version": "v2.20.0"
+    },
     "mimir": {
       "age_origin_utc": "2026-10-30T19:32:03Z",
       "amd64_config_digest": "sha256:61789c933975493f07d44330d98d35a49a69748b822f1cf7d4472014f29e4334",
@@ -106,7 +128,7 @@
     "linux/arm64"
   ],
   "minimum_age_days": 7,
-  "reviewed_at": "2026-11-24T23:00:00+00:00",
+  "reviewed_at": "2026-11-25T00:00:00+00:00",
   "runtime_evidence": null,
   "schema_version": 1
 }

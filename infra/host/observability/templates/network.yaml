@@ -51,6 +51,76 @@ spec:
     - to:
         - podSelector: {matchLabels: {app.kubernetes.io/name: mimir}}
       ports: [{protocol: TCP, port: 9009}]
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: kube-state-metrics}}
+      ports: [{protocol: TCP, port: 8080}]
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: argocd}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: argocd-application-controller}
+      ports: [{protocol: TCP, port: 8082}]
+---
+# Cilium entity egress for otel-collector:
+# - kube-apiserver (TCP 443) for Kubernetes SD and /metrics scraping;
+# - host and remote-node (TCP 10250 for kubelet cAdvisor, TCP 61678 for hostNetwork aws-node pods), because Cilium's
+#   default policy-cidr-match-mode does not match cluster node IPs through plain NetworkPolicy ipBlock rules.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: otel-collector-host-egress
+  namespace: observability
+  labels:
+    {{- include "obs.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels: {app.kubernetes.io/name: otel-collector}
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - {port: "443", protocol: TCP}
+    - toEntities:
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - {port: "10250", protocol: TCP}
+            - {port: "61678", protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kube-state-metrics
+  namespace: observability
+  labels:
+    {{- include "obs.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: kube-state-metrics}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: otel-collector}}
+      ports: [{protocol: TCP, port: 8080}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: kube-state-metrics-api
+  namespace: observability
+  labels:
+    {{- include "obs.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels: {app.kubernetes.io/name: kube-state-metrics}
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - {port: "443", protocol: TCP}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -117,14 +187,20 @@ spec:
     - to:
         - podSelector: {matchLabels: {app.kubernetes.io/name: mimir}}
       ports: [{protocol: TCP, port: 9009}]
-    {{- if or .Values.vpcCidr .Values.kubernetesApi }}
-    # shortcut: whole VPC CIDR for the EKS control-plane ENIs plus kubernetes.default Service IP, matching metering.yaml.
-    - to:
-        {{- with .Values.vpcCidr }}
-        - ipBlock: {cidr: {{ . }}}
-        {{- end }}
-        {{- with .Values.kubernetesApi }}
-        - ipBlock: {cidr: {{ printf "%s/32" . }}}
-        {{- end }}
-      ports: [{protocol: TCP, port: 443}]
-    {{- end }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: alloy-api
+  namespace: observability
+  labels:
+    {{- include "obs.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels: {app.kubernetes.io/name: alloy}
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - {port: "443", protocol: TCP}

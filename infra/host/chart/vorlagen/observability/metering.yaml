@@ -210,14 +210,34 @@ spec:
     - to:
         - podSelector: {matchLabels: {app.kubernetes.io/name: mimir}}
       ports: [{protocol: TCP, port: 9009}]
-    # shortcut: whole VPC for kubelet and API because Karpenter nodes change IPs, narrow when the CNI can select nodes.
-    - to:
-        - ipBlock: {cidr: {{ .Values.installation.vpcCidr }}}
-        # shortcut: the whole Service CIDR for default/kubernetes, narrow it to the API address once a policy engine can name it.
-        - ipBlock: {cidr: {{ .Values.installation.serviceCidr }}}
-      ports:
-        - {protocol: TCP, port: 443}
-        - {protocol: TCP, port: 10250}
+---
+# Cilium entity egress for otel-node: local kubelet (:10250 /stats/summary) and kube-apiserver (:443 for k8sattributes).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: otel-node-host-egress
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: otel-node
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1102-observability
+    fabrik.example.org/agent: bootstrap
+spec:
+  endpointSelector:
+    matchLabels: {app.kubernetes.io/name: otel-node}
+  egress:
+    - toEntities:
+        - host
+      toPorts:
+        - ports:
+            - {port: "10250", protocol: TCP}
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - {port: "443", protocol: TCP}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

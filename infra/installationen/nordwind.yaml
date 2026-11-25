@@ -121,10 +121,10 @@ spec:
   factory: werk
   host:
     chart:
-      version: 0.1.12
+      version: 0.1.13
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     observability:
-      version: 0.1.1
+      version: 0.1.2
       digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
   # Issue A5: database, identity service and Git of the Zentrale.
   datenbank:

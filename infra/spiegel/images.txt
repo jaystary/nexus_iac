@@ -14,10 +14,11 @@ quay.io/argoproj/argocd:v3.6.1@sha256:296e3d74f449b2ce45265613fcb68c18ed73664883
 docker.io/library/redis:8.2.10-alpine@sha256:0f16771e42330c740f93cc57e2ebd1d60c75569b6e4e2aa90ff4bc8f65618078
 # E39 accepted only for the exact Kata4.3.1 source/chart/image tuple bound in age.py and infra/kata/upstream.json.
 quay.io/kata-containers/kata-deploy:4.3.1@sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a
-# Metrics stack images (OTel Collector 0.164.0, Mimir 3.2.4, and Alloy v1.22.0 index amd64+arm64+ppc64le+s390x released 2026-11-13T15:09:01Z); pins in infra/host/observability/upstream.json.
+# Metrics stack images (OTel Collector 0.164.0, Mimir 3.2.4, Alloy v1.22.0 index amd64+arm64+ppc64le+s390x released 2026-11-13T15:09:01Z, and kube-state-metrics v2.20.0 index amd64+arm64+arm/v7+ppc64le+s390x released 2026-08-18T08:46:24Z); pins in infra/host/observability/upstream.json.
 docker.io/otel/opentelemetry-collector-contrib:0.164.0@sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
 docker.io/grafana/mimir:3.2.4@sha256:e4ff85d922c7c0a5131576d2659a1b98b3abfd73c92448dccf8ad3a6049a7ed8
 docker.io/grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
+registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0@sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b
 # The Karpenter controller of the host chart (vorlagen/karpenter); its index is explained in the issue #4 block below.
 public.ecr.aws/karpenter/controller:1.15.0@sha256:ab0f953e1460c61566d48209b517734ba79fe2105f335af1ff85faa8b6baf157
 # Helm charts as OCI artifacts (E14.10, Spec 51); roots pull them by digest from the mirror, never from GitHub or a chart index. 7-day rule E-76; GitHub release instants (age.py CHART_RELEASES): argo-cd 10.18.0 (appVersion v3.6.1) 2026-11-11T15:05:40Z.

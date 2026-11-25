@@ -7,6 +7,7 @@
     "factory",
     "registry",
     "storageClass",
+    "labelPrefix",
     "task",
     "enableRuntime"
   ],
@@ -32,6 +33,12 @@
       "type": "string",
       "minLength": 1
     },
+    "labelPrefix": {
+      "description": "Workspace-layer label prefix (spec.workspaces.labelPrefix) used in kube-state-metrics --metric-labels-allowlist.",
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$",
+      "maxLength": 58
+    },
     "task": {
       "description": "Value of the label fabrik.example.org/task on the stack's objects.",
       "type": "string",
@@ -47,14 +54,9 @@
       "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])/([0-9]|[12][0-9]|3[0-2])$"
     },
     "vpcCidr": {
-      "description": "VPC CIDR of the cluster; required with enableRuntime for Alloy egress to the EKS control plane.",
+      "description": "VPC CIDR of the cluster; required with enableRuntime for external alertReceiver egress CIDR exclusions.",
       "type": "string",
       "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])/(1[6-9]|2[0-8])$"
-    },
-    "kubernetesApi": {
-      "description": "Cluster IP of kubernetes.default (derived from serviceCidr by infra/cell-addons); required with enableRuntime.",
-      "type": "string",
-      "pattern": "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])$"
     },
     "kubeDns": {
       "description": "Cluster IP of kube-dns (derived from serviceCidr by infra/cell-addons); required with enableRuntime.",
