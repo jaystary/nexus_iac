@@ -24,8 +24,22 @@ class Forgejo:
 
     def request(self, method, path, body=None, token=None):
         path = path.split("?")[0]
-        if token is not None:  # a call with a stored token: GET /user answers its account while the token lives
-            return (200, {"login": self.tokens[token]}) if path == "/user" and token in self.tokens else (401, None)
+        if token is not None:  # a call with a stored token: enforces Forgejo 15 scopes and collaborator access
+            if token not in self.tokens:
+                return 401, None
+            user, scopes = self.tokens[token]
+            if path == "/user":
+                if not ({"read:user", "write:user"} & set(scopes)):
+                    return 403, {"message": "token does not have at least one of required scope(s): [read:user]"}
+                return 200, {"login": user}
+            teile = path.split("/")
+            if method == "GET" and len(teile) == 4 and teile[1] == "repos":
+                if not ({"read:repository", "write:repository"} & set(scopes)):
+                    return 403, {"message": "token does not have at least one of required scope(s): [read:repository]"}
+                if path not in self.da or f"{path}/collaborators/{user}/permission" not in self.da:
+                    return 404, None
+                return 200, self.da[path]
+            return 403, None
         if self.fehlt_bei == (method, path):
             raise SystemExit("crash")
         if method == "GET":
@@ -37,7 +51,7 @@ class Forgejo:
         if path == "/orgs":
             self.da[f"/orgs/{body['username']}"] = body
         elif path.endswith("/repos") and teile[1] == "orgs":
-            self.da[f"/repos/{teile[2]}/{body['name']}"] = dict(body)
+            self.da[f"/repos/{teile[2]}/{body['name']}"] = dict(body, full_name=f"{teile[2]}/{body['name']}")
         elif method == "PATCH" and teile[1] == "repos" and len(teile) == 4:
             self.da[path].update(body)
         elif path.endswith("/contents/tombstones.yaml"):
@@ -58,7 +72,7 @@ class Forgejo:
             self.listen.setdefault("/teams/7/repos", []).append({"full_name": f"{teile[2]}/{teile[3]}"})
         elif method == "DELETE" and path.startswith("/admin/users/"):
             self.da = {k: v for k, v in self.da.items() if k != f"/users/{teile[3]}" and f"/collaborators/{teile[3]}/" not in k}
-            self.tokens = {t: u for t, u in self.tokens.items() if u != teile[3]}
+            self.tokens = {t: info for t, info in self.tokens.items() if info[0] != teile[3]}
         elif path == "/admin/users":
             self.da[f"/users/{body['username']}"] = {"login": body["username"], "id": len(self.writes) + 10}
         elif "/collaborators/" in path:
@@ -90,7 +104,7 @@ class Umgebung:
         self.scopes = scopes
         self.ausgestellt = getattr(self, "ausgestellt", 0) + 1
         token = f"{self.ausgestellt:x}" * 40
-        self.api.tokens[token] = konto
+        self.api.tokens[token] = (konto, tuple(scopes))
         return token
 
     def ablegen(self, a, wert):
@@ -132,12 +146,17 @@ class Schicht(unittest.TestCase):
             self.assertEqual(hook["config"]["secret"], "k" * 40)
             self.assertTrue(umgebung.asked[1].endswith(f"/{spec['workspaces']['controller']['webhookSecretName']}"))
             self.assertEqual(api.listen[f"/orgs/{repo.split('/')[0]}/teams"][0]["units_map"], {"repo.code": "write", "repo.pulls": "write"})
-            self.assertIn(f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration", umgebung.abgelegt)
+            ablage = f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"
+            self.assertIn(ablage, umgebung.abgelegt)
             self.assertEqual(umgebung.scopes, ["read:repository"])
             self.assertEqual(api.da[f"/repos/{repo}/collaborators/argocd-deklaration/permission"], {"permission": "read"})
-            written = len(api.writes)
+            # Repository-scoped token must be refused on GET /user (Forgejo 15) and accepted on GET /repos/<org>/<repo>.
+            self.assertEqual(api.request("GET", "/user", token=umgebung.abgelegt[ablage])[0], 403)
+            self.assertEqual(api.request("GET", f"/repos/{repo}", token=umgebung.abgelegt[ablage])[0], 200)
+            written, issued = len(api.writes), umgebung.ausgestellt
             self.assertEqual(lauf(name, api, umgebung), 0)
             self.assertEqual(api.writes[written:], [])
+            self.assertEqual(umgebung.ausgestellt, issued)
 
     def test_installation_yaml_on_main_adds_the_status(self):
         for name in NAMES:
@@ -217,7 +236,7 @@ class Schicht(unittest.TestCase):
                 written = len(api.writes)
                 self.assertEqual(lauf(name, api, umgebung, "--rotate"), 1, falle)
                 self.assertEqual(api.writes[written:], [], falle)
-                self.assertEqual(api.tokens.get(umgebung.abgelegt[f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"]), "argocd-deklaration")
+                self.assertEqual(api.tokens.get(umgebung.abgelegt[f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"])[0], "argocd-deklaration")
 
     def test_a_plain_rerun_after_a_crash_in_the_rotation_issues_a_working_token(self):
         for name in NAMES:
@@ -235,9 +254,30 @@ class Schicht(unittest.TestCase):
                     umgebung.ablegen_scheitert = True
                     self.assertEqual(lauf(name, api, umgebung, "--rotate"), 1)
                     umgebung.ablegen_scheitert = False
+                orphaned = set(api.tokens)
                 self.assertNotIn(umgebung.abgelegt[ablage], api.tokens, crash)  # the stored token died with its account
                 self.assertEqual(lauf(name, api, umgebung), 0, crash)
-                self.assertEqual(api.tokens.get(umgebung.abgelegt[ablage]), "argocd-deklaration", crash)
+                self.assertEqual(api.tokens.get(umgebung.abgelegt[ablage])[0], "argocd-deklaration", crash)
+                # Recovery must not leave orphaned tokens behind from a failed put-secret-value.
+                self.assertEqual([t for t, (u, _) in api.tokens.items() if u == "argocd-deklaration"], [umgebung.abgelegt[ablage]], crash)
+                self.assertFalse(orphaned & set(api.tokens), crash)
+
+    def test_reissue_on_existing_account_revokes_stale_tokens(self):
+        for name in NAMES:
+            spec, api, umgebung = bootstrap.installation(name), Forgejo(), Umgebung()
+            self.assertEqual(lauf(name, api, umgebung), 0)
+            ablage = f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"
+            old_token = umgebung.abgelegt[ablage]
+            umgebung.abgelegt[ablage] = "0" * 40  # stored secret is dead while old_token still lives in Forgejo
+            self.assertEqual(lauf(name, api, umgebung), 0)
+            new_token = umgebung.abgelegt[ablage]
+            self.assertNotEqual(new_token, old_token)
+            self.assertNotIn(old_token, api.tokens)
+            self.assertEqual([t for t, (u, _) in api.tokens.items() if u == "argocd-deklaration"], [new_token])
+            written, issued = len(api.writes), umgebung.ausgestellt
+            self.assertEqual(lauf(name, api, umgebung), 0)
+            self.assertEqual(api.writes[written:], [])
+            self.assertEqual(umgebung.ausgestellt, issued)
 
     def test_dry_run_of_a_rotation_plans_the_account_again(self):
         for name in NAMES:

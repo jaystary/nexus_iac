@@ -230,27 +230,42 @@ class Bootstrap:
         for other in sorted(have - {repo}):
             self.schreibe("DELETE", f"/repos/{other}/teams/{name}")
 
+    def konto_pruefen(self, name, u):
+        if u.get("is_admin"):
+            raise Fehler(f"technical account {name} must not be an admin")
+        if self.liste(f"/users/{name}/repos") or self.liste(f"/users/{name}/orgs"):
+            raise Fehler(f"technical account {name} owns a repository or belongs to an organisation; nothing deleted")
+
+    def konto_anlegen(self, name):
+        # The password is random, unused (local sign-in is off) and kept nowhere.
+        self.schreibe("POST", "/admin/users", {"username": name, "email": f"{name}@fabrik.invalid", "password": secrets.token_urlsafe(32),
+                                               "must_change_password": False, "visibility": "private", "send_notify": False})
+        u = None if self.dry else self.lies(f"/users/{name}")
+        if u is not None:
+            if type(u.get("id")) is not int or u["id"] < 1:
+                raise Fehler(f"account {name} has no valid id")
+            print(f"account {name} id={u['id']}")
+        return u
+
     def konten(self):
         repo = f"{self.org}/{self.repo}"
         for name, k in self.e["konten"].items():
             u = None if self.dry and name in self.geloescht else self.lies(f"/users/{name}")
+            besteht = u is not None
             if u is None:
-                # The password is random, unused (local sign-in is off) and kept nowhere.
-                self.schreibe("POST", "/admin/users", {"username": name, "email": f"{name}@fabrik.invalid", "password": secrets.token_urlsafe(32),
-                                                       "must_change_password": False, "visibility": "private", "send_notify": False})
-                u = None if self.dry else self.lies(f"/users/{name}")
+                u = self.konto_anlegen(name)
             elif u.get("is_admin"):
                 raise Fehler(f"technical account {name} must not be an admin")
-            if u is not None:
+            else:
                 if type(u.get("id")) is not int or u["id"] < 1:
                     raise Fehler(f"account {name} has no valid id")
                 print(f"account {name} id={u['id']}")
             perm = self.lies(f"/repos/{repo}/collaborators/{name}/permission")
             if (perm or {}).get("permission") != k["recht"]:
                 self.schreibe("PUT", f"/repos/{repo}/collaborators/{name}", {"permission": k["recht"]})
-            self.token(name, k)
+            self.token(name, k, besteht=besteht, u=u, repo=repo)
 
-    def token(self, name, k):
+    def token(self, name, k, besteht=False, u=None, repo=None):
         a = k["ablage"]
         if self.umg.ablage_da(a) and not self.rotate and self.gilt(name, a):
             return
@@ -258,6 +273,13 @@ class Bootstrap:
             self.offen.append(name)
             print(f"open: {name}: ablage not ready, no token issued; run again when it exists")
             return
+        if besteht:
+            # Forgejo 15 deletes individual tokens only with basic auth, which is off (ENABLE_BASIC_AUTHENTICATION = false).
+            # Recreate the technical account before issuing a replacement token so stale or orphaned tokens never accumulate.
+            self.konto_pruefen(name, u)
+            self.schreibe("DELETE", f"/admin/users/{name}")
+            self.konto_anlegen(name)
+            self.schreibe("PUT", f"/repos/{repo}/collaborators/{name}", {"permission": k["recht"]})
         print(("plan: " if self.dry else "") + f"token for {name} -> secretsmanager")
         if self.dry:
             return
@@ -270,13 +292,14 @@ class Bootstrap:
             raise Fehler(f"{err}; open: the token of {name} named in the output is valid in Forgejo and stored nowhere, revoke it there")
 
     def gilt(self, name, a):
-        """The stored token signs in as its account. It does not after a run that deleted the account and stopped before the
-        new token was stored (--rotate), so a plain rerun issues one."""
+        """The stored token reads the declaration repository with the scopes it carries (Forgejo 15 refuses GET /user for
+        repository-scoped tokens without read:user). It fails after an account deletion or token revocation, so a plain
+        rerun recreates the account and issues a single working token."""
         wert = self.umg.wert(a)
         if not wert:
             return False
-        status, user = self.api.request("GET", "/user", token=wert)
-        return status == 200 and (user or {}).get("login") == name
+        status, repo = self.api.request("GET", f"/repos/{self.org}/{self.repo}", token=wert)
+        return status == 200 and isinstance(repo, dict)
 
     def vorpruefung(self):
         """--rotate checks everything it needs before it deletes an account: none is an admin, owns a repository or belongs to an
@@ -285,10 +308,7 @@ class Bootstrap:
             u = self.lies(f"/users/{name}")
             if u is None:
                 continue
-            if u.get("is_admin"):
-                raise Fehler(f"technical account {name} must not be an admin")
-            if self.liste(f"/users/{name}/repos") or self.liste(f"/users/{name}/orgs"):
-                raise Fehler(f"technical account {name} owns a repository or belongs to an organisation; nothing deleted")
+            self.konto_pruefen(name, u)
             self.geloescht.add(name)
         if not self.dry:
             self.schluessel = self.lies_schluessel()
