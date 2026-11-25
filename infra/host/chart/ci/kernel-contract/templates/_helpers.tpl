@@ -17,6 +17,9 @@ it from its id. */ -}}
 {{- define "nexus-kernel.input-file" -}}
 {{- /* Not `default`: it would render the input of the values, and require them, beside a file. */ -}}
 {{- $file := .Values.input -}}
+{{- if and $file (or (dig "trustDomain" "" .Values.installation) (dig "factory" "" .Values.installation)) -}}
+{{- fail "input: a file of the node input stands beside no installation.trustDomain or installation.factory, whose input the chart renders (#215)" -}}
+{{- end -}}
 {{- if not $file -}}
 {{- $file = include "nexus-kernel.input" . -}}
 {{- end -}}
