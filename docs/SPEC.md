@@ -91,7 +91,7 @@ No decision of the owner is open. *(decision n)* in the text below marks what re
  │ │   per Stream: stream-<name> { vc-<name>, boundary, CoreDNS } ← TLSRoute ← entry       ││
  │ │ core (decision 6): core gateway (layer's choice) · kernel-node (K kernel/deploy)     ││
  │ └──────────────────────────────────────────────────────────────────────────────────────┘│
- │ ECR spiegel/* paket/* · S3 backups · KMS keys · Secrets Manager                           │
+ │ ECR spiegel/* paket/* · KMS keys · Secrets Manager                                        │
  └──────────────────────────────────────────────────────────────────────────────────────────┘
  people: Session Manager tunnel to the private EKS endpoint (infra/tunnel.sh) → kubectl port-forward
          → Service of the Gateway `entry` (a Stream's API server) and Service of Keycloak (login)
@@ -186,7 +186,7 @@ Host chart, `vorlagen/karpenter/`: NodePool `shared` (label `<labelPrefix>/pool:
 
 ### 4.3 Storage and snapshots
 
-- `infra/cell/speicher.tf`: `sidecars.snapshotter.forceEnable = true` (P line 234); `ec2:CreateSnapshot`, `ec2:DeleteSnapshot` and `ec2:CreateTags` on `snapshot/*`, limited by the installation tag, in `aws_iam_policy.ebs_boundary` (H19); `ec2:CreateSnapshot` also on the installation's volumes, and `ec2:CreateVolume` from the installation's snapshots, because both calls are authorized on both resources and the second is the restore *(proposal: the conditions are not yet proven against AWS)*.
+- `infra/cell/speicher.tf`: `sidecars.snapshotter.forceEnable = true` (P line 234); `ec2:CreateSnapshot`, `ec2:DeleteSnapshot` and `ec2:CreateTags` on `snapshot/*`, limited by the installation tag, in `aws_iam_policy.ebs_boundary` (H19); `ec2:CreateSnapshot` also on the installation's volumes, and `ec2:CreateVolume` from the installation's snapshots, because both calls are authorized on both resources and the second is the restore; a boundary grants nothing, and AWS's driver policy allows `ec2:CreateVolume` only from snapshots tagged `ebs.csi.aws.com/cluster`, which DLM's are not, so the role's own policy `ebs_restore` grants it from the installation's snapshots (B1) *(proposal: the conditions are not yet proven against AWS)*.
 - Host chart: `StorageClass` `gp3-retain` (`Retain`, `WaitForFirstConsumer`, gp3, encrypted, `kmsKeyId` = `ebs_kms_key_arn`, expansion on) is `storage.controlPlaneClass` also on a probe, because restore is part of the proof (H20); `VolumeSnapshotClass` `ebs-delete` (`driver: ebs.csi.aws.com`, `deletionPolicy: Delete`) is `storage.volumeSnapshotClass`. A probe's teardown deletes its retained volumes by the listed step (pattern P `ausserhalb-iac.md` line 49).
 
 ### 4.4 Entry (host chart; `infra/cell` for the names) *(O5)*
@@ -252,7 +252,7 @@ New or changed keys of the installation manifest (today `infra/zellen/<cell>.yam
 | `spec.host.chart` | `{version, digest}` | `infra/cell-addons` |
 | `spec.netz.cni` | enum `chained`, `eni`, null; absent or null is `chained`, `eni` is refused (4.2) | `infra/cell-addons` |
 | `spec.eintritt` | `{domain, identityHost}`; `identityHost` must be `keycloak.zentrale.svc.cluster.local` (4.2), `domain` names the entry's listener (4.4) and needs no resolver | Keycloak, host chart |
-| `spec.datenbank` | `{klasse, version, speicherGb, sicherungTage}`; RDS single-AZ is the only kind built, so there is no `art` and no `multiAz` | `infra/datenbank`, `infra/zentrale/wurzel` *(decision 5)* |
+| `spec.datenbank` | `{klasse, version, speicherGb, sicherungTage (default 7, 1 to 35), endpunkt}`; RDS single-AZ is the only kind built, so there is no `art` and no `multiAz`; `endpunkt`, optional, is the identifier `<installation>-zentrale-<YYYYMMDDHHMM>` of an instance restored to a point in time, which `infra/zentrale/wurzel` reads instead of `<installation>-zentrale` (6.7) | `infra/datenbank`, `infra/zentrale/wurzel` *(decision 5)* |
 | `spec.identity` | `{realm, groupClaim, groupScheme, controllerClientId, streams, probeUser: {name, groups} (installation with an end only)}` | `infra/zentrale/keycloak`, `infra/zentrale/wurzel` (`realm`) |
 | `spec.git` | `{declarationRepo, statusContext}` (the webhook address follows from `spec.workspaces.controller.namespace`, 4.8) | bootstrap step, `infra/zentrale/wurzel`, `infra/installation` |
 | `spec.workspaces` | `{labelPrefix, controller: {namespace, serviceAccount, webhookSecretName}, catalogSources, modelTokensPerDay, capacity, sizes, rings, dataClasses, hostedModelClearance, declassifications, snapshots, runtimesAllowed}` | `infra/installation` (passed through, checked against the layer's schema); `labelPrefix` also `infra/cell` (label and taint of the pool `steuerung`) |
@@ -302,7 +302,7 @@ One generator: the output-only root `infra/installation`. Its `dependency` block
 ### 6.1 Identity (Keycloak)
 - **Today:** 26.8.1, 1 replica, `Recreate`, `KC_CACHE=local`; CNPG database; self-signed in-cluster CA; secrets from a pre-install hook, never rotated (gap part 5).
 - **Target and solution:** the vendor's single-cluster setup: `ispn` cache with the default `jdbc-ping` discovery, at least as many replicas as zones (two), topology spread across zones, a PodDisruptionBudget of 1 (<https://www.keycloak.org/high-availability/single-cluster/concepts>, <https://www.keycloak.org/server/caching>, which calls `local` "only for development and testing").
-- **Availability:** two pods over two AZs; the database is single-AZ *(decision 4)*, so a zone loss of the database is a restore, not a failover.
+- **Availability:** two pods, spread over zones as a preference (`ScheduleAnyway`), so a host with one zone or one or two nodes still runs both; the spread takes effect once the node groups span zones, and today's host has one; the database is single-AZ *(decision 4)*, so a zone loss of the database is a restore, not a failover.
 - **Data:** database `keycloak` on RDS; realm config is code in `infra/zentrale/keycloak`.
 - **Backup and restore:** RDS automated backups (6.7); the drill restores RDS to a point in time into a new instance, switches the endpoint input, and shows a login and the controller's client assertion working.
 - **Secrets:** DB login from the RDS-managed master secret is not used by apps; each app gets its own role whose password ESO generates (6.8); the bootstrap admin is generated by ESO and pushed to Secrets Manager, which replaces hand step 7 of P `ausserhalb-iac.md` (A′).
@@ -315,8 +315,8 @@ One generator: the output-only root `infra/installation`. Its `dependency` block
 - **Today:** 15.0.10, 1 replica, PVC `forgejo-data` 5 GiB + CNPG database; hourly DLM snapshots; dump CronJobs outside the package (gap part 5).
 - **Target and solution:** single replica: Forgejo says it "is not HA-ready yet" (<https://code.forgejo.org/forgejo-helm/forgejo-helm/src/branch/main/docs/ha-setup.md>). Backup as the vendor describes: database with its native tool, the data directory, and the secrets of `app.ini` (<https://forgejo.org/docs/latest/admin/setup/backup/>); `forgejo dump` is not used for restore, its SQL re-import has known bugs (<https://forgejo.org/docs/latest/admin/upgrade/>).
 - **Availability:** one pod; an outage stops declaration changes and syncs only (L `SPEC.md` §10.2).
-- **Data:** repositories on `forgejo-data` (`gp3-retain`), database `forgejo` on RDS.
-- **Backup and restore:** DLM policy hourly, 48 kept, targeting the volume by the EBS CSI tag `kubernetes.io/created-for/pvc/name = forgejo-data` (release 1's DLM pattern, P `infra/forgejo-sicherung/main.tf` lines 156 to 180, without the readback marker); RDS point in time aligned to the snapshot time. Drill: new PVC from a snapshot, RDS restored to the same minute, Forgejo started, `forgejo doctor check --all` clean and the declaration repository's `main` at the expected commit.
+- **Data:** repositories on `forgejo-data` (class `gp3`: `Retain` in a permanent installation, `Delete` in one with an end), database `forgejo` on RDS.
+- **Backup and restore:** DLM policy hourly, 48 kept, enabled in every installation, a probe too (`infra/forgejo-sicherung`, release 1's DLM pattern without the bucket, the dump jobs' roles and the readback marker): it targets the attached volume of the claim, found by the EBS CSI tags `kubernetes.io/created-for/pvc/name = forgejo-data` and its namespace and cluster, through a tag of its own, so a restored volume takes over at the next apply; each snapshot carries `kubernetes.io/created-for/pvc/name = forgejo-data` and the installation's tags; a probe's teardown deletes them by a listed step, because DLM keeps them when the policy goes. RDS point in time to the snapshot's start time; the two are no atomic copy (section 7). The steps: `tools/ausrollen/ausserhalb-iac.md`, B1. Drill: new PVC from a snapshot, RDS restored to the same minute, Forgejo started, `forgejo doctor check --all` clean and the declaration repository's `main` at the expected commit.
 - **Secrets:** `SECRET_KEY`, `INTERNAL_TOKEN`, `JWT_SECRET` generated once by ESO, pushed to Secrets Manager, mounted by `*_URI` file references as today.
 - **Upgrade:** LTS patch by digest; a line change (15 to a later LTS) after a drill on a probe.
 - **Exposure:** in-cluster HTTPS; people reach it through the entry with a `TLSRoute` `git` *(proposal)*.
@@ -375,7 +375,7 @@ One generator: the output-only root `infra/installation`. Its `dependency` block
 - **Target and solution:** RDS for PostgreSQL single-AZ *(decision 5)*: automated backups `spec.datenbank.sicherungTage` (default 7) with point-in-time restore, deletion protection on, storage encrypted with the installation's key, minor version auto-upgrade in a window; Multi-AZ DB instance when decision 4 is replicated (<https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZSingleStandby.html>).
 - **Availability:** one instance; RDS replaces a failed host in the same zone.
 - **Data:** one database and one owner role each: `keycloak`, `forgejo`, and `kern` (decision 6). The Job `datenbank-rollen` of the release `zentrale` writes the first two with `infra/datenbank/bootstrap.sql`, logged in as the RDS master through an ExternalSecret.
-- **Backup and restore:** drill: restore to a point in time into a new instance, change `spec.datenbank.endpunkt` (a new input), apply; apps reconnect; then the old instance is removed by its root after the owner's go.
+- **Backup and restore:** drill: restore to a point in time into a new instance `<installation>-zentrale-<minute>` in the same subnet group, security group and parameter group, with an RDS-managed master secret; set `spec.datenbank.endpunkt` to it, apply; apps reconnect. After the drill the endpoint input goes, the apps return to the instance of `infra/datenbank`, and the restored instance is deleted by its listed step after the owner's go. After a real restore the restored instance stays outside OpenTofu, which is a listed step until its adoption is decided (`tools/ausrollen/ausserhalb-iac.md`, B1).
 - **Secrets:** master password managed by RDS in Secrets Manager, rotated every 7 days (<https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html>), used only by the role bootstrap: its ExternalSecret and Job are pre-install and pre-upgrade hooks, so the Secret exists only while the Job runs; the role of `zentrale` reads the secret RDS tags with the instance's ARN. App role passwords come from the host chart's `Password` generators (6.8); the Job sets them on every install and upgrade.
 - **Upgrade:** minors managed; a major version is a blue-green or snapshot restore done as its own change: a changed major in `spec.datenbank.version` stops the plan.
 - **Exposure:** private subnets, a security group allowing 5432 from the node security group only; TLS required (`rds.force_ssl=1`).
@@ -412,6 +412,24 @@ One generator: the output-only root `infra/installation`. Its `dependency` block
 ## 7. Operating the installation without a model
 
 Every operation is a declaration and a deterministic writer. Release: a pin in `images.txt` or `Chart.yaml`, `make spiegel`, `make ausrollen`; Argo CD syncs by digest. Rollback: the previous version and digest in the input, the same two commands. Database restore: RDS point-in-time restore and a changed endpoint input. Scaling: Karpenter by NodePool limits, node groups by input, Streams by declaration. A Stream's restore follows the layer's runbook (L `docs/runbooks/restore-admin-stream.md`). None of these calls a model.
+
+Where the Zentrale's state lives and what restores it (B1):
+
+| State | Lives in | Restored by |
+|---|---|---|
+| Keycloak: users, memberships, persistent user sessions, the clients the controller makes | RDS database `keycloak` | RDS point-in-time restore and `spec.datenbank.endpunkt` |
+| Keycloak: realm, group tree, identity provider, controller client | code in `infra/zentrale/keycloak` and the chart's realm import, and the same database | a new apply; the database as above |
+| Keycloak: cache, authentication sessions in flight, action tokens | memory of the two pods (`ispn`) | the other pod; a new pod joins; when both go, a login in flight starts again |
+| Forgejo: repositories and the data directory (attachments, LFS objects, avatars, packages) | volume of the claim `forgejo-data` (`/var/lib/gitea`) | a DLM snapshot into a new claim |
+| Forgejo: users, organisations, pull requests, branch rules, webhooks, tokens | RDS database `forgejo` | RDS point-in-time restore to the snapshot's time |
+| Secrets of both (database roles, Forgejo keys, OIDC client, bootstrap admin) | Secrets Manager, written once by `PushSecret` | the `ExternalSecret` reads them back into a rebuilt cluster |
+| RDS master login | Secrets Manager, managed by RDS per instance | a restored instance gets its own |
+| Argo CD's token for the declaration repository (`argocd/argocd-deklaration`) | Secrets Manager, written by `infra/forgejo-bau/bootstrap.py`; its hash in the database `forgejo` | its `ExternalSecret`; a database restored to a minute before the token was minted refuses it |
+| Forgejo's admin token (`zentrale/forgejo-bau-admin`) | a Secret in the cluster only; its hash in the database `forgejo` | not backed up: a rebuilt cluster mints a new one, and the old one stays valid until an admin removes it by the name the Job printed |
+| Password of the synthetic user (`zentrale/probe-user`, installation with an end) | Secrets Manager, written by `infra/zentrale/keycloak`; Keycloak's copy in the database `keycloak` | the same entry; the database as above |
+| The installation's CA and certificates | Secrets in the cluster (cert-manager) | not backed up: a rebuilt cluster issues a new CA, whose public part is handed out again (`issuer_ca_pem`) |
+
+Forgejo's database and its volume are restored separately and may stand at different moments: DLM snapshots the mounted volume while Forgejo writes (crash-consistent), and RDS replays to the snapshot's start time. A write near that moment can leave rows that name commits, branches or pull requests the repositories lack, or refs the database does not list. `forgejo doctor check --all` reports through its check `synchronize-repo-heads` a repository whose default branch in the database has no commit, which stays for a person, and a HEAD that points elsewhere, which `--fix` repairs; whether another check reports a branch or pull request row without its commit is not read *(proposal)*. The drill shows the aligned case (B1.3 writes only after the snapshot); after a real restore under writes the difference is accepted *(decision 4)*.
 
 ## 8. Work packages
 

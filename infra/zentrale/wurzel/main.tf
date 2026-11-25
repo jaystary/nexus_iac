@@ -153,9 +153,9 @@ provider "helm" {
 }
 
 # The instance of infra/datenbank, named <installation>-zentrale and read back fresh; without it the plan fails, so this root
-# follows its apply.
+# follows its apply. spec.datenbank.endpunkt names an instance restored to a point in time instead (SPEC 6.7).
 data "aws_db_instance" "zentrale" {
-  db_instance_identifier = "${local.name}-zentrale"
+  db_instance_identifier = try(local.spec.datenbank.endpunkt, "${local.name}-zentrale")
   lifecycle {
     postcondition {
       condition     = length(self.master_user_secret) == 1

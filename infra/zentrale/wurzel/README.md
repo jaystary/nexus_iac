@@ -1,6 +1,6 @@
 # Root of the Zentrale
 
-One OpenTofu root for the Helm release `zentrale` (chart [`..`](../README.md)). It reads the RDS instance of [`infra/datenbank`](../../datenbank/README.md) back by its name and passes address, master secret ARN, CA bundle and `bootstrap.sql` to the chart. The realm is the root [`../keycloak`](../keycloak/README.md), applied after this one.
+One OpenTofu root for the Helm release `zentrale` (chart [`..`](../README.md)). It reads the RDS instance of [`infra/datenbank`](../../datenbank/README.md) back by its name (or the restored instance `spec.datenbank.endpunkt` names) and passes address, master secret ARN, CA bundle and `bootstrap.sql` to the chart. The realm is the root [`../keycloak`](../keycloak/README.md), applied after this one.
 
 ## Input
 

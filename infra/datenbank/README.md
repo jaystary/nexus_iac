@@ -6,7 +6,7 @@ One instance for the Zentrale (SPEC 6.7): database and owner role `keycloak` and
 
 ## Configuration
 
-`spec.datenbank` of `infra/installationen/<installation>.yaml` (schema beside it): `klasse`, `version`, `speicherGb`, `sicherungTage`. `version` is the engine version at creation; RDS upgrades minors in its window, a major upgrade is its own change: a plan with another major than the instance runs stops.
+`spec.datenbank` of `infra/installationen/<installation>.yaml` (schema beside it): `klasse`, `version`, `speicherGb`, `sicherungTage` (days of automated backups and the window of a point-in-time restore, 1 to 35, default 7). `endpunkt` is not read here: it names an instance restored to a point in time, which `infra/zentrale/wurzel` then reads instead of this one (`tools/ausrollen/ausserhalb-iac.md`, B1). `version` is the engine version at creation; RDS upgrades minors in its window, a major upgrade is its own change: a plan with another major than the instance runs stops.
 
 ## Start and teardown
 

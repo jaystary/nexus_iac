@@ -56,7 +56,10 @@ locals {
     ns = ns, name = "${local.praefix[ns]}${n}", felder = merge({ for f in try(s.zufall, []) : f => "{zufall}" }, try(s.fest, {}))
   } }]...)
   # The role of zentrale reads the RDS-managed master login of the installation's database for the Job datenbank-rollen of
-  # the release zentrale: exactly the secret RDS tags with the instance <installation>-zentrale of infra/datenbank.
+  # the release zentrale: the secret RDS tags with the instance <installation>-zentrale of infra/datenbank, or with an
+  # instance restored from it to a minute, <installation>-zentrale-<YYYYMMDDHHMM> (spec.datenbank.endpunkt). IAM's ? matches
+  # any character, so the pattern allows any twelve; infra/installationen/check.py refuses an installation name with
+  # -zentrale-, so no other installation's instance has such a name.
   rds_master  = try(local.eingabe.rdsMaster, false)
   rds_instanz = "arn:aws:rds:${local.spec.region}:${local.spec.account}:db:${local.installation}-zentrale"
   oidc        = trimprefix(data.aws_eks_cluster.cell.identity[0].oidc[0].issuer, "https://")
@@ -157,7 +160,7 @@ resource "aws_iam_policy" "leser" {
       Effect    = "Allow"
       Action    = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
       Resource  = ["arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:rds!db-*"]
-      Condition = { StringEquals = { "secretsmanager:ResourceTag/aws:rds:primaryDBInstanceArn" = local.rds_instanz } }
+      Condition = { StringLike = { "secretsmanager:ResourceTag/aws:rds:primaryDBInstanceArn" = [local.rds_instanz, "${local.rds_instanz}-????????????"] } }
       }), jsonencode({
       # Its key (aws/secretsmanager, infra/datenbank sets none) decrypts only through Secrets Manager of the region and only
       # for an RDS-managed secret, which the statement above narrows to the one of this instance.

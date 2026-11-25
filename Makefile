@@ -69,6 +69,7 @@ pre-ci: toolchain
 	@mkdir -p "$(WORK)"
 	KUBECONFIG=/dev/null INSTALLATION=$(BEISPIEL) terragrunt render --all --json --non-interactive --no-tips >"$(WORK)/render.json" 2>"$(WORK)/render.log" \
 	  || { cat "$(WORK)/render.log"; exit 1; }
+	$(PYTHON) tools/ausrollen/schluessel_test.py
 	@set -e; for f in $$(git ls-files --cached --others --exclude-standard '*Chart.yaml'); do d=$${f%/Chart.yaml}; \
 	  case " $(CHARTS) " in *" $$d:"*) ;; *) echo "$$d is not in CHARTS of the Makefile"; exit 1;; esac; done
 	@# The observability chart takes the values the host chart's Application passes it, so a renamed key shows here.

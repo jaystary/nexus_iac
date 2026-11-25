@@ -1,12 +1,12 @@
-# Backup of the Zentrale's Forgejo (SPEC 6.2): hourly DLM snapshots of forgejo-data, bucket for the daily copy, the nightly
-# ticket export and the nightly dump of every database, one Pod Identity role per job. The database itself is RDS and keeps
-# its own automated backups (infra/datenbank). No workload credentials, no secret values.
+# Backup of the Zentrale's Forgejo repositories (SPEC 6.2): hourly DLM snapshots of the volume of the claim forgejo-data,
+# 48 kept. Forgejo's database is RDS and keeps its own automated backups (infra/datenbank). The restore is a listed hand
+# step (tools/ausrollen/ausserhalb-iac.md, B1). No workload credentials, no secret values.
 terraform {
   required_version = ">= 1.11.0"
   required_providers {
     aws = { source = "hashicorp/aws", version = "6.69.1" }
   }
-  # State in the cell state bucket; only the bucket comes from `tofu init -backend-config=bucket=…`, so no account number lives here.
+  # State in the installation's state bucket; only the bucket comes from `tofu init -backend-config=bucket=…`, so no account number lives here.
   backend "s3" {
     key                  = "forgejo-sicherung.tfstate"
     workspace_key_prefix = "installations"
@@ -20,27 +20,18 @@ variable "installation" {
   type = string
   validation {
     condition     = can(regex("^[a-z0-9-]+$", var.installation))
-    error_message = "cell must be a repository Cell manifest name."
+    error_message = "installation must be a repository installation manifest name."
   }
 }
 
-variable "endet" {
-  type        = bool
-  nullable    = false
-  description = "true for a throw-away Cell (spec 11, \"Abbau einer Cell\"): the roll-out runner passes the one decision of infra/installationen/check.py (ende_grund). It sets the protection AWS keeps beside prevent_destroy at birth, so the teardown can delete; Cell 01 passes false and keeps it."
-}
-
 locals {
-  spec       = yamldecode(file("${path.module}/../installationen/${var.installation}.yaml")).spec
-  bucket     = "${var.installation}-${local.spec.account}-forgejo-sicherung"
-  bucket_arn = "arn:aws:s3:::${local.bucket}"
-  volume     = data.aws_ebs_volume.forgejo
-  snapshots  = "arn:aws:ec2:${local.spec.region}::snapshot/*"
-  # DLM ORs target tags, so exactly one tag selects exactly this volume; restored volumes never carry it (copy_tags = false).
+  spec      = yamldecode(file("${path.module}/../installationen/${var.installation}.yaml")).spec
+  volume    = data.aws_ebs_volume.forgejo
+  snapshots = "arn:aws:ec2:${local.spec.region}::snapshot/*"
+  # DLM targets by tag across the whole account and region, so a tag of our own selects exactly this volume; a volume
+  # restored from a snapshot never carries it (copy_tags = false).
   target_key = "fabrik:forgejo-sicherung"
   source_key = "fabrik:forgejo-sicherung-quelle"
-  # Opt-in vCluster S3 snapshot readiness from the Cell manifest (E13.147, E14.36); off by default for zero drift.
-  vcluster_sicherung_aktiv = var.vcluster_sicherung_aktiv_override != null ? var.vcluster_sicherung_aktiv_override : try(local.spec.vclusterSicherung.aktiv, false) == true
   tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "zentrale.${var.installation}" })), {
     "fabrik.example.org/installation" = var.installation
     "fabrik.example.org/typ"          = local.spec.typ
@@ -49,31 +40,15 @@ locals {
     "fabrik.example.org/task"         = "t-1106-forgejo-sicherung"
     "fabrik.example.org/agent"        = "forgejo-sicherung"
   })
-  # One statement set per snapshotted volume, each narrowed to that volume and its key.
-  dlm_create = { for name, volume in { forgejo = local.volume } : name => [
+  # The statements of the snapshot run, narrowed to this volume and its key.
+  dlm_create = [
     { Sid = "Describe", Effect = "Allow", Action = ["ec2:DescribeVolumes", "ec2:DescribeInstances", "ec2:DescribeSnapshots", "ec2:DescribeTags"], Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = local.spec.region } } },
-    { Sid = "SnapshotOnly${title(name)}Data", Effect = "Allow", Action = ["ec2:CreateSnapshot"], Resource = ["arn:aws:ec2:${local.spec.region}:${local.spec.account}:volume/${volume.id}", local.snapshots] },
+    { Sid = "SnapshotOnlyForgejoData", Effect = "Allow", Action = ["ec2:CreateSnapshot"], Resource = ["arn:aws:ec2:${local.spec.region}:${local.spec.account}:volume/${local.volume.id}", local.snapshots] },
     { Sid = "TagSnapshots", Effect = "Allow", Action = ["ec2:CreateTags"], Resource = local.snapshots },
     { Sid = "DLMManagedSchedule", Effect = "Allow", Action = ["events:PutRule", "events:DeleteRule", "events:DescribeRule", "events:EnableRule", "events:DisableRule", "events:ListTargetsByRule", "events:PutTargets", "events:RemoveTargets"], Resource = "arn:aws:events:${local.spec.region}:${local.spec.account}:rule/AwsDataLifecycleRule.managed-cwe.*" },
-    { Sid = "VolumeKey", Effect = "Allow", Action = ["kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"], Resource = volume.kms_key_id, Condition = { StringEquals = { "kms:ViaService" = "ec2.${local.spec.region}.amazonaws.com" } } },
-    { Sid = "VolumeKeyGrant", Effect = "Allow", Action = ["kms:CreateGrant"], Resource = volume.kms_key_id, Condition = { Bool = { "kms:GrantIsForAWSResource" = "true" }, StringEquals = { "kms:ViaService" = "ec2.${local.spec.region}.amazonaws.com" } } }
-  ] }
-  writer = ["kms:GenerateDataKey", "kms:Decrypt"]
-  # spec.verschluesselung (infra/installationen/installation.schema.json, default zellschluessel): the bucket takes the Cell's one key from
-  # infra/cell; je-dienst (Cell 01) keeps aws_kms_key.sicherung (spec 11, Schlüssel der Cell).
-  # A rebuild probe without the field takes its owner's, as for spireSchluessel.
-  zellschluessel = "zellschluessel" == try(local.spec.verschluesselung, try(yamldecode(file("${path.module}/../installationen/${local.spec.wiederaufbauVon}.yaml")).spec.verschluesselung, "zellschluessel"))
-  schluessel     = local.zellschluessel ? one(data.terraform_remote_state.cell[*].outputs.ebs_key_arn) : aws_kms_key.sicherung.arn
-  # Role and policy names are the ServiceAccount names, so each role says which pod holds it.
-  pods = merge({
-    sicherung          = { namespace = "zentrale", service_account = "forgejo-sicherung", actions = ["s3:PutObject"], keys = ["forgejo/aktuell.tar.gz"], kms = local.writer }
-    export             = { namespace = "zentrale", service_account = "forgejo-export", actions = ["s3:PutObject"], keys = ["export/aktuell.json"], kms = local.writer }
-    probe              = { namespace = "zentrale-probe", service_account = "forgejo-probe", actions = ["s3:GetObject"], keys = ["forgejo/aktuell.tar.gz", "export/aktuell.json"], kms = ["kms:Decrypt"] }
-    postgres-sicherung = { namespace = "zentrale", service_account = "postgres-sicherung", actions = ["s3:PutObject"], keys = ["postgres/aktuell.tar.gz"], kms = local.writer }
-    postgres-probe     = { namespace = "zentrale-probe", service_account = "postgres-probe", actions = ["s3:GetObject"], keys = ["postgres/aktuell.tar.gz"], kms = ["kms:Decrypt"] }
-    }, local.vcluster_sicherung_aktiv ? {
-    vcluster-sicherung = { namespace = "fab-${local.spec.factory}", service_account = "vcluster-sicherung", actions = ["s3:PutObject"], keys = ["vcluster/${local.spec.factory}/aktuell.tar.gz"], kms = local.writer }
-  } : {})
+    { Sid = "VolumeKey", Effect = "Allow", Action = ["kms:Decrypt", "kms:DescribeKey", "kms:GenerateDataKey", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"], Resource = local.volume.kms_key_id, Condition = { StringEquals = { "kms:ViaService" = "ec2.${local.spec.region}.amazonaws.com" } } },
+    { Sid = "VolumeKeyGrant", Effect = "Allow", Action = ["kms:CreateGrant"], Resource = local.volume.kms_key_id, Condition = { Bool = { "kms:GrantIsForAWSResource" = "true" }, StringEquals = { "kms:ViaService" = "ec2.${local.spec.region}.amazonaws.com" } } }
+  ]
 }
 
 provider "aws" {
@@ -82,23 +57,9 @@ provider "aws" {
   default_tags { tags = local.tags }
 }
 
-data "aws_eks_cluster" "cell" {
-  name = var.installation
-  lifecycle {
-    precondition {
-      # Review 17.11.: a hand run in another Cell's workspace would plan against that Cell's state (spec 11).
-      condition     = terraform.workspace == var.installation
-      error_message = "The workspace is the installation itself."
-    }
-    # A hand-typed -var endet=true never lowers a permanent Cell or a rebuild probe (review 18.11., L1, N2 a); the runner passes ende_grund.
-    precondition {
-      condition     = !var.endet || (local.spec.lebensdauer != "dauerhaft" && !contains(keys(local.spec), "wiederaufbauVon"))
-      error_message = "endet is true only for a throw-away Cell; this Cell's manifest says lebensdauer: dauerhaft or wiederaufbauVon (a rebuild probe ends by infra/cell.sh)."
-    }
-  }
-}
-
-# Found by its claim, never by a pinned ID; a second match stops the plan.
+# Found by its claim, never by a pinned ID. Only the attached volume: after a restore into a new claim the original stays
+# detached beside it (reclaim policy Retain), and the next apply moves the policy to the restored one. A second match stops
+# the plan.
 data "aws_ebs_volume" "forgejo" {
   filter {
     name   = "tag:kubernetes.io/created-for/pvc/namespace"
@@ -112,7 +73,16 @@ data "aws_ebs_volume" "forgejo" {
     name   = "tag:kubernetes.io/cluster/${var.installation}"
     values = ["owned"]
   }
+  filter {
+    name   = "status"
+    values = ["in-use"]
+  }
   lifecycle {
+    precondition {
+      # A hand run in another installation's workspace would plan against that installation's state.
+      condition     = terraform.workspace == var.installation
+      error_message = "The workspace is the installation itself."
+    }
     postcondition {
       condition     = self.encrypted && self.volume_type == "gp3" && try(self.tags[local.target_key], self.id) == self.id
       error_message = "Only the encrypted gp3 forgejo-data volume may be targeted, and a foreign target tag is never adopted."
@@ -134,41 +104,42 @@ resource "aws_iam_role" "dlm" {
   }] })
 }
 
-# Statements as in the working E-51 policy, narrowed to this volume and its key.
 resource "aws_iam_role_policy" "dlm_create" {
   name   = "forgejo-data-snapshot"
   role   = aws_iam_role.dlm.id
-  policy = jsonencode({ Version = "2012-10-17", Statement = local.dlm_create.forgejo })
+  policy = jsonencode({ Version = "2012-10-17", Statement = local.dlm_create })
 }
 
-# Boundary only, never attached (spec 05): with it the retention grant below cannot widen beyond this volume.
+# Boundary only, never attached: with it the retention grant below cannot widen beyond this volume.
 resource "aws_iam_policy" "dlm_boundary" {
   name = "${var.installation}-forgejo-dlm-boundary"
-  policy = jsonencode({ Version = "2012-10-17", Statement = concat(local.dlm_create.forgejo, [
+  policy = jsonencode({ Version = "2012-10-17", Statement = concat(local.dlm_create, [
     { Sid = "DeleteOnlySnapshotsOfThisVolume", Effect = "Allow", Action = ["ec2:DeleteSnapshot"], Resource = local.snapshots, Condition = { StringEquals = { "ec2:ResourceTag/${local.source_key}" = local.volume.id } } }
   ]) })
 }
 
+# Enabled in every installation, a probe too, because the restore drill is part of its proof; DLM keeps the snapshots when
+# the policy goes, so a probe's teardown deletes them by the listed step.
 resource "aws_dlm_lifecycle_policy" "forgejo" {
   description        = "Forgejo data hourly latest 48 own snapshots"
   execution_role_arn = aws_iam_role.dlm.arn
-  # A Cell with an end takes no snapshots: nothing deletes them when its policy goes (spec 11 "Abbau einer Cell").
-  state = var.endet ? "DISABLED" : "ENABLED"
+  state              = "ENABLED"
   policy_details {
     policy_type    = "EBS_SNAPSHOT_MANAGEMENT"
     resource_types = ["VOLUME"]
     target_tags    = { (local.target_key) = local.volume.id }
     schedule {
       name = "stuendlich-48"
-      # DLM may start up to an hour after this time; the 15-minute pg_dump CronJob keeps every snapshot's dump fresh anyway.
+      # DLM may start a run up to an hour after this time.
       create_rule {
         interval      = 1
         interval_unit = "HOURS"
         times         = ["00:45"]
       }
       retain_rule { count = 48 }
-      copy_tags   = false
-      tags_to_add = merge(local.tags, { (local.source_key) = local.volume.id })
+      copy_tags = false
+      # The claim's name too, so a snapshot is found by its claim like the volume (docs/SPEC.md 6.2).
+      tags_to_add = merge(local.tags, { (local.source_key) = local.volume.id, "kubernetes.io/created-for/pvc/name" = "forgejo-data" })
     }
   }
   depends_on = [aws_iam_role_policy.dlm_create, aws_ec2_tag.ziel]
@@ -187,164 +158,63 @@ resource "aws_iam_role_policy" "dlm_delete" {
   }] })
 }
 
-resource "aws_kms_key" "sicherung" {
-  description             = "Forgejo backup bucket ${var.installation}"
-  enable_key_rotation     = true
-  deletion_window_in_days = 30
+# The former backup bucket with its settings and key (the key only with spec.verschluesselung je-dienst): a state that
+# holds them lets them go without a deletion, so dumps, their protection and the key stay in the account. tofu destroy
+# ignores removed blocks: the unit keeps the key out of every teardown (terragrunt.hcl), and only a throw-away
+# installation is torn down at all (root.hcl).
+removed {
+  from = aws_kms_key.sicherung
   lifecycle {
-    enabled         = !local.zellschluessel
-    prevent_destroy = true
+    destroy = false
   }
 }
-
-data "terraform_remote_state" "cell" {
-  count     = local.zellschluessel ? 1 : 0
-  backend   = "s3"
-  workspace = var.installation
-  config = {
-    bucket               = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml")).spec.stateBucket.name
-    key                  = "cell.tfstate"
-    workspace_key_prefix = "installations"
-    region               = local.spec.region
+removed {
+  from = aws_s3_bucket.sicherung
+  lifecycle {
+    destroy = false
   }
 }
-
-resource "aws_s3_bucket" "sicherung" {
-  bucket        = local.bucket
-  force_destroy = var.endet
-  lifecycle { prevent_destroy = true }
-}
-
-resource "aws_s3_bucket_ownership_controls" "sicherung" {
-  bucket = aws_s3_bucket.sicherung.id
-  rule { object_ownership = "BucketOwnerEnforced" }
-}
-
-resource "aws_s3_bucket_public_access_block" "sicherung" {
-  bucket                  = aws_s3_bucket.sicherung.id
-  block_public_acls       = true
-  block_public_policy     = true
-  ignore_public_acls      = true
-  restrict_public_buckets = true
-}
-
-resource "aws_s3_bucket_versioning" "sicherung" {
-  bucket = aws_s3_bucket.sicherung.id
-  versioning_configuration { status = "Enabled" }
-}
-
-resource "aws_s3_bucket_server_side_encryption_configuration" "sicherung" {
-  bucket = aws_s3_bucket.sicherung.id
-  rule {
-    apply_server_side_encryption_by_default {
-      sse_algorithm     = "aws:kms"
-      kms_master_key_id = local.schluessel
-    }
-    bucket_key_enabled = true
+removed {
+  from = aws_s3_bucket_ownership_controls.sicherung
+  lifecycle {
+    destroy = false
   }
 }
-
-# The jobs overwrite one fixed key each; history lives in versions. The current version never expires,
-# so the latest copy survives even if the jobs stop.
-resource "aws_s3_bucket_lifecycle_configuration" "sicherung" {
-  bucket = aws_s3_bucket.sicherung.id
-  rule {
-    id     = "forgejo"
-    status = "Enabled"
-    filter { prefix = "forgejo/" }
-    noncurrent_version_expiration { noncurrent_days = 30 }
-    abort_incomplete_multipart_upload { days_after_initiation = 1 }
+removed {
+  from = aws_s3_bucket_public_access_block.sicherung
+  lifecycle {
+    destroy = false
   }
-  rule {
-    id     = "export"
-    status = "Enabled"
-    filter { prefix = "export/" }
-    noncurrent_version_expiration { noncurrent_days = 90 }
-    abort_incomplete_multipart_upload { days_after_initiation = 1 }
+}
+removed {
+  from = aws_s3_bucket_versioning.sicherung
+  lifecycle {
+    destroy = false
   }
-  rule {
-    id     = "postgres"
-    status = "Enabled"
-    filter { prefix = "postgres/" }
-    noncurrent_version_expiration { noncurrent_days = 30 }
-    abort_incomplete_multipart_upload { days_after_initiation = 1 }
+}
+removed {
+  from = aws_s3_bucket_server_side_encryption_configuration.sicherung
+  lifecycle {
+    destroy = false
   }
-  dynamic "rule" {
-    for_each = local.vcluster_sicherung_aktiv ? [1] : []
-    content {
-      id     = "vcluster"
-      status = "Enabled"
-      filter { prefix = "vcluster/" }
-      noncurrent_version_expiration { noncurrent_days = 30 }
-      abort_incomplete_multipart_upload { days_after_initiation = 1 }
-    }
+}
+removed {
+  from = aws_s3_bucket_lifecycle_configuration.sicherung
+  lifecycle {
+    destroy = false
   }
-  depends_on = [aws_s3_bucket_versioning.sicherung]
 }
-
-resource "aws_s3_bucket_policy" "sicherung" {
-  bucket = aws_s3_bucket.sicherung.id
-  policy = jsonencode({ Version = "2012-10-17", Statement = [
-    { Sid = "TlsOnly", Effect = "Deny", Principal = "*", Action = "s3:*", Resource = [local.bucket_arn, "${local.bucket_arn}/*"], Condition = { Bool = { "aws:SecureTransport" = "false" } } },
-    {
-      Sid       = "OnlyCellAdminsDeleteOrLoosen", Effect = "Deny", Principal = "*",
-      Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:DeleteBucket", "s3:PutBucketVersioning", "s3:PutLifecycleConfiguration", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutEncryptionConfiguration"],
-      Resource  = [local.bucket_arn, "${local.bucket_arn}/*"],
-      Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.spec.zugang.admins } }
-    }
-  ] })
-  depends_on = [aws_s3_bucket_public_access_block.sicherung]
-}
-
-resource "aws_iam_role" "pod" {
-  for_each             = local.pods
-  name                 = "${var.installation}-${each.value.service_account}"
-  permissions_boundary = aws_iam_policy.pod[each.key].arn
-  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
-    Effect = "Allow", Action = ["sts:AssumeRole", "sts:TagSession"], Principal = { Service = "pods.eks.amazonaws.com" },
-    Condition = { StringEquals = {
-      "aws:RequestTag/eks-cluster-arn"            = data.aws_eks_cluster.cell.arn
-      "aws:RequestTag/kubernetes-namespace"       = each.value.namespace
-      "aws:RequestTag/kubernetes-service-account" = each.value.service_account
-    } }
-  }] })
-}
-
-# Permissions and boundary in one document, as for the other Pod Identity roles.
-resource "aws_iam_policy" "pod" {
-  for_each = local.pods
-  name     = "${var.installation}-${each.value.service_account}"
-  policy = jsonencode({ Version = "2012-10-17", Statement = concat([
-    { Sid = "OwnKeys", Effect = "Allow", Action = each.value.actions, Resource = [for key in each.value.keys : "${local.bucket_arn}/${key}"] },
-    { Sid = "BucketKeyThroughS3", Effect = "Allow", Action = each.value.kms, Resource = local.schluessel, Condition = { StringEquals = { "kms:ViaService" = "s3.${local.spec.region}.amazonaws.com" } } }
-    ],
-    # Without ListBucket S3 answers a missing key with 403, and the probe cannot tell "no export yet" from a denied read.
-    contains(each.value.actions, "s3:GetObject") ? [
-      { Sid = "SeeMissingOwnKeys", Effect = "Allow", Action = "s3:ListBucket", Resource = local.bucket_arn, Condition = { StringEquals = { "s3:prefix" = each.value.keys } } }
-  ] : []) })
-}
-
-resource "aws_iam_role_policy_attachment" "pod" {
-  for_each   = local.pods
-  role       = aws_iam_role.pod[each.key].name
-  policy_arn = aws_iam_policy.pod[each.key].arn
-}
-
-resource "aws_eks_pod_identity_association" "pod" {
-  for_each        = local.pods
-  cluster_name    = data.aws_eks_cluster.cell.name
-  namespace       = each.value.namespace
-  service_account = each.value.service_account
-  role_arn        = aws_iam_role.pod[each.key].arn
-  depends_on      = [aws_iam_role_policy_attachment.pod]
+removed {
+  from = aws_s3_bucket_policy.sicherung
+  lifecycle {
+    destroy = false
+  }
 }
 
 output "sicherung" {
   value = {
-    bucket        = aws_s3_bucket.sicherung.bucket
     region        = local.spec.region
     volume_id     = local.volume.id
     dlm_policy_id = aws_dlm_lifecycle_policy.forgejo.id
-    kms_key_arn   = local.schluessel
   }
 }

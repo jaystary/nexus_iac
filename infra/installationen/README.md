@@ -6,7 +6,7 @@ Eine Datei je Cell, `<installation>.yaml`; der Dateiname ist der Name der Cell u
 
 | Feld | Bedeutung | Erlaubt | Änderbar |
 |---|---|---|---|
-| `metadata.name` | Name der Installation, gleich Dateiname | `^[a-z][a-z0-9-]{0,19}[a-z0-9]$`, 2 bis 21 Zeichen | nie |
+| `metadata.name` | Name der Installation, gleich Dateiname | `^[a-z][a-z0-9-]{0,19}[a-z0-9]$`, 2 bis 21 Zeichen, ohne `-zentrale-` (sonst könnte die Datenbankrolle einer anderen Installation ihre Instanz lesen, `infra/external-secrets`) | nie |
 | `spec.typ` | Art der Cell | `bau`, `exp`, `prod` | nie |
 | `spec.groesse` | Größenklasse; XS = `t4g.large` On-Demand als Systemknoten, je Knoten rund 56 USD im Monat | nur `XS` (S, M, L sind nicht gebaut) | mit Neuaufbau |
 | `spec.systemKnoten` | Zahl der Knoten des Systempools `system-ondemand` (Dienste der Zentrale, Add-ons); je Knoten rund 56 USD im Monat | optional, 1–3; Default 1; eine Wegwerfprobe verlangt 1 | jederzeit, ohne Neuaufbau |
@@ -23,7 +23,6 @@ Eine Datei je Cell, `<installation>.yaml`; der Dateiname ist der Name der Cell u
 | `spec.trustDomain` | Trust Domain der SPIRE-Wurzel dieser Cell; Secret-Namen, Tags und Generation in `infra/spire/aws` und jeder SPIRE-Seeder nehmen sie von hier ([Spec 10](../../docs/specs/10-zentrale.md#root-bindung-je-cell-e23321)); Cell 01 trägt `bau.fabrik` | Pflicht für jede Cell ohne `wiederaufbauVon`, ein DNS-Name, unter allen Installationen im Repository verschieden: jede hat ihre eigene SPIRE-Wurzel (docs/SPEC.md 4.5), auch eine mit Ende; eine Wegwerfprobe (`wiederaufbauVon`) hat keine und nutzt die ihres Eigentümers | nie |
 | `spec.registry` | Image-Registry: `account`, `region`, `pfad`, `art` (`eigen` legt `spiegel/*` und `paket/*` an, `vorhanden` nutzt die der Cell mit `eigen`) ([Spec 11](../../docs/specs/11-cell-template.md#kontoweite-namen-e23321)) | Pflicht für eine dauerhafte Cell; Account und Region der Cell; `pfad` (etwa `<installation>/`) steht vor jedem Repository und in der Basis `registry`, leer ist er mit `eigen` in einem Account mit `kontoObjekte: vorhanden` verweigert (docs/SPEC.md 4.9); je Account, Region und `pfad` genau eine Cell mit `eigen`; eine Wegwerfprobe hat keine | mit Neuaufbau |
 | `spec.eksSecretsEncryption` | optionale KMS-Umschlagverschlüsselung für Kubernetes Secrets im EKS-Cluster mit dem Cell-KMS-Schlüssel (`infra/cell/eks.tf`, E13.147): `{ aktiv: true }` | optional, `{ aktiv: boolean }`; Default `false`; mit `wiederaufbauVon` unzulässig | mit Neuaufbau (EKS erlaubt kein nachträgliches Entfernen oder Umhängen) |
-| `spec.vclusterSicherung` | optionale S3-Lifecycle-Regel und EKS Pod Identity (`fab-<factory>/vcluster-sicherung`) für vCluster-Sicherungen (`infra/forgejo-sicherung`, E14.36): `{ aktiv: true }` | optional, `{ aktiv: boolean }`; Default `false`; mit `wiederaufbauVon` unzulässig | jederzeit |
 | `spec.ecrHistorie` | Zahl der neuesten Bauten, die jedes `spiegel/`- und `paket/`-Repository behält ([Spec 11](../../docs/specs/11-cell-template.md#ecr-historie-lifecycle-regeln-je-repository)) | optional, 1–1000; Default 10 | jederzeit, ohne Neuaufbau |
 | `spec.account` | AWS-Account, als Text | zwölf Ziffern | nie |
 | `spec.region` | AWS-Region | wie im Namen | nie |

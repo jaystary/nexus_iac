@@ -32,7 +32,7 @@ Außerhalb von IaC heißt hier: ein Schritt, den eine Person von Hand oder ein S
 | Keep-Tags `keep-running-*` im ECR je Pin (`tools/stand/pin.py --tag-ecr` und `tools/stand/keep.py --apply`, live in `r116b` geprüft) | teils gebaut: Pin- und Keep-Werkzeug setzen sie, automatischer Pin-Bot fehlt | Koordinator | je Runde | E13.151 |
 | Root-Push nach Forgejo `main` (`infra/forgejo-bau/root_push.sh`: Nachweis prüfen, Fast-Forward, Schutz von `main` wiederherstellen, `bau-ci-apply.sh`), danach Refresh der Application `bootstrap`; scheitert die Wiederherstellung des Schutzes, setzt ihn der Koordinator von Hand mit `bootstrap.py` zurück (so am 18.11.) | nicht gebaut: Pin-Bot und Webhook fehlen | Koordinator | je Runde | E23.321; Refresh: E13.161 |
 | `main` ins neue Forgejo bringen: der erste Push `infra/forgejo-bau/zell_push.sh <installation> <commit>` mit `HEAD` legt `main` an (Wartepunkt `forgejo-main`); kein Saat-Bundle, kein Spiegel der Zweige einer anderen Cell | teils gebaut: Skript, Aufruf von Hand | Koordinator | einmal je Cell | E14.16 |
-| Generatoren mit committeter Ausgabe (`infra/digest/plattform.py`, `infra/hold/plattform.py`, `infra/dokument-leser/plattform.py`, `infra/ledger/plattform.py`, `infra/cell-addons/kontext.py`, `infra/factory/hookd-declaration.py`, `infra/forgejo-sicherung/sicherung.py zentrale`): Lauf und Commit je Cell oder Factory | nicht gebaut: Das Chart soll sie rendern | Koordinator | je Änderung | E23.321 |
+| Generatoren mit committeter Ausgabe (`infra/digest/plattform.py`, `infra/hold/plattform.py`, `infra/dokument-leser/plattform.py`, `infra/ledger/plattform.py`, `infra/cell-addons/kontext.py`, `infra/factory/hookd-declaration.py`): Lauf und Commit je Cell oder Factory | nicht gebaut: Das Chart soll sie rendern | Koordinator | je Änderung | E23.321 |
 | Digest einer weiteren Cell: `infra/digest/plattform.py` nimmt den Kosten-Bucket nur aus `infra/ledger/eingabe.json` und verweigert jede andere Cell, und die Token-Secrets `hold-writer-forgejo` und `gate-status-forgejo` schreibt nur der Seeder `bootstrap forgejo-kontext`, den Root mit `infra/lease/root.py` startet; der Wartepunkt `digest-plattform-da` bleibt offen und die Cell geht ohne Digest weiter | nicht gebaut | Koordinator | einmal je Cell | E23.348 |
 | CI-Plattform `infra/bau-ci/plattform`: `bau-ci-apply.sh` wendet nur einen Plan mit genau einer Release an; ein breiterer Plan wird von Hand geplant und angewendet | nicht gebaut für mehr als eine Release | Koordinator | je Runde mit breiterem Plan | E23.286; E23.324 |
 | Capabilities in eine Factory freigeben: Übernahme aus der Werkstatt, Quell-, Pin- und Freigabe-PR je Version (Wartepunkt `capabilities`; er sieht nur `KontextSynced` der Factory, also dass `main` jedes Streams mit Repository synct) | teils gebaut | Koordinator | je Version | E23.287; E23.307; E23.240 |
@@ -43,7 +43,6 @@ Außerhalb von IaC heißt hier: ein Schritt, den eine Person von Hand oder ein S
 | e42-Modellfenster: `infra/gateways/e42-provisioner.py` (create-only, UID-gebunden, laut Spec 13 nicht in OpenTofu) und `infra/tasks/fenster.py` je Versuch | nicht gebaut: Der Agent Controller soll es übernehmen | Koordinator | je Fenster | E14.18; E23.342 |
 | Objekte von `context-mcp` (Deployment, Service, ConfigMaps, NetworkPolicies, Quote): kein Schreiber; `mcp-root.py` legt nichts mehr an, `mcp-runtime.py files` verweigert jede weitere Factory | nicht gebaut | Koordinator | einmal je Factory | E14.100 |
 | OpenShell-Gateway im Tenant einer weiteren Factory: Nur der Root-Ablauf von `pilot` legt es an (`root-pilot-gateway.sh`, `root-pilot-public.sh`, `pilot_public.py`) | nicht gebaut | Koordinator | einmal je Factory | E23.343 |
-| Sicherungs-CronJobs der neuen Cell: Buckets und Rollen kommen mit `forgejo-sicherung`, die CronJobs erst mit dem gerenderten Verzeichnis, das das Paket nicht rendert | nicht gebaut | Koordinator | einmal je Cell | E23.344 |
 | Sicherung von vCluster und SPIRE: EBS-Snapshot von Hand vor einem Knotenwechsel | nicht gebaut: DLM-Policy fehlt | Koordinator | je Knotenwechsel | E13.147 |
 | Lakehouse `infra/context/lakehouse`: Aufbau und Abbau nur nach `NATIVE-V3.md` von Hand, in keiner Cell ausgerollt; die Wurzel braucht Werte des Laufs (`input_path`, `cell_data_key_arn`) und hat darum keine Einheit, ihr Wrapper ging am 18.11. | by design (eigener Ablauf) | Koordinator | einmal je Cell | E23.349 |
 | Volumes ohne Claim löschen: Workspaces beendeter Sitzungen und CI-Läufe einer dauerhaften Cell (dort behält die Klasse `gp3` jedes Volume; in einer Cell mit Ende gibt sie es mit dem Claim frei) | nicht gebaut: Klasse mit `Delete` in Prüfung | Koordinator | je Lauf | E23.326 |
@@ -51,7 +50,6 @@ Außerhalb von IaC heißt hier: ein Schritt, den eine Person von Hand oder ein S
 | **C · Imperative Schreiber im Übergang** (`tools/schreiber/baseline.txt`, darf nur schrumpfen, E14.18 löscht sie) | | | | |
 | `infra/ci/root.py`, 2 Treffer (S1): Argo Workflows in `pruefung` und `stream-referenz` des Pilot-vClusters per Server-Side Apply | Übergang, kein deklarativer Schreiber in den vCluster | Koordinator | je Rollout | E14.18 |
 | `infra/experiment-acceptance/operations.py`, 1 Treffer, und `root-activate.sh`, 3 Treffer (S1): Experiment `exp-m0`, heute nicht live, nicht im Ziel E-476 | Übergang | Koordinator | bei einer Abnahme des Experiments | E14.18 |
-| `infra/forgejo-sicherung/sicherung.py`, 3 Treffer (S1): Namespace `zentrale-probe` mit dem Job der CNPG-Probe anlegen und löschen | Übergang | Koordinator | je Probe | E14.18 |
 | `infra/tasks/fenster.py`, 1 Treffer (S1): Objekte eines Modellfensters je Versuch | Übergang, Ersatz Agent Controller | Koordinator | je Fenster | E14.18 |
 | `infra/tasks/root.py`, 1 Treffer (S1): `create` der Objekte der Task-Kette; `secrets` kopiert `forge-bridge-token` und `forge-ci-token` in den Tenant | Übergang | Koordinator | je Rollout | E14.18 |
 | `infra/zentrale/bootstrap/main.go`, 1 Treffer (S3): Hook ohne Argument schreibt die sechs Secrets einer neuen Zentrale ohne ESO | Übergang bis A′ | Hook im Release der Zentrale | einmal je Cell | E14.18; A′: E23.349 |
@@ -122,12 +120,13 @@ mkdir -p .artifacts/ausrollen/<installation>/ausgaben && (umask 077 && INSTALLAT
 
 ## Abbau einer Cell
 
-Nur eine Cell mit Ende (`python3 infra/installationen/check.py --ende <installation>` endet mit 0); für jede andere verweigert Terragrunt jedes `destroy` (`prevent_destroy` in `infra/root.hcl`). `infra/konto`, `ledger/aws` und `infra/spiegel/npm` laufen in keinem Abbau, KMS-Schlüssel nimmt jeder Abbau aus (sie behalten ihren State-Eintrag, Schritt 5 merkt sie danach zur Löschung vor), kein State wird gelöscht. Terragrunt baut rückwärts zu den `dependencies` ab, zuerst die Zentrale (`infra/zentrale/keycloak`, dann `infra/zentrale/wurzel`, dann `infra/datenbank`), danach `infra/cell-addons`, dessen Wurzel-Application mit Kaskade alles im Cluster löscht, solange die Operatoren laufen; wie jedes Objekt gelöscht wird (Volumes, Einträge der `PushSecret`, Snapshots, Buckets), steht beim Anlegen aus `endet` ([Spec 11](../../docs/specs/11-cell-template.md), „Leeren einer Cell mit Ende“). Höchstens `PARALLELITAET` Einheiten laufen zugleich (Vorgabe 4).
+Nur eine Cell mit Ende (`python3 infra/installationen/check.py --ende <installation>` endet mit 0); für jede andere verweigert Terragrunt jedes `destroy` (`prevent_destroy` in `infra/root.hcl`). `infra/konto`, `ledger/aws` und `infra/spiegel/npm` laufen in keinem Abbau, KMS-Schlüssel nimmt jeder Abbau aus (sie behalten ihren State-Eintrag, Schritt 5 merkt sie danach zur Löschung vor), kein State wird gelöscht. Terragrunt baut rückwärts zu den `dependencies` ab, zuerst die Zentrale (`infra/zentrale/keycloak`, dann `infra/zentrale/wurzel`, dann `infra/datenbank`), danach `infra/cell-addons`, dessen Wurzel-Application mit Kaskade alles im Cluster löscht, solange die Operatoren laufen; wie jedes Objekt gelöscht wird (Volumes, Einträge der `PushSecret`, Snapshots der Treiber, Buckets), steht beim Anlegen aus `endet`; die Snapshots aus DLM behält AWS, wenn die Policy geht, Schritt 2a löscht sie ([Spec 11](../../docs/specs/11-cell-template.md), „Leeren einer Cell mit Ende“). Höchstens `PARALLELITAET` Einheiten laufen zugleich (Vorgabe 4).
 
 | # | Schritt | Wer | Befehl |
 |---|---|---|---|
 | 1 | Plan | Koordinator | `make abbauen-plan INSTALLATION=<installation>`, Pläne lesen |
 | 2 | Abbau | Admin | mit offenem Tunnel, dem Port-Forward auf Keycloak der Cell (`kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/keycloak <keycloakPort>:8443`, `spec.zugang.keycloakPort`, ohne Feld 8443) und dem Proxy davor (`python3 infra/zentrale/wurzel/keycloak_proxy.py <keycloakPort>`, er nennt seinen Port): `make abbauen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<Port des Proxys>`. `infra/zentrale/keycloak` löscht jedes Keycloak-Objekt über die API vor dem Release der Zentrale; ohne `KEYCLOAK_PROXY` bricht diese Einheit ab, und nichts danach wird abgebaut. Bricht die Einheit dabei ab, steht die Zentrale noch; derselbe Befehl beendet den Abbau |
+| 2a | Snapshots der Installation | Koordinator | nach Schritt 2: `for s in $(aws ec2 describe-snapshots --region <region> --owner-ids self --filters Name=tag:fabrik.example.org/installation,Values=<installation> --query 'Snapshots[].SnapshotId' --output text); do aws ec2 delete-snapshot --region <region> --snapshot-id "$s"; done`; jeder Snapshot mit dem Tag der Installation, auch die aus DLM (`infra/forgejo-sicherung`), die kein Abbau löscht |
 | 3 | Context-Lakehouse | Inhaber | nur, wenn die Cell eines hat: Abbau nach `infra/context/lakehouse/NATIVE-V3.md` (`v3_root.py review retire`) |
 | 4 | Prüfung: nichts bleibt | Koordinator | `aws ec2 describe-instances --filters Name=tag:fabrik.example.org/installation,Values=<installation> Name=instance-state-name,Values=pending,running,stopping,stopped --query 'length(Reservations[].Instances[])'`, dasselbe mit `describe-volumes` (`length(Volumes)`), `describe-snapshots --owner-ids self` (`length(Snapshots)`), `describe-network-interfaces`, `describe-vpcs` und `aws secretsmanager list-secrets --filters Key=name,Values=fabrik/<factory>/<installation>/ --query 'length(SecretList)'`: jede Zahl ist 0. `aws resourcegroupstaggingapi get-resources --tag-filters Key=fabrik.example.org/installation,Values=<installation> --query 'ResourceTagMappingList[].ResourceARN'` nennt danach nur noch die KMS-Schlüssel; sein Index hängt nach, EC2-Einträge stehen dort noch Stunden nach dem Abbau (Cell 03 und 04, 19.11.2026), darum zählt die Antwort von EC2 |
 | 5 | Schlüssel der Cell | Koordinator | je Schlüssel aus Schritt 4: `aws kms schedule-key-deletion --key-id <id> --pending-window-in-days 7` (Entscheidung des Inhabers 19.11.2026: was eine abgebaute Cell zurücklässt, wird gelöscht; sieben Tage lang lässt sich jede Löschung mit `cancel-key-deletion` zurücknehmen) |
@@ -269,3 +268,95 @@ Preconditions that this repository does not fulfil yet (issue #6 and the layer):
 | 5b User and context of a Stream | once per Stream | `kubectl config set-credentials <stream>-login --exec-api-version=client.authentication.k8s.io/v1 --exec-interactive-mode=IfAvailable --exec-command=kubectl --exec-arg=oidc-login --exec-arg=get-token --exec-arg=--oidc-issuer-url=https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm> --exec-arg=--oidc-client-id=<login client> --exec-arg=--oidc-pkce-method=S256 --exec-arg=--certificate-authority=<dir>/<installation>-ca.pem`, then `kubectl config set-context <stream> --cluster=<stream> --user=<stream>-login` |
 
 Nothing resolves `<stream>.<domain>`: the client connects to the local port and sends the name as the TLS server name.
+
+## B1 (issue #8): Zentrale data, backups and restore drills
+
+Backups are declared (RDS automated backups from `spec.datenbank.sicherungTage`, `infra/datenbank`; the DLM policy of `infra/forgejo-sicherung`); every restore is a step here. The drill runs on a probe with the layer on top (A6), with `bash infra/tunnel.sh <installation>` open. Placeholders: `<installation>`, `<region>`, `<factory>` (`spec.factory`), `<realm>` (`spec.identity.realm`), `<probe user>` (`spec.identity.probeUser.name`), `<owner>/<repository>` (`spec.git.declarationRepo`, lower case), `<registry>` (`cd infra/cell && INSTALLATION=<installation> terragrunt output -raw registry`), `<major>` (of `spec.datenbank.version`), `<klasse>` (`spec.datenbank.klasse`), `<sicherungTage>` (`spec.datenbank.sicherungTage`, without the key 7), `<controller namespace>` and `<controller service account>` (`spec.workspaces.controller.namespace`, `.serviceAccount`), `<controller client>` (`spec.identity.controllerClientId`). Shorthand: `k() { kubectl --context <installation> -n zentrale "$@"; }`.
+
+The login pod (B1.2, B1.5, B1.6) asks the token endpoint `<n>` times, once a second, as the synthetic user with the realm's `admin-cli` client *(proposal: Keycloak gives every new realm `admin-cli` with direct access grants)*, from a pod in `zentrale`, which `zentrale-keycloak` admits. Its password comes from Secrets Manager into a Secret through stdin, never an argument:
+
+```sh
+k delete secret b1-login --ignore-not-found
+aws secretsmanager get-secret-value --region <region> --secret-id fabrik/<factory>/<installation>/zentrale/probe-user --query SecretString --output text \
+  | jq -j .password | k create secret generic b1-login --from-file=password=/dev/stdin
+k delete pod b1-login --ignore-not-found
+k apply -f - <<'POD'
+apiVersion: v1
+kind: Pod
+metadata: {name: b1-login, namespace: zentrale}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: login
+      image: <registry>/spiegel/codeberg.org/forgejo/forgejo:15.0.11-rootless@sha256:3cd6bc2b74c87cbde0a0fd527c9665cb416f5a0540dee54fe5afb3fa2df9f40c
+      command: [/bin/sh, -c]
+      args:
+        - |
+          ok=0; failed=0
+          for i in $(seq <n>); do
+            if curl -sf -m 5 -o /dev/null --cacert /ca/ca.crt -d grant_type=password -d client_id=admin-cli \
+                -d username=<probe user> --data-urlencode password@/login/password \
+                https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm>/protocol/openid-connect/token
+            then ok=$((ok+1)); else failed=$((failed+1)); echo "failed at $(date -u +%T)"; fi
+            sleep 1
+          done
+          echo "ok=$ok failed=$failed"
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumeMounts:
+        - {name: login, mountPath: /login, readOnly: true}
+        - {name: ca, mountPath: /ca, readOnly: true}
+  volumes:
+    - {name: login, secret: {secretName: b1-login}}
+    - {name: ca, secret: {secretName: keycloak-tls, items: [{key: ca.crt, path: ca.crt}]}}
+POD
+k wait pod/b1-login --for=jsonpath='{.status.phase}'=Succeeded --timeout=10m; k logs b1-login | tail -1
+```
+
+| # | Step | Who | Command | Expected |
+|---|---|---|---|---|
+| B1.1 | backups exist | Coordinator | `aws dlm get-lifecycle-policies --region <region> --resource-types VOLUME --query "Policies[?Tags.\"fabrik.example.org/installation\"=='<installation>'].State"`; `aws ec2 describe-snapshots --region <region> --owner-ids self --filters Name=tag:kubernetes.io/created-for/pvc/name,Values=forgejo-data Name=tag:fabrik.example.org/installation,Values=<installation> --query 'length(Snapshots)'` (DLM's first run comes up to two hours after the apply); `aws rds describe-db-instances --region <region> --db-instance-identifier <installation>-zentrale --query 'DBInstances[0].[BackupRetentionPeriod,LatestRestorableTime]'` | `["ENABLED"]`; at least `1`; `7` (or `sicherungTage`) and a time a few minutes old |
+| B1.2 | a Keycloak pod goes during logins | Coordinator | `k get pdb keycloak`; the login pod with `<n>` = 120; about 30 seconds after it starts: `k delete pod "$(k get pod -l app.kubernetes.io/name=keycloak -o jsonpath='{.items[0].metadata.name}')"`; then `k get deploy keycloak` | `ALLOWED DISRUPTIONS 1`; the pod `Succeeded` with `ok=120 failed=0`; `2/2` again |
+| B1.3 | note the state, then change it after a snapshot | Coordinator | `k exec deploy/forgejo -c forgejo -- git -C /var/lib/gitea/git/repositories/<owner>/<repository>.git rev-parse main` (call it `<commit>`); wait for a snapshot newer than now (B1.1 command with `--query 'reverse(sort_by(Snapshots,&StartTime))[0].[SnapshotId,StartTime]' --output text` and `Name=status,Values=completed`: `<snapshot id>`, `<time>`; `<minute>` is `<time>` as `YYYYMMDDHHMM`); after `<time>`, a branch through Forgejo's API, the token through stdin: `k get secret forgejo-bau-admin -o jsonpath='{.data.token}' \| base64 -d \| k exec -i deploy/forgejo -c forgejo -- sh -c 'read -r t; curl -sf -o /dev/null -w "%{http_code}\n" --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 --cacert /var/run/tls/ca.crt -H "Authorization: token $t" -H "Content-Type: application/json" -d "{\"new_branch_name\":\"b1-after\",\"old_branch_name\":\"main\"}" https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/<owner>/<repository>/branches'` | `<commit>`; a snapshot started after it; `201` |
+| B1.4 | RDS to `<time>` into a new instance, Forgejo's volume from `<snapshot id>` into a new claim, the applications on both | Admin | (1) once `LatestRestorableTime` (B1.1) is later than `<time>`: `aws rds restore-db-instance-to-point-in-time --region <region> --source-db-instance-identifier <installation>-zentrale --target-db-instance-identifier <installation>-zentrale-<minute> --restore-time <time> --db-instance-class <klasse> --db-subnet-group-name <installation>-zentrale --vpc-security-group-ids "$(aws ec2 describe-security-groups --region <region> --filters Name=group-name,Values=<installation>-zentrale-rds --query 'SecurityGroups[0].GroupId' --output text)" --db-parameter-group-name <installation>-zentrale-pg<major> --no-multi-az --no-publicly-accessible --copy-tags-to-snapshot --no-deletion-protection --tags "$(aws rds describe-db-instances --region <region> --db-instance-identifier <installation>-zentrale --query 'DBInstances[0].TagList' --output json)"` (the tags of the original; a real restore: `--deletion-protection`); `aws rds wait db-instance-available --region <region> --db-instance-identifier <installation>-zentrale-<minute>`; `aws rds modify-db-instance --region <region> --db-instance-identifier <installation>-zentrale-<minute> --manage-master-user-password --backup-retention-period <sicherungTage> --apply-immediately` (the restore takes a managed password only for Oracle); then until the secret is there: `until aws rds describe-db-instances --region <region> --db-instance-identifier <installation>-zentrale-<minute> --query 'DBInstances[0].[DBInstanceStatus,MasterUserSecret.SecretStatus]' --output text | grep -qx 'available[[:space:]]active'; do sleep 30; done`; `aws rds describe-db-instances --region <region> --db-instance-identifier <installation>-zentrale-<minute> --query 'DBInstances[0].DBParameterGroups[0].ParameterApplyStatus' --output text`, on `pending-reboot`: `aws rds reboot-db-instance --region <region> --db-instance-identifier <installation>-zentrale-<minute>` and the `until` line again. (2) The volume: `PV=$(k get pvc forgejo-data -o jsonpath='{.spec.volumeName}')`; `kubectl --context <installation> patch pv "$PV" -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'` (keeps the original when its claim goes); `k scale deploy/forgejo --replicas=0 && k wait --for=delete pod -l app.kubernetes.io/name=forgejo --timeout=5m`; `k delete pvc forgejo-data`; then the snapshot and the claim below (SNAP, the wait, CLAIM). Only the volume, the database unchanged: `k scale deploy/forgejo --replicas=1 && k rollout status deploy/forgejo --timeout=5m`, then (3) without `endpunkt`, since no changed value makes the release scale Forgejo up again; with the database, (3)'s release does it before `infra/forgejo-sicherung` runs, and no `make ausrollen-plan` runs between (2) and (3): with Forgejo at 0 no volume is in use, and that unit's plan stops. (3) `endpunkt: <installation>-zentrale-<minute>` under `spec.datenbank` of `infra/installationen/<installation>.yaml`, `make ausrollen INSTALLATION=<installation>`; `k rollout status deploy/keycloak`, `k rollout status deploy/forgejo` | (1) the instance `available`, its `MasterUserSecret` `active`, the parameter group `in-sync`; (2) the wait prints `condition met`; (3) every unit applies (the role `zentrale` of `infra/external-secrets` reads the master secret of `<installation>-zentrale-<minute>` too); `infra/forgejo-sicherung` moves its tag and policy to the restored volume |
+| B1.5 | the restore holds | Coordinator | the login pod with `<n>` = 5; `git ls-remote` through Forgejo with its admin token, which the restored database must know: `k get secret forgejo-bau-admin -o jsonpath='{.data.token}' \| base64 -d \| k exec -i deploy/forgejo -c forgejo -- sh -c 'read -r t; git -c http.sslCAInfo=/var/run/tls/ca.crt -c http.curloptResolve=forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 -c http.extraHeader="Authorization: Basic $(printf "b1:%s" "$t" \| base64 \| tr -d "\n")" ls-remote --heads https://forgejo.zentrale.svc.cluster.local:8444/<owner>/<repository>.git'`; the controller's client assertion: `kubectl --context <installation> -n <controller namespace> create token <controller service account> --audience https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm> \| k exec -i deploy/forgejo -c forgejo -- sh -c 'read -r a; curl -s -o /dev/null -w "%{http_code}\n" --cacert /var/run/issuer-ca/ca.crt -d grant_type=client_credentials -d client_id=<controller client> -d client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer --data-urlencode "client_assertion=$a" https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm>/protocol/openid-connect/token'` (the audience as in `docs/verified.md`, open point 9, *(proposal)*); `k exec deploy/forgejo -c forgejo -- /app/gitea/forgejo-cli --config /etc/forgejo/app.ini doctor check --all` | `ok=5 failed=0`; `<commit>` and `refs/heads/main` on one line, no `refs/heads/b1-after`; `200`; no line marked as an error |
+| B1.6 | switch back and remove the restored objects | Admin | (1) the line `endpunkt` out of the manifest. (2) `R=$(k get pvc forgejo-data -o jsonpath='{.spec.volumeName}')`; `RVOL=$(kubectl --context <installation> get pv "$R" -o jsonpath='{.spec.csi.volumeHandle}')`; `k scale deploy/forgejo --replicas=0 && k wait --for=delete pod -l app.kubernetes.io/name=forgejo --timeout=5m`; `kubectl --context <installation> patch pv "$R" -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}'`; `k delete pvc forgejo-data` (the restored volume goes with it); `kubectl --context <installation> patch pv "$PV" --type json -p '[{"op":"remove","path":"/spec/claimRef"}]'`; CLAIM below with `volumeName: <PV>` in place of `dataSource`; `k wait pvc/forgejo-data --for=jsonpath='{.status.phase}'=Bound --timeout=2m`; `kubectl --context <installation> patch pv "$PV" -p '{"spec":{"persistentVolumeReclaimPolicy":"<Delete with an end, Retain without>"}}'`; `k delete volumesnapshot forgejo-<minute>`; `kubectl --context <installation> delete volumesnapshotcontent forgejo-<minute>` (the DLM snapshot stays); `aws ec2 wait volume-deleted --region <region> --volume-ids "$RVOL"`, so the apply finds no tag on a volume half gone. (3) `make ausrollen INSTALLATION=<installation>`; the login pod with `<n>` = 5; the `git ls-remote` line of B1.5. (4) After the owner's go: `aws rds delete-db-instance --region <region> --db-instance-identifier <installation>-zentrale-<minute> --skip-final-snapshot --delete-automated-backups`, `aws rds wait db-instance-deleted --region <region> --db-instance-identifier <installation>-zentrale-<minute>`; the snapshots DLM took of the restored volume, which left its retention when the policy moved back: `for s in $(aws ec2 describe-snapshots --region <region> --owner-ids self --filters Name=tag:fabrik:forgejo-sicherung-quelle,Values="$RVOL" --query 'Snapshots[].SnapshotId' --output text); do aws ec2 delete-snapshot --region <region> --snapshot-id "$s"; done`; `k delete pod b1-login`; `k delete secret b1-login` | `ok=5 failed=0`; `refs/heads/b1-after` back; `aws rds describe-db-instances --region <region> --query "DBInstances[?starts_with(DBInstanceIdentifier, '<installation>-zentrale-')] \| length(@)"` is `0` |
+
+The claim from a DLM snapshot (B1.4) imports the snapshot as a `VolumeSnapshotContent` that keeps it (`Retain`), so deleting the objects never deletes the backup; the claim comes only once the snapshot is ready. The Helm metadata lets the release `zentrale` keep the claim as its own; `helm.sh/resource-policy: keep` only in an installation without an end, as the chart writes it:
+
+```sh
+kubectl --context <installation> apply -f - <<'SNAP'
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotContent
+metadata: {name: forgejo-<minute>}
+spec:
+  deletionPolicy: Retain
+  driver: ebs.csi.aws.com
+  source: {snapshotHandle: <snapshot id>}
+  volumeSnapshotRef: {name: forgejo-<minute>, namespace: zentrale}
+---
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshot
+metadata: {name: forgejo-<minute>, namespace: zentrale}
+spec:
+  source: {volumeSnapshotContentName: forgejo-<minute>}
+SNAP
+kubectl --context <installation> -n zentrale wait volumesnapshot/forgejo-<minute> --for=jsonpath='{.status.readyToUse}'=true --timeout=2m
+kubectl --context <installation> apply -f - <<'CLAIM'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: forgejo-data
+  namespace: zentrale
+  labels: {app.kubernetes.io/managed-by: Helm}
+  annotations: {meta.helm.sh/release-name: zentrale, meta.helm.sh/release-namespace: zentrale}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: gp3
+  resources: {requests: {storage: 5Gi}}
+  dataSource: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: forgejo-<minute>}
+CLAIM
+```
+
+After a real restore (no switch back): the restored instance keeps its deletion protection and stays outside OpenTofu until its adoption is decided; the original instance and the original volume stay until the owner's go and cost as before; snapshots of the original volume leave DLM's retention when the policy moves and are deleted by hand after the owner's go.

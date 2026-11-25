@@ -177,7 +177,7 @@
           }
         },
         "workspaces": {
-          "description": "Settings of the workspace layer that the host roots and the Zentrale read (docs/SPEC.md 4.12); infra/installationen/check.py requires controller with a Zentrale input, and the layer's other keys join with infra/installation.",
+          "description": "Settings of the workspace layer that the host roots and the Zentrale read (docs/SPEC.md 4.12); infra/installationen/check.py requires controller with a Zentrale (its input, spec.identity or spec.git), and the layer's other keys join with infra/installation.",
           "type": "object",
           "additionalProperties": false,
           "required": ["labelPrefix"],
@@ -207,11 +207,11 @@
           "x-wirkung": {"kosten": "disk: keine eigenen Kosten; seeder: zwei Secrets je 0,40 USD im Monat und ein KMS-Schlüssel 1 USD im Monat", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "Ein Wechsel tauscht die Wurzel der Trust Domain: jedes SVID und jedes veröffentlichte Bundle der Cell wird ungültig; von seeder nach disk entfallen die Root-Secrets; wer das Volume des Servers verliert, verliert mit disk die Wurzel."}
         },
         "verschluesselung": {
-          "description": "Wie viele KMS-Schlüssel die Daten der Cell verschlüsseln. zellschluessel: genau einer, aws_kms_key.ebs von infra/cell (Ausgabe ebs_key_arn); EBS, EFS und der Bucket von infra/forgejo-sicherung nehmen ihn, keine dieser Wurzeln legt einen eigenen an (Entscheidung des Inhabers 19.11.2026). je-dienst: jede dieser Wurzeln hat ihren eigenen Schlüssel; nur Cell 01 setzt es. Eine Wiederaufbauprobe (wiederaufbauVon) ohne das Feld übernimmt den Wert ihres Eigentümers. Signierschlüssel regelt das Feld nicht (Spec 11, Schlüssel der Cell).",
+          "description": "Wie viele KMS-Schlüssel die Daten der Cell verschlüsseln. zellschluessel: genau einer, aws_kms_key.ebs von infra/cell (Ausgabe ebs_key_arn); EBS und EFS nehmen ihn, keine dieser Wurzeln legt einen eigenen an (Entscheidung des Inhabers 19.11.2026). je-dienst: jede dieser Wurzeln hat ihren eigenen Schlüssel; nur Cell 01 setzt es. Eine Wiederaufbauprobe (wiederaufbauVon) ohne das Feld übernimmt den Wert ihres Eigentümers. Signierschlüssel regelt das Feld nicht (Spec 11, Schlüssel der Cell).",
           "type": "string",
           "enum": ["je-dienst", "zellschluessel"],
           "default": "zellschluessel",
-          "x-wirkung": {"kosten": "zellschluessel: 1 USD im Monat für den einen Schlüssel; je-dienst: 1 USD im Monat je Schlüssel, ein Schlüssel für den Forgejo-Bucket und einer je Factory für AgentCore Memory dazu (Vorschlag: Listenpreis KMS, nicht aus der AWS Pricing API erhoben)", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "Ein Wechsel ersetzt jede AgentCore Memory der Cell und lässt die Kopien im Forgejo-Bucket unter dem alten Schlüssel; der Plan von infra/forgejo-sicherung und infra/spire/aws bricht an prevent_destroy des alten Schlüssels ab, die Memory-Wurzel des Factory-Modells plante dessen Löschung; eine Cell mit alten Schlüsseln im State wird darum neu aufgebaut, nie umgestellt."}
+          "x-wirkung": {"kosten": "zellschluessel: 1 USD im Monat für den einen Schlüssel; je-dienst: 1 USD im Monat je Schlüssel, einer je Factory für AgentCore Memory dazu (Vorschlag: Listenpreis KMS, nicht aus der AWS Pricing API erhoben)", "riskClass": 2, "aenderbar": "mit-neuaufbau", "text": "Ein Wechsel ersetzt jede AgentCore Memory der Cell; der Plan von infra/spire/aws bricht an prevent_destroy des alten Schlüssels ab, die Memory-Wurzel des Factory-Modells plante dessen Löschung; eine Cell mit alten Schlüsseln im State wird darum neu aufgebaut, nie umgestellt."}
         },
         "cellHost": {
           "description": "Woher Argo CD die Objekte der Cell nimmt, die keiner Factory gehören: verzeichnis synct das committete Verzeichnis blaupause/cells/<installation>/, das tools/cell_host/render.py aus der Rücklesedatei schreibt (Cell 01); chart lässt Argo CD das Chart blaupause/cell-host selbst rendern, mit den Werten, die infra/cell-addons aus den Ausgaben der Wurzeln und den öffentlichen Objekten der laufenden Cell in die Application bootstrap schreibt (GitOps Bridge; Spec 11, Cell als Terragrunt-Unit). Mit chart gibt es weder Rücklesedatei noch Verzeichnis der Cell; jede neue Cell nimmt es, nur Cell 01 setzt verzeichnis.",
@@ -447,22 +447,6 @@
             }
           }
         },
-        "vclusterSicherung": {
-          "description": "Optionale S3-Snapshot-Sicherung des vCluster-Zustands der Cell über infra/forgejo-sicherung (E13.147, E14.36). Fehlt das Feld oder ist aktiv false, plant infra/forgejo-sicherung weder die Lifecycle-Regel vcluster/ noch den Pod-Identity-Eintrag vcluster-sicherung; eine Wegwerfprobe (wiederaufbauVon) erklärt das Feld nicht.",
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["aktiv"],
-          "x-optional": true,
-          "x-wirkung": {"kosten": "aktiv false: keine; aktiv true: S3-Versionen unter vcluster/<factory>/aktuell.tar.gz im Sicherungs-Bucket mit 30 Tagen Nicht-aktuell-Frist (Vorschlag)", "riskClass": 2, "aenderbar": "jederzeit"},
-          "properties": {
-            "aktiv": {
-              "description": "true legt in infra/forgejo-sicherung die Lifecycle-Regel vcluster/ (30 Tage) und den Pod-Identity-Eintrag vcluster-sicherung (nur s3:PutObject auf vcluster/<factory>/aktuell.tar.gz) an; false plant keine vcluster-sicherung-Ressourcen.",
-              "type": "boolean",
-              "default": false,
-              "x-wirkung": {"kosten": "siehe vclusterSicherung", "riskClass": 2, "aenderbar": "jederzeit"}
-            }
-          }
-        },
         "wiederaufbauVon": {
           "description": "Name des dauerhaften Build-Cell-Manifests, dessen gemeinsame Ressourcen diese Wegwerfprobe nur nutzt; fehlt das Feld, ist die Cell dauerhaft (Spec 04, Spec 11).",
           "type": "string",
@@ -516,8 +500,7 @@
           "required": [
             "klasse",
             "version",
-            "speicherGb",
-            "sicherungTage"
+            "speicherGb"
           ],
           "x-optional": true,
           "x-wirkung": {
@@ -566,8 +549,21 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 35,
+              "default": 7,
               "x-wirkung": {
                 "kosten": "backup storage up to the size of the instance is free of charge (proposal: AWS list terms, not read)",
+                "riskClass": 2,
+                "aenderbar": "jederzeit"
+              }
+            },
+            "endpunkt": {
+              "description": "Identifier of the RDS instance the applications use, when it is not the instance of infra/datenbank: an instance restored to a point in time (tools/ausrollen/ausserhalb-iac.md, B1), named <installation>-zentrale-<YYYYMMDDHHMM>, the minute it was restored to. infra/zentrale/wurzel reads its address and master secret. Absent: <installation>-zentrale.",
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+              "maxLength": 63,
+              "x-optional": true,
+              "x-wirkung": {
+                "kosten": "the restored instance costs as much as the one of infra/datenbank, as long as it runs (klasse)",
                 "riskClass": 2,
                 "aenderbar": "jederzeit"
               }

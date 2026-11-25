@@ -104,7 +104,41 @@ class Zentrale(unittest.TestCase):
             self.assertTrue(found, keys)
             self.assertTrue(all(f.startswith(f"nordwind.yaml: spec.{'.'.join(keys)}") and "required with a Zentrale" in f
                                 for f in found), found)
-            self.assertEqual(check.manifest_findings_of(doc, "nordwind.yaml"), [], keys)
+            bare = copy.deepcopy(doc)  # no Zentrale at all: neither its input nor spec.identity or spec.git
+            for key in ("identity", "git"):
+                bare["spec"].pop(key, None)
+            self.assertEqual(check.manifest_findings_of(bare, "nordwind.yaml"), [], keys)
+
+    def test_identity_or_git_without_a_database_is_refused(self):
+        # infra/datenbank and infra/zentrale/wurzel read spec.datenbank; the plan failed on a probe that lacked it.
+        doc = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
+        del doc["spec"]["datenbank"]
+        found = check.manifest_findings_of(doc, "nordwind.yaml")
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].startswith("nordwind.yaml: spec.datenbank is required with a Zentrale"), found)
+        for drop in ("identity", "git"):  # either section alone is a Zentrale too
+            one_left = copy.deepcopy(doc)
+            del one_left["spec"][drop]
+            self.assertIn(found[0], check.manifest_findings_of(one_left, "nordwind.yaml"), drop)
+
+    def test_backups_cannot_be_turned_off(self):
+        self.assertEqual(findings(lambda spec: spec["datenbank"].pop("sicherungTage")), [])  # default 7
+        one(self, lambda spec: spec["datenbank"].update(sicherungTage=0), "$.spec.datenbank.sicherungTage")
+
+    def test_a_restored_instance_carries_the_installations_name_and_a_minute(self):
+        # The minute is the account placeholder: the guard reads any other run of twelve digits as an account number.
+        self.assertEqual(findings(lambda spec: spec["datenbank"].update(endpunkt="nordwind-zentrale-999988887777")), [])
+        one(self, lambda spec: spec["datenbank"].update(endpunkt="other-zentrale-999988887777"), "spec.datenbank.endpunkt")
+        one(self, lambda spec: spec["datenbank"].update(endpunkt="nordwind-zentrale-r1"), "spec.datenbank.endpunkt")
+        found = findings(lambda spec: spec["datenbank"].update(endpunkt="nordwind-zentrale-999988887777-"))
+        self.assertIn("$.spec.datenbank.endpunkt", found[0])
+
+    def test_no_name_another_installations_database_role_could_match(self):
+        doc = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
+        doc["metadata"]["name"] = "nordwind-zentrale-abc"  # its instance nordwind-zentrale-abc-zentrale matches nordwind's role
+        found = check.manifest_findings_of(doc, "nordwind.yaml")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("metadata.name holds -zentrale-", found[0])
 
     def test_every_required_field_names_a_key_of_the_example(self):
         example = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))

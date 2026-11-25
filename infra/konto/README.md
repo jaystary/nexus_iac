@@ -157,9 +157,9 @@ Auftrag des Inhabers (18.11.2026): AWS selbst verweigert das Löschen jeder daue
 | DynamoDB | `DeleteTable` |
 | ECR | `DeleteRepository` |
 | CloudWatch Logs | `DeleteLogGroup` |
-| S3 | `DeleteBucket`, `DeleteBucketPolicy` auf `arn:aws:s3:::<installation>-*` und den State-Bucket, nach Namen statt Tag: ein Bucket wertet `aws:ResourceTag`/`s3:BucketTag` nur aus, wenn ABAC an ihm eingeschaltet ist (`PutBucketABAC`, Vorgabe aus), und das schriebe die Wurzel des Buckets. Jeder Bucket einer Cell heißt `<installation>-…` (`infra/cell`, `saat`, `hold`, `fragen`, `forgejo-sicherung`, `build`, `bau-ci`) |
+| S3 | `DeleteBucket`, `DeleteBucketPolicy` auf `arn:aws:s3:::<installation>-*` und den State-Bucket, nach Namen statt Tag: ein Bucket wertet `aws:ResourceTag`/`s3:BucketTag` nur aus, wenn ABAC an ihm eingeschaltet ist (`PutBucketABAC`, Vorgabe aus), und das schriebe die Wurzel des Buckets. Jeder Bucket einer Cell heißt `<installation>-…` (`infra/cell`, `saat`, `hold`, `fragen`, `build`, `bau-ci`) |
 
-**Ausnahmen**, die ihre Wurzel routinemäßig entfernt: Objekte mit dem Tag `fabrik.example.org/build-run` (Build-Worker jeder Runde, `infra/build`), mit `fabrik.example.org/agent` `*-probe` (`infra/forgejo-sicherung/probe`, `infra/pod-identity-probe`) oder `model-agentgateway` (Session-Rollen eines Modellfensters, `infra/gateways/aws`).
+**Ausnahmen**, die ihre Wurzel routinemäßig entfernt: Objekte mit dem Tag `fabrik.example.org/build-run` (Build-Worker jeder Runde, `infra/build`), mit `fabrik.example.org/agent` `*-probe` (`infra/pod-identity-probe`) oder `model-agentgateway` (Session-Rollen eines Modellfensters, `infra/gateways/aws`).
 
 **Nicht betroffen:** Service-Linked Roles (EKS, Knotengruppen, Auto Scaling: Rollouts und Skalierung der Knoten), Karpenter, die CSI-Treiber, DLM, ESO und jede andere Rolle einer Arbeitslast; sie tragen die Policy nicht.
 
