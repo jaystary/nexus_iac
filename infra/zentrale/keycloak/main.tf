@@ -466,17 +466,36 @@ resource "keycloak_group_admin_permissions" "stream_lead" {
   )
 }
 
-# One view-only permission per factory root, granted by any of its Streams' single-group stream_lead policies: each lead
-# can traverse /<factory> in Keycloak's Groups console without seeing /<factory>/members or a sibling Stream. One
-# permission and not one per Stream: Keycloak 26.8.2 refuses a second permission on the same group and scope
-# (409 "Duplicate resource error"), so two Streams of one factory could not be applied.
+# One view-only permission per factory root: each lead can traverse /<factory> in Keycloak's Groups console without
+# seeing /<factory>/members or a sibling Stream. Keycloak 26.8.2 allows one permission per group and scope (a second is
+# refused with 409 "Duplicate resource error") and only the decision strategy UNANIMOUS for admin permissions, so the
+# permission takes one policy that names every Stream's lead group.
+resource "keycloak_openid_client_group_policy" "factory_leads" {
+  for_each           = toset(distinct(values(local.stream_ebene1_path)))
+  realm_id           = keycloak_realm.realm.id
+  resource_server_id = data.keycloak_saml_client.admin_permissions[0].id
+  name               = "factory-leads-${each.key}"
+  logic              = "POSITIVE"
+  decision_strategy  = "UNANIMOUS"
+
+  # Ordered by group id, the order in which Keycloak returns them, so a later plan shows no change.
+  dynamic "groups" {
+    for_each = sort([for s in local.streams : "${keycloak_group.blatt[local.stream_lead_path[s]].id}|/${local.stream_lead_path[s]}" if local.stream_ebene1_path[s] == each.key])
+    content {
+      id              = split("|", groups.value)[0]
+      path            = split("|", groups.value)[1]
+      extend_children = false
+    }
+  }
+}
+
 resource "keycloak_group_admin_permissions" "factory_view" {
   for_each          = toset(distinct(values(local.stream_ebene1_path)))
   realm_id          = keycloak_realm.realm.id
   name              = "factory-view-${each.key}"
-  decision_strategy = "AFFIRMATIVE"
+  decision_strategy = "UNANIMOUS"
   scopes            = ["view"]
-  policies          = [for s in sort(tolist(local.streams)) : keycloak_openid_client_group_policy.stream_lead[s].id if local.stream_ebene1_path[s] == each.key]
+  policies          = [keycloak_openid_client_group_policy.factory_leads[each.key].id]
   group_ids         = [keycloak_group.ebene1[each.key].id]
 }
 
