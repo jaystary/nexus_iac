@@ -999,7 +999,7 @@
           }
         },
         "core": {
-          "description": "Optional core gateway and kernel settings (docs/SPEC.md 4.11, 6.11, Issue #13). Absent: standalone workspace installation with zero core objects rendered and no core block in installation.yaml.",
+          "description": "Optional core gateway and kernel settings (docs/SPEC.md 4.11, 6.11, Issues #13, #45). Absent: standalone workspace installation with zero core objects rendered and no core block in installation.yaml.",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -1009,12 +1009,11 @@
             "tokenProxyPath",
             "usageKinds",
             "kernelChart",
-            "kernelImage",
-            "keyList"
+            "kernelImage"
           ],
           "x-optional": true,
           "x-wirkung": {
-            "kosten": "versioned S3 blob bucket plus core gateway and kernel pods on the shared pool",
+            "kosten": "versioned S3 blob bucket, one asymmetric Ed25519 KMS signing key (~1 USD/month), plus core gateway and kernel pods on the shared pool",
             "riskClass": 2,
             "aenderbar": "mit-neuaufbau"
           },
@@ -1153,22 +1152,23 @@
               }
             },
             "keyList": {
-              "description": "declarations.keys of the kernel and ConfigMap/nexus-cell-key-list in controller.namespace: content digest and public verification key list object {\"keys\": [...]} (public Ed25519 keys only; never private key material).",
+              "description": "Optional static verification key list (declarations.keys of the kernel and ConfigMap/nexus-cell-key-list in controller.namespace; public Ed25519 keys only, never private key material). Omit when spec.core.signer.kms is true so the declared AWS KMS Ed25519 key's public half flows automatically from infra/datenbank with zero manual copying; if provided alongside signer.kms: true, supplies additional static verification keys (e.g. rotated/retired keys or fact-block/statement keys) merged with the active KMS key. Required when spec.core.signer.endpoint is set.",
               "type": "object",
               "additionalProperties": false,
               "required": ["digest", "list"],
+              "x-optional": true,
               "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"},
               "properties": {
                 "digest": {"description": "SHA-256 content digest of the canonical JSON of spec.core.keyList.list.", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
                 "list": {
-                  "description": "Canonical kernel verification key-list document {\"keys\": [...]} passed verbatim to kernel/deploy declarations.keys.list and ConfigMap/nexus-cell-key-list (key-list.json).",
+                  "description": "Canonical kernel verification key-list document {\"keys\": [...]} (public Ed25519 keys only).",
                   "type": "object",
                   "additionalProperties": false,
                   "required": ["keys"],
                   "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"},
                   "properties": {
                     "keys": {
-                      "description": "Non-empty list of public Ed25519 verification keys (at most 64) matching nexus_v2@aa6c67a kernel-keys schema (key ids starting with example- are refused).",
+                      "description": "Non-empty list of public Ed25519 verification keys (at most 64) matching nexus_v2 kernel-keys schema (key ids starting with example- are refused).",
                       "type": "array",
                       "minItems": 1,
                       "maxItems": 64,
@@ -1179,7 +1179,7 @@
                         "properties": {
                           "id": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "not": {"pattern": "^example-"}, "maxLength": 128},
                           "scheme": {"type": "string", "const": "ed25519"},
-                          "public": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                          "public": {"type": "string", "pattern": "^[0-9a-f]{64}$", "not": {"const": "0000000000000000000000000000000000000000000000000000000000000000"}},
                           "kinds": {
                             "type": "array",
                             "minItems": 1,
@@ -1197,16 +1197,45 @@
               }
             },
             "signer": {
-              "description": "Optional signing key service coordinate (host:port) and key id passed to kernel/deploy (SPEC 6.11). Required when spec.core.kernelReady is true; signing stays off on the probe with an RFC 2606 .invalid endpoint (e.g. signer-unconfigured.core.invalid:8080, which renders a fail-closed zero-match egress rule; no signer stand-in or KMS signing key is created in #13).",
+              "description": "Signing key service configuration passed to kernel/deploy (SPEC 4.11, 6.11, Issue #45). Required when spec.core.kernelReady is true. Exactly one mode: AWS KMS Ed25519 under EKS Pod Identity (kms: true, with optional kinds defaulting to [gate, checkpoint] and optional from/until window; public key and KMS key ARN flow automatically from infra/datenbank with zero manual key copying) OR explicit stand-in/disabled endpoint (endpoint: host:port, e.g. RFC 2606 .invalid to disable signing fail-closed). Never both.",
               "type": "object",
               "additionalProperties": false,
-              "required": ["endpoint", "key"],
+              "required": ["key"],
               "x-optional": true,
-              "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"},
+              "x-wirkung": {"kosten": "kms: true uses the installation's asymmetric ECC_NIST_EDWARDS25519 KMS key (~1 USD/month plus Sign API usage)", "riskClass": 3, "aenderbar": "jederzeit"},
               "properties": {
-                "endpoint": {"description": "Multi-label DNS host and TCP port (host:port, 1-65535; RFC 2606 .invalid disables signing fail-closed; in-cluster services use <svc>.<ns>.svc[.cluster.local]) of the signing key service.", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})$", "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
-                "key": {"description": "Key identifier from spec.core.keyList.list.keys whose kinds include 'gate'; example-* key ids are refused (nexus_v2@aa6c67a N59a).", "type": "string", "pattern": "^[A-Za-z0-9._-]+$", "not": {"pattern": "^example-"}, "maxLength": 128, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}}
-              }
+                "kms": {"description": "Use the installation's declared AWS KMS Ed25519 signing key (infra/datenbank aws_kms_key.kern_signer) directly over TLS 1.3 with SigV4 under EKS Pod Identity (nexus_v2@1dc0962 N60). Mutually exclusive with endpoint.", "type": "boolean", "const": true, "x-optional": true, "x-wirkung": {"kosten": "1 USD/month for the KMS key plus Sign API calls", "riskClass": 3, "aenderbar": "jederzeit"}},
+                "endpoint": {"description": "Multi-label DNS host and TCP port (host:port, 1-65535; RFC 2606 .invalid disables signing fail-closed; in-cluster services use <svc>.<ns>.svc[.cluster.local]) of a stand-in signing service. Mutually exclusive with kms.", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})$", "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
+                "key": {"description": "Key identifier in the Cell key list (must include kinds 'gate' and 'checkpoint'); example-* key ids are refused (nexus_v2 N59a).", "type": "string", "pattern": "^[A-Za-z0-9._-]+$", "not": {"pattern": "^example-"}, "maxLength": 128, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
+                "kinds": {
+                  "description": "Signature kinds admitted for the declared KMS key (only valid with kms: true; default [\"gate\", \"checkpoint\"]). Must include both \"gate\" and \"checkpoint\" (and optionally \"report\", \"fact-block\", or \"statement\").",
+                  "type": "array",
+                  "minItems": 2,
+                  "uniqueItems": true,
+                  "default": ["gate", "checkpoint"],
+                  "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement"]},
+                  "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                },
+                "from": {"description": "Inclusive UTC RFC 3339 validity start of the declared KMS key in the key list (only valid with kms: true; default \"1970-01-01T00:00:00Z\").", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$", "default": "1970-01-01T00:00:00Z", "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
+                "until": {"description": "Optional exclusive UTC RFC 3339 validity end of the declared KMS key in the key list (only valid with kms: true; must be strictly after from; absent means open-ended).", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$", "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}}
+              },
+              "oneOf": [
+                {
+                  "required": ["kms"],
+                  "not": {"required": ["endpoint"]}
+                },
+                {
+                  "required": ["endpoint"],
+                  "not": {
+                    "anyOf": [
+                      {"required": ["kms"]},
+                      {"required": ["kinds"]},
+                      {"required": ["from"]},
+                      {"required": ["until"]}
+                    ]
+                  }
+                }
+              ]
             },
             "publish": {
               "description": "Optional POST /v1/publish declaration (nexus_v2@aa6c67a N58a): passes declarations.publish and publish rights in declarations.calls to kernel/deploy so authorized non-Stream, non-controller subjects can store content-addressed blobs in the S3 object store. Absent: publish is disabled.",

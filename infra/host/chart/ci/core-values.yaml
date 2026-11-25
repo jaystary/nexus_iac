@@ -26,22 +26,16 @@ spec:
     kernelImage:
       tag: 0.1.0
       digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-    keyList:
-      digest: sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4
-      list:
-        keys:
-          - id: node-1
-            scheme: ed25519
-            public: 22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add
-            kinds:
-              - gate
-              - checkpoint
-              - report
-            from: "1970-01-01T00:00:00Z"
-    # Signing stays off on the probe until the owner decides the production signer path (SPEC 6.11).
+    # AWS KMS Ed25519 signing under EKS Pod Identity (nexus_v2@1dc0962 N60, Issue #45): spec.core.keyList omitted
+    # so the public key and canonical digest flow automatically from infra/datenbank with zero manual copying.
     signer:
-      endpoint: signer-unconfigured.core.invalid:8080
+      kms: true
       key: node-1
+      kinds:
+        - gate
+        - checkpoint
+        - report
+      from: "1970-01-01T00:00:00Z"
 rueck:
   observabilityCa: |
     -----BEGIN CERTIFICATE-----
@@ -59,3 +53,6 @@ rueck:
   kernBlobsBucket: nordwind-999988887777-kern-blobs
   kernBlobsEndpoint: https://s3.eu-central-1.amazonaws.com
   kernBlobsRegion: eu-central-1
+  kernSignerRegion: eu-central-1
+  kernSignerServiceKey: arn:aws:kms:eu-central-1:999988887777:key/2b3c4d5e-1111-2222-3333-a1b2c3d4e5f6
+  kernSignerPublicKey: 22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add

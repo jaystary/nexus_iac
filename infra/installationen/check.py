@@ -544,15 +544,17 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                         out.append(f"{name}: spec.core.usageKinds names must be distinct ({u_name!r} used by {seen_uk[u_name]} and {kind_key})")
                     seen_uk[u_name] = kind_key
         signer = core.get("signer")
+        signer_kms = isinstance(signer, dict) and signer.get("kms") is True
+        signer_endpoint = isinstance(signer, dict) and isinstance(signer.get("endpoint"), str)
         key_list_doc = dig(core, "keyList", "list")
         key_list_digest = dig(core, "keyList", "digest")
+        keys_by_id = {}
         if isinstance(key_list_doc, dict) and isinstance(key_list_doc.get("keys"), list):
             if isinstance(key_list_digest, str):
                 canonical = json.dumps(key_list_doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
                 expected_digest = "sha256:" + hashlib.sha256(canonical).hexdigest()
                 if key_list_digest != expected_digest:
                     out.append(f"{name}: spec.core.keyList.digest ({key_list_digest}) does not match canonical JSON sha256 of spec.core.keyList.list ({expected_digest})")
-            keys_by_id = {}
             for idx, k in enumerate(key_list_doc["keys"]):
                 if not isinstance(k, dict):
                     continue
@@ -576,14 +578,51 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                         out.append(f"{name}: spec.core.keyList.list.keys[{idx}].until ({k['until']}) is not a valid calendar RFC 3339 timestamp")
                 if t_from is not None and t_until is not None and t_until <= t_from:
                     out.append(f"{name}: spec.core.keyList.list.keys[{idx}].until ({k['until']}) must be after from ({k['from']})")
-            if isinstance(signer, dict) and isinstance(signer.get("key"), str):
+        if signer_kms:
+            s_kinds = signer.get("kinds", ["gate", "checkpoint"])
+            missing_kinds = [k for k in ("gate", "checkpoint") if not isinstance(s_kinds, list) or k not in s_kinds]
+            if missing_kinds:
+                out.append(
+                    f"{name}: spec.core.signer.kinds must include both 'gate' and 'checkpoint' "
+                    f"(missing: {', '.join(missing_kinds)})"
+                )
+            s_from_raw = signer.get("from", "1970-01-01T00:00:00Z")
+            t_from = None
+            if isinstance(s_from_raw, str):
+                try:
+                    t_from = _parse_rfc3339_z(s_from_raw)
+                except ValueError:
+                    out.append(f"{name}: spec.core.signer.from ({s_from_raw}) is not a valid calendar RFC 3339 timestamp")
+            t_until = None
+            if isinstance(signer.get("until"), str):
+                try:
+                    t_until = _parse_rfc3339_z(signer["until"])
+                except ValueError:
+                    out.append(f"{name}: spec.core.signer.until ({signer['until']}) is not a valid calendar RFC 3339 timestamp")
+            if t_from is not None and t_until is not None and t_until <= t_from:
+                out.append(f"{name}: spec.core.signer.until ({signer['until']}) must be after from ({s_from_raw})")
+            if isinstance(signer.get("key"), str) and signer["key"] in keys_by_id:
+                out.append(
+                    f"{name}: spec.core.keyList.list.keys duplicates KMS signer key {signer['key']!r} "
+                    "(the active KMS key is injected automatically from infra/datenbank)"
+                )
+            if isinstance(key_list_doc, dict) and isinstance(key_list_doc.get("keys"), list) and len(key_list_doc["keys"]) + 1 > 64:
+                out.append(f"{name}: merged spec.core.keyList plus KMS signer key exceeds 64 keys")
+        elif signer_endpoint:
+            if not (isinstance(key_list_doc, dict) and isinstance(key_list_doc.get("keys"), list)):
+                out.append(f"{name}: spec.core.keyList is required when spec.core.signer.endpoint is set")
+            elif isinstance(signer.get("key"), str):
                 s_key = signer["key"]
                 if s_key not in keys_by_id:
                     out.append(f"{name}: spec.core.signer.key {s_key!r} is not present in spec.core.keyList.list.keys")
                 else:
                     s_kinds = keys_by_id[s_key].get("kinds")
-                    if not isinstance(s_kinds, list) or "gate" not in s_kinds:
-                        out.append(f"{name}: spec.core.signer.key {s_key!r} must include kind 'gate' in spec.core.keyList.list.keys")
+                    missing_kinds = [k for k in ("gate", "checkpoint") if not isinstance(s_kinds, list) or k not in s_kinds]
+                    if missing_kinds:
+                        out.append(
+                            f"{name}: spec.core.signer.key {s_key!r} must include kinds 'gate' and 'checkpoint' "
+                            f"in spec.core.keyList.list.keys (missing: {', '.join(missing_kinds)})"
+                        )
         publish = core.get("publish")
         if isinstance(publish, dict):
             if publish.get("chain") == "installation":
@@ -602,6 +641,18 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(f"{name}: spec.core.publish.subjects[{idx}] {subj!r} must not contain '{{' or '}}' placeholders")
         if core.get("kernelReady") is True and not isinstance(signer, dict):
             out.append(f"{name}: spec.core.signer is required when spec.core.kernelReady is true")
+        if dig(spec, "workspaces", "installationReady") is True:
+            if signer_kms:
+                if core.get("kernelReady") is not True:
+                    out.append(
+                        f"{name}: spec.core.kernelReady must be true when spec.workspaces.installationReady is true "
+                        "with KMS signing (so ConfigMap/nexus-cell-key-list carries the declared KMS public key)"
+                    )
+            elif not (isinstance(key_list_doc, dict) and isinstance(key_list_doc.get("keys"), list)):
+                out.append(
+                    f"{name}: spec.core.keyList (or spec.core.signer.kms: true with spec.core.kernelReady: true) "
+                    "is required when spec.workspaces.installationReady is true with spec.core"
+                )
         if isinstance(signer, dict) and isinstance(signer.get("endpoint"), str):
             s_host = signer["endpoint"].rsplit(":", 1)[0]
             if s_host.endswith(".svc") or s_host.endswith(".svc.cluster.local"):

@@ -29,6 +29,14 @@ generate "abbau" {
   EOF
 }
 
+# The teardown never deletes a KMS key nor schedules its deletion (decision of the owner): it stays with its state entry.
+terraform {
+  extra_arguments "kms" {
+    commands  = ["plan", "apply", "destroy"]
+    arguments = include.root.locals.zerstoeren ? ["-exclude=aws_kms_key.kern_signer"] : []
+  }
+}
+
 inputs = {
   installation = include.root.locals.installation
   endet        = include.root.locals.endet
