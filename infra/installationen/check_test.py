@@ -260,7 +260,7 @@ def sample_core():
             "storage": {"name": "workspace-storage", "unit": "gib-h"},
             "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
         },
-        "kernelChart": {"version": "0.1.0", "digest": "sha256:" + "a" * 64},
+        "kernelChart": {"commit": check.kernel_pin_commit(), "version": "0.1.0", "digest": "sha256:" + "a" * 64},
         "kernelImage": {"tag": "0.1.0", "digest": "sha256:" + "b" * 64},
         "keyList": {
             "digest": "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4",
@@ -283,6 +283,22 @@ class CoreKeys(unittest.TestCase):
         doc["spec"]["core"] = sample_core()
         self.assertEqual(check.validate_schema(doc), [])
         self.assertEqual(check.manifest_findings_of(doc, "nordwind.yaml", None, True), [])
+
+    def test_kernel_chart_commit_must_match_pin(self):
+        def wrong_commit(spec):
+            spec["core"] = sample_core()
+            spec["core"]["kernelChart"]["commit"] = "9b72702" + "0" * 33
+        one(self, wrong_commit, "spec.core.kernelChart.commit")
+
+        def missing_commit(spec):
+            spec["core"] = sample_core()
+            spec["core"]["kernelChart"].pop("commit")
+        one(self, missing_commit, "missing property 'commit'")
+
+        def short_commit(spec):
+            spec["core"] = sample_core()
+            spec["core"]["kernelChart"]["commit"] = "5ae84e0"
+        one(self, short_commit, "$.spec.core.kernelChart.commit")
 
     def test_spiffe_paths_forbid_stream_prefix_and_collision(self):
         def set_stream(spec):
@@ -596,6 +612,12 @@ class CoreKeys(unittest.TestCase):
             }
         self.assertEqual(findings(valid_publish), [])
 
+        # subjects is optional (controller's built-in publish right comes from nexus_v2@5ae84e0).
+        def valid_publish_no_subjects(spec):
+            valid_publish(spec)
+            spec["core"]["publish"].pop("subjects")
+        self.assertEqual(findings(valid_publish_no_subjects), [])
+
         def reserved_chain(spec):
             valid_publish(spec)
             spec["core"]["publish"]["chain"] = "installation"
@@ -611,15 +633,269 @@ class CoreKeys(unittest.TestCase):
             spec["core"]["publish"]["subjects"] = ["spiffe://nordwind.example.org/stream/probe"]
         one(self, stream_subject, "must not bind a Stream")
 
+        def stream_pattern_subject(spec):
+            valid_publish(spec)
+            spec["core"]["publish"]["subjects"] = ["spiffe://nordwind.example.org/stream/{stream}"]
+        one(self, stream_pattern_subject, "must not bind a Stream")
+
         def brace_placeholder_subject(spec):
             valid_publish(spec)
             spec["core"]["publish"]["subjects"] = ["spiffe://nordwind.example.org/core/{foo}"]
         one(self, brace_placeholder_subject, "must not contain '{' or '}' placeholders")
 
+        def wildcard_subject(spec):
+            valid_publish(spec)
+            spec["core"]["publish"]["subjects"] = ["spiffe://nordwind.example.org/core/*"]
+        one(self, wildcard_subject, "must not contain '*' wildcards")
+
         def max_too_large(spec):
             valid_publish(spec)
             spec["core"]["publish"]["max"] = 786424
         one(self, max_too_large, "$.spec.core.publish.max")
+
+    def test_operator_calls_and_installation_gate_bundle_validated(self):
+        import hashlib
+
+        def valid_ops(spec):
+            spec["core"] = sample_core()
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint"},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint-proof"},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "archive"},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "set-mode", "objectType": "werk"},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "mode", "objectType": "werk"},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "budget", "objectType": "werk", "tasks": ["betrieb/{stream}"]},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "budgets", "objectType": "werk", "tasks": ["betrieb/{stream}"]},
+                {"subject": "spiffe://nordwind.example.org/core/ci", "call": "link", "capability": "vertragsfrist"},
+                {"subject": "spiffe://nordwind.example.org/core/ci", "call": "lift", "capability": "vertragsfrist"},
+                {"subject": "spiffe://nordwind.example.org/core/ci", "call": "stop", "objectType": "werk"},
+                {"subject": "spiffe://nordwind.example.org/core/ci", "call": "withdraw", "capability": "vertragsfrist"},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "replay-export", "capability": "vertragsfrist", "objectType": "werk"},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-cut", "capability": "vertragsfrist", "tasks": ["t1"]},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-ask", "objectType": "q1", "tasks": ["t1"]},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-calibrate", "objectType": "q1", "tasks": ["t1"]},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-label", "objectType": "q1", "tasks": ["t1"]},
+                {"subject": "spiffe://nordwind.example.org/core/ci", "call": "gate", "objectType": "pointer"},
+                {"subject": "spiffe://nordwind.example.org/core/ci", "call": "gate", "objectType": "pin"},
+                {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "flows", "objectType": "werk"},
+            ]
+        self.assertEqual(findings(valid_ops), [])
+
+        for label, entry, expected in (
+            ("subject-placeholder", {"subject": "spiffe://nordwind.example.org/core/{foo}", "call": "checkpoint"}, "must not contain '{', '}' or '*' placeholders"),
+            ("subject-wildcard", {"subject": "spiffe://nordwind.example.org/core/*", "call": "checkpoint"}, "must not contain '{', '}' or '*' placeholders"),
+            ("lift-both-cap-and-obj", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "lift", "capability": "vertragsfrist", "objectType": "werk"}, "requires exactly one of capability or objectType"),
+            ("stop-neither-cap-nor-obj", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "stop"}, "requires exactly one of capability or objectType"),
+            ("stop-wrong-factory", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "stop", "objectType": "other"}, "must equal spec.factory"),
+            ("replay-export-missing-cap", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "replay-export", "objectType": "werk"}, "requires non-empty capability and objectType"),
+            ("replay-export-wrong-factory", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "replay-export", "capability": "vertragsfrist", "objectType": "other"}, "must equal spec.factory"),
+            ("link-missing-cap", {"subject": "spiffe://nordwind.example.org/core/ci", "call": "link", "objectType": "werk"}, "requires non-empty capability and empty objectType"),
+            ("withdraw-with-obj", {"subject": "spiffe://nordwind.example.org/core/ci", "call": "withdraw", "capability": "vertragsfrist", "objectType": "werk"}, "requires non-empty capability and empty objectType"),
+            ("decision-cut-missing-cap", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-cut", "objectType": "werk", "tasks": ["t1"]}, "requires non-empty capability and empty objectType"),
+            ("decision-cut-missing-tasks", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-cut", "capability": "vertragsfrist"}, "requires non-empty tasks"),
+            ("decision-ask-with-cap", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-ask", "capability": "vertragsfrist", "objectType": "q1", "tasks": ["t1"]}, "requires empty capability and non-empty objectType"),
+            ("decision-calibrate-missing-obj", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-calibrate", "tasks": ["t1"]}, "requires empty capability and non-empty objectType"),
+            ("decision-label-missing-tasks", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-label", "objectType": "q1"}, "requires non-empty tasks"),
+            ("decision-ask-stream-task-placeholder", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-ask", "objectType": "q1", "tasks": ["betrieb/{stream}"]}, "invalid placeholder"),
+        ):
+            def bad_op(spec, item=entry):
+                spec["core"] = sample_core()
+                spec["core"]["operatorCalls"] = [item]
+            with self.subTest(case=label):
+                one(self, bad_op, expected)
+
+        def ops_controller(spec):
+            spec["core"] = sample_core()
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/core/workspace-controller", "call": "checkpoint"},
+            ]
+        one(self, ops_controller, "controller SPIFFE ID")
+
+        def ops_bad_stream_pattern(spec):
+            spec["core"] = sample_core()
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/ops/{stream}", "call": "checkpoint"},
+            ]
+        one(self, ops_bad_stream_pattern, "must not bind {stream} outside")
+
+        def ops_publish_concrete_stream(spec):
+            spec["core"] = sample_core()
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/stream/alpha", "call": "publish"},
+            ]
+        one(self, ops_publish_concrete_stream, "must not grant Cell/Factory-wide call 'publish' to a Stream identity")
+
+        def ops_publish_stream_pattern(spec):
+            spec["core"] = sample_core()
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "publish"},
+            ]
+        one(self, ops_publish_stream_pattern, "refused by kernel beyond()")
+
+        def ops_mode_stream_pattern(spec):
+            spec["core"] = sample_core()
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "mode", "objectType": "werk"},
+            ]
+        one(self, ops_mode_stream_pattern, "refused by kernel beyond()")
+
+        def ops_dup_across_publish_and_ops(spec):
+            spec["core"] = sample_core()
+            spec["core"]["publish"] = {
+                "chain": "authority/blobs",
+                "task": "betrieb/authority",
+                "max": 65536,
+                "subjects": ["spiffe://nordwind.example.org/core/ci"],
+            }
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/core/ci", "call": "publish"},
+            ]
+        one(self, ops_dup_across_publish_and_ops, "duplicates an existing installationCalls entry")
+
+        def ops_dup_normalized(spec):
+            spec["core"] = sample_core()
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint"},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint", "capability": "", "objectType": ""},
+            ]
+        one(self, ops_dup_normalized, "duplicates an existing installationCalls entry")
+
+        def ops_checkpoint_with_object_type(spec):
+            spec["core"] = sample_core()
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint", "objectType": "werk"},
+            ]
+        one(self, ops_checkpoint_with_object_type, "requires empty capability and objectType")
+
+        def ops_budget_missing_tasks(spec):
+            spec["core"] = sample_core()
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "budget", "objectType": "werk"},
+            ]
+        one(self, ops_budget_missing_tasks, "requires non-empty tasks")
+
+        def ops_budget_wrong_factory(spec):
+            spec["core"] = sample_core()
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "budget", "objectType": "other", "tasks": ["betrieb/{stream}"]},
+            ]
+        one(self, ops_budget_wrong_factory, "must equal spec.factory")
+
+        def ops_checkpoint_with_tasks(spec):
+            spec["core"] = sample_core()
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint", "tasks": ["betrieb"]},
+            ]
+        one(self, ops_checkpoint_with_tasks, "must not set tasks")
+
+        def ops_bad_gate_kind(spec):
+            spec["core"] = sample_core()
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "gate", "objectType": "unknown"},
+            ]
+        one(self, ops_bad_gate_kind, "requires empty capability and objectType in")
+
+        def ops_double_stream_placeholder(spec):
+            spec["core"] = sample_core()
+            spec["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "budget", "objectType": "werk", "tasks": ["{stream}/{stream}"]},
+            ]
+        one(self, ops_double_stream_placeholder, "invalid placeholder")
+
+        # Installation-owned declarations.gate bundle (with W2 enterprise/* class and >=/&& CEL expressions).
+        gate_rules = {
+            "classes": {
+                "enterprise/*": 3,
+                "installation.yaml": 3,
+                "kernel/enterprise.generated.yaml": 2,
+                "tombstones.yaml": 3,
+            },
+            "names": {
+                "evidenz.befugnis.grant": "int",
+                "evidenz.code.approved": "int",
+            },
+            "required": {
+                "authority": ["authority-no-grant"],
+                "code": ["code-approved"],
+            },
+            "rules": [
+                {
+                    "name": "code-approved",
+                    "gilt": 'art == "code"',
+                    "regel": "evidenz.code.approved >= 1 && klasse <= 3",
+                    "meldung": "at least one peer approval is required",
+                },
+                {
+                    "name": "authority-no-grant",
+                    "gilt": 'art == "authority"',
+                    "regel": "evidenz.befugnis.grant == 0",
+                    "meldung": "authority grant count must be zero",
+                },
+            ],
+        }
+        gate_digest = "sha256:" + hashlib.sha256(check._canonical_json_bytes(gate_rules)).hexdigest()
+
+        def valid_gate(spec):
+            spec["core"] = sample_core()
+            spec["core"]["gate"] = {"digest": gate_digest, "rules": copy.deepcopy(gate_rules)}
+        self.assertEqual(findings(valid_gate), [])
+
+        # Confirm check.parse_yaml parses single-quoted CEL, unquoted underscores (evidenz.code.pull_request),
+        # and general double-quoted keys ("enterprise/*", "evidenz.code.checks.ci:bind").
+        parsed_gate = check.parse_yaml(
+            'gate:\n'
+            f'  digest: {gate_digest}\n'
+            '  rules:\n'
+            '    classes:\n'
+            '      "enterprise/*": 3\n'
+            '      installation.yaml: 3\n'
+            '      "kernel/enterprise.generated.yaml": 2\n'
+            '      tombstones.yaml: 3\n'
+            '    names:\n'
+            '      evidenz.code.pull_request: int\n'
+            '      "evidenz.code.checks.ci:bind": text\n'
+            '    rules:\n'
+            '      - name: code-approved\n'
+            '        gilt: \'art == "code"\'\n'
+            '        regel: \'!evidenz.code.draft && evidenz.code.approved >= 1\'\n'
+            '        meldung: \'it\'\'s required\'\n'
+        )
+        self.assertEqual(parsed_gate["gate"]["rules"]["classes"]["enterprise/*"], 3)
+        self.assertEqual(parsed_gate["gate"]["rules"]["names"]["evidenz.code.pull_request"], "int")
+        self.assertEqual(parsed_gate["gate"]["rules"]["names"]["evidenz.code.checks.ci:bind"], "text")
+        self.assertEqual(parsed_gate["gate"]["rules"]["rules"][0]["gilt"], 'art == "code"')
+        self.assertEqual(parsed_gate["gate"]["rules"]["rules"][0]["regel"], "!evidenz.code.draft && evidenz.code.approved >= 1")
+        self.assertEqual(parsed_gate["gate"]["rules"]["rules"][0]["meldung"], "it's required")
+
+        def bad_gate_digest(spec):
+            valid_gate(spec)
+            spec["core"]["gate"]["digest"] = "sha256:" + "0" * 64
+        one(self, bad_gate_digest, "does not match canonical JSON sha256")
+
+        def dup_gate_rule(spec):
+            valid_gate(spec)
+            r0 = copy.deepcopy(spec["core"]["gate"]["rules"]["rules"][0])
+            spec["core"]["gate"]["rules"]["rules"].append(r0)
+            spec["core"]["gate"]["digest"] = "sha256:" + hashlib.sha256(
+                check._canonical_json_bytes(spec["core"]["gate"]["rules"])
+            ).hexdigest()
+        one(self, dup_gate_rule, "is duplicated")
+
+        def utf8_long_rule_name(spec):
+            valid_gate(spec)
+            spec["core"]["gate"]["rules"]["rules"][0]["name"] = "ä" * 101  # 101 chars, 202 UTF-8 bytes
+            spec["core"]["gate"]["digest"] = "sha256:" + hashlib.sha256(
+                check._canonical_json_bytes(spec["core"]["gate"]["rules"])
+            ).hexdigest()
+        one(self, utf8_long_rule_name, "exceeds 200 UTF-8 bytes")
+
+        def high_codepoint_class_key(spec):
+            valid_gate(spec)
+            spec["core"]["gate"]["rules"]["classes"]["\uE000"] = 2
+            spec["core"]["gate"]["digest"] = "sha256:" + hashlib.sha256(
+                check._canonical_json_bytes(spec["core"]["gate"]["rules"])
+            ).hexdigest()
+        one(self, high_codepoint_class_key, "code point >= U+E000")
 
     def test_controller_namespace_cannot_collide_with_core_namespaces(self):
         for reserved in ("core", "core-gateway"):
@@ -662,7 +938,7 @@ class HarborExample(unittest.TestCase):
         self.assertEqual(harbor["spec"]["identity"]["streams"], ["unternehmen", "kai-daten"])
         self.assertEqual(
             harbor["spec"]["workspaces"]["dataClasses"],
-            ["public", "normal", "vertraulich", "streng-vertraulich"],
+            ["public", "normal", "vertraulich", "streng-vertraulich", "besonders"],
         )
         self.assertEqual(harbor["spec"]["workspaces"]["hostedModelClearance"], "normal")
         self.assertEqual(harbor["spec"]["core"]["kernelPath"], "core/kernel")

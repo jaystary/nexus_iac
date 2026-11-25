@@ -1356,20 +1356,20 @@ Steps outside OpenTofu for publishing the unpublished `nexus_v2` kernel OCI arti
 
 **Key rotation and replacement (`#45`):** When replacing or rotating `aws_kms_key.kern_signer`, assign a new `spec.core.signer.key` `id` to the new KMS key and move the previous key's public entry into `spec.core.keyList` with an `until` timestamp (the host chart's `kern.keyListJson` template merges the active KMS key ahead of historical entries in `spec.core.keyList` for both `Application/kernel` and `ConfigMap/nexus-cell-key-list`). Never rebuild an installation name on a KMS key that was scheduled for deletion without first preserving the old key's public entry in `spec.core.keyList`: without it, historical records signed by the old key stop verifying — which the verifier reports as a loss of proof, not a forgery.
 
-### B6.1 · Push the `nexus_v2` kernel OCI artifacts (`aa6c67a7ba61879dbcd56527fe04f70b06d71abd`)
+### B6.1 · Push the `nexus_v2` kernel OCI artifacts (pinned commit `5ae84e02b77e1023823203c61d15f15aff50fc8e`)
 
-Needs: `infra/cell` applied (`spiegel/nexus-v2/{charts/nexus-kernel,kernel-node}` repositories exist in ECR), a local checkout `<kernelDir>` of `nexus_v2` at `aa6c67a7ba61879dbcd56527fe04f70b06d71abd` (EKS Pod Identity `serviceAccount`, `example-*` key refusal N59a, `kernel-node check` N59b, `POST /v1/publish` N58a), and the build server handover artifacts for that commit:
-- Binaries & OpenAPI (`openapi.json` sha256 `a86125f203042a16fee4c55895ce3481e678028a91e08cf8cf1d579b58032f84`): `/opt/nexus-kernel/aa6c67a7ba61879dbcd56527fe04f70b06d71abd/` (`SHA256SUMS`)
-- Multi-arch OCI image archive (index `sha256:9b81b07b3ed79b2d5ac81f0088429d8848d3da4066631ea0e44ba1bf0a4809fa`): `/opt/nexus-kernel-image/aa6c67a7ba61879dbcd56527fe04f70b06d71abd/` (`DIGESTS`, `kernel.tar`, two `.cdx.json`, `.provenance.json`, `SHA256SUMS`)
+**Host chart version compatibility (`#46`):** host chart `0.1.17` passes `installationCalls` and `forge.declarations` in `Application/kernel` `valuesObject` and pins the **exact** `nexus_v2` commit `5ae84e02b77e1023823203c61d15f15aff50fc8e` recorded in `infra/host/chart/ci/kernel-contract/PIN.json` (`spec.core.kernelChart.commit` is checked against `PIN.json` in `infra/installationen/check.py` and as a precondition on `helm_release.host` in `infra/cell-addons/host.tf`; earlier `aa6c67a` / `1dc0962` charts apply only to host chart `<= 0.1.16`, and moving to a newer kernel commit requires a pin-update PR updating `PIN.json` and passing the `values.schema.json` walk guard).
 
-Verify the handover checksums on the build server (`(cd /opt/nexus-kernel/aa6c67a7ba61879dbcd56527fe04f70b06d71abd && sha256sum -c SHA256SUMS)` and `(cd /opt/nexus-kernel-image/aa6c67a7ba61879dbcd56527fe04f70b06d71abd && sha256sum -c SHA256SUMS)`), copy `/opt/nexus-kernel-image/aa6c67a7ba61879dbcd56527fe04f70b06d71abd/kernel.tar` locally as `<kernelImageTar>`, then push both OCI artifacts to ECR (on a reused ECR repository with immutable tags, re-pushing a second commit at the same `Chart.yaml` version requires a fresh installation prefix or a bumped chart version):
+Needs: `infra/cell` applied (`spiegel/nexus-v2/{charts/nexus-kernel,kernel-node}` repositories exist in ECR), a local checkout `<kernelDir>` of `nexus_v2` at exact pinned commit `5ae84e02b77e1023823203c61d15f15aff50fc8e`, and the matching build server handover artifacts under `/opt/nexus-kernel/5ae84e02b77e1023823203c61d15f15aff50fc8e/` (`SHA256SUMS`) and `/opt/nexus-kernel-image/5ae84e02b77e1023823203c61d15f15aff50fc8e/` (`DIGESTS`, `kernel.tar`, `.cdx.json`, `.provenance.json`, `SHA256SUMS`).
+
+Verify the handover checksums on the build server (`(cd /opt/nexus-kernel/5ae84e02b77e1023823203c61d15f15aff50fc8e && sha256sum -c SHA256SUMS)` and `(cd /opt/nexus-kernel-image/5ae84e02b77e1023823203c61d15f15aff50fc8e && sha256sum -c SHA256SUMS)`), copy `/opt/nexus-kernel-image/5ae84e02b77e1023823203c61d15f15aff50fc8e/kernel.tar` locally as `<kernelImageTar>`, then push both OCI artifacts to ECR (on a reused ECR repository with immutable tags, re-pushing a second commit at the same `Chart.yaml` version requires a fresh installation prefix or a bumped chart version):
 
 ```sh
 (
   set -euo pipefail
-  I=<installation>; R=<region>; KERNEL_DIR=<kernelDir>
-  KERNEL_COMMIT=aa6c67a7ba61879dbcd56527fe04f70b06d71abd
-  KERNEL_IMAGE_TAR=<kernelImageTar>   # copied from /opt/nexus-kernel-image/$KERNEL_COMMIT/kernel.tar
+  I="<installation>"; R="<region>"; KERNEL_DIR="<kernelDir>"
+  KERNEL_COMMIT="5ae84e02b77e1023823203c61d15f15aff50fc8e"   # exact commit pinned in infra/host/chart/ci/kernel-contract/PIN.json
+  KERNEL_IMAGE_TAR="<kernelImageTar>"   # copied from /opt/nexus-kernel-image/$KERNEL_COMMIT/kernel.tar
   TOOLCHAIN=$(python3 tools/toolchain/fetch.py --dir)
   export PATH="$TOOLCHAIN/bin:$PATH"
   REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
@@ -1392,11 +1392,11 @@ Verify the handover checksums on the build server (`(cd /opt/nexus-kernel/aa6c67
 
   CHART_DIGEST=$(crane digest "$REGISTRY/spiegel/nexus-v2/charts/nexus-kernel:$CHART_VER")
   IMG_DIGEST=$(crane digest "$REGISTRY/spiegel/nexus-v2/kernel-node:$IMG_TAG")
-  printf 'kernelChart: %s@%s\nkernelImage: %s@%s\n' "$CHART_VER" "$CHART_DIGEST" "$IMG_TAG" "$IMG_DIGEST"
+  printf 'kernelChart: commit=%s version=%s digest=%s\nkernelImage: tag=%s digest=%s\n' "$KERNEL_COMMIT" "$CHART_VER" "$CHART_DIGEST" "$IMG_TAG" "$IMG_DIGEST"
 )
 ```
 
-Confirm `IMG_DIGEST` equals `sha256:9b81b07b3ed79b2d5ac81f0088429d8848d3da4066631ea0e44ba1bf0a4809fa` (for the `aa6c67a` handover; or the corresponding `DIGESTS` entry for `1dc09621226de173abfa8bbceeb1ff2d7c59e41c`+). Set `spec.core.kernelChart`, `spec.core.kernelImage`, and `spec.core.signer` in `infra/installationen/<installation>.yaml`: for `nexus_v2@1dc0962`+ KMS signing (`#45`), set `spec.core.signer: {kms: true, key: <non-example-id>}` (default `kinds: [gate, checkpoint]`; omit `spec.core.keyList` so the declared KMS public key flows automatically from `infra/datenbank`); for an `aa6c67a` signing-off probe, set `spec.core.keyList` (active key with kinds `gate` and `checkpoint`) and `spec.core.signer: {endpoint: signer-unconfigured.core.invalid:8080, key: <non-example-id>}` (never an `example-*` key ID, which `nexus_v2` and the schemas refuse). For the B6.2 step 4b S3 write/read-back proof, also set `spec.core.publish` (`chain: publish/blobs`, `task: betrieb/publish`, `max: 65536`, `subjects: ["spiffe://<trustDomain>/core/b6-publish-probe"]`). Keep `spec.core.kernelReady: false` and `spec.workspaces.installationReady: false` during pass 1 until after `infra/datenbank`, `infra/zentrale/wurzel`, and `forgejo-bau/bootstrap.py` run. Add `core: [forge-token]` to `namensraeume` and `core: [kern-migration-db, kern-node-db]` to `uebernahme` in `infra/external-secrets/eingabe/<installation>.yaml` so ESO creates the `forge-token` Secrets Manager container (filled by `infra/forgejo-bau/bootstrap.py` for account `nexus-kernel-git`) and allows the `core` `PushSecret`s for `kern_owner`/`kern_node` (namespace `core` is never granted `rds!db-*`).
+Confirm `IMG_DIGEST` matches the handover `DIGESTS` entry for `$KERNEL_COMMIT`. Set `spec.core.kernelChart` (`{commit: 5ae84e02b77e1023823203c61d15f15aff50fc8e, version, digest}` matching `infra/host/chart/ci/kernel-contract/PIN.json`), `spec.core.kernelImage`, and `spec.core.signer` in `infra/installationen/<installation>.yaml`: for AWS KMS signing (`#45`), set `spec.core.signer: {kms: true, key: <non-example-id>}` (default `kinds: [gate, checkpoint]`; omit `spec.core.keyList` so the declared KMS public key flows automatically from `infra/datenbank`); for a signing-off probe, set `spec.core.keyList` (active key with kinds `gate` and `checkpoint`) and `spec.core.signer: {endpoint: signer-unconfigured.core.invalid:8080, key: <non-example-id>}` (never an `example-*` key ID, which `nexus_v2` and the schemas refuse). For the B6.2 step 4b S3 write/read-back proof, also set `spec.core.publish` (`chain: authority/blobs`, `task: betrieb/authority`, `max: 786423`, `subjects: ["spiffe://<trustDomain>/core/b6-publish-probe"]`). Keep `spec.core.kernelReady: false` and `spec.workspaces.installationReady: false` during pass 1 until after `infra/datenbank`, `infra/zentrale/wurzel`, and `forgejo-bau/bootstrap.py` run. Add `core: [forge-token]` to `namensraeume` and `core: [kern-migration-db, kern-node-db]` to `uebernahme` in `infra/external-secrets/eingabe/<installation>.yaml` so ESO creates the `forge-token` Secrets Manager container (filled by `infra/forgejo-bau/bootstrap.py` for account `nexus-kernel-git`) and allows the `core` `PushSecret`s for `kern_owner`/`kern_node` (namespace `core` is never granted `rds!db-*`).
 
 ### B6.2 · Enable `kernelReady`, deliver `installation.yaml`, and verify core gateway, kernel, S3 Pod Identity, and Mimir TLS
 
@@ -1405,22 +1405,22 @@ Confirm `IMG_DIGEST` equals `sha256:9b81b07b3ed79b2d5ac81f0088429d8848d3da406663
 3. Pass 2: once `Certificate/observability/mimir-tls` and `Certificate/zentrale/forgejo-tls` are both `Ready=True` and `installation.yaml` with `core` is on `main`, set `spec.core.kernelReady: true` and `spec.workspaces.installationReady: true` in `infra/installationen/<installation>.yaml`, then apply `infra/cell-addons` (finish with a full `make ausrollen INSTALLATION=<installation>`, passing `KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>` if the Keycloak proxy is running, so `infra/cell`'s `cell_identity.manifest_sha256` output updates with `0` resource changes and subsequent `make ausrollen-plan` is clean). Prove kernel `/readyz` 200 via Deployment `Available` and pod `Ready` (the kubelet's HTTPS readiness probe against `/readyz` **is** the `/readyz` call; `/readyz` reads only the PostgreSQL journal, never S3 blobs; do **not** use `kubectl get --raw …/services/nexus-kernel-node:8443/proxy/readyz` because control-plane interfaces are intentionally denied by `nexus-kernel-node`'s NetworkPolicy, and do **not** widen `core` ingress):
 
 ```sh
-TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>
-kubectl --context <installation> -n argocd get application host kernel installation \
+TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="<installation>"
+kubectl --context "<installation>" -n argocd get application host kernel installation \
   -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status}{"\n"}{end}'
-kubectl --context <installation> -n core-gateway get gateway model-gateway model-gateway-internal \
+kubectl --context "<installation>" -n core-gateway get gateway model-gateway model-gateway-internal \
   -o jsonpath='{range .items[*]}{.metadata.name}={.status.conditions[?(@.type=="Programmed")].status}{"\n"}{end}'
-kubectl --context <installation> -n core wait deploy/nexus-kernel-node --for=condition=Available --timeout=300s
-kubectl --context <installation> -n core wait pod -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node --for=condition=Ready --timeout=300s
+kubectl --context "<installation>" -n core wait deploy/nexus-kernel-node --for=condition=Available --timeout=300s
+kubectl --context "<installation>" -n core wait pod -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node --for=condition=Ready --timeout=300s
 ```
 
 4a. Verify the rendered node input with `kernel-node check` (N59b; prints `{"loaded":"/etc/nexus/input/input.json","skipped":["database","listen"]}` using `NEXUS_NODE_INPUT` from the pod environment, and can also be run offline against any rendered input via `NEXUS_NODE_INPUT=<input.json> kernel-node check`), the EKS Pod Identity association and Cilium rule, Mimir TLS trust from `ConfigMap/metrics-ca` and `ConfigMap/nexus-cell-key-list` in `<controllerNs>`, and a `usesKernel: true` Stream pod calling both `core-gateway/model-gateway` (`stream-mtls`) and `core/nexus-kernel-node` over SPIFFE mTLS:
 
 ```sh
-kubectl --context <installation> -n core get ciliumnetworkpolicy nexus-kernel-pod-identity
-kubectl --context <installation> -n <controllerNs> get configmap metrics-ca nexus-cell-key-list
-kubectl --context <installation> -n core exec deploy/nexus-kernel-node -c node -- /usr/local/bin/kernel-node check
-aws eks list-pod-identity-associations --region <region> --cluster-name <installation> \
+kubectl --context "<installation>" -n core get ciliumnetworkpolicy nexus-kernel-pod-identity
+kubectl --context "<installation>" -n "<controllerNs>" get configmap metrics-ca nexus-cell-key-list
+kubectl --context "<installation>" -n core exec deploy/nexus-kernel-node -c node -- /usr/local/bin/kernel-node check
+aws eks list-pod-identity-associations --region "<region>" --cluster-name "<installation>" \
   --query "associations[?namespace=='core' && serviceAccount=='nexus-kernel-node'].[namespace,serviceAccount]" --output text
 ```
 
@@ -1429,7 +1429,7 @@ aws eks list-pod-identity-associations --region <region> --cluster-name <install
 ```sh
 (
   set -euo pipefail
-  I=<installation>; R=<region>
+  I="<installation>"; R="<region>"
   BUCKET=$(cd infra/datenbank && INSTALLATION=$I terragrunt output -json kern_blobs | jq -er '.bucket')
   REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
   HELPER_IMG=$(kubectl --context "$I" -n core get deploy nexus-kernel-node -o jsonpath='{.spec.template.spec.initContainers[?(@.name=="svid-first")].image}')
@@ -1568,12 +1568,12 @@ YAML
 
 Expected output (the last line `publish_ok …` is the only success signal): `aws:kms <bytes>` followed by `publish_ok count=0->1 key=<64-hex> bytes=<bytes>`.
 
-4c. **Live AWS KMS Ed25519 signing proof (`#45`, requires `nexus_v2@1dc09621226de173abfa8bbceeb1ff2d7c59e41c`+ image and `spec.core.signer.kms: true`):** verify that `infra/datenbank` output `kern_signer.public_key_hex` equals the declared key in both `ConfigMap/nexus-cell-key-list` and `ConfigMap/nexus-kernel-input`, confirm `kernel-node` passes `/readyz` 200 and `kernel-node check`, and exercise both a real `POST /v1/gate` (`aenderung.entschieden`) signature (via a real declaration-repo PR evaluated by `workspace-controller`, or via a temporary probe holding a `gate` right) and a real `POST /v1/checkpoint` signature verified strictly against `kern_signer.public_key_hex` (requires `pynacl` or `cryptography` locally, or `openssl pkeyutl -verify` against `aws kms get-public-key`):
+4c. **Live AWS KMS Ed25519 signing proof (`#45`, requires pinned `nexus_v2@5ae84e02b77e1023823203c61d15f15aff50fc8e` on host chart `0.1.17`, or `1dc0962` on host chart `<= 0.1.16`, and `spec.core.signer.kms: true`):** verify that `infra/datenbank` output `kern_signer.public_key_hex` equals the declared key in both `ConfigMap/nexus-cell-key-list` and `ConfigMap/nexus-kernel-input`, confirm `kernel-node` passes `/readyz` 200 and `kernel-node check`, and exercise both a real `POST /v1/gate` (`aenderung.entschieden`) signature (via a real declaration-repo PR evaluated by `workspace-controller`, or via a temporary probe holding a `gate` right) and a real `POST /v1/checkpoint` signature verified strictly against `kern_signer.public_key_hex` (requires `pynacl` or `cryptography` locally, or `openssl pkeyutl -verify` against `aws kms get-public-key`):
 
 ```sh
 (
   set -euo pipefail
-  I=<installation>; R=<region>; CTRL_NS=<controllerNs>
+  I="<installation>"; R="<region>"; CTRL_NS="<controllerNs>"
   SIGNER=$(cd infra/datenbank && INSTALLATION=$I terragrunt output -json kern_signer)
   KEY_ARN=$(printf '%s' "$SIGNER" | jq -er '.key_arn')
   PUB_HEX=$(printf '%s' "$SIGNER" | jq -er '.public_key_hex')
@@ -1597,6 +1597,84 @@ Expected output (the last line `publish_ok …` is the only success signal): `aw
 )
 ```
 
-Then from a caller holding `gate` (e.g. `workspace-controller` on a declaration-repo PR) and a caller granted the `checkpoint` right in `declarations.calls`, capture the returned `POST /v1/gate` (`aenderung.entschieden`, signed over raw 32-byte `digest`) and `POST /v1/checkpoint` (`note`, a C2SP signed note carrying the trailing Ed25519 signature line) receipts and verify both Ed25519 signatures strictly against the raw 32-byte key `$PUB_HEX` from `ConfigMap/nexus-cell-key-list` (confirming `aenderung.entschieden` and checkpoint verification both pass against the declared KMS key and zero Secrets hold a signing key: `kubectl --context <installation> -n core get secret -o name` lists only `kern-db-ca`, `kern-migration-db`, `kern-node-db`, `forge-token`).
+Then from a caller holding `gate` (e.g. `workspace-controller` on a declaration-repo PR) and a caller granted the `checkpoint` right in `spec.core.operatorCalls` (rendered into `installationCalls`), capture the returned `POST /v1/gate` (`aenderung.entschieden`, signed over raw 32-byte `digest`) and `POST /v1/checkpoint` (`note`, a C2SP signed note carrying the trailing Ed25519 signature line) receipts and verify both Ed25519 signatures strictly against the raw 32-byte key `$PUB_HEX` from `ConfigMap/nexus-cell-key-list` (confirming `aenderung.entschieden` and checkpoint verification both pass against the declared KMS key and zero Secrets hold a signing key: `kubectl --context <installation> -n core get secret -o name` lists only `kern-db-ca`, `kern-migration-db`, `kern-node-db`, `forge-token`).
+
+4d. **Exporting `valuesObject` for `bind` check 9 / E2E Property 6 and live multi-source `kernel/enterprise.generated.yaml` proof (`#46`, requires pinned `nexus_v2@5ae84e02b77e1023823203c61d15f15aff50fc8e` chart/image):** `Application/kernel` reads optional `$declaration/kernel/enterprise.generated.yaml` from `spec.sources[0]` (`git.declarationRepo` at `main`, `ignoreMissingValueFiles: true`) beneath `spec.sources[1].helm.valuesObject`. Export the live installation `valuesObject` (strictly non-secret values; Secrets are named only) to a standalone file outside `git.declarationRepo` for offline `bind` check 9 and E2E Property 6 `checksum/input` recomputation:
+
+```sh
+# Live cluster export (outside git.declarationRepo):
+kubectl --context "<installation>" -n argocd get application kernel \
+  -o jsonpath='{.spec.sources[1].helm.valuesObject}' | jq -S . > /tmp/kernel-values-object.json
+```
+
+To prove `#46` live on AWS: merge a PR updating `kernel/enterprise.generated.yaml` (paired with `enterprise/<enterprise>.yaml`) onto `main` of `git.declarationRepo`, wait for `Application/kernel` to reconcile `status.sync.revisions[0]` to the merged commit and roll `Deployment/nexus-kernel-node` to `Available` (`/readyz` 200), then verify that `ConfigMap/nexus-kernel-input` carries `authority_repository == <declarationRepo>`, the merged enterprise `declarations.calls`, AND the installation `installationCalls` (zero clobber), and that recomputing `helm template` of the pinned `nexus-kernel` chart at `core.kernelChart.digest` with `-f <checked-out>/kernel/enterprise.generated.yaml -f /tmp/kernel-values-object.json` yields an `input.json` whose SHA-256 equals the running `nexus-kernel-node` pod's `checksum/input` annotation (`E2E` Property 6):
+
+```sh
+(
+  set -euo pipefail
+  I="<installation>"; EXPECTED_DECL_REPO="<owner/repo>"; EXPECTED_REV="<merged-commit-sha>"
+  KERNEL_CHART_DIR="<kernelDir>/kernel/deploy"   # checked out at exact pinned commit 5ae84e02b77e1023823203c61d15f15aff50fc8e
+  DECL_REPO_DIR="<declRepoClone>"                # local clone with $EXPECTED_REV fetched
+  TOOLCHAIN=$(python3 tools/toolchain/fetch.py --dir)
+  export PATH="$TOOLCHAIN/bin:$PATH"
+  WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+
+  REV0=$(kubectl --context "$I" -n argocd get application kernel -o jsonpath='{.status.sync.revisions[0]}')
+  STATUS=$(kubectl --context "$I" -n argocd get application kernel -o jsonpath='{.status.sync.status}/{.status.health.status}')
+  test "$REV0" = "$EXPECTED_REV"
+  test "$STATUS" = "Synced/Healthy"
+  kubectl --context "$I" -n core rollout status deploy/nexus-kernel-node --timeout=300s
+  kubectl --context "$I" -n core exec deploy/nexus-kernel-node -c node -- /usr/local/bin/kernel-node check
+
+  # Export live Layer-2 valuesObject and check out Layer-1 kernel/enterprise.generated.yaml at $REV0.
+  kubectl --context "$I" -n argocd get application kernel \
+    -o jsonpath='{.spec.sources[1].helm.valuesObject}' | jq -S . > "$WORK/valuesObject.json"
+  git -C "$DECL_REPO_DIR" show "$REV0:kernel/enterprise.generated.yaml" > "$WORK/enterprise.generated.yaml"
+
+  # E2E Property 6 recomputation: helm template with Layer 1 before Layer 2 must reproduce pod checksum/input byte-for-byte.
+  RECOMPUTED_SUM=$(helm template nexus-kernel --namespace core "$KERNEL_CHART_DIR" \
+    -f "$WORK/enterprise.generated.yaml" -f "$WORK/valuesObject.json" \
+    | python3 -c 'import hashlib, sys, yaml; docs = [d for d in yaml.safe_load_all(sys.stdin) if isinstance(d, dict) and d.get("kind") == "ConfigMap" and d["metadata"]["name"] == "nexus-kernel-input"]; assert len(docs) == 1; print(hashlib.sha256(docs[0]["data"]["input.json"].encode("utf-8")).hexdigest())')
+  POD_SUM=$(kubectl --context "$I" -n core get pod -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node \
+    -o jsonpath='{.items[0].metadata.annotations.checksum/input}')
+  test "$RECOMPUTED_SUM" = "$POD_SUM"
+
+  # Verify merged input.json carries authority_repository, enterprise declarations.calls, and installation installationCalls.
+  INPUT_JSON=$(kubectl --context "$I" -n core get cm nexus-kernel-input -o jsonpath='{.data.input\.json}')
+  AUTH_REPO=$(printf '%s' "$INPUT_JSON" | jq -er '.authority_repository')
+  test "$AUTH_REPO" = "$EXPECTED_DECL_REPO"
+  python3 - "$WORK/enterprise.generated.yaml" "$WORK/valuesObject.json" "$INPUT_JSON" <<'PY'
+import json, sys, yaml
+ent_calls = (yaml.safe_load(open(sys.argv[1])) or {}).get("declarations", {}).get("calls", [])
+inst_calls = json.load(open(sys.argv[2])).get("installationCalls", [])
+live_calls = json.loads(sys.argv[3])["calls"]
+for expected in ent_calls:
+    assert expected in live_calls, f"missing enterprise call in live input.json: {expected}"
+for expected in inst_calls:
+    assert expected in live_calls, f"missing installation call in live input.json: {expected}"
+assert len(live_calls) >= 7 + len(ent_calls) + len(inst_calls), len(live_calls)
+PY
+  printf 'kernel_enterprise_slot_ok rev=%s authority_repository=%s checksum=%s calls=%s\n' \
+    "$REV0" "$AUTH_REPO" "$POD_SUM" "$(printf '%s' "$INPUT_JSON" | jq -er '.calls | length')"
+)
+```
+
+**Recovery when a broken `kernel/enterprise.generated.yaml` freezes `Application/kernel`:** if a commit on `main` of `git.declarationRepo` leaves `kernel/enterprise.generated.yaml` invalid (failing Helm rendering, schema validation, or `kernel-node` load), `Application/kernel` stops syncing (`ComparisonError` / `Degraded`) and **installation-side updates and revocations (including `declarations.keys`, `declarations.gate`, and `installationCalls`) are frozen** until `Application/kernel` syncs cleanly again; normal authority-gated PRs also close with `gate-authority-behind` while `main` diverges from the running node's loaded authority digest. Recover by granting a temporary break-glass branch-protection override for the incident, reverting the broken commit on `main` of `git.declarationRepo`, immediately revoking the override, and confirming `Application/kernel` returns to `Synced/Healthy`:
+
+```sh
+(
+  set -euo pipefail
+  I="<installation>"; DECL_REPO_DIR="<declRepoClone>"; BROKEN_COMMIT="<broken-commit-sha>"
+  # After granting temporary break-glass branch-protection override on main for this incident:
+  git -C "$DECL_REPO_DIR" fetch origin main
+  git -C "$DECL_REPO_DIR" checkout -B recovery-revert origin/main
+  git -C "$DECL_REPO_DIR" revert --no-edit "$BROKEN_COMMIT"
+  git -C "$DECL_REPO_DIR" push origin HEAD:main
+  # Immediately revoke the temporary branch-protection override, then verify Application/kernel and node recovery:
+  kubectl --context "$I" -n argocd wait application/kernel --for=jsonpath='{.status.sync.status}'=Synced --timeout=300s
+  kubectl --context "$I" -n argocd wait application/kernel --for=jsonpath='{.status.health.status}'=Healthy --timeout=300s
+  kubectl --context "$I" -n core rollout status deploy/nexus-kernel-node --timeout=300s
+)
+```
 
 5. For throw-away teardown, detach and remove all Streams (A6.6 step 7), then run `make abbauen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>`: `infra/datenbank` lifts `prevent_destroy` on `aws_db_instance.zentrale` and `aws_s3_bucket.kern_blobs` (`force_destroy = true`), preserves both `aws_kms_key.kern_signer` and `aws_kms_key_policy.kern_signer` in state via `-exclude` (so the kept signing key retains both Deny statements until manual deletion; for an installation last applied before this fix, run `TG_FILTER=./infra/datenbank make ausrollen INSTALLATION=<installation>` once before `make abbauen` so state drops the old policy-to-role dependency edge), and confirms 0 leftover buckets (`aws s3api head-bucket --bucket <installation>-<account>-kern-blobs` returns 404). Schedule deletion of the retained KMS keys (including `aws_kms_key.kern_signer`) via `Abbau einer Cell` step 5. Permanent installations keep `prevent_destroy = true` on `aws_s3_bucket.kern_blobs`, `aws_kms_key.kern_signer`, and `aws_kms_key_policy.kern_signer`.

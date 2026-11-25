@@ -376,6 +376,7 @@ class DatenbankDestroyGuard(unittest.TestCase):
             "        name: workspace-own-node\n"
             "        unit: node-s\n"
             "    kernelChart:\n"
+            "      commit: 5ae84e02b77e1023823203c61d15f15aff50fc8e\n"
             "      version: 0.1.0\n"
             "      digest: sha256:" + "a" * 64 + "\n"
             "    kernelImage:\n"

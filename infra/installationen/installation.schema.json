@@ -999,7 +999,7 @@
           }
         },
         "core": {
-          "description": "Optional core gateway and kernel settings (docs/SPEC.md 4.11, 6.11, Issues #13, #45). Absent: standalone workspace installation with zero core objects rendered and no core block in installation.yaml.",
+          "description": "Optional core gateway and kernel settings (docs/SPEC.md 4.11, 6.11, Issues #13, #45, #46). Absent: standalone workspace installation with zero core objects rendered and no core block in installation.yaml.",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -1133,9 +1133,10 @@
               "description": "Pin of the nexus-kernel Helm chart pushed to spiegel/nexus-v2/charts/nexus-kernel in ECR.",
               "type": "object",
               "additionalProperties": false,
-              "required": ["version", "digest"],
+              "required": ["commit", "version", "digest"],
               "x-wirkung": {"kosten": "ECR storage, a few MB", "riskClass": 2, "aenderbar": "jederzeit"},
               "properties": {
+                "commit": {"description": "Full 40-hex commit SHA of nexus_v2 from which the nexus-kernel chart was packaged; must equal infra/host/chart/ci/kernel-contract/PIN.json commit.", "type": "string", "pattern": "^[0-9a-f]{40}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                 "version": {"description": "Chart version tag pushed to spiegel/nexus-v2/charts/nexus-kernel.", "type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                 "digest": {"description": "OCI manifest digest of the nexus-kernel chart.", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
               }
@@ -1238,23 +1239,162 @@
               ]
             },
             "publish": {
-              "description": "Optional POST /v1/publish declaration (nexus_v2@aa6c67a N58a): passes declarations.publish and publish rights in declarations.calls to kernel/deploy so authorized non-Stream, non-controller subjects can store content-addressed blobs in the S3 object store. Absent: publish is disabled.",
+              "description": "Optional POST /v1/publish declaration (nexus_v2@5ae84e0 N58a/N13i, Issue #46): overrides declarations.publish (chain, task, max) and optionally grants extra non-Stream, non-controller subjects the publish right in installationCalls (never declarations.calls). When omitted, Application/kernel still renders deterministic defaults (chain: authority/blobs, task: betrieb/authority, max: 786423) required by nexus_v2@5ae84e0 for workspace-controller's built-in publish right.",
               "type": "object",
               "additionalProperties": false,
-              "required": ["chain", "task", "max", "subjects"],
+              "required": ["chain", "task", "max"],
               "x-optional": true,
               "x-wirkung": {"kosten": "S3 object storage for published blobs", "riskClass": 2, "aenderbar": "jederzeit"},
               "properties": {
                 "chain": {"description": "Journal chain for blob.veroeffentlicht publication records; must not be 'installation'.", "type": "string", "pattern": "^[A-Za-z0-9._/-]{1,128}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "mit-neuaufbau"}},
                 "task": {"description": "Task identifier recorded on publication journal entries.", "type": "string", "pattern": "^[A-Za-z0-9._/-]{1,128}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                "max": {"description": "Maximum decoded blob size in bytes accepted by POST /v1/publish (1 to 786423, matching nexus_v2@aa6c67a).", "type": "integer", "minimum": 1, "maximum": 786423, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                "max": {"description": "Maximum decoded blob size in bytes accepted by POST /v1/publish (1 to 786423, matching nexus_v2@5ae84e0).", "type": "integer", "minimum": 1, "maximum": 786423, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                 "subjects": {
-                  "description": "Non-empty list of caller subjects (e.g. SPIFFE IDs outside stream/ and distinct from controllerPath) granted the publish right.",
+                  "description": "Optional list of additional caller subjects (e.g. SPIFFE IDs outside stream/ and distinct from controllerPath) granted the publish right in installationCalls.",
                   "type": "array",
-                  "minItems": 1,
+                  "default": [],
                   "uniqueItems": true,
                   "items": {"type": "string", "minLength": 1, "maxLength": 256},
                   "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                }
+              }
+            },
+            "operatorCalls": {
+              "description": "Optional installation-owned operator, release, and governance call rights rendered into top-level installationCalls of nexus-kernel (nexus_v2@5ae84e0 N13i, W2 SPEC.md 8.4, Issue #46), keeping declarations.calls strictly for kernel/enterprise.generated.yaml. Never names workspace-controller's SPIFFE ID or binds {stream} outside spiffe://<trustDomain>/stream/{stream}.",
+              "type": "array",
+              "default": [],
+              "uniqueItems": true,
+              "x-optional": true,
+              "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"},
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["subject", "call"],
+                "properties": {
+                  "subject": {"type": "string", "minLength": 1, "maxLength": 256},
+                  "call": {
+                    "type": "string",
+                    "enum": [
+                      "archive",
+                      "budget",
+                      "budgets",
+                      "checkpoint",
+                      "checkpoint-proof",
+                      "decision-ask",
+                      "decision-calibrate",
+                      "decision-cut",
+                      "decision-label",
+                      "flows",
+                      "gate",
+                      "holds",
+                      "lease-check",
+                      "lease-release",
+                      "lease-renew",
+                      "lease-take",
+                      "lift",
+                      "link",
+                      "mode",
+                      "publish",
+                      "replay-export",
+                      "set-mode",
+                      "signals",
+                      "stop",
+                      "stream-open",
+                      "stream-quiesce",
+                      "stream-resume",
+                      "usage-append",
+                      "withdraw"
+                    ]
+                  },
+                  "capability": {"type": "string", "maxLength": 128},
+                  "objectType": {"type": "string", "maxLength": 128},
+                  "tasks": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {"type": "string", "minLength": 1, "maxLength": 128}
+                  }
+                }
+              }
+            },
+            "gate": {
+              "description": "Optional installation-owned declarations.gate bundle rendered exclusively into Application/kernel valuesObject (W2 Gate Option 2, Issue #46), carrying file/capability risk classes and CEL rules under canonical SHA-256 digest verification. When omitted, Application/kernel pins the chart's fail-closed empty bundle so kernel/enterprise.generated.yaml can never inject Gate rules.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["digest", "rules"],
+              "x-optional": true,
+              "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"},
+              "properties": {
+                "digest": {
+                  "description": "SHA-256 content digest of the RFC 8785 canonical JSON of spec.core.gate.rules.",
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$",
+                  "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                },
+                "rules": {
+                  "description": "Gate bundle object loaded by kernel-load/src/gate.rs (rules, plus optional required, names, nullable, classes).",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["rules"],
+                  "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"},
+                  "properties": {
+                    "rules": {
+                      "description": "Ordered list of Gate CEL rules (unique non-empty names up to 200 bytes).",
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["name", "gilt", "regel", "meldung"],
+                        "properties": {
+                          "name": {"type": "string", "minLength": 1, "maxLength": 200},
+                          "gilt": {"type": "string", "minLength": 1, "maxLength": 2048},
+                          "regel": {"type": "string", "minLength": 1, "maxLength": 2048},
+                          "meldung": {"type": "string", "minLength": 1, "maxLength": 512}
+                        }
+                      },
+                      "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                    },
+                    "required": {
+                      "description": "Optional map from ChangeKind (action, authority, code, edge, fork, mode, pin, pointer) to required Gate rule names.",
+                      "type": "object",
+                      "additionalProperties": false,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"},
+                      "properties": {
+                        "action": {"description": "Required rule names for action changes.", "type": "array", "uniqueItems": true, "x-optional": true, "items": {"type": "string", "minLength": 1, "maxLength": 200}, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
+                        "authority": {"description": "Required rule names for authority changes.", "type": "array", "uniqueItems": true, "x-optional": true, "items": {"type": "string", "minLength": 1, "maxLength": 200}, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
+                        "code": {"description": "Required rule names for code changes.", "type": "array", "uniqueItems": true, "x-optional": true, "items": {"type": "string", "minLength": 1, "maxLength": 200}, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
+                        "edge": {"description": "Required rule names for edge changes.", "type": "array", "uniqueItems": true, "x-optional": true, "items": {"type": "string", "minLength": 1, "maxLength": 200}, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
+                        "fork": {"description": "Required rule names for fork changes.", "type": "array", "uniqueItems": true, "x-optional": true, "items": {"type": "string", "minLength": 1, "maxLength": 200}, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
+                        "mode": {"description": "Required rule names for mode changes.", "type": "array", "uniqueItems": true, "x-optional": true, "items": {"type": "string", "minLength": 1, "maxLength": 200}, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
+                        "pin": {"description": "Required rule names for pin changes.", "type": "array", "uniqueItems": true, "x-optional": true, "items": {"type": "string", "minLength": 1, "maxLength": 200}, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
+                        "pointer": {"description": "Required rule names for pointer changes.", "type": "array", "uniqueItems": true, "x-optional": true, "items": {"type": "string", "minLength": 1, "maxLength": 200}, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}}
+                      }
+                    },
+                    "names": {
+                      "description": "Optional CEL variable type declarations (bool, int, text, ints, texts).",
+                      "type": "object",
+                      "x-optional": true,
+                      "propertyNames": {"type": "string", "pattern": "^[A-Za-z0-9_.]+$", "maxLength": 200},
+                      "additionalProperties": {"type": "string", "enum": ["bool", "int", "text", "ints", "texts"]},
+                      "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                    },
+                    "nullable": {
+                      "description": "Optional list of declared CEL variable names that may evaluate to null.",
+                      "type": "array",
+                      "uniqueItems": true,
+                      "x-optional": true,
+                      "items": {"type": "string", "minLength": 1, "maxLength": 200},
+                      "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                    },
+                    "classes": {
+                      "description": "Optional exact object-path or capability risk-class table (0 to 3; includes e.g. installation.yaml: 3, tombstones.yaml: 3, enterprise/*: 3, kernel/enterprise.generated.yaml: 2).",
+                      "type": "object",
+                      "x-optional": true,
+                      "additionalProperties": {"type": "integer", "minimum": 0, "maximum": 3},
+                      "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                    }
+                  }
                 }
               }
             },

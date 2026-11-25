@@ -1,0 +1,10 @@
+{{- /* Feature: N56c. The node input as a file of a ConfigMap, the JSON text of _input.tpl;
+Feature: N56b, or the file of the value `input`. */ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-input
+  labels:
+    {{- include "nexus-kernel.labels" . | nindent 4 }}
+data:
+  input.json: {{ include "nexus-kernel.input-file" . | toJson }}

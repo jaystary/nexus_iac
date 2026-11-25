@@ -284,7 +284,7 @@ class InstallationRootTests(unittest.TestCase):
         inst = yaml.safe_load(rendered)["installation"]
         self.assertEqual(inst["name"], "harbor")
         self.assertEqual(inst["factory"], "harbor")
-        self.assertEqual(inst["dataClasses"], ["public", "normal", "vertraulich", "streng-vertraulich"])
+        self.assertEqual(inst["dataClasses"], ["public", "normal", "vertraulich", "streng-vertraulich", "besonders"])
         self.assertEqual(inst["hostedModelClearance"], "normal")
         self.assertEqual(inst["labelPrefix"], "workspaces.harbor.example")
         self.assertEqual(inst["registry"]["url"], "oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/harbor/spiegel")
@@ -337,7 +337,11 @@ class InstallationRootTests(unittest.TestCase):
                 "storage": {"name": "workspace-storage", "unit": "gib-h"},
                 "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
             },
-            "kernelChart": {"version": "0.1.0", "digest": "sha256:" + "a" * 64},
+            "kernelChart": {
+                "commit": "5ae84e02b77e1023823203c61d15f15aff50fc8e",
+                "version": "0.1.0",
+                "digest": "sha256:" + "a" * 64,
+            },
             "kernelImage": {"tag": "0.1.0", "digest": "sha256:" + "b" * 64},
             "signer": {"kms": True, "key": "node-1"},
         }

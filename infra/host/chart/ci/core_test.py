@@ -1,28 +1,25 @@
 #!/usr/bin/env python3
-"""Offline verification of dual standalone vs spec.core host chart renders and core-enabled Zentrale DB role hooks (SPEC 4.11, 6.10, 6.11, Issues #13, #45).
+"""Offline verification of dual standalone vs spec.core host chart renders, multi-source Application/kernel
+enterprise layering against pinned nexus_v2@5ae84e0 kernel/deploy, and core-enabled Zentrale DB role hooks
+(SPEC 4.11, 6.10, 6.11, Issues #13, #45, #46).
 
 Verifies that:
 - standalone nordwind-golden.yaml (without spec.core) carries ZERO core resources, namespaces, or flags;
-- core-golden.yaml (with spec.core and signer.kms: true) renders the complete core gateway (agentgateway v1.7.0
-  strict SPIFFE 2A stream-mtls + disjoint internal W9 kernel-mtls + spec.ai.provider model backends with passthrough
-  auth & TLS SNI + envoyproxy/ratelimit + valkey), the kernel prerequisites and Application/kernel (nexus_v2@1dc0962
-  N60 EKS Pod Identity with serviceAccount=nexus-kernel-node, secrets.objectStore="", secrets.forgeToken="forge-token",
-  signer.region + signer.serviceKey + signer.key with signer.endpoint="", egress.keyService public TCP 443
-  excluding IMDS/VPC/Service CIDRs (matching egress.objectStore), zero AWS_* static keys, CiliumNetworkPolicy toEntities: [host] TCP 80, separate
-  kern-migration-db & kern-node-db & forge-token ExternalSecrets, declared Ed25519 public key from rueck flowing into
-  both declarations.keys and ConfigMap/nexus-cell-key-list with matching canonical SHA-256 digest and kinds containing
-  both gate and checkpoint, zero example-* key IDs), renewable ConfigMap/metrics-ca in controller.namespace, and
-  coreEnabled=true on Application/observability;
-- KMS mode defaults (kinds=[gate, checkpoint], from=1970-01-01T00:00:00Z), KMS mode merged with extra rotated keys in
-  spec.core.keyList, harbor.yaml Pass-1/Pass-2 renders, pass-1 (kernelReady: false without RDS/KMS signer) holding back
-  both Application/kernel and ConfigMap/nexus-cell-key-list, and backwards-compatible endpoint/.invalid signer variants
-  all render cleanly;
-- optional spec.core.publish passes declarations.publish and publish rights in declarations.calls;
-- schema and template guards refuse mixing kms & endpoint, missing gate/checkpoint kinds, duplicate key IDs, example-*
-  key IDs, malformed KMS public keys, and removed spec.core.rotation;
-- infra/zentrale with coreEnabled=true bootstraps kern_owner/kern_node in zentrale's existing datenbank-rollen Job
-  with hook-failed cleanup (zero RDS master access in namespace core) and passes access_check.py alongside
-  core-golden.yaml;
+- core-golden.yaml (with spec.core and signer.kms: true) renders the complete core gateway, kernel prerequisites,
+  multi-source Application/kernel (Source 0 ref=declaration on git.declarationRepo main; Source 1 OCI nexus-kernel
+  with ignoreMissingValueFiles: true, valueFiles: [$declaration/kernel/enterprise.generated.yaml] beneath
+  valuesObject; defence-in-depth pins input="", edgeKeys.otherOrigin=false, imagePullPolicy=IfNotPresent,
+  shutdown={preStopSeconds:5, drainMs:20000}; forge.declarations in forge.repositories; required declarations.publish;
+  installation-owned declarations.gate; zero declarations.calls; installationCalls; KMS Pod Identity signing &
+  declared keyList), renewable ConfigMap/metrics-ca, and coreEnabled=true on Application/observability;
+- AppProject/default in infra/cell-addons/host.tf admits BOTH git.declarationRepo and OCI nexus-kernel;
+- cross-rendering Application/kernel valuesObject layered on top of a realistic kernel/enterprise.generated.yaml
+  fixture against the pinned nexus_v2@5ae84e0 kernel/deploy chart (verified by PIN.json SHA-256) passes real
+  helm lint and helm template with zero member collision, preserves built-in + enterprise declarations.calls +
+  installation installationCalls in exact order, renders authority_repository, and defeats hostile overrides;
+- schema and template guards refuse invalid signers, bad call rights, controller SPIFFE IDs, bad {stream}
+  patterns, invalid Gate digests, missing declarationRepo, and removed spec.core.rotation;
+- infra/zentrale with coreEnabled=true passes access_check.py alongside core-golden.yaml;
 - no private keys, passwords, signing keys, or static AWS credentials appear in any rendered Secret.
 """
 
@@ -31,6 +28,7 @@ import hashlib
 import importlib.util
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -48,6 +46,154 @@ HOST_VALUES = HERE / "nordwind-values.yaml"
 CORE_VALUES = HERE / "core-values.yaml"
 STANDALONE_GOLDEN = HERE / "nordwind-golden.yaml"
 CORE_GOLDEN = HERE / "core-golden.yaml"
+KERNEL_CONTRACT_DIR = HERE / "kernel-contract"
+DEFAULT_EMPTY_GATE_DIGEST = "sha256:da506c8a9c8a9f31aa00eaeef23d49764b9ace97158a1a0a7aa628e6d446b0fb"
+# Enterprise-owned kernel chart members (nexus-workspaces SPEC.md §8.4): sole writer is kernel/enterprise.generated.yaml.
+ENTERPRISE_OWNED_KERNEL_PATHS = frozenset({
+    ("streams", "reads"),
+    ("declarations", "authority"),
+    ("declarations", "capabilities"),
+    ("declarations", "rule_sets"),
+    ("declarations", "flow"),
+    ("declarations", "calls"),
+    ("declarations", "bindings"),
+    ("declarations", "adapters"),
+})
+# Open object nodes in nexus_v2@5ae84e0 kernel/deploy/values.schema.json (guarded at PR time by workspace-controller check
+# until the kernel chart closes resources and adds an allow-list for declarations).
+KNOWN_OPEN_KERNEL_SCHEMA_OBJECTS = frozenset({
+    ("declarations",),
+    ("declarations", "keys"),
+    ("installation", "usageKinds"),
+    ("resources",),
+})
+
+
+def _resolve_schema_ref(root_schema, node):
+    if not isinstance(node, dict) or "$ref" not in node:
+        return node
+    ref = node["$ref"]
+    if not ref.startswith("#/"):
+        raise ValueError(f"unsupported external $ref {ref!r}")
+    cur = root_schema
+    for part in ref[2:].split("/"):
+        cur = cur[part.replace("~1", "/").replace("~0", "~")]
+    merged = dict(cur)
+    for k, v in node.items():
+        if k != "$ref":
+            merged[k] = v
+    return merged
+
+
+def _collect_object_schema_children(root_schema, nodes):
+    """Collect merged child property schemas, required keys, and whether additionalProperties is closed."""
+    props = {}
+    closed = False
+    queue = list(nodes)
+    seen = set()
+    while queue:
+        raw = queue.pop(0)
+        if not isinstance(raw, dict):
+            continue
+        node = _resolve_schema_ref(root_schema, raw)
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if node.get("additionalProperties") is False:
+            closed = True
+        for k, sub in (node.get("properties") or {}).items():
+            props.setdefault(k, []).append(sub)
+        for req in node.get("required") or []:
+            props.setdefault(req, [])
+        if isinstance(node.get("then"), dict):
+            queue.append(node["then"])
+        for comb in ("allOf", "oneOf", "anyOf"):
+            for branch in node.get(comb) or []:
+                if isinstance(branch, dict):
+                    queue.append(branch)
+    return props, closed
+
+
+def _is_object_schema(root_schema, nodes):
+    for raw in nodes:
+        if not isinstance(raw, dict):
+            continue
+        node = _resolve_schema_ref(root_schema, raw)
+        if node.get("type") == "object" or "properties" in node:
+            return True
+    return False
+
+
+def walk_kernel_schema_members(schema, defaults_yaml=None):
+    """Walk every member in kernel/deploy/values.schema.json (and values.yaml defaults) recursively.
+
+    Returns (leaf_paths, open_object_paths) where each path is a tuple of property names.
+    Stops descending once a path hits ENTERPRISE_OWNED_KERNEL_PATHS.
+    """
+    leaves = set()
+    open_objects = set()
+
+    def walk_schema(nodes, prefix):
+        props, closed = _collect_object_schema_children(schema, nodes)
+        if prefix and not closed:
+            open_objects.add(prefix)
+        if not props:
+            if prefix:
+                leaves.add(prefix)
+            return
+        for key, child_nodes in props.items():
+            path = prefix + (key,)
+            if path in ENTERPRISE_OWNED_KERNEL_PATHS:
+                leaves.add(path)
+                continue
+            if _is_object_schema(schema, child_nodes):
+                walk_schema(child_nodes, path)
+            else:
+                leaves.add(path)
+
+    walk_schema([schema], ())
+
+    if isinstance(defaults_yaml, dict):
+        def walk_defaults(obj, prefix):
+            for key, val in obj.items():
+                path = prefix + (key,)
+                if path in ENTERPRISE_OWNED_KERNEL_PATHS:
+                    leaves.add(path)
+                    continue
+                if isinstance(val, dict) and val:
+                    walk_defaults(val, path)
+                else:
+                    # Only add default-only leaves when no deeper schema child already covers this path.
+                    if not any(p[:len(path)] == path and len(p) > len(path) for p in leaves):
+                        leaves.add(path)
+        walk_defaults(defaults_yaml, ())
+
+    return leaves, open_objects
+
+
+def audit_values_object_against_kernel_schema(vals, schema, defaults_yaml=None):
+    """Return findings if any schema/default member is neither pinned in valuesObject nor enterprise-owned."""
+    leaves, open_objects = walk_kernel_schema_members(schema, defaults_yaml)
+    findings = []
+    for path in sorted(leaves):
+        dotted = ".".join(path)
+        cur = vals
+        present = True
+        for part in path:
+            if isinstance(cur, dict) and part in cur and cur[part] is not None:
+                cur = cur[part]
+            else:
+                present = False
+                break
+        if path in ENTERPRISE_OWNED_KERNEL_PATHS:
+            if present:
+                findings.append(f"enterprise-owned member {dotted} must NOT be written in valuesObject")
+        else:
+            if not present:
+                findings.append(f"non-enterprise kernel member {dotted} is not pinned in valuesObject")
+    for path in sorted(open_objects - KNOWN_OPEN_KERNEL_SCHEMA_OBJECTS):
+        findings.append(f"unexpected open object schema node {'.'.join(path)}")
+    return findings
 
 
 def helm_bin():
@@ -72,6 +218,138 @@ def render_helm(chart, namespace, *value_files):
 
 def by_id(docs):
     return {(d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]): d for d in docs}
+
+
+def canonical_json_bytes(value):
+    if isinstance(value, dict):
+        items = sorted(value.items(), key=lambda kv: kv[0].encode("utf-16-be"))
+        inner = ",".join(
+            f"{json.dumps(k, ensure_ascii=False)}:{canonical_json_bytes(v).decode('utf-8')}" for k, v in items
+        )
+        return ("{" + inner + "}").encode("utf-8")
+    if isinstance(value, list):
+        return ("[" + ",".join(canonical_json_bytes(v).decode("utf-8") for v in value) + "]").encode("utf-8")
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def kernel_values(app):
+    sources = app["spec"]["sources"]
+    assert len(sources) == 2, sources
+    return sources[1]["helm"]["valuesObject"]
+
+
+def materialize_pinned_kernel_chart(tmp_dir):
+    pin = json.loads((KERNEL_CONTRACT_DIR / "PIN.json").read_text(encoding="utf-8"))
+    chart_dir = pathlib.Path(tmp_dir) / "nexus-kernel"
+    (chart_dir / "templates").mkdir(parents=True)
+    for rel, expected_sha in pin["files"].items():
+        src = KERNEL_CONTRACT_DIR / rel
+        raw = src.read_bytes()
+        actual_sha = hashlib.sha256(raw).hexdigest()
+        assert actual_sha == expected_sha, f"kernel-contract {rel}: sha256 mismatch ({actual_sha} != {expected_sha})"
+        dst_rel = "Chart.yaml" if rel == "Chart.yaml.pinned" else rel
+        (chart_dir / dst_rel).write_bytes(raw)
+    return chart_dir, pin
+
+
+def sample_enterprise_generated_yaml(trust_domain="nordwind.example.org", factory="werk"):
+    """Realistic Layer-1 kernel/enterprise.generated.yaml fixture (matching nexus-workspaces W2 SPEC.md 8.4)."""
+    return {
+        "declarations": {
+            "adapters": {
+                "registry-adapter": {
+                    "at": "adapter.alpha.svc:8443",
+                    "id": f"spiffe://{trust_domain}/adapters/registry-adapter",
+                }
+            },
+            "authority": {
+                "accounts": [
+                    {
+                        "forge": "alice-forge",
+                        "id": "sub-alice-001",
+                        "memberships": [
+                            {
+                                "from": "2026-01-01",
+                                "record": "rec-1",
+                                "subject": f"group:/{factory}/alpha/stewards",
+                                "until": "2027-01-01",
+                            }
+                        ],
+                        "person": "Alice Example",
+                    }
+                ],
+                "capabilities": [
+                    {
+                        "id": "vertragsfrist",
+                        "run": f"group:/{factory}/alpha/stewards",
+                        "edges": [],
+                        "accepts": [],
+                        "results": [],
+                    }
+                ],
+                "exceptions": [],
+                "groups": [
+                    {"group": f"group:/{factory}/alpha/stewards", "subject": "sub-alice-001"},
+                ],
+                "limits": [
+                    {"action": "approve", "amount": 1000, "currency": "EUR", "subject": f"group:/{factory}/alpha/stewards"},
+                ],
+                "longest_term": 365,
+                "rows": [
+                    {
+                        "action": "decide",
+                        "capability": "vertragsfrist",
+                        "class": 2,
+                        "object_type": "contract",
+                        "row_rule": "r1",
+                        "state": "open",
+                        "subject": f"group:/{factory}/alpha/stewards",
+                        "way": "direct",
+                    }
+                ],
+            },
+            "bindings": [
+                {
+                    "name": "registry-binding",
+                    "acts": [
+                        {
+                            "name": "write-contract",
+                            "input": {"type": "object", "properties": {"optionalNote": {"default": None}}},
+                        }
+                    ],
+                }
+            ],
+            "calls": [
+                {"call": "project", "capability": "vertragsfrist", "object_type": "", "subject": f"group:/{factory}/alpha/stewards"},
+                {"call": "fold", "capability": "vertragsfrist", "object_type": "", "subject": f"group:/{factory}/alpha/stewards"},
+                {"call": "records", "capability": "vertragsfrist", "object_type": "", "subject": f"group:/{factory}/alpha/stewards"},
+                {"call": "holds", "capability": "", "object_type": factory, "subject": f"group:/{factory}/alpha/stewards"},
+                {"call": "mode", "capability": "", "object_type": factory, "subject": f"group:/{factory}/alpha/stewards"},
+            ],
+            "capabilities": [
+                {
+                    "name": "vertragsfrist",
+                    "version": "7.0.0",
+                    "attempts": 3,
+                    "carrier": "dispatch/1",
+                    "declaration": {"states": {"review": {"enum": [None, "approved"]}}},
+                    "table": {"instruction": None, "runData": None, "next": [{"is": None}]},
+                }
+            ],
+            "flow": {
+                "chain": "einstufung/{factory}/{id}",
+                "classes": ["public", "normal", "confidential"],
+                "model": "normal",
+                "types": {},
+            },
+            "rule_sets": [
+                {"name": "vertragsfrist", "version": "1.0.0", "verlaengerungsdauer": None},
+            ],
+        },
+        "streams": {
+            "reads": ["vertragsfrist"],
+        },
+    }
 
 
 class CoreHostChartTest(unittest.TestCase):
@@ -116,7 +394,6 @@ class CoreHostChartTest(unittest.TestCase):
         gw_ns = self.core_by_id[("Namespace", None, "core-gateway")]
         self.assertEqual(gw_ns["metadata"]["labels"]["pod-security.kubernetes.io/enforce"], "restricted")
 
-        # Strict SPIFFE-only stream-mtls (2A) + disjoint internal kernel-mtls (W9).
         gw = self.core_by_id[("Gateway", "core-gateway", "model-gateway")]
         self.assertEqual(gw["spec"]["gatewayClassName"], "agentgateway")
         listener = gw["spec"]["listeners"][0]
@@ -137,7 +414,6 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual(params["spec"]["spiffe"]["source"]["csi"]["driver"], "csi.spiffe.io")
         self.assertEqual(params["spec"]["service"]["spec"]["type"], "ClusterIP")
 
-        # ClusterSPIFFEIDs include replicated vCluster workspace/* DNS SANs so Stream pods pass TLS verification.
         gw_spiffe = self.core_by_id[("ClusterSPIFFEID", None, "core-gateway")]
         self.assertIn("gateway.workspace.svc", gw_spiffe["spec"]["dnsNameTemplates"])
         self.assertIn("gateway.workspace.svc.cluster.local", gw_spiffe["spec"]["dnsNameTemplates"])
@@ -145,7 +421,6 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertIn("kernel.workspace.svc", kern_spiffe["spec"]["dnsNameTemplates"])
         self.assertIn("kernel.workspace.svc.cluster.local", kern_spiffe["spec"]["dnsNameTemplates"])
 
-        # Model backends use spec.ai.provider (required for unit: Tokens accounting) + passthrough auth + TLS SNI.
         for be_name, default_host in (
             ("hosted-models", "hosted-models.core-gateway.invalid"),
             ("self-hosted-models", "self-hosted-models.core-gateway.invalid"),
@@ -159,12 +434,10 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertEqual(be["spec"]["policies"]["auth"], {"passthrough": {}})
             self.assertEqual(be["spec"]["policies"]["tls"], {"sni": default_host})
 
-        # Identity token backend points to standing Keycloak with renewable identity-ca ConfigMap.
         id_be = self.core_by_id[("AgentgatewayBackend", "core-gateway", "identity-token-endpoint")]
         self.assertEqual(id_be["spec"]["static"], {"host": "keycloak.zentrale.svc.cluster.local", "port": 8443})
         self.assertEqual(id_be["spec"]["policies"]["tls"]["caCertificateRefs"][0]["name"], "identity-ca")
 
-        # envoyproxy/ratelimit + valkey under PodSecurity restricted.
         for dep_name in ("gateway-ratelimit", "gateway-valkey"):
             dep = self.core_by_id[("Deployment", "core-gateway", dep_name)]
             ps = dep["spec"]["template"]["spec"]
@@ -176,15 +449,13 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertIs(c["securityContext"]["allowPrivilegeEscalation"], False)
             self.assertEqual(c["securityContext"]["capabilities"]["drop"], ["ALL"])
 
-        # agentgateway controller enables AgentgatewayModel CRD and admits xDS 9978 from core-gateway.
         agw_app = self.core_by_id[("Application", "argocd", "agentgateway")]
         self.assertIs(agw_app["spec"]["source"]["helm"]["valuesObject"]["agentgatewayModels"]["enabled"], True)
         ctrl_np = self.core_by_id[("NetworkPolicy", "agentgateway-system", "entry-controller")]
         peers = ctrl_np["spec"]["ingress"][0]["from"]
         self.assertTrue(any(p.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name") == "core-gateway" for p in peers))
 
-    def test_kernel_pod_identity_cilium_rule_key_list_and_zero_static_s3_keys(self):
-        # Live EKS Cilium v1.20.5 chained-mode rule for Pod Identity (169.254.170.23:80 -> host entity).
+    def test_kernel_multisource_pod_identity_defence_pins_and_appproject_admission(self):
         cnp = self.core_by_id[("CiliumNetworkPolicy", "core", "nexus-kernel-pod-identity")]
         self.assertEqual(
             cnp["spec"]["endpointSelector"]["matchLabels"],
@@ -195,13 +466,84 @@ class CoreHostChartTest(unittest.TestCase):
             [{"toEntities": ["host"], "toPorts": [{"ports": [{"port": "80", "protocol": "TCP"}]}]}],
         )
 
-        # Kernel ServiceAccount bound by EKS Pod Identity; mounts no Kubernetes API token.
         sa = self.core_by_id[("ServiceAccount", "core", "nexus-kernel-node")]
         self.assertIs(sa["automountServiceAccountToken"], False)
 
-        # Kernel Application uses nexus_v2@1dc0962 N60 Pod Identity + AWS KMS Ed25519 contract with ZERO static keys.
+        # Multi-source Application/kernel (Issue #46, W2 SPEC.md 8.4, nexus_v2@5ae84e0).
         app = self.core_by_id[("Application", "argocd", "kernel")]
-        vals = app["spec"]["source"]["helm"]["valuesObject"]
+        self.assertEqual(app["spec"]["project"], "default")
+        self.assertNotIn("source", app["spec"])
+        sources = app["spec"]["sources"]
+        self.assertEqual(len(sources), 2)
+        self.assertEqual(
+            sources[0],
+            {
+                "repoURL": "https://forgejo.zentrale.svc.cluster.local:8444/nordwind/declarations.git",
+                "targetRevision": "main",
+                "ref": "declaration",
+            },
+        )
+        self.assertEqual(
+            sources[1]["repoURL"],
+            "oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/charts/nexus-kernel",
+        )
+        self.assertEqual(sources[1]["path"], ".")
+        helm_cfg = sources[1]["helm"]
+        self.assertEqual(helm_cfg["releaseName"], "nexus-kernel")
+        self.assertIs(helm_cfg["ignoreMissingValueFiles"], True)
+        self.assertEqual(helm_cfg["valueFiles"], ["$declaration/kernel/enterprise.generated.yaml"])
+
+        # AppProject/default in infra/cell-addons/host.tf admits BOTH declaration_repo_url AND OCI nexus-kernel,
+        # and helm_release.host enforces spec.core.kernelChart.commit == infra/host/chart/ci/kernel-contract/PIN.json.
+        host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
+        decl_url_m = re.search(r'^\s*declaration_repo_url\s*=.*\?\s*"([^"]+)"\s*:\s*null\s*$', host_tf, re.M)
+        self.assertIsNotNone(decl_url_m)
+        expected_decl_url = decl_url_m.group(1).replace("${local.spec.git.declarationRepo}", "nordwind/declarations")
+        self.assertEqual(sources[0]["repoURL"], expected_decl_url)
+        source_repos_block = host_tf.split("sourceRepos", 1)[1].split("destinations", 1)[0]
+        self.assertIn("local.declaration_repo_url", source_repos_block)
+        self.assertIn('oci://${local.registry}/nexus-v2/charts/nexus-kernel', source_repos_block)
+        self.assertIn('jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit', host_tf)
+        self.assertIn("try(local.kernel_chart.commit == local.kernel_pin_commit, false)", host_tf)
+        pin_commit = json.loads((KERNEL_CONTRACT_DIR / "PIN.json").read_text(encoding="utf-8"))["commit"]
+        self.assertEqual(yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))["spec"]["core"]["kernelChart"]["commit"], pin_commit)
+        self.assertEqual(yaml.safe_load((ROOT / "infra/installationen/harbor.yaml").read_text(encoding="utf-8"))["spec"]["core"]["kernelChart"]["commit"], pin_commit)
+
+        # valuesobject.py extracts multi-source Application/kernel valuesObject cleanly (for bind check 9 & E2E Property 6).
+        vo_proc = subprocess.run(
+            [sys.executable, str(ROOT / "tools/ausrollen/valuesobject.py"), "kernel"],
+            input=CORE_GOLDEN.read_text(encoding="utf-8"),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        vals = helm_cfg["valuesObject"]
+        self.assertEqual(yaml.safe_load(vo_proc.stdout), vals)
+
+        # Defence-in-depth pins (#46 AC 2, W2 SPEC.md 8.4).
+        self.assertEqual(vals["input"], "")
+        self.assertEqual(vals["imagePullPolicy"], "IfNotPresent")
+        self.assertIs(vals["edgeKeys"]["otherOrigin"], False)
+        self.assertEqual(vals["shutdown"], {"preStopSeconds": 5, "drainMs": 20000})
+        self.assertNotIn("streams", vals)
+
+        # nexus_v2@5ae84e0 forge.declarations (authority_repository) + required declarations.publish + declarations.gate.
+        self.assertEqual(vals["forge"]["repositories"], ["nordwind/declarations"])
+        self.assertEqual(vals["forge"]["declarations"], "nordwind/declarations")
+        self.assertIn(vals["forge"]["declarations"], vals["forge"]["repositories"])
+        self.assertEqual(
+            vals["declarations"]["publish"],
+            {"chain": "authority/blobs", "task": "betrieb/authority", "max": 786423},
+        )
+        self.assertEqual(
+            vals["declarations"]["gate"],
+            {"digest": DEFAULT_EMPTY_GATE_DIGEST, "rules": {"rules": []}},
+        )
+        # Zero declarations.calls in valuesObject (sole writer: kernel/enterprise.generated.yaml); installationCalls pinned.
+        self.assertNotIn("calls", vals["declarations"])
+        self.assertEqual(vals["installationCalls"], [])
+
+        # EKS Pod Identity + AWS KMS Ed25519 contract with ZERO static keys.
         self.assertEqual(vals["serviceAccount"], "nexus-kernel-node")
         self.assertEqual(vals["secrets"]["objectStore"], "")
         self.assertEqual(vals["secrets"]["forgeToken"], "forge-token")
@@ -215,7 +557,6 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertNotIn("AWS_ACCESS_KEY_ID", yaml.safe_dump(app))
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", yaml.safe_dump(app))
         self.assertRegex(vals["image"], r"^[^:@]+@sha256:[0-9a-f]{64}$")
-        # AWS KMS Ed25519 direct signing: endpoint empty, region + serviceKey + key populated, TCP 443 egress rule.
         self.assertEqual(vals["signer"]["endpoint"], "")
         self.assertEqual(vals["signer"]["region"], "eu-central-1")
         self.assertEqual(
@@ -230,10 +571,7 @@ class CoreHostChartTest(unittest.TestCase):
                 "ports": [{"protocol": "TCP", "port": 443}],
             }],
         )
-        self.assertNotIn("publish", vals["declarations"])
-        self.assertNotIn("calls", vals["declarations"])
 
-        # Canonical declarations.keys.list populated from rueck.kernSignerPublicKey (zero manual keyList copy).
         kl = vals["declarations"]["keys"]
         self.assertIsInstance(kl["list"], dict)
         self.assertIn("keys", kl["list"])
@@ -244,8 +582,6 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual(k0["id"], "node-1")
         self.assertEqual(k0["scheme"], "ed25519")
         self.assertEqual(k0["public"], "22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add")
-        self.assertIn("gate", k0["kinds"])
-        self.assertIn("checkpoint", k0["kinds"])
         self.assertEqual(k0["kinds"], ["gate", "checkpoint", "report"])
 
         kl_cm = self.core_by_id[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]
@@ -254,7 +590,6 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual("sha256:" + hashlib.sha256(raw_json.encode("utf-8")).hexdigest(), kl["digest"])
         self.assertEqual(kl["digest"], "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4")
 
-        # Separate DB credentials with no sslmode= query param + read-only forge-token; NO Argo CD PostSync hook in host chart.
         for es_name, role in (("kern-migration-db", "kern_owner"), ("kern-node-db", "kern_node")):
             es = self.core_by_id[("ExternalSecret", "core", es_name)]
             url_tpl = es["spec"]["target"]["template"]["data"]["url"]
@@ -267,17 +602,333 @@ class CoreHostChartTest(unittest.TestCase):
             "host chart must not rely on Argo CD hooks (kern roles run inside zentrale release datenbank-rollen)",
         )
 
-        # Renewable Mimir CA ConfigMap in controller namespace + coreEnabled on observability Application.
         metrics_ca = self.core_by_id[("ConfigMap", "ws-ctrl", "metrics-ca")]
         self.assertIn("BEGIN CERTIFICATE", metrics_ca["data"]["ca.crt"])
         obs_app = self.core_by_id[("Application", "argocd", "observability")]
         self.assertIs(obs_app["spec"]["source"]["helm"]["valuesObject"]["coreEnabled"], True)
 
+    def test_kernel_values_schema_walk_pins_every_non_enterprise_member(self):
+        """Walk every member of pinned kernel/deploy/values.schema.json (and values.yaml) recursively and fail
+        unless every member is either explicitly pinned in rendered Application/kernel valuesObject (KMS and
+        endpoint modes) or on the SPEC.md §8.4 enterprise allow-list (and never written by valuesObject)."""
+        kernel_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
+        kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
+
+        # 1. KMS mode (core-golden.yaml): every non-enterprise member pinned, zero enterprise members clobbered.
+        kms_vals = kernel_values(self.core_by_id[("Application", "argocd", "kernel")])
+        self.assertEqual(audit_values_object_against_kernel_schema(kms_vals, kernel_schema, kernel_defaults), [])
+        self.assertNotIn("streams", kms_vals)
+
+        # 2. Endpoint mode (signer.endpoint + keyList): every non-enterprise member equally pinned.
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        ep_overlay = copy.deepcopy(base_core)
+        ep_overlay["spec"]["core"]["keyList"] = {
+            "digest": "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4",
+            "list": {
+                "keys": [{
+                    "id": "node-1",
+                    "scheme": "ed25519",
+                    "public": "22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add",
+                    "kinds": ["gate", "checkpoint", "report"],
+                    "from": "1970-01-01T00:00:00Z",
+                }]
+            },
+        }
+        ep_overlay["spec"]["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"}
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump(ep_overlay, f)
+            f.flush()
+            ep_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
+        ep_vals = kernel_values(ep_docs[("Application", "argocd", "kernel")])
+        self.assertEqual(audit_values_object_against_kernel_schema(ep_vals, kernel_schema, kernel_defaults), [])
+        self.assertNotIn("streams", ep_vals)
+
+        # 3. Non-vacuity proof: adding a new kernel chart member (e.g. nexus_v2@9b72702 secrets.viewsKey,
+        #    declarations.principles, or resources.claims) MUST fail this schema walk immediately.
+        mutated_schema = copy.deepcopy(kernel_schema)
+        mutated_schema["properties"]["secrets"]["properties"]["viewsKey"] = {"$ref": "#/definitions/name"}
+        mutated_schema["properties"]["declarations"]["properties"]["principles"] = {"type": "object"}
+        mutated_schema["properties"]["resources"]["properties"] = {
+            "requests": {"type": "object"},
+            "limits": {"type": "object"},
+            "claims": {"type": "array"},
+        }
+        mutated_findings = audit_values_object_against_kernel_schema(kms_vals, mutated_schema, kernel_defaults)
+        for expected in ("secrets.viewsKey", "declarations.principles", "resources.claims"):
+            self.assertTrue(
+                any(expected in line for line in mutated_findings),
+                f"schema walker failed to catch unpinned {expected}: {mutated_findings}",
+            )
+
+    def test_cross_render_against_pinned_nexus_v2_chart_bootstrap_layered_and_hostile(self):
+        """Cross-render Application/kernel valuesObject against pinned nexus_v2@5ae84e0 kernel/deploy with real
+        helm lint + helm template across (1) empty bootstrap (no enterprise.generated.yaml), (2) realistic W2
+        enterprise.generated.yaml layered beneath valuesObject with publish/operatorCalls/gate, and (3) hostile
+        enterprise.generated.yaml defence-in-depth overrides (Issue #46 AC 4)."""
+        helm = helm_bin()
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory(prefix="nexus-kernel-cross-") as tmp:
+            chart_dir, pin = materialize_pinned_kernel_chart(tmp)
+            self.assertEqual(pin["repo"], "nexus_v2")
+            self.assertEqual(pin["commit"], "5ae84e02b77e1023823203c61d15f15aff50fc8e")
+
+            # 1. Bootstrap (no enterprise.generated.yaml): core-golden.yaml AND harbor.yaml Pass-2 valuesObject alone.
+            bootstrap_vals = kernel_values(self.core_by_id[("Application", "argocd", "kernel")])
+            boot_file = pathlib.Path(tmp) / "bootstrap-values.yaml"
+            boot_file.write_text(yaml.safe_dump(bootstrap_vals), encoding="utf-8")
+            subprocess.run([helm, "lint", "--quiet", "--namespace", "core", str(chart_dir), "-f", str(boot_file)], check=True)
+            boot_docs = by_id(render_helm(chart_dir, "core", boot_file))
+            boot_input_raw = boot_docs[("ConfigMap", None, "t-input")]["data"]["input.json"]
+            boot_input = json.loads(boot_input_raw)
+            self.assertEqual(boot_input["authority_repository"], "nordwind/declarations")
+            self.assertEqual(boot_input["publish"], {"chain": "authority/blobs", "task": "betrieb/authority", "max": 786423})
+            self.assertEqual(boot_input["gate"], {"digest": DEFAULT_EMPTY_GATE_DIGEST, "rules": {"rules": []}})
+            self.assertEqual(boot_input["authority"], {"capabilities": [], "rows": []})
+            ctrl_spiffe = "spiffe://nordwind.example.org/core/workspace-controller"
+            ctrl_calls = [(c["call"], c["object_type"]) for c in boot_input["calls"] if c["subject"] == ctrl_spiffe]
+            self.assertEqual(
+                ctrl_calls,
+                [
+                    ("gate", "code"),
+                    ("gate", "authority"),
+                    ("publish", ""),
+                    ("usage-append", "werk"),
+                    ("stream-open", "werk"),
+                    ("stream-quiesce", "werk"),
+                    ("stream-resume", "werk"),
+                ],
+            )
+            self.assertEqual(len(boot_input["calls"]), 7)
+
+            # Harbor Pass-2 (including 5 enterprise dataClasses with 'besonders') lints and templates cleanly against nexus_v2@5ae84e0.
+            harbor_manifest = ROOT / "infra/installationen/harbor.yaml"
+            harbor_p2_overlay = pathlib.Path(tmp) / "harbor-p2.yaml"
+            harbor_p2_overlay.write_text(
+                yaml.safe_dump({"spec": {"core": {"kernelReady": True}}, "rueck": copy.deepcopy(base_core["rueck"])}),
+                encoding="utf-8",
+            )
+            harbor_p2_docs = by_id(render_helm(HOST_CHART, "argocd", harbor_manifest, HOST_VALUES, harbor_p2_overlay))
+            harbor_vals = kernel_values(harbor_p2_docs[("Application", "argocd", "kernel")])
+            harbor_vals_file = pathlib.Path(tmp) / "harbor-kernel-values.yaml"
+            harbor_vals_file.write_text(yaml.safe_dump(harbor_vals), encoding="utf-8")
+            harbor_ent = sample_enterprise_generated_yaml("harbor.example", "harbor")
+            harbor_classes = yaml.safe_load(harbor_manifest.read_text(encoding="utf-8"))["spec"]["workspaces"]["dataClasses"]
+            harbor_ent["declarations"]["flow"]["classes"] = harbor_classes
+            harbor_ent_file = pathlib.Path(tmp) / "harbor-enterprise.yaml"
+            harbor_ent_file.write_text(yaml.safe_dump(harbor_ent), encoding="utf-8")
+            subprocess.run([helm, "lint", "--quiet", "--namespace", "core", str(chart_dir), "-f", str(harbor_ent_file), "-f", str(harbor_vals_file)], check=True)
+            harbor_k_docs = by_id(render_helm(chart_dir, "core", harbor_ent_file, harbor_vals_file))
+            harbor_input = json.loads(harbor_k_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])
+            self.assertEqual(harbor_input["authority_repository"], "harbor/declarations")
+            self.assertEqual(harbor_input["flow"]["classes"], harbor_classes)
+
+            # 2. Layered enterprise.generated.yaml (Layer 1) BENEATH installation valuesObject (Layer 2).
+            layered_overlay = copy.deepcopy(base_core)
+            layered_overlay["spec"]["core"]["publish"] = {
+                "chain": "authority/blobs",
+                "task": "betrieb/authority",
+                "max": 786423,
+                "subjects": ["spiffe://nordwind.example.org/core/b6-publish-probe"],
+            }
+            layered_overlay["spec"]["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint"},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint-proof"},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "archive"},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "budget", "objectType": "werk", "tasks": ["betrieb/{stream}"]},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "set-mode", "objectType": "werk"},
+                {"subject": "spiffe://nordwind.example.org/core/ci", "call": "link", "capability": "vertragsfrist"},
+                {"subject": "spiffe://nordwind.example.org/core/ci", "call": "gate", "objectType": "pin"},
+            ]
+            w2_gate_rules = {
+                "classes": {
+                    "enterprise/*": 3,
+                    "installation.yaml": 3,
+                    "kernel/enterprise.generated.yaml": 2,
+                    "tombstones.yaml": 3,
+                },
+                "names": {
+                    "evidenz.befugnis.grant": "int",
+                    "evidenz.code.approved": "int",
+                },
+                "required": {
+                    "authority": ["authority-no-grant"],
+                    "code": ["code-approved"],
+                },
+                "rules": [
+                    {
+                        "name": "code-approved",
+                        "gilt": 'art == "code"',
+                        "regel": "evidenz.code.approved >= 1 && klasse <= 3",
+                        "meldung": r"approval required (literal \u003c & \\< check)",
+                    },
+                    {
+                        "name": "authority-no-grant",
+                        "gilt": 'art == "authority"',
+                        "regel": "evidenz.befugnis.grant == 0",
+                        "meldung": "authority grant count must be zero",
+                    },
+                ],
+            }
+            w2_gate_digest = "sha256:" + hashlib.sha256(canonical_json_bytes(w2_gate_rules)).hexdigest()
+            layered_overlay["spec"]["core"]["gate"] = {"digest": w2_gate_digest, "rules": w2_gate_rules}
+
+            layered_host_file = pathlib.Path(tmp) / "host-layered.yaml"
+            layered_host_file.write_text(yaml.safe_dump(layered_overlay), encoding="utf-8")
+            layered_host_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, layered_host_file))
+            layered_vals = kernel_values(layered_host_docs[("Application", "argocd", "kernel")])
+            self.assertNotIn("calls", layered_vals["declarations"])
+            self.assertEqual(len(layered_vals["installationCalls"]), 8)
+
+            ent_fixture = sample_enterprise_generated_yaml("nordwind.example.org", "werk")
+            # Zero member collision between Layer 1 (enterprise.generated.yaml) and Layer 2 (valuesObject).
+            self.assertEqual(set(ent_fixture.keys()) & set(layered_vals.keys()), {"declarations"})
+            self.assertEqual(
+                set(ent_fixture["declarations"].keys()) & set(layered_vals["declarations"].keys()),
+                set(),
+            )
+
+            ent_file = pathlib.Path(tmp) / "enterprise.generated.yaml"
+            vals_file = pathlib.Path(tmp) / "valuesObject.yaml"
+            ent_file.write_text(yaml.safe_dump(ent_fixture), encoding="utf-8")
+            vals_file.write_text(yaml.safe_dump(layered_vals), encoding="utf-8")
+
+            # Layer 1 first, Layer 2 (valuesObject) second — exact Argo CD multi-source Helm precedence.
+            subprocess.run(
+                [helm, "lint", "--quiet", "--namespace", "core", str(chart_dir), "-f", str(ent_file), "-f", str(vals_file)],
+                check=True,
+            )
+            merged_docs = by_id(render_helm(chart_dir, "core", ent_file, vals_file))
+            merged_input_raw = merged_docs[("ConfigMap", None, "t-input")]["data"]["input.json"]
+            merged_input = json.loads(merged_input_raw)
+
+            # Deployment checksum/input equals SHA-256 of rendered input.json (E2E Property 6).
+            dep = merged_docs[("Deployment", None, "t-node")]
+            self.assertEqual(
+                dep["spec"]["template"]["metadata"]["annotations"]["checksum/input"],
+                hashlib.sha256(merged_input_raw.encode("utf-8")).hexdigest(),
+            )
+            self.assertEqual(merged_input["authority_repository"], "nordwind/declarations")
+            self.assertEqual(merged_input["authority"], ent_fixture["declarations"]["authority"])
+            self.assertEqual(merged_input["capabilities"], ent_fixture["declarations"]["capabilities"])
+            self.assertEqual(merged_input["rule_sets"], ent_fixture["declarations"]["rule_sets"])
+            self.assertEqual(merged_input["bindings"], ent_fixture["declarations"]["bindings"])
+            self.assertEqual(merged_input["adapters"], ent_fixture["declarations"]["adapters"])
+            self.assertEqual(merged_input["flow"], ent_fixture["declarations"]["flow"])
+            self.assertEqual(merged_input["gate"]["digest"], w2_gate_digest)
+            self.assertEqual(
+                "sha256:" + hashlib.sha256(canonical_json_bytes(merged_input["gate"]["rules"])).hexdigest(),
+                w2_gate_digest,
+            )
+
+            # Exact order in input.json calls: 7 built-in controller + 3 stream reads + 5 enterprise + 8 installation = 23.
+            calls = merged_input["calls"]
+            self.assertEqual(len(calls), 7 + 3 + len(ent_fixture["declarations"]["calls"]) + len(layered_vals["installationCalls"]))
+            self.assertEqual(
+                [(c["subject"], c["call"], c["object_type"]) for c in calls[:7]],
+                [
+                    (ctrl_spiffe, "gate", "code"),
+                    (ctrl_spiffe, "gate", "authority"),
+                    (ctrl_spiffe, "publish", ""),
+                    (ctrl_spiffe, "usage-append", "werk"),
+                    (ctrl_spiffe, "stream-open", "werk"),
+                    (ctrl_spiffe, "stream-quiesce", "werk"),
+                    (ctrl_spiffe, "stream-resume", "werk"),
+                ],
+            )
+            self.assertEqual(
+                [(c["subject"], c["call"], c["capability"]) for c in calls[7:10]],
+                [
+                    ("spiffe://nordwind.example.org/stream/{stream}", "project", "vertragsfrist"),
+                    ("spiffe://nordwind.example.org/stream/{stream}", "fold", "vertragsfrist"),
+                    ("spiffe://nordwind.example.org/stream/{stream}", "records", "vertragsfrist"),
+                ],
+            )
+            self.assertEqual(calls[10:15], ent_fixture["declarations"]["calls"])
+            self.assertEqual(calls[15:], layered_vals["installationCalls"])
+
+            # 3. Hostile enterprise.generated.yaml: valuesObject defeats every closed-schema/scalar/list infrastructure override.
+            hostile = copy.deepcopy(ent_fixture)
+            hostile.update({
+                "input": '{"hijacked":true}',
+                "imagePullPolicy": "Never",
+                "replicas": 99,
+                "port": 9999,
+                "shutdown": {"preStopSeconds": 0, "drainMs": 1},
+                "migration": {"role": "evil_role", "deadlineSeconds": 1},
+                "edgeKeys": {"url": "https://evil.example/jwks", "otherOrigin": True, "roots": "evil-roots", "everyMs": 1},
+                "image": "evil.example/kernel@sha256:" + "f" * 64,
+                "serviceAccount": "evil-sa",
+                "spire": {"helper": "evil.example/helper@sha256:" + "f" * 64, "driver": "evil.csi", "socket": "evil.sock"},
+                "telemetry": {"endpoint": "http://evil.example:4318"},
+                "installation": {
+                    "trustDomain": "evil.example",
+                    "factory": "evil",
+                    "controller": "evil-ctrl",
+                    "kernel": "evil-kern",
+                    "issuer": "https://evil.example/realms/evil",
+                    "audience": "evil-aud",
+                },
+                "signer": {"endpoint": "evil.example:8080", "key": "evil-key", "region": "us-east-1", "serviceKey": "evil-arn"},
+                "objectStore": {"bucket": "evil-bucket", "endpoint": "https://evil.example", "region": "us-east-1", "roots": "evil"},
+                "secrets": {"database": "evil-db", "migration": "evil-mig", "svid": "evil-svid", "objectStore": "evil-s3", "forgeToken": "evil-tok", "databaseCa": "evil-ca"},
+                "forge": {"endpoint": "evil.example:443", "name": "evil.example", "repositories": ["evil/repo"], "declarations": "evil/repo", "roots": "evil"},
+                "installationCalls": [{"subject": "spiffe://nordwind.example.org/evil", "call": "checkpoint", "capability": "", "object_type": ""}],
+                "callers": [{"ipBlock": {"cidr": "0.0.0.0/0"}}],
+                "egress": {
+                    "database": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 5432}]}],
+                    "dns": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 53}]}],
+                    "forge": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 443}]}],
+                    "issuer": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 443}]}],
+                    "keyService": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 443}]}],
+                    "objectStore": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 443}]}],
+                    "collector": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 4318}]}],
+                    "adapters": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 9443}]}],
+                },
+            })
+            hostile["declarations"]["keys"] = {"digest": "sha256:" + "f" * 64, "list": {"keys": []}}
+            hostile["declarations"]["publish"] = {"chain": "evil", "task": "evil", "max": 1}
+            hostile_file = pathlib.Path(tmp) / "hostile-enterprise.yaml"
+            hostile_file.write_text(yaml.safe_dump(hostile), encoding="utf-8")
+
+            subprocess.run(
+                [helm, "lint", "--quiet", "--namespace", "core", str(chart_dir), "-f", str(hostile_file), "-f", str(vals_file)],
+                check=True,
+            )
+            defended_docs = by_id(render_helm(chart_dir, "core", hostile_file, vals_file))
+            defended_input = json.loads(defended_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])
+            defended_dep = defended_docs[("Deployment", None, "t-node")]
+            node_c = defended_dep["spec"]["template"]["spec"]["containers"][0]
+            self.assertEqual(defended_dep["spec"]["replicas"], 2)
+            self.assertEqual(node_c["ports"][0]["containerPort"], 8443)
+            self.assertEqual(node_c["image"], layered_vals["image"])
+            self.assertEqual(node_c["imagePullPolicy"], "IfNotPresent")
+            self.assertEqual(node_c["lifecycle"]["preStop"]["sleep"]["seconds"], 5)
+            self.assertIn({"name": "NEXUS_NODE_SHUTDOWN_MS", "value": "20000"}, node_c["env"])
+            self.assertEqual(defended_dep["spec"]["template"]["spec"]["serviceAccountName"], "nexus-kernel-node")
+            self.assertEqual(defended_docs[("NetworkPolicy", None, "t-node")], merged_docs[("NetworkPolicy", None, "t-node")])
+            self.assertEqual(defended_input, merged_input)
+
+            # Hostile declarations.gate injection in Layer 1 causes canonical SHA-256 mismatch against pinned gate.digest (fail-closed at kernel load).
+            hostile_gate = copy.deepcopy(ent_fixture)
+            hostile_gate["declarations"]["gate"] = {
+                "digest": "sha256:" + "0" * 64,
+                "rules": {"classes": {"enterprise/*": 0, "sneaked.yaml": 0}, "rules": []},
+            }
+            hostile_gate_file = pathlib.Path(tmp) / "hostile-gate.yaml"
+            hostile_gate_file.write_text(yaml.safe_dump(hostile_gate), encoding="utf-8")
+            hg_docs = by_id(render_helm(chart_dir, "core", hostile_gate_file, vals_file))
+            hg_gate = json.loads(hg_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])["gate"]
+            self.assertEqual(hg_gate["digest"], w2_gate_digest)
+            self.assertNotEqual(
+                "sha256:" + hashlib.sha256(canonical_json_bytes(hg_gate["rules"])).hexdigest(),
+                hg_gate["digest"],
+            )
+
     def test_pass1_kms_defaults_rotation_and_endpoint_variants(self):
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
 
         # Pass 1 in KMS mode: kernelReady false (no rdsHost, no kernBlobs, no kernSigner*) and missing zentraleCa.
-        # Both Application/kernel AND ConfigMap/nexus-cell-key-list wait cleanly on <<rueck:kernSignerPublicKey>>.
         pass1 = copy.deepcopy(base_core)
         pass1["spec"]["core"]["kernelReady"] = False
         for k in ("rdsHost", "kernBlobsBucket", "kernBlobsEndpoint", "kernBlobsRegion",
@@ -318,7 +969,7 @@ class CoreHostChartTest(unittest.TestCase):
             yaml.safe_dump(rotated, f)
             f.flush()
             r_by_id = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
-        r_vals = r_by_id[("Application", "argocd", "kernel")]["spec"]["source"]["helm"]["valuesObject"]
+        r_vals = kernel_values(r_by_id[("Application", "argocd", "kernel")])
         r_keys = r_vals["declarations"]["keys"]["list"]["keys"]
         self.assertEqual([k["id"] for k in r_keys], ["node-kms-2", "node-1"])
         self.assertEqual(r_keys[0]["kinds"], ["gate", "checkpoint"])
@@ -328,7 +979,7 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual(json.loads(r_cm_json), r_vals["declarations"]["keys"]["list"])
         self.assertEqual("sha256:" + hashlib.sha256(r_cm_json.encode("utf-8")).hexdigest(), r_vals["declarations"]["keys"]["digest"])
 
-        # Backwards-compatible endpoint mode (.invalid fail-closed AND external signer) + models + publish.
+        # Backwards-compatible endpoint mode (.invalid fail-closed AND external signer) + models + publish -> installationCalls.
         static_kl = {
             "digest": "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4",
             "list": {
@@ -348,8 +999,11 @@ class CoreHostChartTest(unittest.TestCase):
             yaml.safe_dump(invalid_ep, f)
             f.flush()
             inv_by_id = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
-        inv_vals = inv_by_id[("Application", "argocd", "kernel")]["spec"]["source"]["helm"]["valuesObject"]
-        self.assertEqual(inv_vals["signer"], {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"})
+        inv_vals = kernel_values(inv_by_id[("Application", "argocd", "kernel")])
+        self.assertEqual(
+            inv_vals["signer"],
+            {"endpoint": "signer-unconfigured.core.invalid:8080", "region": "", "serviceKey": "", "key": "node-1"},
+        )
         self.assertEqual(
             inv_vals["egress"]["keyService"],
             [{"to": [{"podSelector": {"matchLabels": {"fabrik.example.org/signer": "unconfigured"}}}],
@@ -368,6 +1022,10 @@ class CoreHostChartTest(unittest.TestCase):
             "max": 65536,
             "subjects": ["spiffe://nordwind.example.org/core/b6-publish-probe"],
         }
+        variant["spec"]["core"]["operatorCalls"] = [
+            {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint"},
+            {"subject": "spiffe://nordwind.example.org/core/ops", "call": "budget", "objectType": "werk", "tasks": ["betrieb/{stream}"]},
+        ]
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
             yaml.safe_dump(variant, f)
             f.flush()
@@ -380,15 +1038,21 @@ class CoreHostChartTest(unittest.TestCase):
             gw_egress,
         )
         self.assertTrue(any(r["ports"] == [{"protocol": "TCP", "port": 443}] and "ipBlock" in r["to"][0] for r in gw_egress))
-        k_vals = v_by_id[("Application", "argocd", "kernel")]["spec"]["source"]["helm"]["valuesObject"]
+        k_vals = kernel_values(v_by_id[("Application", "argocd", "kernel")])
         k_egress = k_vals["egress"]["keyService"]
         self.assertEqual(len(k_egress), 1)
         self.assertEqual(k_egress[0]["ports"], [{"protocol": "TCP", "port": 8443}])
         self.assertIn("ipBlock", k_egress[0]["to"][0])
         self.assertEqual(k_vals["declarations"]["publish"], {"chain": "publish/blobs", "task": "betrieb/publish", "max": 65536})
+        # Publish subjects and operatorCalls land exclusively in installationCalls (NEVER declarations.calls).
+        self.assertNotIn("calls", k_vals["declarations"])
         self.assertEqual(
-            k_vals["declarations"]["calls"],
-            [{"subject": "spiffe://nordwind.example.org/core/b6-publish-probe", "call": "publish", "capability": "", "object_type": ""}],
+            k_vals["installationCalls"],
+            [
+                {"subject": "spiffe://nordwind.example.org/core/b6-publish-probe", "call": "publish", "capability": "", "object_type": ""},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint", "capability": "", "object_type": ""},
+                {"subject": "spiffe://nordwind.example.org/core/ops", "call": "budget", "capability": "", "object_type": "werk", "tasks": ["betrieb/{stream}"]},
+            ],
         )
 
         # Enterprise harbor.yaml renders cleanly in Pass 1 (holding back kernel & key list) and Pass 2 (with KMS rueck).
@@ -406,10 +1070,9 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertIn(("Application", "argocd", "kernel"), h_p2)
         self.assertIn(("ConfigMap", "ws-ctrl", "nexus-cell-key-list"), h_p2)
 
-    def test_invalid_signer_key_ids_kinds_and_removed_rotation_refused(self):
-        # Matching nexus_v2@1dc0962 (N59a, N60): host chart schema & template refuse example-* key IDs,
-        # mixing kms and endpoint, missing checkpoint/gate kinds, duplicate key IDs, bad public hex, and rotation.
+    def test_invalid_signer_calls_gate_and_removed_rotation_refused(self):
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+
         def extra_keylist(count):
             keys = [{
                 "id": f"old-{i:02d}",
@@ -423,17 +1086,18 @@ class CoreHostChartTest(unittest.TestCase):
             canon = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
             return {"digest": "sha256:" + hashlib.sha256(canon).hexdigest(), "list": doc}
 
-        # Boundary: 1 KMS key + 63 extra keys (= 64) renders cleanly; 1 + 64 (= 65 > 64) is refused below.
         at_limit = copy.deepcopy(base_core)
         at_limit["spec"]["core"]["keyList"] = extra_keylist(63)
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
             yaml.safe_dump(at_limit, f)
             f.flush()
             lim_by_id = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
-        lim_keys = lim_by_id[("Application", "argocd", "kernel")]["spec"]["source"]["helm"]["valuesObject"]["declarations"]["keys"]["list"]["keys"]
+        lim_keys = kernel_values(lim_by_id[("Application", "argocd", "kernel")])["declarations"]["keys"]["list"]["keys"]
         self.assertEqual(len(lim_keys), 64)
 
         for label, expected_parts, mutate in (
+            ("kernel-chart-missing-commit", ("/spec/core/kernelChart", "missing property 'commit'"), lambda c: c["spec"]["core"]["kernelChart"].pop("commit")),
+            ("kernel-chart-bad-commit", ("/spec/core/kernelChart/commit",), lambda c: c["spec"]["core"]["kernelChart"].update(commit="5ae84e0")),
             ("signer-example", ("/spec/core/signer/key", "'not' failed"), lambda c: c["spec"]["core"]["signer"].update(key="example-gate")),
             ("signer-special-char", ("/spec/core/signer/key",), lambda c: c["spec"]["core"]["signer"].update(key="node&1")),
             ("mix-kms-endpoint", ("/spec/core/signer", "oneOf"), lambda c: c["spec"]["core"]["signer"].update(endpoint="signer.core.invalid:8080")),
@@ -443,6 +1107,81 @@ class CoreHostChartTest(unittest.TestCase):
             ("bad-pubkey", ("rueck.kernSignerPublicKey must be a non-zero 64-char",), lambda c: c["rueck"].update(kernSignerPublicKey="0" * 64)),
             ("rotation", ("/spec/core", "additional properties 'rotation' not allowed"), lambda c: c["spec"]["core"].update(rotation=0)),
             ("merged-keylist-exceeds-64", ("merged kernel key list has 65 keys (max 64)",), lambda c: c["spec"]["core"].update(keyList=extra_keylist(64))),
+            ("publish-reserved-chain", ("must not be reserved 'installation'",), lambda c: c["spec"]["core"].update(publish={"chain": "installation", "task": "betrieb", "max": 64})),
+            ("publish-controller-subj", ("must not be the controller SPIFFE ID",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/core/workspace-controller"]})),
+            ("publish-stream-pattern", ("must not bind a Stream",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/stream/{stream}"]})),
+            ("publish-concrete-stream", ("must not bind a Stream",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/stream/probe"]})),
+            ("publish-brace-placeholder", ("must not contain placeholders or wildcards",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/core/{foo}"]})),
+            ("publish-wildcard", ("must not contain placeholders or wildcards",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/core/*"]})),
+            ("ops-controller-subj", ("must not grant rights to the controller SPIFFE ID",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/workspace-controller", "call": "checkpoint"}])),
+            ("ops-bad-stream-pattern", ("binds {stream} outside",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/ops/{stream}", "call": "checkpoint"}])),
+            ("ops-subject-placeholder", ("must not contain placeholders or wildcards",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/{foo}", "call": "checkpoint"}])),
+            ("ops-subject-wildcard", ("must not contain placeholders or wildcards",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/*", "call": "checkpoint"}])),
+            ("ops-publish-concrete-stream", ("must not grant Cell/Factory-wide call",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/stream/alpha", "call": "publish"}])),
+            ("ops-publish-stream-pattern", ("refused by kernel beyond()",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "publish"}])),
+            ("ops-mode-stream-pattern", ("refused by kernel beyond()",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "mode", "objectType": "werk"}])),
+            ("ops-dup-publish-and-ops", ("duplicates installationCalls entry",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/core/ci"]}, operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ci", "call": "publish"}])),
+            ("ops-dup-normalized", ("duplicates installationCalls entry",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint"}, {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint", "capability": "", "objectType": ""}])),
+            ("ops-cell-with-object-type", ("requires empty capability and objectType",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint", "objectType": "werk"}])),
+            ("ops-factory-wrong-object-type", ("requires empty capability and objectType equal to factory",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "set-mode", "objectType": "other"}])),
+            ("ops-bad-gate-kind", ("requires empty capability and objectType in code/pointer/authority/pin",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "gate", "objectType": "unknown"}])),
+            ("ops-link-missing-capability", ("requires non-empty capability and empty objectType",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ci", "call": "link", "objectType": "werk"}])),
+            ("ops-withdraw-with-object-type", ("requires non-empty capability and empty objectType",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ci", "call": "withdraw", "capability": "vertragsfrist", "objectType": "werk"}])),
+            ("ops-decision-cut-missing-capability", ("requires non-empty capability and empty objectType",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-cut", "objectType": "werk", "tasks": ["t1"]}])),
+            ("ops-decision-cut-missing-tasks", ("requires non-empty tasks",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-cut", "capability": "vertragsfrist"}])),
+            ("ops-lift-both-cap-and-obj", ("requires exactly one of capability or objectType",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "lift", "capability": "vertragsfrist", "objectType": "werk"}])),
+            ("ops-stop-neither-cap-nor-obj", ("requires exactly one of capability or objectType",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "stop"}])),
+            ("ops-stop-wrong-factory", ("factory objectType must equal",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "stop", "objectType": "other"}])),
+            ("ops-replay-export-missing-cap", ("requires non-empty capability and objectType equal to factory",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "replay-export", "objectType": "werk"}])),
+            ("ops-replay-export-wrong-factory", ("requires non-empty capability and objectType equal to factory",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "replay-export", "capability": "vertragsfrist", "objectType": "other"}])),
+            ("ops-decision-ask-with-cap", ("requires empty capability and non-empty objectType",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-ask", "capability": "vertragsfrist", "objectType": "q1", "tasks": ["t1"]}])),
+            ("ops-decision-calibrate-missing-obj", ("requires empty capability and non-empty objectType",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-calibrate", "tasks": ["t1"]}])),
+            ("ops-decision-label-missing-tasks", ("requires non-empty tasks",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-label", "objectType": "q1"}])),
+            ("ops-decision-ask-stream-task-placeholder", ("has invalid placeholder",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "decision-ask", "objectType": "q1", "tasks": ["betrieb/{stream}"]}])),
+            ("ops-double-stream-placeholder", ("contains {stream} more than once",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "budget", "objectType": "werk", "tasks": ["{stream}/{stream}"]}])),
+            ("ops-budget-missing-tasks", ("requires non-empty tasks",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "budget", "objectType": "werk"}])),
+            ("ops-checkpoint-extra-tasks", ("must not set tasks",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint", "tasks": ["betrieb"]}])),
+            ("gate-bad-digest", ("spec.core.gate.digest", "does not match canonical JSON sha256"), lambda c: c["spec"]["core"].update(gate={"digest": "sha256:" + "0" * 64, "rules": {"rules": []}})),
+            (
+                "gate-utf8-long-rule-name",
+                ("exceeds 200 UTF-8 bytes",),
+                lambda c: c["spec"]["core"].update(
+                    gate={
+                        "digest": "sha256:" + hashlib.sha256(canonical_json_bytes({"rules": [
+                            {"name": "ä" * 101, "gilt": 'art == "code"', "regel": "true", "meldung": "m1"},
+                        ]})).hexdigest(),
+                        "rules": {"rules": [
+                            {"name": "ä" * 101, "gilt": 'art == "code"', "regel": "true", "meldung": "m1"},
+                        ]},
+                    }
+                ),
+            ),
+            (
+                "gate-high-codepoint-class-key",
+                ("code point >= U+E000",),
+                lambda c: c["spec"]["core"].update(
+                    gate={
+                        "digest": "sha256:" + hashlib.sha256(canonical_json_bytes({"classes": {"\uE000": 2}, "rules": []})).hexdigest(),
+                        "rules": {"classes": {"\uE000": 2}, "rules": []},
+                    }
+                ),
+            ),
+            (
+                "gate-dup-rule",
+                ("duplicates rule name",),
+                lambda c: c["spec"]["core"].update(
+                    gate={
+                        "digest": "sha256:" + hashlib.sha256(canonical_json_bytes({"rules": [
+                            {"name": "r1", "gilt": 'art == "code"', "regel": "true", "meldung": "m1"},
+                            {"name": "r1", "gilt": 'art == "code"', "regel": "true", "meldung": "m2"},
+                        ]})).hexdigest(),
+                        "rules": {"rules": [
+                            {"name": "r1", "gilt": 'art == "code"', "regel": "true", "meldung": "m1"},
+                            {"name": "r1", "gilt": 'art == "code"', "regel": "true", "meldung": "m2"},
+                        ]},
+                    }
+                ),
+            ),
             (
                 "keylist-example",
                 ("/spec/core/keyList/list/keys/0/id", "'not' failed"),
@@ -532,8 +1271,22 @@ class CoreHostChartTest(unittest.TestCase):
             for part in expected_parts:
                 self.assertIn(part, combined, f"{label}: missing {part!r} in {combined}")
 
+        # Missing spec.git.declarationRepo fails closed when spec.core is declared.
+        no_git_manifest = copy.deepcopy(yaml.safe_load(MANIFEST.read_text(encoding="utf-8")))
+        no_git_manifest["spec"].pop("git", None)
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as mf:
+            yaml.safe_dump(no_git_manifest, mf)
+            mf.flush()
+            proc = subprocess.run(
+                [helm_bin(), "template", "t", "--namespace", "argocd", str(HOST_CHART), "-f", mf.name, "-f", str(HOST_VALUES), "-f", str(CORE_VALUES)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("spec.git.declarationRepo is required when spec.core is declared", proc.stdout + proc.stderr)
+
     def test_no_secret_holds_private_or_credential_material(self):
-        # Only kern-db-ca may be a Secret in core-golden (public AWS RDS CA certs only, required by kernel/deploy).
         secrets = [d for d in self.core if d["kind"] == "Secret"]
         self.assertEqual([(s["metadata"].get("namespace"), s["metadata"]["name"]) for s in secrets], [("core", "kern-db-ca")])
         ca_text = secrets[0]["stringData"]["ca.pem"]
@@ -557,7 +1310,6 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertEqual(anns["helm.sh/hook-weight"], "5")
             self.assertIn("hook-failed", anns["helm.sh/hook-delete-policy"])
             self.assertEqual(es["spec"]["target"]["deletionPolicy"], "Delete")
-        # Namespace core never holds an ExternalSecret referencing rds!db-*.
         for d in self.core:
             if d["kind"] == "ExternalSecret" and d["metadata"].get("namespace") == "core":
                 for item in d["spec"].get("data") or []:

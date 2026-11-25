@@ -60,9 +60,11 @@ locals {
   kernel_signer_kms = local.has_core && try(local.spec.core.signer.kms, false)
   kernel_chart      = try(local.spec.core.kernelChart, null)
   kernel_image      = try(local.spec.core.kernelImage, null)
+  kernel_pin_commit = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
   kernel_chart_repo = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
   kernel_image_repo = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
   kernel_pin_valid = !local.has_core ? true : (
+    can(regex("^[0-9a-f]{40}$", local.kernel_chart.commit)) &&
     can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", local.kernel_chart.version)) &&
     can(regex("^sha256:[0-9a-f]{64}$", local.kernel_chart.digest)) &&
     can(regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", local.kernel_image.tag)) &&
@@ -323,6 +325,14 @@ resource "helm_release" "host" {
     precondition {
       condition     = alltrue([for name, p in local.pakete : try(data.aws_ecr_image.paket[name].image_digest == p.pin.digest, false)])
       error_message = "spec.host.chart.digest or spec.host.observability.digest of the installation manifest is not the digest the registry holds under paket/host-chart or paket/observability at that version. Run make spiegel and copy the digests it prints into the manifest, or raise the chart's version."
+    }
+    precondition {
+      condition     = !local.has_core || local.declaration_repo_url != null
+      error_message = "spec.core requires spec.git.declarationRepo so AppProject/default and Application/kernel can read the declaration repository."
+    }
+    precondition {
+      condition     = !local.has_core || try(local.kernel_chart.commit == local.kernel_pin_commit, false)
+      error_message = "spec.core.kernelChart.commit must equal infra/host/chart/ci/kernel-contract/PIN.json commit so the deployed nexus-kernel chart matches the pinned contract."
     }
     precondition {
       condition     = !local.kernel_ready || (local.kernel_pin_valid && try(data.aws_ecr_image.kernel_chart[0].image_digest == local.kernel_chart.digest, false) && try(data.aws_ecr_image.kernel_image[0].image_digest == local.kernel_image.digest, false))

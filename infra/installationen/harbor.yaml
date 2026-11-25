@@ -91,6 +91,7 @@ spec:
       - normal
       - vertraulich
       - streng-vertraulich
+      - besonders
     hostedModelClearance: normal
     snapshots:
       everyHours: 24
@@ -124,7 +125,7 @@ spec:
   factory: harbor
   host:
     chart:
-      version: 0.1.16
+      version: 0.1.17
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     observability:
       version: 0.1.4
@@ -170,6 +171,7 @@ spec:
         name: host-node
         unit: node-s
     kernelChart:
+      commit: 5ae84e02b77e1023823203c61d15f15aff50fc8e
       version: 0.1.0
       digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     kernelImage:

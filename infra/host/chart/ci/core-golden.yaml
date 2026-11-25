@@ -68437,9 +68437,15 @@ spec:
     namespace: core
     server: https://kubernetes.default.svc
   project: default
-  source:
-    helm:
+  sources:
+  - ref: declaration
+    repoURL: https://forgejo.zentrale.svc.cluster.local:8444/nordwind/declarations.git
+    targetRevision: main
+  - helm:
+      ignoreMissingValueFiles: true
       releaseName: nexus-kernel
+      valueFiles:
+      - $declaration/kernel/enterprise.generated.yaml
       valuesObject:
         callers:
         - namespaceSelector:
@@ -68462,6 +68468,10 @@ spec:
             - key: vcluster.loft.sh/managed-by
               operator: Exists
         declarations:
+          gate:
+            digest: sha256:da506c8a9c8a9f31aa00eaeef23d49764b9ace97158a1a0a7aa628e6d446b0fb
+            rules:
+              rules: []
           keys:
             digest: sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4
             list:
@@ -68474,8 +68484,13 @@ spec:
                 - report
                 public: 22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add
                 scheme: ed25519
+          publish:
+            chain: authority/blobs
+            max: 786423
+            task: betrieb/authority
         edgeKeys:
           everyMs: 60000
+          otherOrigin: false
           roots: kern-identity-roots
           url: https://keycloak.zentrale.svc.cluster.local:8443/realms/nordwind/protocol/openid-connect/certs
         egress:
@@ -68568,12 +68583,15 @@ spec:
                 - 10.61.0.0/16
                 - 172.20.0.0/16
         forge:
+          declarations: nordwind/declarations
           endpoint: forgejo.zentrale.svc.cluster.local:8444
           name: forgejo.zentrale.svc.cluster.local
           repositories:
           - nordwind/declarations
           roots: kern-forge-roots
         image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/kernel-node@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        imagePullPolicy: IfNotPresent
+        input: ""
         installation:
           audience: nexus-kernel
           controller: core/workspace-controller
@@ -68586,6 +68604,7 @@ spec:
             workspace-memory: mib-s
             workspace-own-node: node-s
             workspace-storage: gib-h
+        installationCalls: []
         migration:
           deadlineSeconds: 300
           role: kern_node
@@ -68611,6 +68630,9 @@ spec:
           objectStore: ""
           svid: ""
         serviceAccount: nexus-kernel-node
+        shutdown:
+          drainMs: 20000
+          preStopSeconds: 5
         signer:
           endpoint: ""
           key: node-1

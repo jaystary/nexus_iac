@@ -93,6 +93,13 @@ def needed(objects):
     return out
 
 
+def app_sources(app):
+    spec = app.get("spec") or {}
+    if "sources" in spec:
+        return [s for s in (spec["sources"] or []) if isinstance(s, dict)]
+    return [spec["source"]] if isinstance(spec.get("source"), dict) else []
+
+
 def main(children):
     rights = json.loads((HERE / "rechte.json").read_text(encoding="utf-8"))
     host = docs(GOLDEN)
@@ -137,8 +144,10 @@ def main(children):
         out += [f"rechte.json {name}: {g or 'core'}/{k} missing" for g, k in sorted(need - have)]
         out += [f"rechte.json {name}: {g or 'core'}/{k} not needed" for g, k in sorted(have - need)]
 
-    charts = {a["spec"]["source"]["repoURL"].split("/spiegel/", 1)[1] for a in host + core_host
-              if a["kind"] == "Application" and "/spiegel/" in a["spec"]["source"]["repoURL"]} - UNPUBLISHED_CHARTS
+    charts = {s["repoURL"].split("/spiegel/", 1)[1] for a in host + core_host
+              if a["kind"] == "Application"
+              for s in app_sources(a)
+              if "/spiegel/" in s.get("repoURL", "")} - UNPUBLISHED_CHARTS
     if set(rights["ociCharts"]) != charts:
         out.append(f"rechte.json ociCharts: {sorted(rights['ociCharts'])}, the Applications pull {sorted(charts)}")
 

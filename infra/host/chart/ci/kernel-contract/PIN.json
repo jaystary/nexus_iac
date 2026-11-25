@@ -1,0 +1,16 @@
+{
+  "repo": "nexus_v2",
+  "commit": "5ae84e02b77e1023823203c61d15f15aff50fc8e",
+  "path": "kernel/deploy",
+  "files": {
+    "Chart.yaml.pinned": "5d30cb3e0391f30b2d3887eb38d670135c8a033a079607a271a8ca0977e8a6f8",
+    "values.yaml": "4cffcb1e02d5d7589c5063150ad8b6e48644eb921e0f500a3475afe7661db9ef",
+    "values.schema.json": "1a33b182ca83aeb2622caed32e680b231bc6cec4193273c954be292e595bbbb2",
+    "templates/_helpers.tpl": "f9d49c53851042242be91bc11f83e67965e0257fedb4df3f8e0dde1621a6cd28",
+    "templates/_input.tpl": "25999bd60d2ba9f1940ee276f5141c4b03e878c13cd6050afa0f42292a35c898",
+    "templates/input.yaml": "3dc2112180bb8f00365c744d0900232acfc48bf31894491e8a49864643613406",
+    "templates/migrate.yaml": "c28ad74ad31d3831a1ca392f27c389306e2fc78da25d645c48cd3b099bcab71d",
+    "templates/node.yaml": "dda9d3400ef6333f8a363f8c6708e05d46f8854bef3457252debfab0169dd10d",
+    "templates/service.yaml": "b3fc4b35a4032ef0f2bd7e61f8249c03e0b089eaa404e1cda79f05671c7a1b4d"
+  }
+}

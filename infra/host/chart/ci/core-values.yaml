@@ -21,6 +21,7 @@ spec:
         name: workspace-own-node
         unit: node-s
     kernelChart:
+      commit: 5ae84e02b77e1023823203c61d15f15aff50fc8e
       version: 0.1.0
       digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     kernelImage:
