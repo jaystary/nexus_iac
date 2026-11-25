@@ -62,15 +62,6 @@ pruefungen:
     befehl: [tofu, -chdir=infra/external-secrets, state, list]
     beziehung: gleich-nach-namen
     weglassen: []
-    erklaert:
-      - merkmal: esoNamensraeume
-        wert: bau-ci
-        muster: '^aws_(iam_policy|iam_role|iam_role_policy_attachment)\.leser\["bau-ci"\]$|^aws_secretsmanager_secret\.container\["bau-ci/[a-z0-9-]+"\]$'
-        grund: "Reader role and secret containers of bau-ci, which only the input of infra/external-secrets of the account's own Cell names."
-      - merkmal: esoNamensraeume
-        wert: werkstatt-runner
-        muster: '^aws_(iam_policy|iam_role|iam_role_policy_attachment)\.leser\["werkstatt-runner"\]$|^aws_secretsmanager_secret\.container\["werkstatt-runner/[a-z0-9-]+"\]$'
-        grund: "Reader role and secret containers of werkstatt-runner, which only the input of infra/external-secrets of the account's own Cell names."
   # The Zentrale has two roots: the release, then the realm.
   - id: zustand-datenbank
     schritt: datenbank
@@ -185,43 +176,16 @@ pruefungen:
     befehl: [kubectl, --context, <installation>, get, externalsecrets, -A, -o, 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.secretStoreRef.name} {.spec.data[*].remoteRef.key} {.spec.dataFrom[*].extract.key} {.status.conditions[?(@.type=="Ready")].reason}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
-    erklaert:
-      - merkmal: esoNamensraeume
-        wert: bau-ci
-        muster: '^bau-ci/'
-        grund: "The ExternalSecrets of bau-ci, which only the input of infra/external-secrets of the account's own Cell names."
-      - merkmal: esoNamensraeume
-        wert: werkstatt-runner
-        muster: '^werkstatt-runner/'
-        grund: "The ExternalSecrets of werkstatt-runner, which only the input of infra/external-secrets of the account's own Cell names."
   - id: secretstores
     schritt: bootstrap-sync
     befehl: [kubectl, --context, <installation>, get, secretstores, -A, -o, 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.provider.aws.service} {.spec.provider.aws.region} {.spec.provider.aws.role} {.spec.provider.aws.auth.jwt.serviceAccountRef.name}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
-    erklaert:
-      - merkmal: esoNamensraeume
-        wert: bau-ci
-        muster: '^bau-ci/'
-        grund: "The SecretStore of bau-ci, which only the input of infra/external-secrets of the account's own Cell names."
-      - merkmal: esoNamensraeume
-        wert: werkstatt-runner
-        muster: '^werkstatt-runner/'
-        grund: "The SecretStore of werkstatt-runner, which only the input of infra/external-secrets of the account's own Cell names."
   - id: rollen-dienstkonten
     schritt: bootstrap-sync
     befehl: [kubectl, --context, <installation>, get, serviceaccounts, -A, -o, 'jsonpath={range .items[?(@.metadata.annotations.eks\.amazonaws\.com/role-arn)]}{.metadata.namespace}/{.metadata.name} {.metadata.annotations.eks\.amazonaws\.com/role-arn}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
-    erklaert:
-      - merkmal: esoNamensraeume
-        wert: bau-ci
-        muster: '^bau-ci/external-secrets '
-        grund: "The reader's ServiceAccount of bau-ci, which only the input of infra/external-secrets of the account's own Cell names."
-      - merkmal: esoNamensraeume
-        wert: werkstatt-runner
-        muster: '^werkstatt-runner/external-secrets '
-        grund: "The reader's ServiceAccount of werkstatt-runner, which only the input of infra/external-secrets of the account's own Cell names."
   - id: netzregeln
     schritt: bootstrap-sync
     befehl: [kubectl, --context, <installation>, get, networkpolicies, -A, -o, 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.podSelector.matchLabels} {.spec.policyTypes[*]}{"\n"}{end}']
@@ -296,8 +260,6 @@ ausnahmen:
     grund: "Only for a Cell with an enrolled Owner Memory volume (nurMitEingabe), which an empty Cell does not have."
   - schritt: spiegel-npm
     grund: "Once per account (jeKonto): a further Cell of the same account does not run it."
-  - schritt: bau-ci
-    grund: "Once per account (jeKonto): CI of this repository without the Cell in its names."
   # The render steps of the Cell's directory (spec 11, "Verzeichnis der Cell als Render (E23.321)") and their waits.
   - schritt: digest-plattform
     grund: "Writes files in git only (Invariant 9), nothing in the Cell; what Argo CD syncs from them is compared by the rows of bootstrap-sync (workloads, externalsecrets, netzregeln)."

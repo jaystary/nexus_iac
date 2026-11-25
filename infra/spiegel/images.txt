@@ -1,70 +1,32 @@
 # Foreign images the cells may run, each pinned by tag and digest (docs/specs/05-profil-einzelaccount.md, Schritt 3).
 # Add an image only when it is at least 14 days old; record the check in docs/specs/00-pruefbericht.md.
 # Format: <registry>/<path>:<tag>@sha256:<digest>
-registry.k8s.io/pause:3.10.1@sha256:278fb9dbcca9518083ad1e11276933a2e96f23de604a3a08cc3c80002767d24c
+# A line stays only while something runs it: a file of this repository or the workspace layer (infra/spiegel/consumers.py).
 ghcr.io/loft-sh/vcluster-oss:0.38.0@sha256:d8214360f7c1c62eabce0f15ca39d5a701b95bfb82b4a4bc0e9233f591e7f3d4
 ghcr.io/loft-sh/kubernetes:v1.36.6@sha256:967b956bd407adcacc5e6323bb20346c58e190d8a292cc63dea7cef60b5e9cbc
 ghcr.io/loft-sh/kubernetes:v1.35.10@sha256:6113017f3f3508497063a82c3b3b553f5b9475c4383dbbe2a4d5479a47141286
 docker.io/coredns/coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26
 mirror.gcr.io/library/alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
 ghcr.io/cloudnative-pg/postgresql:18.6-202610120828-system-trixie@sha256:5efb66993894055f0aa50bd94337c6c4ff2e2129f4d433c527151aebbf283fb0
-quay.io/jetstack/cert-manager-controller:v1.21.2@sha256:70f532fd9cfde0b09d55687200942399d89838bc2d5d5b45152eb799a15912b8
-quay.io/jetstack/cert-manager-cainjector:v1.21.2@sha256:c85268c64f2e0e76684bf5fe8906caff34b82523561c6affe0fae3546bd87562
-quay.io/jetstack/cert-manager-webhook:v1.21.2@sha256:a60e2dac46dbb8a7f3df95c54ce941012f54c2fe022f0ee55aaa1ab40ed957ae
-quay.io/jetstack/cert-manager-startupapicheck:v1.21.2@sha256:46e75b6866359ffb5d82624f41e3ed1c70b2994982702ced547ce5edb418a8f5
-quay.io/jetstack/cert-manager-acmesolver:v1.21.2@sha256:699b40d622211ab7accad8a21b04c5fbaa1841ef7a12621e8de492dbe27b2503
 registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.0@sha256:b7fefd08651f00ac4df1a196ed4c621c2451fbb899297fe9fad9e36c667af0c0
 # Argo CD v3.6.1, the version the workspace layer is tested on: upstream index amd64+arm64+s390x+ppc64le, created 2026-11-04. Runtime pins: infra/argocd/runtime.json.
 quay.io/argoproj/argocd:v3.6.1@sha256:296e3d74f449b2ce45265613fcb68c18ed7366488360c8ea32f5f2a93d2e5c54
 docker.io/library/redis:8.2.10-alpine@sha256:0f16771e42330c740f93cc57e2ebd1d60c75569b6e4e2aa90ff4bc8f65618078
 # E39 accepted only for the exact Kata4.3.1 source/chart/image tuple bound in age.py and infra/kata/upstream.json.
 quay.io/kata-containers/kata-deploy:4.3.1@sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a
-# OpenShell0.1.4 released 2026-10-13T20:48:39Z; fixed AMD64 delivery: infra/build/sandbox.sh.
-ghcr.io/nvidia/openshell/sandbox:0.1.4@sha256:ca00c094aeaa60681b8196cda18ab3c5dd5f7d782d4c36798256427b67599070
-ghcr.io/nvidia/openshell/gateway:0.1.4@sha256:bdb4fe248070032c88be78f029dad9325cb698480e90486e1413a674a5d8edc8
 # Metrics stack images (OTel Collector 0.164.0, Mimir 3.2.4, and Alloy v1.22.0 index amd64+arm64+ppc64le+s390x released 2026-11-13T15:09:01Z); pins in infra/host/observability/upstream.json.
 docker.io/otel/opentelemetry-collector-contrib:0.164.0@sha256:340c9ca6a36617084c6661bdc4f0fe92b7cda5a805d61673ec8db375fddc522b
 docker.io/grafana/mimir:3.2.4@sha256:e4ff85d922c7c0a5131576d2659a1b98b3abfd73c92448dccf8ad3a6049a7ed8
 docker.io/grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
-
-# Mature M2 native tools; exact platform/provenance evidence: infra/mock-factory/mirror.py.
-quay.io/microcks/microcks-uber:1.15.0@sha256:97e74ff545d020f9f20141a0edc4ec1a99f32b7bfeacc81aadd47d8ffc642ffe
-docker.io/mitmproxy/mitmproxy:12.2.3@sha256:00b77b5d8804c8ad18cb6caefbf9d5849e895e8986c5ce011f4ae30f4385962f
-
-# Kueue v0.20.4 for bau-ci (Spec 48 section 5.5), released 2026-10-29T13:20:20Z (E-76: 7 days), AMD64 manifest of index sha256:f246385d…; root infra/bau-ci/plattform.
-registry.k8s.io/kueue/kueue:v0.20.4@sha256:c0638fdd47fb9a8b256a6f67222cc60f7d6f9ddd2eb2459db29df5997bac3667
+# The Karpenter controller of the host chart (vorlagen/karpenter); its index is explained in the issue #4 block below.
 public.ecr.aws/karpenter/controller:1.15.0@sha256:ab0f953e1460c61566d48209b517734ba79fe2105f335af1ff85faa8b6baf157
-docker.io/library/golang:1.27.2-trixie@sha256:2d658507a011f1eadc0114d7a421b312b2e77d9042a24036a26e267cc9231677
-# Bases of the build repositories in spec.registry.bauRepositories of the Cell (E-76: 7 days), AMD64 manifests; copied by the runner job (infra/build/mirror-one.sh).
-docker.io/library/golang:1.27.3-trixie@sha256:5bbe76a31abbe0f1449d7820e550131c020b097c24d3bcfc5ad1231779982c1c
-docker.io/library/python:3.15.2-slim-trixie@sha256:3053ea19f29305df68292b41291d621e0cbc9c1c826822c631713891ea0b64e9
-# Temporal probe and TaskWorkflow histories (E5.2d, E5.3e); age checked 07.11.2026, see 00-pruefbericht.md.
-docker.io/temporalio/server:1.32.1@sha256:acecbab5b0b8ae9cf4012b508866ca97feda3709577bf157b537239f40029049
-docker.io/temporalio/admin-tools:1.32.1@sha256:9ef0dc5b063bf4ffd5c1512de72e0e73e225bd2c7006a18ce69bd592a8862a83
-docker.io/library/postgres:16.14-trixie@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b
-docker.io/kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
 # Helm charts as OCI artifacts (E14.10, Spec 51); roots pull them by digest from the mirror, never from GitHub or a chart index. 7-day rule E-76; GitHub release instants (age.py CHART_RELEASES): argo-cd 10.18.0 (appVersion v3.6.1) 2026-11-11T15:05:40Z.
 ghcr.io/argoproj/argo-helm/argo-cd:10.18.0@sha256:b9e529e96ae02d215dd4a3d354a40f7f393f4a3379337114de5926f99b7ac52e
-# kueue 0.20.4 is published as OCI chart by registry.k8s.io, release 2026-10-29T13:20:20Z.
-registry.k8s.io/kueue/charts/kueue:0.20.4@sha256:f583edffec554671dba5c0d4df0676b35984b7c678b0f722298a53db562bfd8b
-# temporal 1.7.0 has no OCI upstream: infra/spiegel/chart-oci.sh packs the GitHub release archive (SHA-256 checked) as an OCI chart, release 2026-09-12T01:21:05Z.
-go.temporal.io/helm-charts/temporal:1.7.0@sha256:b8e8cdbed004ff49390abe59eb64f463e372f68e6547fe3d92f213e987e53ac6
 # vcluster 0.38.0 has no OCI upstream either: chart-oci.sh vcluster packs the charts.loft.sh archive (SHA-256 01bb304b…), published 2026-11-17T14:55:13Z.
 charts.loft.sh/vcluster:0.38.0@sha256:4edcf81eae4f5c47a7c6c0f2ff5ee8649fe6eeba447c602fb02fd1a4ff70ce65
 # External Secrets Operator 2.15.0 (the project supports only its current minor): image index released 2026-11-10T09:46:53Z, chart released 2026-11-10T11:18:09Z as OCI by the project.
 ghcr.io/external-secrets/external-secrets:v2.15.0@sha256:6888f243e5f8f7592c6d7fae2a5547c9e33531441b47b53807b9093b25a00e31
 ghcr.io/external-secrets/charts/external-secrets:2.15.0@sha256:839666a0c7dd395b4c6bdc616e31b3a839407afbedf33620696578ab6f2268cb
-# cert-manager v1.21.2 chart (E14.14h): OCI by the project, the same archive as charts.jetstack.io (SHA-256 73a56e17...), chart time 2026-09-11T06:54:32Z.
-quay.io/jetstack/charts/cert-manager:v1.21.2@sha256:634dce9c13b56677a2c05e2ab76c312d0be2664022d5dd05815da67e1fd5f610
-# Toolchain of eigenbau/bau-container (E21.113, Spec 48 section 5.4): Rust 1.95.0 as infra/build/supervisor.sh, index amd64+arm64+ppc64le, created 2026-04-16 (E-76: 7 days); copied by make spiegel (Root).
-docker.io/library/rust:1.95.0-alpine3.23@sha256:606fd313a0f49743ee2a7bd49a0914bab7deedb12791f3a846a34a4711db7ed2
-# Workshop runners (Spec 60, E23.82): ARC 0.15.1 charts as OCI by the project, GitHub release 2026-10-23T15:27:31Z (age.py
-# CHART_RELEASES); controller index amd64+arm64 created 2026-10-23T15:21:13Z; runner 2.338.0 index amd64+arm64 created
-# 2026-10-06T14:01:45Z (the 2.338.2 index was rebuilt 2026-11-11, too young). Their Postgres 16 is the postgres pin above.
-ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller:0.15.1@sha256:c2497a6dedaaa723322abfe9ea2f5a81b9b8fbb90b38e45d7835b6c7629a3aae
-ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set:0.15.1@sha256:2ae7e43db61047aa3c4182e73c8f58ace35e796fa07d41b64fb3c39e81e1f365
-ghcr.io/actions/gha-runner-scale-set-controller:0.15.1@sha256:4b51a20db717b194e2f3fa96cfe2ddcb21602811f79053c75fd1a383517b9f90
-ghcr.io/actions/actions-runner:2.338.0@sha256:4ffadc0002b2581327e06101fc8c06cd189232baf79fe561fac9caeb76f5e807
 # Issue #4, host chart. The hardened SPIRE chart 0.31.0 (spiffe/helm-charts-hardened) has no OCI upstream: chart-oci.sh spire packs the
 # GitHub release archive (SHA-256 21495087…), published 2026-11-16T13:59:49Z (age.py CHART_RELEASES). Its images, each an index
 # amd64+arm64: spire-server and spire-agent 1.16.0 created 2026-11-05, spiffe-csi-driver 0.3.0 created 2026-10-23,

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Enforce the exact approved E-39 release before any mirror credentials exist."""
 import datetime
-import json
 import pathlib
 import re
 import sys
@@ -18,27 +17,15 @@ CHART_MIN_AGE = datetime.timedelta(days=7)
 CHART_RELEASES = {
     "ghcr.io/argoproj/argo-helm/argo-cd:10.18.0@sha256:b9e529e96ae02d215dd4a3d354a40f7f393f4a3379337114de5926f99b7ac52e":
         datetime.datetime(2026, 11, 11, 15, 5, 40, tzinfo=datetime.timezone.utc),
-    "go.temporal.io/helm-charts/temporal:1.7.0@sha256:b8e8cdbed004ff49390abe59eb64f463e372f68e6547fe3d92f213e987e53ac6":
-        datetime.datetime(2026, 9, 12, 1, 21, 5, tzinfo=datetime.timezone.utc),
-    "registry.k8s.io/kueue/charts/kueue:0.20.4@sha256:f583edffec554671dba5c0d4df0676b35984b7c678b0f722298a53db562bfd8b":
-        datetime.datetime(2026, 10, 29, 13, 20, 20, tzinfo=datetime.timezone.utc),
     "charts.loft.sh/vcluster:0.38.0@sha256:4edcf81eae4f5c47a7c6c0f2ff5ee8649fe6eeba447c602fb02fd1a4ff70ce65":
         datetime.datetime(2026, 11, 17, 14, 55, 13, tzinfo=datetime.timezone.utc),
     "ghcr.io/external-secrets/charts/external-secrets:2.15.0@sha256:839666a0c7dd395b4c6bdc616e31b3a839407afbedf33620696578ab6f2268cb":
         datetime.datetime(2026, 11, 10, 11, 18, 9, tzinfo=datetime.timezone.utc),
-    "quay.io/jetstack/charts/cert-manager:v1.21.2@sha256:634dce9c13b56677a2c05e2ab76c312d0be2664022d5dd05815da67e1fd5f610":
-        datetime.datetime(2026, 9, 11, 6, 54, 32, tzinfo=datetime.timezone.utc),
-    # Spec 60 (E23.82): both charts of the GitHub release gha-runner-scale-set-0.15.1.
-    "ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller:0.15.1@sha256:c2497a6dedaaa723322abfe9ea2f5a81b9b8fbb90b38e45d7835b6c7629a3aae":
-        datetime.datetime(2026, 10, 23, 15, 27, 31, tzinfo=datetime.timezone.utc),
-    "ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set:0.15.1@sha256:2ae7e43db61047aa3c4182e73c8f58ace35e796fa07d41b64fb3c39e81e1f365":
-        datetime.datetime(2026, 10, 23, 15, 27, 31, tzinfo=datetime.timezone.utc),
     # Cilium 1.20.5: the GitHub release instant; the chart reached quay.io at 2026-11-17T09:47:59Z.
     "quay.io/cilium/charts/cilium:1.20.5@sha256:873a782bf1064b08fbb05f64c4ed50fcb66d6f05f981f817bddd91f038b69935":
         datetime.datetime(2026, 11, 17, 9, 53, 42, tzinfo=datetime.timezone.utc),
 }
-CHART_REPOSITORIES = ("ghcr.io/argoproj/argo-helm/", "go.temporal.io/helm-charts/", "charts.loft.sh/", "registry.k8s.io/kueue/charts/", "ghcr.io/external-secrets/charts/", "quay.io/jetstack/charts/",
-                      "ghcr.io/actions/actions-runner-controller-charts/", "quay.io/cilium/charts/")
+CHART_REPOSITORIES = ("ghcr.io/argoproj/argo-helm/", "charts.loft.sh/", "ghcr.io/external-secrets/charts/", "quay.io/cilium/charts/")
 # The hardened SPIRE chart of the host chart's Application spire; chart-oci.sh packs its release archive.
 CHART_REPOSITORIES += ("spiffe.github.io/helm-charts-hardened/",)
 CHART_RELEASES["spiffe.github.io/helm-charts-hardened/spire:0.31.0@sha256:a3e4ac4762c53200e4aa24d94bf5caf6a6c64aff930578147e3be3b5af3d11e9"] = \
@@ -70,9 +57,27 @@ IMAGE_RELEASES = {
     "ghcr.io/loft-sh/kubernetes:v1.35.10@sha256:6113017f3f3508497063a82c3b3b553f5b9475c4383dbbe2a4d5479a47141286": "2026-10-28T19:07:57Z",
     "docker.io/coredns/coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26": "2026-10-21T03:28:00Z",
     "docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67": "2026-11-05T19:24:34Z",
-    "docker.io/library/python:3.15.2-slim-trixie@sha256:3053ea19f29305df68292b41291d621e0cbc9c1c826822c631713891ea0b64e9": "2026-10-28T01:59:54Z",
+    # Read from the registries on 2026-11-25 the same way (each an index with linux/arm64).
+    "mirror.gcr.io/library/alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6": "2026-09-17T20:37:05Z",
+    # Without its tag, whose build time of twelve digits the guard would read as an account number.
+    "ghcr.io/cloudnative-pg/postgresql@sha256:5efb66993894055f0aa50bd94337c6c4ff2e2129f4d433c527151aebbf283fb0": "2026-10-12T08:36:05Z",
+    "quay.io/cilium/cilium:v1.20.5@sha256:aa72499f075ad729947ea91b026218aceba24f1a8e4534bf36b8368c7c561526": "2026-11-17T09:29:36Z",
+    "quay.io/cilium/operator-generic:v1.20.5@sha256:c6e7de6665aa9701db86c4fe46828a75a0d167afe084a9ffb5bce34b2c4fa8c4": "2026-11-17T09:29:41Z",
+    "quay.io/cilium/cilium-envoy:v1.39.6-1794557904-dee711ff0e84b106edd0abcdd71961af1b870359@sha256:bdef13043ebaa7b9dcd8e3a86be41080bb5369e017cd759a12daf89e2b8fafe7": "2026-11-13T15:50:07Z",
+    "codeberg.org/forgejo/forgejo:15.0.11-rootless@sha256:3cd6bc2b74c87cbde0a0fd527c9665cb416f5a0540dee54fe5afb3fa2df9f40c": "2026-10-26T15:56:39Z",
+    # The GitHub release keycloak/keycloak 26.8.2 (published_at): the project rebuilt the image index on 2026-11-19 (its
+    # arm64 created), which is the pinned digest; the release, not the rebuild, is what the 7 days measure here.
+    "quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3": "2026-11-05T16:00:19Z",
 }
-IMAGE_REPOSITORIES = tuple(sorted({pin.split(":", 1)[0] + ":" for pin in IMAGE_RELEASES}))
+
+
+def untagged(pin):
+    """<source>@<digest>: the digest names the image, the tag adds nothing."""
+    return pin.split("@")[0].rsplit(":", 1)[0] + "@" + pin.rsplit("@", 1)[-1]
+
+
+IMAGE_RELEASES = {untagged(pin): instant for pin, instant in IMAGE_RELEASES.items()}
+IMAGE_REPOSITORIES = tuple(sorted({pin.split("@")[0] + ":" for pin in IMAGE_RELEASES}))
 
 KATA_REPOSITORY = "quay.io/kata-containers/kata-deploy"
 KATA_PIN = KATA_REPOSITORY + ":4.3.1@sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a"
@@ -112,10 +117,13 @@ def check(catalog, now):
                 seen.add(repository)
     found = False
     charts = set()
+    known = set(CHART_RELEASES) | set(OBSERVABILITY_PINS) | {KATA_PIN}
     for raw in catalog.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
+        if line not in known and untagged(line) not in IMAGE_RELEASES:
+            raise ValueError("A mirror line without its release entry in age.py (fail closed)")
         if line.startswith(CHART_REPOSITORIES):
             if line in charts or line not in CHART_RELEASES:
                 raise ValueError("Only the exact single approved chart pins are allowed")
@@ -123,9 +131,9 @@ def check(catalog, now):
                 raise ValueError("Chart mirror closed: the minimum release age is not reached")
             charts.add(line)
         if line.startswith(IMAGE_REPOSITORIES):
-            if line not in IMAGE_RELEASES:
+            if untagged(line) not in IMAGE_RELEASES:
                 raise ValueError("An image of the host without its creation instant in age.py IMAGE_RELEASES")
-            if now < release_time_ceiling(IMAGE_RELEASES[line]) + CHART_MIN_AGE:
+            if now < release_time_ceiling(IMAGE_RELEASES[untagged(line)]) + CHART_MIN_AGE:
                 raise ValueError("Image mirror closed: the minimum age is not reached")
         if line.startswith(KATA_REPOSITORY):
             if found or line != KATA_PIN:
@@ -138,71 +146,7 @@ def check(catalog, now):
             raise ValueError("Kata4.3.1 mirror closed: age decision missing and 14-day minimum not reached")
 
 
-CRATES_IO = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
-
-
-def lock_pins(name, text):
-    """Pin keys of one artefact list: image/chart lines as written, 'go:<module>@<version>', 'npm:<name>@<version>',
-    'crate:<name>@<version>'."""
-    if name == "images.txt":
-        exempt = set(OBSERVABILITY_PINS) | {KATA_PIN}  # E-36 and E-39 age exceptions, checked by check()
-        return {l.strip() for l in text.splitlines() if l.strip() and not l.startswith("#")} - exempt
-    if name == "go.sum":  # '<module> <version>/go.mod' lines only prove the module graph, not a downloaded artefact
-        rows = [l.split() for l in text.splitlines() if l.strip()]
-        return {"go:%s@%s" % (r[0], r[1]) for r in rows if not r[1].endswith("/go.mod")}
-    if name == "package-lock.json":
-        pins = set()
-        for path, meta in json.loads(text).get("packages", {}).items():
-            if path and not meta.get("link"):
-                if "version" not in meta:
-                    raise ValueError("A lockfile entry without version cannot be aged: " + path)
-                pins.add("npm:%s@%s" % (path.rsplit("node_modules/", 1)[1], meta["version"]))
-        return pins
-    if name == "pnpm-lock.yaml":
-        section, pins = False, set()
-        for line in text.splitlines():
-            if line and not line[0].isspace():
-                section = line == "packages:"
-            match = section and re.fullmatch(r"  '?((?:@[^/@\s']+/)?[^@/\s']+)@([^'\s:(]+)'?:", line)
-            if match:
-                pins.add("npm:%s@%s" % match.groups())
-        return pins
-    if name == "crates.lock":  # Cargo.lock format, the crates of eigenbau/bau-container (Spec 48 section 5.4)
-        pins = set()
-        for block in text.split("[[package]]")[1:]:
-            fields = dict(re.findall(r'^(name|version|source) = "([^"]*)"$', block, re.M))
-            if fields.get("source") not in CRATES_IO or not fields.get("name") or not fields.get("version"):
-                raise ValueError("A crates.lock entry without crates.io source, name or version cannot be aged: " + block.strip())
-            pins.add("crate:%s@%s" % (fields["name"], fields["version"]))
-        return pins
-    raise ValueError("Unknown artefact list: " + name)
-
-
-def too_young(pins, released, now, min_age=CHART_MIN_AGE):
-    """Pins younger than min_age or without a known release date (fail closed); the date source is the CI cell's."""
-    if now.tzinfo is None:
-        raise ValueError("An aware native clock is required")
-    return [(pin, "no release date" if pin not in released else "younger than %s" % min_age)
-            for pin in sorted(pins) if pin not in released or now < released[pin] + min_age]
-
-
-def lock_main(argv, now):
-    """age.py --released <pin-to-RFC3339.json> <images.txt|go.sum|package-lock.json|pnpm-lock.yaml|crates.lock>...; exit 1 lists the pins."""
-    released = dict(CHART_RELEASES)
-    released.update({k: release_time_ceiling(v) for k, v in json.loads(pathlib.Path(argv[0]).read_text()).items()})
-    bad = []
-    for name in argv[1:]:
-        path = pathlib.Path(name)
-        bad += [(path.name + " " + pin, why) for pin, why in
-                too_young(lock_pins(path.name, path.read_text(encoding="utf-8")), released, now)]
-    for pin, why in bad:
-        print("%s: %s" % (pin, why), file=sys.stderr)
-    return 1 if bad else 0
-
-
 def main():
-    if len(sys.argv) > 3 and sys.argv[1] == "--released":
-        raise SystemExit(lock_main(sys.argv[2:], datetime.datetime.now(datetime.timezone.utc)))
     if len(sys.argv) != 2:
         raise ValueError("One mirror catalog path is required")
     path = pathlib.Path(sys.argv[1])

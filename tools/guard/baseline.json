@@ -2,7 +2,6 @@
  "account": {
   "docs/origin.md": 1,
   "infra/konto/README.md": 2,
-  "infra/spiegel/chart-oci.sh": 1,
   "infra/spiegel/images.txt": 1,
   "infra/zentrale/values.yaml": 1
  },
@@ -11,7 +10,7 @@
   "infra/installationen/installation.schema.json": 3,
   "infra/installationen/schlaf.py": 1,
   "infra/konto/README.md": 1,
-  "tools/ausrollen/ausserhalb-iac.md": 7,
+  "tools/ausrollen/ausserhalb-iac.md": 3,
   "tools/ausrollen/vergleich.py": 3
  },
  "repo-name": {

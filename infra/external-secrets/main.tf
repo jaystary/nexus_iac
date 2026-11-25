@@ -124,7 +124,7 @@ data "aws_eks_cluster" "cell" {
   }
 }
 
-# The Cell owns the OIDC provider (infra/cell/karpenter.tf); this root only references it, like infra/bau-ci/plattform.
+# The Cell owns the OIDC provider (infra/cell/karpenter.tf); this root only references it.
 data "aws_iam_openid_connect_provider" "host" {
   url = data.aws_eks_cluster.cell.identity[0].oidc[0].issuer
 }

@@ -58,6 +58,7 @@ pre-ci: toolchain
 	$(PYTHON) tools/toolchain/fetch_test.py
 	$(PYTHON) infra/host/observability/render_test.py
 	$(PYTHON) infra/spiegel/age.py infra/spiegel/images.txt >/dev/null
+	$(PYTHON) infra/spiegel/consumers_test.py
 	tofu fmt -check -recursive $(ROOTS)
 	@set -e; for r in $(filter-out $(foreach x,$(NOCH_NICHT_VALIDE),$(firstword $(subst :, ,$(x)))),$(ROOTS)); do \
 	  echo "validate $$r"; \
@@ -106,6 +107,12 @@ pre-ci: toolchain
 	@# The Zentrale's release is held to the same rules; its images live in the installation's registry under a path too.
 	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml >"$(WORK)/zentrale.yaml"
 	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml "$(WORK)/zentrale.yaml"
+	@# Every line of the mirror list has a consumer, and every mirror reference of the tree and the renders is a line of it.
+	@# The Zentrale renders once more with the Forgejo admin Job, which the example input leaves out; any CIDR renders it.
+	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml \
+	  --set forgejoAdmin.enabled=true --set forgejoAdmin.netzCIDR=10.0.0.0/16 >"$(WORK)/zentrale-admin.yaml"
+	$(PYTHON) infra/spiegel/consumers.py infra/spiegel/images.txt $(HOST_GOLDEN) "$(WORK)"/children/*.yaml "$(WORK)/zentrale-admin.yaml" \
+	  "$(WORK)/second.yaml" "$(WORK)/second-observability.yaml"
 	$(PYTHON) infra/external-secrets/access_check.py $(BEISPIEL) $(HOST_GOLDEN) "$(WORK)/zentrale.yaml"
 	$(PYTHON) infra/host/chart/ci/kata_test.py
 	$(PYTHON) infra/cell-addons/declaration_url_test.py
@@ -178,5 +185,5 @@ spiegel: toolchain
 	@test -n "$(INSTALLATION)" || { echo "usage: make $@ INSTALLATION=<installation>" >&2; exit 2; }
 	@set -eu; registry=$$(cd infra/cell && terragrunt output -raw registry); \
 	  region=$$($(PYTHON) -c 'import sys; sys.path.insert(0, "infra/installationen"); import check; print(check.parse_yaml(open(sys.argv[1]).read())["spec"]["region"])' "infra/installationen/$(INSTALLATION).yaml"); \
-	  for chart in temporal vcluster spire host observability; do infra/spiegel/chart-oci.sh "$$registry" $$chart; done; \
+	  for chart in vcluster spire host observability; do infra/spiegel/chart-oci.sh "$$registry" $$chart; done; \
 	  infra/spiegel.sh "$$registry" "$$region"
