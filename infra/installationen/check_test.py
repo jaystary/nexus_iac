@@ -473,7 +473,7 @@ class CoreKeys(unittest.TestCase):
             spec["core"]["keyList"]["list"]["keys"][0]["kinds"] = ["checkpoint", "report"]
             redigest(spec["core"])
             spec["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"}
-        one(self, signer_without_gate_kind, "must include kinds 'gate' and 'checkpoint'")
+        one(self, signer_without_gate_kind, "must include kinds 'gate', 'checkpoint', and 'report'")
 
         def signer_without_checkpoint_kind(spec):
             spec["core"] = sample_core()
@@ -481,6 +481,13 @@ class CoreKeys(unittest.TestCase):
             redigest(spec["core"])
             spec["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"}
         one(self, signer_without_checkpoint_kind, "missing: checkpoint")
+
+        def signer_without_report_kind(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["kinds"] = ["gate", "checkpoint"]
+            redigest(spec["core"])
+            spec["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"}
+        one(self, signer_without_report_kind, "missing: report")
 
         def endpoint_without_key_list(spec):
             spec["core"] = sample_core()
@@ -548,16 +555,26 @@ class CoreKeys(unittest.TestCase):
             spec["core"]["signer"] = {"kms": False, "key": "node-kms-1"}
         self.assertTrue(any("$.spec.core.signer" in f for f in findings(kms_false)))
 
-        # KMS mode requires both gate and checkpoint kinds.
+        # KMS mode requires gate, checkpoint, and report kinds.
         def kms_missing_checkpoint(spec):
             valid_kms(spec)
-            spec["core"]["signer"]["kinds"] = ["gate", "report"]
+            spec["core"]["signer"]["kinds"] = ["gate", "report", "statement"]
         one(self, kms_missing_checkpoint, "missing: checkpoint")
 
         def kms_missing_gate(spec):
             valid_kms(spec)
-            spec["core"]["signer"]["kinds"] = ["checkpoint", "report"]
+            spec["core"]["signer"]["kinds"] = ["checkpoint", "report", "statement"]
         one(self, kms_missing_gate, "missing: gate")
+
+        def kms_missing_report(spec):
+            valid_kms(spec)
+            spec["core"]["signer"]["kinds"] = ["gate", "checkpoint", "statement"]
+        one(self, kms_missing_report, "missing: report")
+
+        def kms_only_two_kinds_refused_by_schema(spec):
+            valid_kms(spec)
+            spec["core"]["signer"]["kinds"] = ["gate", "checkpoint"]
+        self.assertTrue(any("$.spec.core.signer.kinds" in f for f in findings(kms_only_two_kinds_refused_by_schema)))
 
         # KMS mode refuses example-* key IDs.
         def kms_example_key(spec):
@@ -611,7 +628,7 @@ class CoreKeys(unittest.TestCase):
         # endpoint mode refuses KMS-only fields (kinds/from/until).
         def endpoint_with_kinds(spec):
             spec["core"] = sample_core()
-            spec["core"]["signer"] = {"endpoint": "signer.core.invalid:8080", "key": "node-1", "kinds": ["gate", "checkpoint"]}
+            spec["core"]["signer"] = {"endpoint": "signer.core.invalid:8080", "key": "node-1", "kinds": ["gate", "checkpoint", "report"]}
         one(self, endpoint_with_kinds, "$.spec.core.signer")
 
         # installationReady: true with spec.core requires ConfigMap/nexus-cell-key-list to have a key source.
@@ -1162,6 +1179,41 @@ class CoreKeys(unittest.TestCase):
                 found = check.manifest_findings([base / "installationen" / "nordwind.yaml"], SCHEMA)
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(f"{section}.ws-ctrl must not declare 'workspace-connect-oauth2'", found[0])
+
+    def test_views_key_version_and_dual_writer_refused(self):
+        import shutil
+        import tempfile
+
+        def valid_v2(spec):
+            spec["core"] = sample_core()
+            spec["core"]["viewsKeyVersion"] = 2
+        self.assertEqual(findings(valid_v2), [])
+
+        def zero_ver(spec):
+            spec["core"] = sample_core()
+            spec["core"]["viewsKeyVersion"] = 0
+        one(self, zero_ver, "$.spec.core.viewsKeyVersion")
+
+        for label, body, want in (
+            ("missing-core", "namensraeume:\n  ws-ctrl:\n    - git-token\n", "namensraeume must include 'core'"),
+            ("namensraeume", "namensraeume:\n  core:\n    - forge-token\n    - kern-views-key\n", "namensraeume.core must not declare 'kern-views-key'"),
+            ("uebernahme", "namensraeume:\n  core:\n    - forge-token\nuebernahme:\n  core:\n    - kern-views-key\n", "uebernahme.core must not declare 'kern-views-key'"),
+            ("erzeugen", "namensraeume:\n  core:\n    - forge-token\nerzeugen:\n  core:\n    kern-views-key:\n      zufall:\n        - key\n", "erzeugen.core must not declare 'kern-views-key'"),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="nw-vk-dup-") as tmp:
+                base = pathlib.Path(tmp)
+                (base / "installationen").mkdir()
+                (base / "konten").mkdir()
+                (base / "external-secrets" / "eingabe").mkdir(parents=True)
+                shutil.copy2(HERE / "harbor.yaml", base / "installationen" / "harbor.yaml")
+                shutil.copy2(HERE.parent / "konten" / "999988887777.yaml", base / "konten" / "999988887777.yaml")
+                (base / "external-secrets" / "eingabe" / "harbor.yaml").write_text(
+                    "installation: harbor\n" + body,
+                    encoding="utf-8",
+                )
+                found = check.manifest_findings([base / "installationen" / "harbor.yaml"], SCHEMA)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(want, found[0])
 
     def test_spec_core_forbidden_on_disposable_rebuild(self):
         def add_core_rebuild(spec):

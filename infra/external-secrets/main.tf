@@ -43,6 +43,7 @@ locals {
   eingabe      = yamldecode(file(var.eingabe))
   installation = local.eingabe.installation
   spec         = yamldecode(file("${path.module}/../installationen/${local.installation}.yaml")).spec
+  konto        = yamldecode(file("${path.module}/../konten/${local.spec.account}.yaml")).spec
   # The slash before * keeps zentrale away from zentrale-probe.
   praefix = { for ns, _ in local.eingabe.namensraeume : ns => "fabrik/${local.spec.factory}/${local.installation}/${ns}/" }
   secrets = merge({}, [for ns, names in local.eingabe.namensraeume : { for n in names : "${ns}/${n}" => { ns = ns, name = "${local.praefix[ns]}${n}" } }]...)
@@ -61,10 +62,12 @@ locals {
   # instance restored from it to a minute, <installation>-zentrale-<YYYYMMDDHHMM> (spec.datenbank.endpunkt). IAM's ? matches
   # any character, so the pattern allows any twelve; infra/installationen/check.py refuses an installation name with
   # -zentrale-, so no other installation's instance has such a name.
-  rds_master  = try(local.eingabe.rdsMaster, false)
-  has_core    = try(local.spec.core, null) != null
-  rds_instanz = "arn:aws:rds:${local.spec.region}:${local.spec.account}:db:${local.installation}-zentrale"
-  oidc        = trimprefix(data.aws_eks_cluster.cell.identity[0].oidc[0].issuer, "https://")
+  rds_master             = try(local.eingabe.rdsMaster, false)
+  has_core               = try(local.spec.core, null) != null
+  kern_views_key_name    = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
+  kern_views_key_version = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
+  rds_instanz            = "arn:aws:rds:${local.spec.region}:${local.spec.account}:db:${local.installation}-zentrale"
+  oidc                   = trimprefix(data.aws_eks_cluster.cell.identity[0].oidc[0].issuer, "https://")
   tags = {
     "fabrik.example.org/installation" = local.installation
     "fabrik.example.org/typ"          = local.spec.typ
@@ -79,6 +82,20 @@ provider "aws" {
   region              = local.spec.region
   allowed_account_ids = [local.spec.account]
   default_tags { tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "installation.${local.installation}" })), local.tags) }
+}
+
+# The installation's KMS key (output ebs_key_arn of infra/cell, applied before this root per terragrunt.hcl),
+# used to encrypt core/kern-views-key when spec.core is declared (Issue #71).
+data "terraform_remote_state" "cell" {
+  count     = local.has_core ? 1 : 0
+  backend   = "s3"
+  workspace = local.installation
+  config = {
+    bucket               = local.konto.stateBucket.name
+    key                  = "cell.tfstate"
+    workspace_key_prefix = "installations"
+    region               = local.konto.region
+  }
 }
 
 data "aws_eks_cluster" "cell" {
@@ -121,6 +138,14 @@ data "aws_eks_cluster" "cell" {
     precondition {
       condition     = (local.rds_master == true || local.rds_master == false) && (!local.rds_master || contains(keys(local.eingabe.namensraeume), "zentrale"))
       error_message = "rdsMaster is a boolean, and true needs zentrale in namensraeume."
+    }
+    precondition {
+      condition     = !local.has_core || (contains(keys(local.eingabe.namensraeume), "core") && !contains(keys(local.secrets), "core/kern-views-key") && !contains(keys(local.erzeugen), "core/kern-views-key") && !contains(try(local.uebernahme["core"], []), "kern-views-key"))
+      error_message = "With spec.core declared, namensraeume must include core and must not declare kern-views-key in namensraeume, uebernahme, or erzeugen (owned declaratively by this root)."
+    }
+    precondition {
+      condition     = !local.has_core || (floor(local.kern_views_key_version) == local.kern_views_key_version && local.kern_views_key_version >= 1)
+      error_message = "spec.core.viewsKeyVersion must be an integer of at least 1."
     }
   }
 }
@@ -189,6 +214,20 @@ resource "aws_iam_policy" "leser" {
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
       Resource = [for n in ["kern-migration-db", "kern-node-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/core/${n}-??????"]
+    }] : [],
+    local.has_core && each.key == "core" ? [{
+      # core/kern-views-key is encrypted under the installation's KMS key (ebs_key_arn); grant kms:Decrypt strictly
+      # through Secrets Manager for this exact secret ARN so ESO in namespace core can read it (Issue #71).
+      Sid      = "DecryptKernViewsKey"
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt"]
+      Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"
+          "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.kern_views_key[0].arn
+        }
+      }
   }] : []) })
 }
 
@@ -243,6 +282,31 @@ resource "aws_secretsmanager_secret_version" "erzeugt" {
   secret_id                = contains(keys(local.secrets), each.key) ? aws_secretsmanager_secret.container[each.key].id : aws_secretsmanager_secret.erzeugt[each.key].id
   secret_string_wo         = jsonencode({ for feld, wert in each.value.felder : feld => replace(wert, "{zufall}", ephemeral.aws_secretsmanager_random_password.erzeugt[each.key].random_password) })
   secret_string_wo_version = each.value.version
+}
+
+# Kernel views cursor sealing key (Issue #71, nexus_v2@60f28c5 N21a): 64 lowercase hex digits (32 random bytes
+# derived via sha256 over a 64-char CSPRNG password), kept in Secrets Manager under the installation's KMS key
+# (ebs_key_arn), written write-only so the key never enters OpenTofu state or plan output. Raise
+# spec.core.viewsKeyVersion to rotate.
+resource "aws_secretsmanager_secret" "kern_views_key" {
+  count                   = local.has_core ? 1 : 0
+  name                    = local.kern_views_key_name
+  description             = "Cursor sealing key (64 lower-hex) for nexus-kernel-node views in namespace core of ${local.installation} (Issue #71)."
+  kms_key_id              = data.terraform_remote_state.cell[0].outputs.ebs_key_arn
+  recovery_window_in_days = var.endet ? 0 : 7
+  tags                    = merge(local.tags, { "fabrik.example.org/namespace" = "core" })
+}
+
+ephemeral "aws_secretsmanager_random_password" "kern_views_key" {
+  count           = local.has_core ? 1 : 0
+  password_length = 64
+}
+
+resource "aws_secretsmanager_secret_version" "kern_views_key" {
+  count                    = local.has_core ? 1 : 0
+  secret_id                = aws_secretsmanager_secret.kern_views_key[0].id
+  secret_string_wo         = jsonencode({ key = sha256(ephemeral.aws_secretsmanager_random_password.kern_views_key[0].random_password) })
+  secret_string_wo_version = local.kern_views_key_version
 }
 
 output "rollen" {

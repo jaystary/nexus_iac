@@ -20,8 +20,11 @@ NAME = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 # Every line of the root that grants or bounds access, whitespace folded. A change of any of them, a new one, or one in
 # another file of the root fails until it is written here too, where the review sees it.
 GRANT = re.compile(r'\b(Action|Resource|Condition|Principal|StringEquals|StringLike|permissions_boundary|policy_arn|managed_policy_arns|'
-                   r'actions|resources|principals)\b|:sub"|:aud"|rds_instanz *=|each\.key == "zentrale"')
+                   r'actions|resources|principals)\b|:sub"|:aud"|rds_instanz *=|kern_views_key_name *=|kms_key_id *=|'
+                   r'each\.key == "(?:zentrale|core)"|kms:ViaService|kms:EncryptionContext')
 GRANTS = sorted([
+    'kern_views_key_name = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
+    'kms_key_id = data.terraform_remote_state.cell[0].outputs.ebs_key_arn',
     'rds_instanz = "arn:aws:rds:${local.spec.region}:${local.spec.account}:db:${local.installation}-zentrale"',
     'Action = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]',
     'Resource = ["arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:${each.value}*"]',
@@ -43,6 +46,13 @@ GRANTS = sorted([
     'local.has_core && each.key == "zentrale" ? [{',
     'Action = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]',
     'Resource = [for n in ["kern-migration-db", "kern-node-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/core/${n}-??????"]',
+    'local.has_core && each.key == "core" ? [{',
+    'Action = ["kms:Decrypt"]',
+    'Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]',
+    'Condition = {',
+    'StringEquals = {',
+    '"kms:ViaService" = "secretsmanager.${local.spec.region}.amazonaws.com"',
+    '"kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.kern_views_key[0].arn',
     'permissions_boundary = aws_iam_policy.leser[each.key].arn',
     'Action = "sts:AssumeRoleWithWebIdentity"',
     'Principal = { Federated = data.aws_iam_openid_connect_provider.host.arn }',
@@ -65,8 +75,9 @@ def fold(text):
 def root_findings(tfs):
     """tfs maps each .tf file of the root to its text. The root grants each namespace's role its own prefix and nothing else of
     Secrets Manager except (for zentrale only) the RDS master of its installation and, when spec.core is declared, the two kernel
-    DB role passwords (core/kern-migration-db, core/kern-node-db) for the ephemeral datenbank-rollen hook Job, and only to that
-    namespace's ServiceAccount."""
+    DB role passwords (core/kern-migration-db, core/kern-node-db) for the ephemeral datenbank-rollen hook Job, and (for core only)
+    kms:Decrypt on the installation's KMS key (ebs_key_arn) scoped strictly through Secrets Manager to core/kern-views-key, and
+    only to each namespace's ServiceAccount."""
     out, tf = [], " ".join(fold(tfs.get("main.tf", "")))
     if 'ns => "fabrik/${local.spec.factory}/${local.installation}/${ns}/" }' not in tf:
         out.append("main.tf: local.praefix is not fabrik/<factory>/<installation>/<namespace>/ with its closing slash")

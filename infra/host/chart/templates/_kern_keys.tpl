@@ -5,7 +5,7 @@
      optionally appends static verification keys from spec.core.keyList.list.keys (refusing duplicate IDs and
      >64 total keys). Returns a <<rueck:kernSignerPublicKey>> wait marker until the KMS public key is available.
      In endpoint mode (spec.core.signer.endpoint), uses spec.core.keyList.list and verifies its canonical digest
-     and active signer key kinds (gate + checkpoint). */ -}}
+     and active signer key kinds (gate, checkpoint, report). */ -}}
 {{- define "kern.keyListJson" -}}
 {{- $core := .Values.spec.core -}}
 {{- $signer := $core.signer | default dict -}}
@@ -22,9 +22,9 @@
     {{- if hasPrefix "example-" $keyId -}}
       {{- fail (printf "spec.core.signer.key %q must not start with example-" $keyId) -}}
     {{- end -}}
-    {{- $kinds := $signer.kinds | default (list "gate" "checkpoint") -}}
-    {{- if or (not (has "gate" $kinds)) (not (has "checkpoint" $kinds)) -}}
-      {{- fail (printf "spec.core.signer.kinds for KMS key %q must include both gate and checkpoint" $keyId) -}}
+    {{- $kinds := $signer.kinds | default (list "gate" "checkpoint" "report") -}}
+    {{- if or (not (has "gate" $kinds)) (not (has "checkpoint" $kinds)) (not (has "report" $kinds)) -}}
+      {{- fail (printf "spec.core.signer.kinds for KMS key %q must include gate, checkpoint, and report" $keyId) -}}
     {{- end -}}
     {{- $from := $signer.from | default "1970-01-01T00:00:00Z" -}}
     {{- $kmsEntry := dict "id" $keyId "scheme" "ed25519" "public" $pub "kinds" $kinds "from" $from -}}
@@ -75,8 +75,8 @@
     {{- if not $sEntry -}}
       {{- fail (printf "spec.core.signer.key %q is not present in spec.core.keyList.list.keys" $signer.key) -}}
     {{- end -}}
-    {{- if or (not (has "gate" $sEntry.kinds)) (not (has "checkpoint" $sEntry.kinds)) -}}
-      {{- fail (printf "spec.core.signer.key %q must include both gate and checkpoint kinds in spec.core.keyList.list.keys" $signer.key) -}}
+    {{- if or (not (has "gate" $sEntry.kinds)) (not (has "checkpoint" $sEntry.kinds)) (not (has "report" $sEntry.kinds)) -}}
+      {{- fail (printf "spec.core.signer.key %q must include gate, checkpoint, and report kinds in spec.core.keyList.list.keys" $signer.key) -}}
     {{- end -}}
   {{- end -}}
   {{- $json -}}

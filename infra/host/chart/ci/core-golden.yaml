@@ -68512,7 +68512,7 @@ spec:
               operator: Exists
         declarations:
           gate:
-            digest: sha256:3c18b899f8685d9ad47fa24aef77d8eb94fd25c82925cf38dd850cc729afeb19
+            digest: sha256:cc484fe183e059af358c29c3c290cd013e656709a18c1894b647aa259165dd8c
             rules:
               classes:
                 adapters/*/adapter.yaml: 3
@@ -68524,6 +68524,7 @@ spec:
                 tombstones.yaml: 3
               names:
                 evidenz.befugnis.grant: int
+                evidenz.befugnis.principle: int
                 evidenz.code.approved: int
               required:
                 authority:
@@ -68538,9 +68539,11 @@ spec:
                 regel: evidenz.code.approved >= 1 && (klasse < 3 || evidenz.code.approved
                   >= 2)
               - gilt: art == "authority"
-                meldung: authority grant count must be zero
+                meldung: authority principle violation is forbidden and authority
+                  grants require at least two non-author approvals
                 name: authority-no-grant
-                regel: evidenz.befugnis.grant == 0
+                regel: evidenz.befugnis.principle == 0 && (evidenz.befugnis.grant
+                  == 0 || evidenz.code.approved >= 2)
           keys:
             digest: sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4
             list:
@@ -68698,7 +68701,7 @@ spec:
           migration: kern-migration-db
           objectStore: ""
           svid: ""
-          viewsKey: ""
+          viewsKey: kern-views-key
         serviceAccount: nexus-kernel-node
         shutdown:
           drainMs: 20000
@@ -69140,6 +69143,42 @@ spec:
       kubelet:
         config:
           podPidsLimit: 4096
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: werk
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+  name: kern-views-key
+  namespace: core
+spec:
+  data:
+  - remoteRef:
+      key: fabrik/werk/nordwind/core/kern-views-key
+      property: key
+    secretKey: key
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    name: kern-views-key
+    template:
+      data:
+        key: '{{ .key }}'
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: werk
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1125-core
+      type: Opaque
 ---
 # Source: host-chart/templates/host.yaml
 ---

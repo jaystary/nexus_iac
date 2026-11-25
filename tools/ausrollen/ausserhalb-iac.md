@@ -345,10 +345,14 @@ Expected output: `schema infra/installation/schema/installation.schema.json: ok`
 
 ### A6.3 · First PR (`installation.yaml`), local clone `<decl>`, and status requirement
 
-Needs: A5.2 (`python3 infra/forgejo-bau/bootstrap.py <installation>` already ran) and A6.2. Open `kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/forgejo 8444:8444` in another terminal, then run this shared setup once in your working shell (used by both Form A and Form B as well as A6.4 and A6.6):
+Needs: A5.2 (`python3 infra/forgejo-bau/bootstrap.py <installation>` already ran) and A6.2. Open `kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/forgejo 8444:8444` in another terminal, then run this shared setup once in your working shell (used by both Form A and Form B as well as A6.4 and A6.6). Wait for `ConfigMap/<controllerNs>/git-ca` and for `deploy/workspace-controller` to finish rolling out first (the ConfigMap appears ~1 min after the full apply once `Application/host` syncs `rueck.zentraleCa`, and the controller mounts `git-ca` as a non-optional volume so it sits in mount backoff until then) before opening the first pull request:
 
 ```sh
-I=<installation>; R=<region>; F=<factory>; REPO=<owner>/<repository>
+I=<installation>; R=<region>; F=<factory>; REPO=<owner>/<repository>; CTRL_NS=<controllerNs>
+i=0; until kubectl --context "$I" -n "$CTRL_NS" get configmap git-ca >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for ConfigMap/$CTRL_NS/git-ca" >&2; break; }; sleep 2; done
+kubectl --context "$I" -n "$CTRL_NS" get configmap git-ca >/dev/null
+i=0; until kubectl --context "$I" -n "$CTRL_NS" get deploy workspace-controller >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for deploy/$CTRL_NS/workspace-controller" >&2; break; }; sleep 2; done
+kubectl --context "$I" -n "$CTRL_NS" rollout status deploy/workspace-controller --timeout=300s
 CA=$(mktemp)
 kubectl --context "$I" -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "$CA"
 RO_TOK=$(aws secretsmanager get-secret-value --region "$R" --secret-id "fabrik/$F/$I/argocd/argocd-deklaration" --query SecretString --output text | tr -d '\r\n')
@@ -410,6 +414,7 @@ Expected output: `200`. Only after `200`, **set** `spec.workspaces.installationR
 
 ```sh
 TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>
+i=0; until kubectl --context <installation> -n argocd get application host installation >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for Applications host/installation" >&2; break; }; sleep 2; done
 kubectl --context <installation> -n argocd get application host installation \
   -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status}{"\n"}{end}'
 ```
@@ -477,6 +482,7 @@ Expected output: `PR #2 status=success`, then HTTP 200 merge.
 **2. Wait for the Stream control plane and verify Applications:**
 
 ```sh
+i=0; until kubectl --context "$I" -n stream-probe get sts vc-probe >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for sts/vc-probe" >&2; break; }; sleep 2; done
 kubectl --context "$I" -n stream-probe wait sts/vc-probe --for=jsonpath='{.status.readyReplicas}'=1 --timeout=600s
 kubectl --context "$I" -n argocd get application -l <labelPrefix>/stream=probe \
   -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status}{"\n"}{end}'
@@ -655,6 +661,8 @@ Expected output: all three checks (`preflight --dry-run`, `preflight --check-k8s
 
 **7. Clean teardown (throw-away installation only):**
 
+Non-kernel Streams (`usesKernel: false`, such as `probe`) go `active -> detached` directly (`SPEC 4.6`) using `(1a)` and `(1b)` below. Streams with `usesKernel: true` MUST drain first (`active -> draining -> detached -> tombstone`); follow the proven kernel-Stream removal sequence in B6.2 step 5 instead of skipping straight to `detached`.
+
 (1a) Detach `probe` via PR, wait for `<statusContext>/check`, merge, and wait for `detached` sync (scales `vc-probe` to 0 and prunes `AppProject/stream-probe`, `TLSRoute`, and syncer RBAC while the controller removes Keycloak client `stream-probe-login`), then wait up to 90 s for the controller's `detached_prune_status` log for `probe` to report `"ready_for_deletion":true` so identity cleanup completes before (1b):
 
 ```sh
@@ -696,17 +704,35 @@ Expected output: all three checks (`preflight --dry-run`, `preflight --check-k8s
 
 Expected output: `PR #<n> status=success`, `appproject.argoproj.io/stream-probe condition met`, `pod/vc-probe-0 condition met`, and `detached_prune_status ready_for_deletion=true`.
 
-(1b) Open and merge a second PR on one branch removing `streams/probe.yaml` and adding `probe` to `tombstones.yaml` so `ApplicationSet/workspace-streams` deletes `Application/stream-probe` itself (preserving cluster resources via `preserveResourcesOnDeletion: true`) and does not recreate it, then delete the Stream's snapshots and namespace. Runs in a `set -eu` subshell so a failed `<statusContext>/check` stops immediately and never merges or deletes snapshots or `namespace/stream-probe`:
+(1b) Open and merge a second PR on one branch removing `streams/probe.yaml` and appending `probe` to `tombstones.yaml` (preserving any existing tombstones such as `alpha`) so `ApplicationSet/workspace-streams` deletes `Application/stream-probe` itself (preserving cluster resources via `preserveResourcesOnDeletion: true`) and does not recreate it, then delete the Stream's snapshots and namespace. Runs in a `set -eu` subshell so a failed `<statusContext>/check` stops immediately and never merges or deletes snapshots or `namespace/stream-probe`:
 
 ```sh
 (
   set -eu
   FILE_SHA=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml?ref=main" | jq -er '.sha')
-  TOMB_SHA=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/tombstones.yaml?ref=main" | jq -er '.sha')
+  TOMB_JSON=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/tombstones.yaml?ref=main")
+  TOMB_SHA=$(printf '%s' "$TOMB_JSON" | jq -er '.sha')
+  TOMB_CUR=$(printf '%s' "$TOMB_JSON" | jq -er '.content' | tr -d '\r\n' | base64 -d)
   fapi -X DELETE -d "$(jq -nc --arg sha "$FILE_SHA" \
     '{sha:$sha,branch:"main",new_branch:"a6-delete-probe",message:"chore: remove detached stream probe"}')" \
     "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml" | jq -er '.commit.sha' >/dev/null
-  TOMB_CONTENT=$(printf 'schema: workspaces/v1\ntombstones:\n  - probe\n' | base64 | tr -d '\n')
+  TOMB_NEW=$(printf '%s\n' "$TOMB_CUR" | python3 -c '
+import re, sys
+items = []
+for line in sys.stdin:
+    line = line.split("#", 1)[0].strip()
+    m = re.match(r"^tombstones:\s*\[(.*)\]$", line)
+    if m:
+        items.extend(x.strip().strip("\"\x27") for x in m.group(1).split(",") if x.strip())
+    elif line.startswith("- "):
+        v = line[2:].strip().strip("\"\x27")
+        if v:
+            items.append(v)
+if "probe" not in items:
+    items.append("probe")
+sys.stdout.write("schema: workspaces/v1\ntombstones:\n" + "".join(f"  - {x}\n" for x in dict.fromkeys(items)))
+')
+  TOMB_CONTENT=$(printf '%s\n' "$TOMB_NEW" | base64 | tr -d '\n')
   SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$TOMB_SHA" --arg c "$TOMB_CONTENT" \
     '{sha:$sha,branch:"a6-delete-probe",message:"chore: tombstone stream probe",content:$c}')" \
     "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/tombstones.yaml" | jq -er '.commit.sha')
@@ -903,13 +929,14 @@ warten() {
 | B3.6 | apply: roles first, then the restarts | Admin | `rotation: <n + 1>` in `infra/zentrale/eingabe/<installation>.yaml` (absent means 0), commit; `TG_FILTER=./infra/zentrale/wurzel make ausrollen INSTALLATION=$I`; then `k -n zentrale rollout status deploy/keycloak --timeout=600s && k -n zentrale rollout status deploy/forgejo --timeout=600s` | the plan changes only `helm_release.zentrale` (in place) — and when `spec.core` is declared, also replaces `terraform_data.kern_db_secrets[0]` (metadata-only readiness check before the hook); the Job `datenbank-rollen-<new hash>` succeeds before the pods roll; both rollouts end with `successfully rolled out`. From the Job until both rollouts end, Keycloak and Forgejo can refuse logins for minutes: an old pod that opens a new database connection fails with the replaced password, and Forgejo's init container restarts until Keycloak is ready (`docs/SPEC.md` 6.8). The rollouts end both port-forwards of A5.3: start them again, then a person's Forgejo login through Keycloak works |
 | B3.7 | Argo CD's token, the controller's token (issue #7) and the webhook key | Coordinator | (1) with issue #7 (`workspace-controller` deployed), record the current webhook Secret hash first: `NS=<controller namespace>; WS=<webhookSecretName>; wh=$(k -n "$NS" get secret "$WS" -o jsonpath='{.metadata.annotations.reconcile\.external-secrets\.io/data-hash}')`; bump `version: <n + 1>` (absent means 1) under `erzeugen.<controller namespace>.<webhookSecretName>` in `infra/external-secrets/eingabe/<installation>.yaml`, commit, and apply `TG_FILTER=./infra/external-secrets make ausrollen INSTALLATION=$I`; (2) with issue #7, force-sync the webhook ExternalSecret and wait for its Secret hash to change: `k -n "$NS" annotate externalsecret "$WS" external-secrets.io/force-sync="$(date +%s)" --overwrite && { i=0; ok=0; while [ "$i" -lt 30 ]; do [ "$(k -n "$NS" get secret "$WS" -o jsonpath='{.metadata.annotations.reconcile\.external-secrets\.io/data-hash}')" != "$wh" ] && ok=1 && break; sleep 2; i=$((i + 1)); done; [ "$ok" -eq 1 ]; }`; (3) with issue #7, restart `workspace-controller` and wait for rollout so every Ready pod holds the new key as `current`: `k -n "$NS" rollout restart deploy/workspace-controller && k -n "$NS" rollout status deploy/workspace-controller --timeout=300s`; (4) with issue #7, record `git-token`'s hash (`gh=$(k -n "$NS" get secret git-token -o jsonpath='{.metadata.annotations.reconcile\.external-secrets\.io/data-hash}')`), then run `python3 infra/forgejo-bau/bootstrap.py --rotate $I`; (5) sync the rotated technical-account tokens: `k -n argocd annotate externalsecret deklaration-repo external-secrets.io/force-sync="$(date +%s)" --overwrite`; with issue #7: `k -n "$NS" annotate externalsecret git-token external-secrets.io/force-sync="$(date +%s)" --overwrite && { i=0; ok=0; while [ "$i" -lt 30 ]; do [ "$(k -n "$NS" get secret git-token -o jsonpath='{.metadata.annotations.reconcile\.external-secrets\.io/data-hash}')" != "$gh" ] && ok=1 && break; sleep 2; i=$((i + 1)); done; [ "$ok" -eq 1 ]; } && k -n "$NS" rollout restart deploy/workspace-controller && k -n "$NS" rollout status deploy/workspace-controller --timeout=300s`; with `spec.core`: `k -n core annotate externalsecret forge-token external-secrets.io/force-sync="$(date +%s)" --overwrite` | the plan prints `aws_secretsmanager_secret_version.erzeugt["<controller namespace>/<webhookSecretName>"] must be replaced` (`1 added, 1 destroyed`); after force-sync and `rollout restart deploy/workspace-controller`, every Ready pod holds the new key as `current`; `bootstrap.py --rotate $I` first replaces the webhook (`POST`, strictly verifies `webhook_authenticated` with `secret_slot: current` via `POST .../tests` against the running `workspace-controller` pods, then `DELETE` of the old hook; if the Secret still holds the old key or any Ready pod started at or before the Secret update, it fails closed before writing anything and prints the force-sync and rollout-restart commands to run first), then prints `issued: token argocd-deklaration-…` (plus `workspace-controller-git-…` and, with `spec.core`, `nexus-kernel-git-…`) and `done`; after syncing the token ExternalSecrets (and rolling `deploy/workspace-controller` for `git-token`), Argo CD's Applications stay `Synced`. **Brief refusal window (decision 17, single key with no overlap):** from `rollout restart deploy/workspace-controller` until `bootstrap.py --rotate $I` finishes replacing the hook, deliveries signed with the old key are refused (`webhook_hmac_rejected`); run B3.7 when no pull-request merge is expected. A failed bootstrap run: re-run `python3 infra/forgejo-bau/bootstrap.py --rotate $I` to finish both webhook and token rotation (a plain rerun without `--rotate` only repairs a dead token or a missing, drifted, or duplicate hook) |
 | B3.8 | the RDS master | nobody | RDS rotates it every 7 days; check `sm describe-secret --secret-id "$(aws rds describe-db-instances --region $R --db-instance-identifier $I-zentrale --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text)" --query '[RotationEnabled, RotationRules.AutomaticallyAfterDays]' --output text` | `True	7` |
+| B3.9 | kernel views cursor key (`core/kern-views-key`, only with `spec.core`, issue `#71`) | Coordinator | (1) Record the current Secret hash: `vh=$(k -n core get secret kern-views-key -o jsonpath='{.metadata.annotations.reconcile\.external-secrets\.io/data-hash}')`; (2) bump `spec.core.viewsKeyVersion: <n + 1>` (absent means `1`) in `infra/installationen/<installation>.yaml` and apply `TG_FILTER=./infra/external-secrets make ausrollen INSTALLATION=$I` (finish with a full `make ausrollen` when ready so `infra/cell`'s `manifest_sha256` updates); (3) force-sync `ExternalSecret/kern-views-key` and wait for its Secret hash to change: `k -n core annotate externalsecret kern-views-key external-secrets.io/force-sync="$(date +%s)" --overwrite && { i=0; ok=0; while [ "$i" -lt 30 ]; do [ "$(k -n core get secret kern-views-key -o jsonpath='{.metadata.annotations.reconcile\.external-secrets\.io/data-hash}')" != "$vh" ] && ok=1 && break; sleep 2; i=$((i + 1)); done; [ "$ok" -eq 1 ]; }`; (4) roll `Deployment/nexus-kernel-node` so every replica loads the new key at start and verify: `k -n core rollout restart deploy/nexus-kernel-node && k -n core rollout status deploy/nexus-kernel-node --timeout=300s && k -n core exec deploy/nexus-kernel-node -c node -- /usr/local/bin/kernel-node check` | the plan replaces only `aws_secretsmanager_secret_version.kern_views_key[0]` (`1 added, 1 destroyed`; `aws_secretsmanager_secret.kern_views_key[0]` stays encrypted under the installation's KMS key `ebs_key_arn` and zero key value enters state or plan); rollout finishes cleanly and `kernel-node check` exits `0`. **Effect on open cursors (`nexus_v2` `view.rs`):** `kernel-node` reads `/var/run/nexus/views-key/key` once at startup and seals cursors with a single AES-256-GCM-SIV key (no key overlap). During the rolling restart, old and new replicas briefly reject each other's cursors; once all replicas have rolled, every cursor issued before rotation fails closed with refusal code `view-cursor` (identical to expiry after the 5 min / `300_000` ms cursor TTL). No data is lost: callers restart from page 1 by calling `POST /v1/views` without `cursor` |
 
 **The drill on a probe installation** (issue #10, run by the Coordinator on the owner's yes; it adds no AWS object beyond the Secrets Manager entries of the probe):
 
-1. `k get externalsecret,pushsecret -A`: every ExternalSecret `SecretSynced` and `True`, every PushSecret `Synced`: in `zentrale` five of each, in `observability` one of each, in `argocd` `deklaration-repo` and the repository credentials of `infra/cell-addons`.
+1. `k get externalsecret,pushsecret -A`: every ExternalSecret `SecretSynced` and `True`, every PushSecret `Synced`: in `zentrale` five of each, in `observability` one of each, in `argocd` `deklaration-repo` and the repository credentials of `infra/cell-addons`, and when `spec.core` is declared (with `kernelReady: true`), in `core` four ExternalSecrets (`kern-migration-db`, `kern-node-db`, `forge-token`, `kern-views-key`) and two PushSecrets (`kern-migration-db`, `kern-node-db`).
 2. The bootstrap admin from Secrets Manager logs in: `T=$(token) && echo 'login ok'` prints `login ok`.
 3. Argo CD's token works: `fca() { k -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d; }; gt() { wert "$P/argocd/argocd-deklaration" $1 | curl -s -o /dev/null -w '%{http_code}\n' --cacert <(fca) -H @<(printf 'Authorization: token %s\n' "$(cat)") https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/<declarationRepo>; }; gt` prints `200`.
-4. B3.1 to B3.8 once, with their expected output. Then the RDS master once by hand; the rotation is asynchronous, so the line waits up to 10 minutes until the new version is current: `m=$(aws rds describe-db-instances --region $R --db-instance-identifier $I-zentrale --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text) && v=$(sm rotate-secret --secret-id "$m" --query VersionId --output text) && for i in $(seq 60); do [ "$(stufe "$m" AWSCURRENT)" = "$v" ] && echo 'master rotated' && break; sleep 10; done` prints `master rotated`; then B3.6 once more: the Job logs in with the rotated master.
+4. B3.1 to B3.8 once (plus B3.9 when `spec.core` is declared), with their expected output. Then the RDS master once by hand; the rotation is asynchronous, so the line waits up to 10 minutes until the new version is current: `m=$(aws rds describe-db-instances --region $R --db-instance-identifier $I-zentrale --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text) && v=$(sm rotate-secret --secret-id "$m" --query VersionId --output text) && for i in $(seq 60); do [ "$(stufe "$m" AWSCURRENT)" = "$v" ] && echo 'master rotated' && break; sleep 10; done` prints `master rotated`; then B3.6 once more: the Job logs in with the rotated master.
 5. After it, with the port-forwards of A5.3 started again: run the checks below (`T=$(token) && echo 'login ok'` prints `login ok` with the new value; `gt` prints `200`, `gt AWSPREVIOUS` prints `401` because the old token went with its account; Argo CD Applications print `Synced`; and with issue #7, the single replacement hook for `workspace-controller` answers `204` on `POST .../tests` and `workspace-controller` logs `webhook_authenticated` with `secret_slot: current`):
 
    ```sh
@@ -942,13 +969,15 @@ warten() {
    done
    [ "$ok" -eq 1 ]
    ```
-6. No secret value in any state. `werte` prints every value of 16 characters or more of every entry under `$P/`, of the RDS master and of `zentrale/forgejo-bau-admin`, and fails when one of them gives none; `staat` requires `KEYCLOAK_PROXY` (without it `infra/zentrale/keycloak` and `infra/installation` are excluded from `terragrunt run --all`), clears any ambient `TG_FILTER`, pulls states serially (`--parallelism 1`) so state outputs never interleave, compares the number of pulled states against the unit count from `terragrunt find --queue-construct-as state`, and fails when reading values, pulling states, the unit-count check, or the hit count fails:
+6. No secret value in any state. `werte` prints every value of 16 characters or more of every entry under `$P/` (including `$P/core/kern-views-key` when `spec.core` is declared, checked explicitly whenever `Secret/core/kern-views-key` exists), of the RDS master and of `zentrale/forgejo-bau-admin`, and fails when one of them gives none; `staat` requires `KEYCLOAK_PROXY` (without it `infra/zentrale/keycloak` and `infra/installation` are excluded from `terragrunt run --all`), clears any ambient `TG_FILTER`, pulls states serially (`--parallelism 1`) so state outputs never interleave, compares the number of pulled states against the unit count from `terragrunt find --queue-construct-as state`, and fails when reading values, pulling states, the unit-count check, or the hit count fails:
 
    ```sh
    werte() {
      k -n zentrale get secret forgejo-bau-admin -o jsonpath='{.data.token}' | base64 -d | grep -E '.{16}' || return 1
      { sm list-secrets --filters Key=name,Values=$P/ --query 'SecretList[].Name' --output text | tr '\t' '\n'
+       if k -n core get secret kern-views-key >/dev/null 2>&1; then printf '%s\n' "$P/core/kern-views-key"; fi
        aws rds describe-db-instances --region $R --db-instance-identifier $I-zentrale --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text; } \
+     | awk 'NF && !seen[$0]++' \
      | while read -r s; do
          v=$(wert "$s" | jq -Rrs '. as $r | (($r | fromjson? | objects | .[] | strings) // ($r | rtrimstr("\n"))) | select(length >= 16)') && [ -n "$v" ] || { echo "no value: $s" >&2; exit 1; }
          printf '%s\n' "$v"
@@ -960,7 +989,7 @@ warten() {
      w=$(werte) || { echo 'values not read' >&2; return 1; }
      u=$(TG_FILTER= INSTALLATION="$I" KEYCLOAK_PROXY="$KEYCLOAK_PROXY" terragrunt find --no-tips --log-level error --queue-construct-as state | grep -c .) || { echo 'unit count failed' >&2; return 1; }
      z=$(TG_FILTER= INSTALLATION="$I" KEYCLOAK_PROXY="$KEYCLOAK_PROXY" terragrunt run --all --non-interactive --parallelism 1 --log-level error --tf-forward-stdout -- state pull) || { echo 'a state pull failed' >&2; return 1; }
-     rc=0; s=$(printf '%s\n' "$z" | grep -c '^  "terraform_version":') || rc=$?
+     rc=0; s=$(printf '%s\n' "$z" | grep -c -E '^\{"version":[0-9]+,"terraform_version":') || rc=$?
      [ "$rc" -le 1 ] || { echo 'state count failed' >&2; return 1; }
      rc=0; h=$(printf '%s\n' "$z" | grep -c -F -f <(printf '%s\n' "$w")) || rc=$?
      [ "$rc" -le 1 ] || { echo 'grep failed' >&2; return 1; }
@@ -1044,9 +1073,9 @@ EOF
   fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
     "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge" >/dev/null
 
-  kubectl --context "$I" -n stream-kata-probe wait sts/vc-kata-probe --for=create --timeout=300s
+  i=0; until kubectl --context "$I" -n stream-kata-probe get sts vc-kata-probe >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for sts/vc-kata-probe" >&2; exit 1; }; sleep 2; done
   kubectl --context "$I" -n stream-kata-probe wait sts/vc-kata-probe --for=jsonpath='{.status.readyReplicas}'=1 --timeout=600s
-  kubectl --context "$I" wait nodepool.karpenter.sh/workspace-own-kata-probe --for=create --timeout=120s
+  i=0; until kubectl --context "$I" get nodepool.karpenter.sh workspace-own-kata-probe >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for NodePool/workspace-own-kata-probe" >&2; exit 1; }; sleep 2; done
   kubectl --context "$I" -n argocd get application -l <labelPrefix>/stream=kata-probe \
     -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status}{"\n"}{end}'
   NP_JSON=$(kubectl --context "$I" get nodepool.karpenter.sh workspace-own-kata-probe -o json)
@@ -1373,7 +1402,7 @@ Steps outside OpenTofu for publishing the unpublished `nexus_v2` kernel OCI arti
 
 ### B6.1 · Push the `nexus_v2` kernel OCI artifacts (pinned commit `60f28c5c4b04dd9a89e27edf3c68471c289cec51`, chart `0.2.0`)
 
-**Host chart version compatibility (`#46`, `#49`):** host chart `0.1.21` (`>= 0.1.17`) passes `installationCalls`, `forge.declarations`, `secrets.viewsKey: ""`, W1 binding-adapter `egress.adapters`, and default D21+W2+W1 `declarations.gate` in `Application/kernel` `valuesObject` and pins the **exact** `nexus_v2` commit `60f28c5c4b04dd9a89e27edf3c68471c289cec51` (chart `0.2.0`, image `0.2.0-60f28c5` index digest `sha256:c22e2b918bfffa9f087630df6f3c4c1cb92ca2a355ec7524b3a33205fab2b8f2`) recorded in `infra/host/chart/ci/kernel-contract/PIN.json` (`spec.core.kernelChart.commit` is checked against `PIN.json` in `infra/installationen/check.py` and as a precondition on `helm_release.host` in `infra/cell-addons/host.tf`; earlier `aa6c67a` / `1dc0962` charts apply only to host chart `<= 0.1.16`, and moving to a newer kernel commit requires a pin-update PR updating `PIN.json` and passing the `values.schema.json` walk guard).
+**Host chart version compatibility (`#46`, `#49`, `#71`):** host chart `0.1.22` (`>= 0.1.17`) passes `installationCalls`, `forge.declarations`, `secrets.viewsKey: kern-views-key` (synced by `ExternalSecret/kern-views-key` in `core`), W1 binding-adapter `egress.adapters`, and default D21+W2+W1 `declarations.gate` in `Application/kernel` `valuesObject` and pins the **exact** `nexus_v2` commit `60f28c5c4b04dd9a89e27edf3c68471c289cec51` (chart `0.2.0`, image `0.2.0-60f28c5` index digest `sha256:c22e2b918bfffa9f087630df6f3c4c1cb92ca2a355ec7524b3a33205fab2b8f2`) recorded in `infra/host/chart/ci/kernel-contract/PIN.json` (`spec.core.kernelChart.commit` is checked against `PIN.json` in `infra/installationen/check.py` and as a precondition on `helm_release.host` in `infra/cell-addons/host.tf`; earlier `aa6c67a` / `1dc0962` charts apply only to host chart `<= 0.1.16`, and moving to a newer kernel commit requires a pin-update PR updating `PIN.json` and passing the `values.schema.json` walk guard).
 
 Needs: `infra/cell` applied (`spiegel/nexus-v2/{charts/nexus-kernel,kernel-node}` repositories exist in ECR), a local checkout `<kernelDir>` of `nexus_v2` at exact pinned commit `60f28c5c4b04dd9a89e27edf3c68471c289cec51`, and the matching build server handover artifacts under `/opt/nexus-kernel/60f28c5c4b04dd9a89e27edf3c68471c289cec51/` (`SHA256SUMS`) and `/opt/nexus-kernel-image/60f28c5c4b04dd9a89e27edf3c68471c289cec51/` (`DIGESTS`, `kernel.tar`, `.cdx.json`, `.provenance.json`, `SHA256SUMS`).
 
@@ -1411,22 +1440,26 @@ Verify the handover checksums on the build server (`(cd /opt/nexus-kernel/60f28c
 )
 ```
 
-Confirm `IMG_DIGEST` matches the handover `DIGESTS` entry and `infra/host/chart/ci/kernel-contract/PIN.json` `.imageDigest` (`sha256:c22e2b918bfffa9f087630df6f3c4c1cb92ca2a355ec7524b3a33205fab2b8f2`) for `$KERNEL_COMMIT`. Set `spec.core.kernelChart` (`{commit: 60f28c5c4b04dd9a89e27edf3c68471c289cec51, version: 0.2.0, digest}` matching `infra/host/chart/ci/kernel-contract/PIN.json`), `spec.core.kernelImage` (`{tag: 0.2.0-60f28c5, digest}`), and `spec.core.signer` in `infra/installationen/<installation>.yaml`: for AWS KMS signing (`#45`), set `spec.core.signer: {kms: true, key: <non-example-id>}` (default `kinds: [gate, checkpoint]`; omit `spec.core.keyList` so the declared KMS public key flows automatically from `infra/datenbank`); for a signing-off probe, set `spec.core.keyList` (active key with kinds `gate` and `checkpoint`) and `spec.core.signer: {endpoint: signer-unconfigured.core.invalid:8080, key: <non-example-id>}` (never an `example-*` key ID, which `nexus_v2` and the schemas refuse). For the B6.2 step 4b S3 write/read-back proof, also set `spec.core.publish` (`chain: authority/blobs`, `task: betrieb/authority`, `max: 786423`, `subjects: ["spiffe://<trustDomain>/core/b6-publish-probe"]`). Keep `spec.core.kernelReady: false` and `spec.workspaces.installationReady: false` during pass 1 until after `infra/datenbank`, `infra/zentrale/wurzel`, and `forgejo-bau/bootstrap.py` run. Add `core: [forge-token]` to `namensraeume` and `core: [kern-migration-db, kern-node-db]` to `uebernahme` in `infra/external-secrets/eingabe/<installation>.yaml` so ESO creates the `forge-token` Secrets Manager container (filled by `infra/forgejo-bau/bootstrap.py` for account `nexus-kernel-git`) and allows the `core` `PushSecret`s for `kern_owner`/`kern_node` (namespace `core` is never granted `rds!db-*`).
+Confirm `IMG_DIGEST` matches the handover `DIGESTS` entry and `infra/host/chart/ci/kernel-contract/PIN.json` `.imageDigest` (`sha256:c22e2b918bfffa9f087630df6f3c4c1cb92ca2a355ec7524b3a33205fab2b8f2`) for `$KERNEL_COMMIT`. Set `spec.core.kernelChart` (`{commit: 60f28c5c4b04dd9a89e27edf3c68471c289cec51, version: 0.2.0, digest}` matching `infra/host/chart/ci/kernel-contract/PIN.json`), `spec.core.kernelImage` (`{tag: 0.2.0-60f28c5, digest}`), and `spec.core.signer` in `infra/installationen/<installation>.yaml`: for AWS KMS signing (`#45`, `#73`), set `spec.core.signer: {kms: true, key: <non-example-id>}` (default `kinds: [gate, checkpoint, report]`; omit `spec.core.keyList` so the declared KMS public key flows automatically from `infra/datenbank`); for a signing-off probe, set `spec.core.keyList` (active key with kinds `gate`, `checkpoint`, and `report`) and `spec.core.signer: {endpoint: signer-unconfigured.core.invalid:8080, key: <non-example-id>}` (never an `example-*` key ID, which `nexus_v2` and the schemas refuse). For the B6.2 step 4b S3 write/read-back proof, also set `spec.core.publish` (`chain: authority/blobs`, `task: betrieb/authority`, `max: 786423`, `subjects: ["spiffe://<trustDomain>/core/b6-publish-probe"]`); for the B6.2 step 4c live KMS receipt verification proof (`#45`) and step 4f archive/verify/restore proof (`#73`), also grant `spiffe://<trustDomain>/core/b6-kms-probe` `{call: gate, objectType: pin}`, `{call: checkpoint}`, and `{call: archive}` under `spec.core.operatorCalls`. Keep `spec.core.kernelReady: false` and `spec.workspaces.installationReady: false` during pass 1 until after `infra/datenbank`, `infra/zentrale/wurzel`, and `forgejo-bau/bootstrap.py` run. Add `core: [forge-token]` to `namensraeume` and `core: [kern-migration-db, kern-node-db]` to `uebernahme` in `infra/external-secrets/eingabe/<installation>.yaml` so ESO creates the `forge-token` Secrets Manager container (filled by `infra/forgejo-bau/bootstrap.py` for account `nexus-kernel-git`) and allows the `core` `PushSecret`s for `kern_owner`/`kern_node` (namespace `core` is never granted `rds!db-*`; do **not** list `kern-views-key` in `eingabe/<installation>.yaml` — `infra/external-secrets` creates `core/kern-views-key` write-only under `ebs_key_arn` automatically whenever `spec.core` is declared).
 
 ### B6.2 · Enable `kernelReady`, deliver `installation.yaml`, and verify core gateway, kernel, S3 Pod Identity, and Mimir TLS
 
-1. Pass 1 (`spec.core.kernelReady: false`, `spec.workspaces.installationReady: false`): apply `infra/external-secrets`, `infra/cell-addons`, `infra/datenbank`, `infra/zentrale/wurzel` (whose existing `zentrale` `datenbank-rollen` `pre-install,pre-upgrade` hook Job creates RDS database `kern` and roles `kern_owner`/`kern_node` alongside `keycloak`/`forgejo` using `zentrale`'s RDS master login; namespace `core` never holds `rds!db-*`), `infra/zentrale/keycloak`, and run `python3 infra/forgejo-bau/bootstrap.py <installation>` (which creates the read-only `nexus-kernel-git` account and writes its token to `fabrik/<factory>/<installation>/core/forge-token`). **Pass-order guarantee:** `infra/external-secrets` must be applied **after** `spec.core` is added to `infra/installationen/<installation>.yaml` (if applied before `spec.core` is present, the `zentrale` ESO role lacks `ReadKernDbRoles` and the `datenbank-rollen` Job runs into its deadline); and with `spec.core` declared, `infra/zentrale/wurzel` must run **after** `infra/cell-addons` (`terragrunt.hcl` enforces this in `make ausrollen`, and manual `TG_FILTER` runs must keep the same order). Before `helm_release.zentrale` installs or upgrades, `terraform_data.kern_db_secrets` (`depends_on`) polls Secrets Manager metadata (`describe-secret`, never `get-secret-value`) every 5 s for up to 5 min (`KERN_DB_WAIT_TIMEOUT`, `KERN_DB_WAIT_INTERVAL`) until `Application/host`'s `PushSecret/kern-migration-db` and `PushSecret/kern-node-db` in namespace `core` have created active `AWSCURRENT` versions (with `DeletedDate` unset) for `fabrik/<factory>/<installation>/core/kern-migration-db` and `fabrik/<factory>/<installation>/core/kern-node-db`. This holds both on the first core-enabled install and on every subsequent Zentrale chart, values, or `rotation` upgrade: if either entry is missing, lacks `AWSCURRENT`, or is pending deletion, `infra/zentrale/wurzel` fails before `helm_release.zentrale` starts its `datenbank-rollen` hook instead of hanging until Helm's timeout (to force a re-check on a retry after an unrelated Helm failure without input changes, pass `-replace='terraform_data.kern_db_secrets[0]'`). On standalone installations (without `spec.core`), `terraform_data.kern_db_secrets` is absent (`count = 0`); on a no-op `make ausrollen-plan`, it produces zero diff.
+1. Pass 1 (`spec.core.kernelReady: false`, `spec.workspaces.installationReady: false`): apply `infra/external-secrets`, `infra/cell-addons`, `infra/datenbank`, `infra/zentrale/wurzel` (whose existing `zentrale` `datenbank-rollen` `pre-install,pre-upgrade` hook Job creates RDS database `kern` and roles `kern_owner`/`kern_node` alongside `keycloak`/`forgejo` using `zentrale`'s RDS master login; namespace `core` never holds `rds!db-*`), `infra/zentrale/keycloak`, and run `python3 infra/forgejo-bau/bootstrap.py <installation>` (which creates the read-only `nexus-kernel-git` account and writes its token to `fabrik/<factory>/<installation>/core/forge-token`). **Pass-order guarantee:** `infra/external-secrets` must be applied **after** `spec.core` is added to `infra/installationen/<installation>.yaml` (if applied before `spec.core` is present, the `zentrale` ESO role lacks `ReadKernDbRoles` and the `datenbank-rollen` Job runs into its deadline); and with `spec.core` declared, `infra/zentrale/wurzel` must run **after** `infra/cell-addons` (`terragrunt.hcl` enforces this in `make ausrollen`, and manual `TG_FILTER` runs must keep the same order). **Upgrade-order guarantee (`Secret/core/kern-views-key`, `#71`):** on host chart `>= 0.1.22` with `spec.core` declared, `Deployment/nexus-kernel-node` mounts `Secret/core/kern-views-key` at every pod start. Full `make ausrollen INSTALLATION=<installation>` enforces `infra/external-secrets` before `infra/cell-addons` automatically via `infra/cell-addons/terragrunt.hcl` (`dependencies { paths = ["../cell", "../external-secrets", "../spire/aws"] }`); any targeted `TG_FILTER` upgrade of an existing `spec.core` installation **must** apply `TG_FILTER=./infra/external-secrets make ausrollen INSTALLATION=<installation>` **before** `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>`, or `ExternalSecret/core/kern-views-key` cannot sync the missing Secrets Manager entry and new `nexus-kernel-node` pods stay in `ContainerCreating`. Before `helm_release.zentrale` installs or upgrades, `terraform_data.kern_db_secrets` (`depends_on`) polls Secrets Manager metadata (`describe-secret`, never `get-secret-value`) every 5 s for up to 5 min (`KERN_DB_WAIT_TIMEOUT`, `KERN_DB_WAIT_INTERVAL`) until `Application/host`'s `PushSecret/kern-migration-db` and `PushSecret/kern-node-db` in namespace `core` have created active `AWSCURRENT` versions (with `DeletedDate` unset) for `fabrik/<factory>/<installation>/core/kern-migration-db` and `fabrik/<factory>/<installation>/core/kern-node-db`. This holds both on the first core-enabled install and on every subsequent Zentrale chart, values, or `rotation` upgrade: if either entry is missing, lacks `AWSCURRENT`, or is pending deletion, `infra/zentrale/wurzel` fails before `helm_release.zentrale` starts its `datenbank-rollen` hook instead of hanging until Helm's timeout (to force a re-check on a retry after an unrelated Helm failure without input changes, pass `-replace='terraform_data.kern_db_secrets[0]'`). On standalone installations (without `spec.core`), `terraform_data.kern_db_secrets` is absent (`count = 0`); on a no-op `make ausrollen-plan`, it produces zero diff.
 2. Generate `installation.yaml` (now carrying `installation.core` and `identity.tokenProxyPath`) via `infra/installation` (A6.2) and merge its pull request onto `main` of `spec.git.declarationRepo` (A6.3) **before** flipping `spec.workspaces.installationReady: true` (because `infra/cell-addons/installation.tf` sets `controller.caBundles.metricsConfigMap` and `controller.networkPolicy.metricsQueryEgress`, which `charts/installation` validates against `installation.core` on `main`).
 3. Pass 2: once `Certificate/observability/mimir-tls` and `Certificate/zentrale/forgejo-tls` are both `Ready=True` and `installation.yaml` with `core` is on `main`, set `spec.core.kernelReady: true` and `spec.workspaces.installationReady: true` in `infra/installationen/<installation>.yaml`, then apply `infra/cell-addons` (finish with a full `make ausrollen INSTALLATION=<installation>`, passing `KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>` if the Keycloak proxy is running, so `infra/cell`'s `cell_identity.manifest_sha256` output updates with `0` resource changes and subsequent `make ausrollen-plan` is clean). Prove kernel `/readyz` 200 via Deployment `Available` and pod `Ready` (the kubelet's HTTPS readiness probe against `/readyz` **is** the `/readyz` call; `/readyz` reads only the PostgreSQL journal, never S3 blobs; do **not** use `kubectl get --raw …/services/nexus-kernel-node:8443/proxy/readyz` because control-plane interfaces are intentionally denied by `nexus-kernel-node`'s NetworkPolicy, and do **not** widen `core` ingress):
 
 ```sh
-TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="<installation>"
-kubectl --context "<installation>" -n argocd get application host kernel installation \
+I="<installation>"
+TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"
+i=0; until kubectl --context "$I" -n argocd get application host kernel installation >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for Applications host/kernel/installation" >&2; break; }; sleep 2; done
+kubectl --context "$I" -n argocd get application host kernel installation \
   -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status}{"\n"}{end}'
-kubectl --context "<installation>" -n core-gateway get gateway model-gateway model-gateway-internal \
+kubectl --context "$I" -n core-gateway get gateway model-gateway model-gateway-internal \
   -o jsonpath='{range .items[*]}{.metadata.name}={.status.conditions[?(@.type=="Programmed")].status}{"\n"}{end}'
-kubectl --context "<installation>" -n core wait deploy/nexus-kernel-node --for=condition=Available --timeout=300s
-kubectl --context "<installation>" -n core wait pod -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node --for=condition=Ready --timeout=300s
+i=0; until kubectl --context "$I" -n core get deploy nexus-kernel-node >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for deploy/nexus-kernel-node" >&2; break; }; sleep 2; done
+kubectl --context "$I" -n core wait deploy/nexus-kernel-node --for=condition=Available --timeout=300s
+i=0; until [ -n "$(kubectl --context "$I" -n core get pod -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node -o name 2>/dev/null)" ]; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for nexus-kernel-node pod" >&2; break; }; sleep 2; done
+kubectl --context "$I" -n core wait pod -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node --for=condition=Ready --timeout=300s
 ```
 
 4a. Verify the rendered node input with `kernel-node check` (N59b; prints `{"loaded":"/etc/nexus/input/input.json","skipped":["database","listen"]}` using `NEXUS_NODE_INPUT` from the pod environment, and can also be run offline against any rendered input via `NEXUS_NODE_INPUT=<input.json> kernel-node check`), the EKS Pod Identity association and Cilium rule, and Mimir TLS trust (`ConfigMap/metrics-ca`) + `ConfigMap/nexus-cell-key-list` in `<controllerNs>`:
@@ -1640,10 +1673,16 @@ spec:
           )
           try:
               with urllib.request.urlopen(gw_req, context=mtls, timeout=10) as r:
-                  gw_status, gw_hdr = r.status, r.headers.get("x-agw-verified-stream", "")
+                  gw_status, gw_hdr, gw_body = r.status, r.headers.get("x-agw-verified-stream", ""), r.read().decode("utf-8", "replace")
           except urllib.error.HTTPError as e:
-              gw_status, gw_hdr = e.code, e.headers.get("x-agw-verified-stream", "")
-          assert gw_status == 400 and gw_hdr == stream, f"gateway stream-mtls mismatch: status={gw_status} x-agw-verified-stream={gw_hdr!r}"
+              gw_status, gw_hdr, gw_body = e.code, e.headers.get("x-agw-verified-stream", ""), e.read().decode("utf-8", "replace")
+          try:
+              gw_err = json.loads(gw_body).get("error", "")
+          except Exception:
+              gw_err = ""
+          assert gw_status == 401 and gw_err == "invalid_client" and gw_hdr == stream, (
+              f"gateway stream-mtls mismatch: status={gw_status} error={gw_err!r} x-agw-verified-stream={gw_hdr!r}"
+          )
 
           if expect_kernel:
               with urllib.request.urlopen("https://kernel.workspace.svc:8443/readyz", context=mtls, timeout=10) as r:
@@ -1887,7 +1926,7 @@ YAML
 )
 ```
 
-Expected output (the last line `publish_ok …` is the only success signal): `aws:kms <bytes>` followed by `publish_ok count=0->1 key=<64-hex> bytes=<bytes>`.
+Expected output (the last line `publish_ok …` is the only success signal): `aws:kms <bytes>` followed by `publish_ok count=<N>-><N+1> key=<64-hex> bytes=<bytes>` (the bucket may already hold objects before the test publish; `0->1` is an example on an empty bucket).
 
 **Probe reviewing accounts (required for `4c` and `4d` under host chart `>= 0.1.18` default Gate bundle):** on a headless probe, create two invented non-admin reviewing accounts (`pruefer-eins`, `pruefer-zwei`, emails `@example.invalid`, random unused passwords via `openssl rand`) using the probe's `zentrale/forgejo-bau-admin` token and grant each `write` collaborator access on `<owner>/<repository>` (required by Forgejo for official `APPROVED` reviews; they are not added to team `deklaration`, so they cannot merge to `main`; requires the A6.3 port-forward `kubectl --context "$I" -n zentrale port-forward --address 127.0.0.1 service/forgejo 8444:8444`):
 
@@ -1953,7 +1992,7 @@ Expected output: two `reviewer_ready user=pruefer-eins|pruefer-zwei repo=<owner>
 
 Expected output: two `review_submitted pr=<prNumber> user=pruefer-eins|pruefer-zwei APPROVED official=true` lines (use a single reviewer for Class 0–2 PRs or both for Class 3 PRs).
 
-4c. **Live AWS KMS Ed25519 signing proof (`#45`, requires pinned `nexus_v2@60f28c5c4b04dd9a89e27edf3c68471c289cec51` on host chart `0.1.21`, or `1dc0962` on host chart `<= 0.1.16`, and `spec.core.signer.kms: true`):** verify that `infra/datenbank` output `kern_signer.public_key_hex` equals the declared key in both `ConfigMap/nexus-cell-key-list` and `ConfigMap/nexus-kernel-input`, confirm `kernel-node` passes `/readyz` 200 and `kernel-node check`, and exercise both a real `POST /v1/gate` (`aenderung.entschieden`) signature (via a real declaration-repo PR evaluated by `workspace-controller`, or via a temporary probe holding a `gate` right) and a real `POST /v1/checkpoint` signature verified strictly against `kern_signer.public_key_hex` (requires `pynacl` or `cryptography` locally, or `openssl pkeyutl -verify` against `aws kms get-public-key`):
+4c. **Live AWS KMS Ed25519 signing proof (`#45`, requires pinned `nexus_v2@60f28c5c4b04dd9a89e27edf3c68471c289cec51` on host chart `0.1.22`, or `1dc0962` on host chart `<= 0.1.16`, and `spec.core.signer.kms: true`):** verify that `infra/datenbank` output `kern_signer.public_key_hex` equals the declared key in both `ConfigMap/nexus-cell-key-list` and `ConfigMap/nexus-kernel-input`, confirm `kernel-node` passes `/readyz` 200 and `kernel-node check`, and exercise both a real `POST /v1/gate` (`aenderung.entschieden`) signature and a real `POST /v1/checkpoint` (`note`) signature verified strictly against the raw 32-byte Ed25519 public key from `ConfigMap/<controllerNs>/nexus-cell-key-list` (requires Python `cryptography` locally):
 
 ```sh
 (
@@ -1962,10 +2001,13 @@ Expected output: two `review_submitted pr=<prNumber> user=pruefer-eins|pruefer-z
   SIGNER=$(cd infra/datenbank && INSTALLATION=$I terragrunt output -json kern_signer)
   KEY_ARN=$(printf '%s' "$SIGNER" | jq -er '.key_arn')
   PUB_HEX=$(printf '%s' "$SIGNER" | jq -er '.public_key_hex')
-  # Confirm declared public key reached BOTH workspace-controller's key list and kernel-node's input.json identically.
-  CTRL_PUB=$(kubectl --context "$I" -n "$CTRL_NS" get cm nexus-cell-key-list -o jsonpath='{.data.key-list\.json}' | jq -er '.keys[0].public')
-  NODE_PUB=$(kubectl --context "$I" -n core get cm nexus-kernel-input -o jsonpath='{.data.input\.json}' | jq -er '.keys.list.keys[0].public')
-  NODE_SVC_KEY=$(kubectl --context "$I" -n core get cm nexus-kernel-input -o jsonpath='{.data.input\.json}' | jq -er '.key_service.service_key')
+  # Confirm declared active signing key reached BOTH workspace-controller's key list and kernel-node's input.json identically.
+  NODE_INPUT=$(kubectl --context "$I" -n core get cm nexus-kernel-input -o jsonpath='{.data.input\.json}')
+  NODE_KEY_ID=$(printf '%s' "$NODE_INPUT" | jq -er '.key_service.key')
+  CTRL_PUB=$(kubectl --context "$I" -n "$CTRL_NS" get cm nexus-cell-key-list -o jsonpath='{.data.key-list\.json}' \
+    | jq -er --arg id "$NODE_KEY_ID" '.keys[] | select(.id == $id) | .public')
+  NODE_PUB=$(printf '%s' "$NODE_INPUT" | jq -er --arg id "$NODE_KEY_ID" '.keys.list.keys[] | select(.id == $id) | .public')
+  NODE_SVC_KEY=$(printf '%s' "$NODE_INPUT" | jq -er '.key_service.service_key')
   test "$PUB_HEX" = "$CTRL_PUB"
   test "$PUB_HEX" = "$NODE_PUB"
   test "$KEY_ARN" = "$NODE_SVC_KEY"
@@ -1976,13 +2018,323 @@ Expected output: two `review_submitted pr=<prNumber> user=pruefer-eins|pruefer-z
   test "$KMS_SPEC" = "ECC_NIST_EDWARDS25519"
   test "$KMS_USAGE" = "SIGN_VERIFY"
   test "$KMS_STATE" = "Enabled"
+  i=0; until kubectl --context "$I" -n core get deploy nexus-kernel-node >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for deploy/nexus-kernel-node" >&2; exit 1; }; sleep 2; done
   kubectl --context "$I" -n core wait deploy/nexus-kernel-node --for=condition=Available --timeout=300s
   kubectl --context "$I" -n core exec deploy/nexus-kernel-node -c node -- /usr/local/bin/kernel-node check
-  printf 'kms_signer_wired key_arn=%s public=%s\n' "$KEY_ARN" "$PUB_HEX"
+  printf 'kms_signer_wired key_id=%s key_arn=%s public=%s\n' "$NODE_KEY_ID" "$KEY_ARN" "$PUB_HEX"
 )
 ```
 
-Then from a caller holding `gate` (e.g. `workspace-controller` on a declaration-repo PR) and a caller granted the `checkpoint` right in `spec.core.operatorCalls` (rendered into `installationCalls`), capture the returned `POST /v1/gate` (`aenderung.entschieden`, signed over raw 32-byte `digest`) and `POST /v1/checkpoint` (`note`, a C2SP signed note carrying the trailing Ed25519 signature line) receipts and verify both Ed25519 signatures strictly against the raw 32-byte key `$PUB_HEX` from `ConfigMap/nexus-cell-key-list` (confirming `aenderung.entschieden` and checkpoint verification both pass against the declared KMS key and zero Secrets hold a signing key: `kubectl --context <installation> -n core get secret -o name` lists only `kern-db-ca`, `kern-migration-db`, `kern-node-db`, `forge-token`). **Default Gate bundle note (host chart `>= 0.1.18`):** `Application/kernel` now renders the default D21 + W2 + W1 Gate bundle instead of `rules: []` — enforcing `code-peer-approvals` (**1 non-author approval** for Class 0–2 PRs such as `streams/<name>.yaml` or `kernel/enterprise.generated.yaml`, and **2 non-author approvals from two distinct reviewing accounts** for Class 3 PRs touching `installation.yaml`, `tombstones.yaml`, or `enterprise/*`) plus `authority-no-grant` (`evidenz.befugnis.grant == 0`). A declaration-repo PR evaluated by `workspace-controller` that changes `installation.yaml` therefore needs **two distinct non-author reviewing accounts** to pass (`open: true`), whereas a Stream PR (`streams/<name>.yaml`) needs **one non-author reviewing account** (both passing and refused `POST /v1/gate` decisions return a KMS-signed `aenderung.entschieden` receipt).
+Next, capture and strictly verify a live KMS-signed `POST /v1/gate` (`aenderung.entschieden`, Ed25519 signature over the raw 32-byte `digest`) receipt AND a live KMS-signed `POST /v1/checkpoint` (`note`, C2SP signed note carrying the 4-byte key hash `sha256(origin + "\n\x01" + pub_bytes)[:4]` and 64-byte Ed25519 signature over the 4-line note body) receipt against `ConfigMap/<controllerNs>/nexus-cell-key-list`. The block below grants temporary `restricted` pod `b6-kms-probe` in `core` its SPIFFE SVID (`spiffe://<trustDomain>/core/b6-kms-probe`, declared under `spec.core.operatorCalls` with `{call: gate, objectType: pin}` and `{call: checkpoint}`), captures both JSON receipts, cleans up all temporary cluster objects on `EXIT`, and verifies both signatures strictly against the full key list (matching `ed25519`, `kinds`, `from`/`until` validity window, canonical `y < p` and non-small-order `A`/`R` points, and RFC 8032 §5.1.7 canonical `S < L`). To verify pre-captured JSON files instead of launching `b6-kms-probe`, export **both** `GATE_RECEIPT_FILE` and `CHECKPOINT_RECEIPT_FILE` (and optionally `GATE_TIME_MS` in epoch milliseconds to enforce `from`/`until` on the gate receipt as well) before running the subshell:
+
+```sh
+(
+  set -euo pipefail
+  I="<installation>"; CTRL_NS="<controllerNs>"
+  if [ "${GATE_RECEIPT_FILE:+1}" != "${CHECKPOINT_RECEIPT_FILE:+1}" ]; then
+    echo "set both GATE_RECEIPT_FILE and CHECKPOINT_RECEIPT_FILE, or neither" >&2
+    exit 1
+  fi
+
+  WORK=$(mktemp -d)
+  chmod 700 "$WORK"
+  SPAWNED_PROBE=0
+  cleanup() {
+    rc=$?
+    if [ "$SPAWNED_PROBE" -eq 1 ]; then
+      kubectl --context "$I" -n core delete pod b6-kms-probe --ignore-not-found >/dev/null || true
+      kubectl --context "$I" -n core delete configmap b6-kms-probe-helper --ignore-not-found >/dev/null || true
+      kubectl --context "$I" -n core delete networkpolicy b6-kms-probe-egress b6-kms-probe-ingress --ignore-not-found >/dev/null || true
+      kubectl --context "$I" delete clusterspiffeid b6-kms-probe --ignore-not-found >/dev/null || true
+    fi
+    rm -rf "$WORK"
+    exit "$rc"
+  }
+  trap cleanup EXIT
+
+  kubectl --context "$I" -n "$CTRL_NS" get cm nexus-cell-key-list -o jsonpath='{.data.key-list\.json}' > "$WORK/key-list.json"
+  test -s "$WORK/key-list.json"
+
+  GATE_JSON="${GATE_RECEIPT_FILE:-$WORK/gate.json}"
+  CKPT_JSON="${CHECKPOINT_RECEIPT_FILE:-$WORK/checkpoint.json}"
+  ACTIVE_KEY_ID=""
+  GATE_AT_MS="${GATE_TIME_MS:-}"
+
+  if [ -z "${GATE_RECEIPT_FILE:-}" ]; then
+    SPAWNED_PROBE=1
+    NODE_INPUT=$(kubectl --context "$I" -n core get cm nexus-kernel-input -o jsonpath='{.data.input\.json}')
+    ACTIVE_KEY_ID=$(printf '%s' "$NODE_INPUT" | jq -er '.key_service.key')
+    FACTORY=$(printf '%s' "$NODE_INPUT" | jq -er '.origin | split("/")[1]')
+    REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
+    HELPER_IMG=$(kubectl --context "$I" -n core get deploy nexus-kernel-node -o jsonpath='{.spec.template.spec.initContainers[?(@.name=="svid-first")].image}')
+    test -n "$HELPER_IMG"
+    PY_IMG="$REGISTRY/spiegel/docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67"
+    cat <<'YAML' | sed "s#__HELPER_IMG__#$HELPER_IMG#g; s#__PY_IMG__#$PY_IMG#g; s#__FACTORY__#$FACTORY#g" | kubectl --context "$I" apply -f - >/dev/null
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: b6-kms-probe
+spec:
+  spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/core/b6-kms-probe"
+  namespaceSelector:
+    matchLabels: {kubernetes.io/metadata.name: core}
+  podSelector:
+    matchLabels: {app: b6-kms-probe}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: b6-kms-probe-helper
+  namespace: core
+data:
+  helper.conf: |
+    agent_address = "/spiffe-workload-api/spire-agent.sock"
+    cert_dir = "/var/run/svid"
+    svid_file_name = "svid.pem"
+    svid_key_file_name = "svid_key.pem"
+    svid_bundle_file_name = "svid_bundle.pem"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: b6-kms-probe-egress
+  namespace: core
+spec:
+  podSelector: {matchLabels: {app: b6-kms-probe}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app.kubernetes.io/name: nexus-kernel, app.kubernetes.io/component: node}}}]
+      ports: [{protocol: TCP, port: 8443}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: b6-kms-probe-ingress
+  namespace: core
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: nexus-kernel, app.kubernetes.io/component: node}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: b6-kms-probe}}}]
+      ports: [{protocol: TCP, port: 8443}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: b6-kms-probe
+  namespace: core
+  labels: {app: b6-kms-probe}
+spec:
+  restartPolicy: OnFailure
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+  initContainers:
+    - name: svid-first
+      image: __HELPER_IMG__
+      command: ["/spiffe-helper", "-config", "/etc/spiffe-helper/helper.conf", "-daemon-mode=false"]
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumeMounts:
+        - {name: workload-api, mountPath: /spiffe-workload-api, readOnly: true}
+        - {name: helper-cfg, mountPath: /etc/spiffe-helper, readOnly: true}
+        - {name: svid, mountPath: /var/run/svid}
+  containers:
+    - name: probe
+      image: __PY_IMG__
+      env:
+        - {name: FACTORY, value: "__FACTORY__"}
+      command:
+        - python3
+        - -B
+        - -c
+        - |
+          import json, os, ssl, time, urllib.request
+          ctx = ssl.create_default_context(cafile="/var/run/svid/svid_bundle.pem")
+          ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+          ctx.load_cert_chain("/var/run/svid/svid.pem", "/var/run/svid/svid_key.pem")
+          base = "https://nexus-kernel-node.core.svc.cluster.local:8443"
+          def post(path, payload):
+              req = urllib.request.Request(base + path, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+              with urllib.request.urlopen(req, context=ctx, timeout=15) as r:
+                  assert r.status == 200, (path, r.status)
+                  return json.loads(r.read().decode("utf-8"))
+          now_ms = int(time.time() * 1000)
+          gate = post("/v1/gate", {
+              "kind": "pin",
+              "factory": os.environ["FACTORY"],
+              "stream": "probe",
+              "task": "betrieb/kms-probe",
+              "objects": ["probe/kms-verify"],
+              "body": {"probe": "kms-verify"},
+              "time": now_ms,
+          })
+          ckpt = post("/v1/checkpoint", {})
+          print(json.dumps({"gate_time_ms": now_ms, "gate": gate, "checkpoint": ckpt}))
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumeMounts:
+        - {name: svid, mountPath: /var/run/svid, readOnly: true}
+  volumes:
+    - {name: workload-api, csi: {driver: csi.spiffe.io, readOnly: true}}
+    - {name: helper-cfg, configMap: {name: b6-kms-probe-helper}}
+    - {name: svid, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+YAML
+    i=0; until kubectl --context "$I" -n core get pod b6-kms-probe >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 60 ] || { echo "timed out waiting for pod/b6-kms-probe" >&2; exit 1; }; sleep 2; done
+    if ! kubectl --context "$I" -n core wait pod/b6-kms-probe --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s; then
+      kubectl --context "$I" -n core get pod b6-kms-probe -o wide >&2 || true
+      kubectl --context "$I" -n core logs b6-kms-probe -c svid-first --tail=50 >&2 || true
+      kubectl --context "$I" -n core logs b6-kms-probe -c probe --tail=50 >&2 || true
+      exit 1
+    fi
+    kubectl --context "$I" -n core logs b6-kms-probe -c probe > "$WORK/receipts.json"
+    GATE_AT_MS=$(jq -er '.gate_time_ms' "$WORK/receipts.json")
+    jq -e '.gate' "$WORK/receipts.json" > "$GATE_JSON"
+    jq -e '.checkpoint' "$WORK/receipts.json" > "$CKPT_JSON"
+  fi
+
+  python3 - "$WORK/key-list.json" "$ACTIVE_KEY_ID" "$GATE_AT_MS" "$GATE_JSON" "$CKPT_JSON" <<'PY'
+import base64, datetime, hashlib, json, re, sys
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+ED25519_P = (1 << 255) - 19
+ED25519_L = 2**252 + 27742317777372353535851937790883648493
+# All 8 Ed25519 torsion points share exactly these 5 y coordinates (order 1, 2, 4, 8).
+Y8 = int.from_bytes(bytes.fromhex("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"), "little")
+SMALL_ORDER_Y = {0, 1, ED25519_P - 1, Y8, ED25519_P - Y8}
+
+def parse_rfc3339_ms(s, label):
+    if not isinstance(s, str) or not s.endswith("Z"):
+        raise SystemExit(f"{label}: expected RFC 3339 Z timestamp, got {s!r}")
+    dt = datetime.datetime.fromisoformat(s[:-1] + "+00:00")
+    return int(round(dt.timestamp() * 1000))
+
+def check_point(pt, label):
+    y = int.from_bytes(pt, "little") & ((1 << 255) - 1)
+    if y >= ED25519_P or y in SMALL_ORDER_Y:
+        raise SystemExit(f"{label}: non-canonical or small-order Ed25519 point")
+
+def check_sig_shape(sig_bytes, label):
+    if len(sig_bytes) != 64:
+        raise SystemExit(f"{label}: expected 64-byte Ed25519 signature, got {len(sig_bytes)}")
+    check_point(sig_bytes[:32], f"{label} R")
+    if int.from_bytes(sig_bytes[32:], "little") >= ED25519_L:
+        raise SystemExit(f"{label}: non-canonical Ed25519 S scalar")
+
+def verify_with_key(k, sig_bytes, msg_bytes):
+    try:
+        k["pub_key"].verify(sig_bytes, msg_bytes)
+        return True
+    except InvalidSignature:
+        return False
+
+def counts_at(k, at_ms):
+    return k["from_ms"] <= at_ms and (k["until_ms"] is None or at_ms < k["until_ms"])
+
+key_list_path, active_key_id, gate_at_s, gate_path, ckpt_path = sys.argv[1:6]
+gate_at_ms = int(gate_at_s) if gate_at_s else None
+
+raw_keys = json.load(open(key_list_path, encoding="utf-8")).get("keys")
+if not isinstance(raw_keys, list) or not raw_keys:
+    raise SystemExit("nexus-cell-key-list contains no keys")
+keys, seen_ids = [], set()
+for entry in raw_keys:
+    kid = entry.get("id", "")
+    if not isinstance(kid, str) or not kid or kid in seen_ids:
+        raise SystemExit(f"invalid or duplicate key id: {kid!r}")
+    seen_ids.add(kid)
+    if entry.get("scheme") != "ed25519":
+        continue
+    pub_hex = entry.get("public", "")
+    if not (isinstance(pub_hex, str) and re.fullmatch(r"[0-9a-f]{64}", pub_hex)):
+        raise SystemExit(f"key {kid!r}: invalid public key hex: {pub_hex!r}")
+    pub_bytes = bytes.fromhex(pub_hex)
+    check_point(pub_bytes, f"key {kid!r} public")
+    from_ms = parse_rfc3339_ms(entry.get("from"), f"key {kid!r} from")
+    until_ms = parse_rfc3339_ms(entry["until"], f"key {kid!r} until") if "until" in entry else None
+    if until_ms is not None and until_ms <= from_ms:
+        raise SystemExit(f"key {kid!r}: until <= from")
+    keys.append({
+        "id": kid,
+        "public": pub_hex,
+        "pub_bytes": pub_bytes,
+        "pub_key": Ed25519PublicKey.from_public_bytes(pub_bytes),
+        "kinds": set(entry.get("kinds") or []),
+        "from_ms": from_ms,
+        "until_ms": until_ms,
+    })
+
+if active_key_id:
+    active = [k for k in keys if k["id"] == active_key_id]
+    if len(active) != 1:
+        raise SystemExit(f"active signing key {active_key_id!r} not found in nexus-cell-key-list")
+    candidates = active
+else:
+    candidates = keys
+
+# 1. POST /v1/gate (aenderung.entschieden): Ed25519 over raw 32-byte digest.
+gate = json.load(open(gate_path, encoding="utf-8"))
+gate_digest = gate.get("digest", "")
+gate_sig_hex = gate.get("sig", "")
+if not (isinstance(gate_digest, str) and gate_digest.startswith("sha256:") and re.fullmatch(r"[0-9a-f]{64}", gate_digest[7:])):
+    raise SystemExit(f"gate receipt missing sha256:<64-hex> digest: {gate_digest!r}")
+if not (isinstance(gate_sig_hex, str) and re.fullmatch(r"[0-9a-f]{128}", gate_sig_hex)):
+    raise SystemExit(f"gate receipt missing 128-hex Ed25519 sig: {gate_sig_hex!r}")
+gate_sig = bytes.fromhex(gate_sig_hex)
+check_sig_shape(gate_sig, "gate")
+gate_msg = bytes.fromhex(gate_digest[7:])
+gate_key = next((
+    k for k in candidates
+    if "gate" in k["kinds"]
+    and (gate_at_ms is None or counts_at(k, gate_at_ms))
+    and verify_with_key(k, gate_sig, gate_msg)
+), None)
+if gate_key is None:
+    raise SystemExit("gate signature did not verify under any eligible ed25519 gate key in nexus-cell-key-list")
+
+# 2. POST /v1/checkpoint (C2SP signed-note): 4-line body + "\n\n— <origin> <b64(4-byte hash || 64-byte sig)>\n".
+ckpt = json.load(open(ckpt_path, encoding="utf-8"))
+note = ckpt.get("note", "")
+if not isinstance(note, str) or "\n\n" not in note:
+    raise SystemExit("checkpoint receipt missing C2SP signed note")
+body_part, sig_part = note.split("\n\n", 1)
+body_lines = body_part.split("\n")
+if len(body_lines) != 4:
+    raise SystemExit(f"expected 4-line checkpoint body, got {len(body_lines)}")
+origin, size_s, root_b64, time_s = body_lines
+if not (size_s.isdigit() and time_s.isdigit()):
+    raise SystemExit(f"invalid checkpoint size/time: {size_s!r}, {time_s!r}")
+ckpt_time_ms = int(time_s)
+if len(base64.b64decode(root_b64, validate=True)) != 32:
+    raise SystemExit("checkpoint Merkle root is not 32 bytes")
+if not sig_part.endswith("\n") or "\n" in sig_part[:-1]:
+    raise SystemExit(f"unexpected checkpoint signature section: {sig_part!r}")
+sig_line = sig_part[:-1]
+prefix = f"\u2014 {origin} "
+if not sig_line.startswith(prefix):
+    raise SystemExit(f"checkpoint signature line missing prefix {prefix!r}: {sig_line!r}")
+sig_raw = base64.b64decode(sig_line[len(prefix):], validate=True)
+if len(sig_raw) != 68:
+    raise SystemExit(f"expected 68-byte C2SP signature payload (4-byte hash + 64-byte sig), got {len(sig_raw)}")
+ckpt_sig = sig_raw[4:]
+check_sig_shape(ckpt_sig, "checkpoint")
+ckpt_msg = (body_part + "\n").encode("utf-8")
+ckpt_key = next((
+    k for k in candidates
+    if "checkpoint" in k["kinds"]
+    and counts_at(k, ckpt_time_ms)
+    and hashlib.sha256(origin.encode("utf-8") + b"\n\x01" + k["pub_bytes"]).digest()[:4] == sig_raw[:4]
+    and verify_with_key(k, ckpt_sig, ckpt_msg)
+), None)
+if ckpt_key is None:
+    raise SystemExit("checkpoint C2SP signature did not verify under any eligible ed25519 checkpoint key in nexus-cell-key-list")
+
+print(f"kms_receipts_verified gate_key={gate_key['id']} checkpoint_key={ckpt_key['id']} public={ckpt_key['public']} gate_digest={gate_digest} checkpoint_origin={origin} checkpoint_size={size_s}")
+PY
+)
+```
+
+Expected output: `kms_receipts_verified gate_key=<id> checkpoint_key=<id> public=<64-hex> gate_digest=sha256:<64-hex> checkpoint_origin=<trustDomain>/<factory>/journal checkpoint_size=<n>`, and zero Secrets in `core` hold a signing key (`kubectl --context <installation> -n core get secret -o name` lists only `kern-db-ca`, `kern-migration-db`, `kern-node-db`, `forge-token`, `kern-views-key`). **Default Gate bundle note (host chart `>= 0.1.18`):** `Application/kernel` renders the default D21 + W2 + W1 Gate bundle instead of `rules: []` — enforcing `code-peer-approvals` (**1 non-author approval** for Class 0–2 PRs such as `streams/<name>.yaml` or `kernel/enterprise.generated.yaml`, and **2 non-author approvals from two distinct reviewing accounts** for Class 3 PRs touching `installation.yaml`, `tombstones.yaml`, or `enterprise/*`) plus `authority-no-grant` (`evidenz.befugnis.principle == 0 && (evidenz.befugnis.grant == 0 || evidenz.code.approved >= 2)` — principle violations never pass, and authority grants require at least two non-author approvals, `jaystary/nexus-workspaces#119`). A declaration-repo PR evaluated by `workspace-controller` that changes `installation.yaml` therefore needs **two distinct non-author reviewing accounts** to pass (`open: true`), whereas a Stream PR (`streams/<name>.yaml`) needs **one non-author reviewing account** (both passing and refused `POST /v1/gate` decisions return a KMS-signed `aenderung.entschieden` receipt).
 
 4d. **Exporting `valuesObject` for `bind` check 9 / E2E Property 6 and live multi-source `kernel/enterprise.generated.yaml` proof (`#46`, requires pinned `nexus_v2@60f28c5c4b04dd9a89e27edf3c68471c289cec51` chart `0.2.0` / image `0.2.0-60f28c5`):** `Application/kernel` reads optional `$declaration/kernel/enterprise.generated.yaml` from `spec.sources[0]` (`git.declarationRepo` at `main`, `ignoreMissingValueFiles: true`) beneath `spec.sources[1].helm.valuesObject`. Export the live installation `valuesObject` (strictly non-secret values; Secrets are named only) to a standalone file outside `git.declarationRepo` for offline `bind` check 9 and E2E Property 6 `checksum/input` recomputation:
 
@@ -2044,6 +2396,201 @@ PY
 )
 ```
 
+**Live view-paging proof (`#71`, when `kernel/enterprise.generated.yaml` declares `declarations.views`):** verify `ConfigMap/core/nexus-kernel-input` carries `views_key == "/var/run/nexus/views-key/key"` and the declared view (`<viewName>`, e.g. `runs`), then run a temporary `restricted` pod (`b6-views-probe`) inside an active `usesKernel: true` Stream's virtual `default` namespace (matching the `4a` vCluster port-forward pattern so the synced pod holds `spiffe://<trustDomain>/stream/<stream>` at `/var/run/svid/`). The Stream must have `project` on a declared capability (via `streams.reads` or `declarations.calls`); if fewer than two visible runs exist yet in `<stream>`, pass `CAP_NAME="<capability>"` (and optional `BEGIN_INPUT_JSON='{}'` or explicit `CAP_VERSION="sha256:..."`) with a declared `start` row for `spiffe://<trustDomain>/stream/<stream>` in `declarations.authority.rows` so the probe opens the missing runs via `POST https://kernel.workspace.svc:8443/v1/begin` before paging `POST https://kernel.workspace.svc:8443/v1/views` with `limit: 1` (page 1 sealed `next` cursor -> page 2):
+
+```sh
+(
+  set -euo pipefail
+  I="<installation>"; STREAM="<usesKernel-true-stream>"; VIEW_NAME="<viewName>"
+  # Optional when < 2 runs exist yet in $STREAM (requires a start row for spiffe://<trustDomain>/stream/$STREAM):
+  CAP_NAME="${CAP_NAME:-}"; CAP_VERSION="${CAP_VERSION:-}"; BEGIN_INPUT_JSON="${BEGIN_INPUT_JSON:-{}}"
+
+  INPUT_JSON=$(kubectl --context "$I" -n core get cm nexus-kernel-input -o jsonpath='{.data.input\.json}')
+  printf '%s' "$INPUT_JSON" | jq -e --arg v "$VIEW_NAME" \
+    '.views_key == "/var/run/nexus/views-key/key" and any(.views[]?; .view == $v)' >/dev/null
+  FACTORY=$(printf '%s' "$INPUT_JSON" | jq -er '.factory // empty')
+  if [ -z "$FACTORY" ]; then
+    FACTORY=$(kubectl --context "$I" -n argocd get application kernel -o jsonpath='{.spec.sources[1].helm.valuesObject.factory}')
+  fi
+  test -n "$FACTORY"
+  if [ -z "$CAP_VERSION" ]; then
+    CAP_VERSION=$(printf '%s' "$INPUT_JSON" | python3 -c '
+import hashlib, json, sys
+inp = json.load(sys.stdin)
+cap_name = sys.argv[1]
+caps = inp.get("capabilities") or []
+new_runs = inp.get("new_runs") or {}
+if not cap_name and caps:
+    cap_name = caps[0].get("name", "")
+matches = [c for c in caps if c.get("name") == cap_name]
+if len(matches) > 1 and cap_name in new_runs:
+    matches = [c for c in matches if c.get("version") == new_runs[cap_name]]
+if len(matches) == 1 and isinstance(matches[0].get("declaration"), dict):
+    canon = json.dumps(matches[0]["declaration"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    print("sha256:" + hashlib.sha256(canon).hexdigest())
+' "$CAP_NAME")
+  fi
+
+  REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
+  HELPER_IMG=$(kubectl --context "$I" -n core get deploy nexus-kernel-node -o jsonpath='{.spec.template.spec.initContainers[?(@.name=="svid-first")].image}')
+  test -n "$HELPER_IMG"
+  PY_IMG="$REGISTRY/spiegel/docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67"
+  LABEL_PREFIX=$(kubectl --context "$I" get ns "stream-$STREAM" -o json \
+    | jq -er '[.metadata.labels | keys[] | select(endswith("/uses-kernel")) | sub("/uses-kernel$"; "")] | first')
+  test "$(kubectl --context "$I" get ns "stream-$STREAM" -o json | jq -er --arg k "$LABEL_PREFIX/uses-kernel" '.metadata.labels[$k]')" = "true"
+
+  WORK=$(mktemp -d); chmod 700 "$WORK"
+  KC="$WORK/kc-$STREAM.yaml"; PF_PID=""
+  cleanup() {
+    rc=$?
+    if [ -s "$KC" ]; then
+      kubectl --kubeconfig="$KC" -n default delete pod b6-views-probe --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+      kubectl --kubeconfig="$KC" -n default delete configmap b6-views-helper --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+    fi
+    [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null || true
+    rm -rf "$WORK"
+    exit "$rc"
+  }
+  trap cleanup EXIT
+
+  PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+  kubectl --context "$I" -n "stream-$STREAM" port-forward --address 127.0.0.1 "service/vc-$STREAM" "$PORT:443" >"$WORK/pf.log" 2>&1 &
+  PF_PID=$!
+  python3 - "$PORT" <<'PY' || { cat "$WORK/pf.log" >&2; exit 1; }
+import socket, sys, time
+port = int(sys.argv[1])
+end = time.time() + 20
+while time.time() < end:
+    try:
+        with socket.create_connection(("127.0.0.1", port), 0.25):
+            sys.exit(0)
+    except OSError:
+        time.sleep(0.2)
+sys.exit(1)
+PY
+  (umask 077; kubectl --context "$I" -n "stream-$STREAM" get secret "vc-$STREAM-access" -o jsonpath='{.data.config}' | base64 -d > "$KC")
+  CNAME=$(kubectl --kubeconfig="$KC" config view -o jsonpath='{.clusters[0].name}')
+  kubectl --kubeconfig="$KC" config set-cluster "$CNAME" --server="https://127.0.0.1:$PORT" --tls-server-name="vc-$STREAM.stream-$STREAM.svc" >/dev/null
+
+  kubectl --kubeconfig="$KC" -n default delete pod b6-views-probe --ignore-not-found >/dev/null
+  python3 - "$HELPER_IMG" "$PY_IMG" "$LABEL_PREFIX" "$FACTORY" "$STREAM" "$VIEW_NAME" "$CAP_VERSION" "$BEGIN_INPUT_JSON" <<'PY' | kubectl --kubeconfig="$KC" -n default apply -f - >/dev/null
+import json, sys
+helper_img, py_img, label_prefix, factory, stream, view_name, cap_version, begin_input = sys.argv[1:9]
+cm = {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {"name": "b6-views-helper", "namespace": "default"},
+    "data": {
+        "helper.conf": (
+            'agent_address = "/spiffe-workload-api/spire-agent.sock"\n'
+            'cert_dir = "/var/run/svid"\n'
+            'svid_file_name = "svid.pem"\n'
+            'svid_key_file_name = "svid_key.pem"\n'
+            'svid_bundle_file_name = "svid_bundle.pem"\n'
+        )
+    },
+}
+script = """
+import json, os, ssl, time, urllib.request
+view = os.environ["VIEW_NAME"]
+factory = os.environ["FACTORY"]
+stream = os.environ["STREAM_NAME"]
+cap_version = os.environ["CAP_VERSION"]
+begin_input = json.loads(os.environ["BEGIN_INPUT_JSON"])
+ctx = ssl.create_default_context(cafile="/var/run/svid/svid_bundle.pem")
+ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+ctx.load_cert_chain("/var/run/svid/svid.pem", "/var/run/svid/svid_key.pem")
+def post(path, body):
+    req = urllib.request.Request(
+        f"https://kernel.workspace.svc:8443{path}",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, context=ctx, timeout=15) as r:
+        assert r.status == 200, (path, r.status)
+        return json.loads(r.read().decode("utf-8"))
+existing = post("/v1/views", {"view": view, "limit": 2})
+need = max(0, 2 - len(existing["items"]))
+if need > 0:
+    assert cap_version, f"fewer than 2 runs visible in view {view!r} and CAP_VERSION is empty"
+    ts = int(time.time())
+    for idx in range(1, need + 1):
+        post("/v1/begin", {
+            "factory": factory,
+            "stream": stream,
+            "run": f"b6-views-{ts}-{idx}",
+            "capability_version": cap_version,
+            "input": begin_input,
+        })
+p1 = post("/v1/views", {"view": view, "limit": 1})
+assert len(p1["items"]) == 1 and isinstance(p1.get("next"), str) and p1["next"], p1
+p2 = post("/v1/views", {"view": view, "limit": 1, "cursor": p1["next"]})
+assert len(p2["items"]) == 1 and p2["items"][0] != p1["items"][0], (p1, p2)
+c1, c2, ttl = p1["items"][0].get("chain"), p2["items"][0].get("chain"), p1["ttlMs"]
+print(f"views_paging_ok view={view} page1={c1} page2={c2} ttlMs={ttl}")
+""".strip()
+pod = {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {"name": "b6-views-probe", "namespace": "default", "labels": {f"{label_prefix}/task": "b6-views-probe"}},
+    "spec": {
+        "restartPolicy": "Never",
+        "terminationGracePeriodSeconds": 10,
+        "automountServiceAccountToken": False,
+        "securityContext": {"runAsNonRoot": True, "runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532, "seccompProfile": {"type": "RuntimeDefault"}},
+        "initContainers": [{
+            "name": "svid-first",
+            "image": helper_img,
+            "command": ["/spiffe-helper", "-config", "/etc/spiffe-helper/helper.conf", "-daemon-mode=false"],
+            "resources": {"requests": {"cpu": "20m", "memory": "32Mi", "ephemeral-storage": "32Mi"}, "limits": {"cpu": "100m", "memory": "64Mi", "ephemeral-storage": "64Mi"}},
+            "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "runAsNonRoot": True, "runAsUser": 65532, "capabilities": {"drop": ["ALL"]}, "seccompProfile": {"type": "RuntimeDefault"}},
+            "volumeMounts": [
+                {"name": "workload-api", "mountPath": "/spiffe-workload-api", "readOnly": True},
+                {"name": "helper-cfg", "mountPath": "/etc/spiffe-helper", "readOnly": True},
+                {"name": "svid", "mountPath": "/var/run/svid"},
+            ],
+        }],
+        "containers": [{
+            "name": "probe",
+            "image": py_img,
+            "env": [
+                {"name": "FACTORY", "value": factory},
+                {"name": "STREAM_NAME", "value": stream},
+                {"name": "VIEW_NAME", "value": view_name},
+                {"name": "CAP_VERSION", "value": cap_version},
+                {"name": "BEGIN_INPUT_JSON", "value": begin_input},
+            ],
+            "command": ["python3", "-B", "-c", script],
+            "resources": {"requests": {"cpu": "20m", "memory": "64Mi", "ephemeral-storage": "32Mi"}, "limits": {"cpu": "200m", "memory": "128Mi", "ephemeral-storage": "64Mi"}},
+            "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "runAsNonRoot": True, "runAsUser": 65532, "capabilities": {"drop": ["ALL"]}, "seccompProfile": {"type": "RuntimeDefault"}},
+            "volumeMounts": [{"name": "svid", "mountPath": "/var/run/svid", "readOnly": True}],
+        }],
+        "volumes": [
+            {"name": "workload-api", "csi": {"driver": "csi.spiffe.io", "readOnly": True}},
+            {"name": "helper-cfg", "configMap": {"name": "b6-views-helper"}},
+            {"name": "svid", "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"}},
+        ],
+    },
+}
+print(json.dumps({"apiVersion": "v1", "kind": "List", "items": [cm, pod]}))
+PY
+
+  i=0; until kubectl --kubeconfig="$KC" -n default get pod b6-views-probe >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 60 ] || { echo "timed out waiting for pod/b6-views-probe" >&2; exit 1; }; sleep 2; done
+  if ! kubectl --kubeconfig="$KC" -n default wait pod/b6-views-probe --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s; then
+    kubectl --kubeconfig="$KC" -n default get pod b6-views-probe -o wide >&2 || true
+    kubectl --kubeconfig="$KC" -n default logs b6-views-probe -c svid-first --tail=50 >&2 || true
+    kubectl --kubeconfig="$KC" -n default logs b6-views-probe -c probe --tail=50 >&2 || true
+    exit 1
+  fi
+  kubectl --kubeconfig="$KC" -n default logs b6-views-probe -c probe
+)
+```
+
+Expected output: `views_paging_ok view=<viewName> page1=<chain1> page2=<chain2> ttlMs=300000`.
+
+**Enterprise Gate additions (`spec.core.gate`):** an enterprise's Gate additions file (matching the shape consumed by `throwaway-host`'s `THROWAWAY_GATE_RULES_FILE`: `{rules, required, names, nullable?, classes}`, carrying only the enterprise's own additions such as `enterprise-freigabe` and capability classes) is **not** loaded from Layer-1 `kernel/enterprise.generated.yaml` — `declarations.gate` stays Layer-2 installation-owned. To activate it on an AWS installation, merge those additions into `spec.core.gate.rules` in `infra/installationen/<installation>.yaml` while preserving every built-in installation rule (`code-peer-approvals`, `authority-no-grant`), `names`/`required` entries, and D21/W2/W1 class floors (`installation.yaml: 3`, `tombstones.yaml: 3`, `enterprise/*: 3`, `kernel/enterprise.generated.yaml: 2`, plus `adapters/*/adapter.yaml: 3`, `adapters/*/binding.json: 2`, `adapters/*/keys.json: 2` when W1 adapters are enabled) without overwriting existing installation rule names, and set `spec.core.gate.digest` to `sha256:<hex>` of the canonical JSON of `spec.core.gate.rules` (`infra/host/chart/vorlagen/core/application.yaml` checks the digest, duplicate rule names, non-empty `required.code`/`required.authority`, and all class floors fail-closed on `make ausrollen-plan`).
+
 **Recovery when a broken `kernel/enterprise.generated.yaml` freezes `Application/kernel`:** if a commit on `main` of `git.declarationRepo` leaves `kernel/enterprise.generated.yaml` invalid (failing Helm rendering, schema validation, or `kernel-node` load), `Application/kernel` stops syncing (`ComparisonError` / `Degraded`) and **installation-side updates and revocations (including `declarations.keys`, `declarations.gate`, and `installationCalls`) are frozen** until `Application/kernel` syncs cleanly again; normal authority-gated PRs also close with `gate-authority-behind` while `main` diverges from the running node's loaded authority digest. Recover by granting a temporary break-glass branch-protection override for the incident, reverting the broken commit on `main` of `git.declarationRepo`, immediately revoking the override, and confirming `Application/kernel` returns to `Synced/Healthy`:
 
 ```sh
@@ -2056,6 +2603,7 @@ PY
   git -C "$DECL_REPO_DIR" revert --no-edit "$BROKEN_COMMIT"
   git -C "$DECL_REPO_DIR" push origin HEAD:main
   # Immediately revoke the temporary branch-protection override, then verify Application/kernel and node recovery:
+  i=0; until kubectl --context "$I" -n argocd get application kernel >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 150 ] || { echo "timed out waiting for Application/kernel" >&2; exit 1; }; sleep 2; done
   kubectl --context "$I" -n argocd wait application/kernel --for=jsonpath='{.status.sync.status}'=Synced --timeout=300s
   kubectl --context "$I" -n argocd wait application/kernel --for=jsonpath='{.status.health.status}'=Healthy --timeout=300s
   kubectl --context "$I" -n core rollout status deploy/nexus-kernel-node --timeout=300s
@@ -2212,4 +2760,552 @@ PY
 
 Expected output: `preflight --dry-run: OK profile=throwaway-probe-host …`, `[PASS]` lines for host Kubernetes version and Gateway API CRDs, eight `PASS core-*` lines (`core-spire-server-and-agent`, `core-spire-csi-driver`, `core-spire-controller-manager-crd`, `core-gateway-service`, `core-otel-collector-service`, `core-host-ceiling-alerts`, `core-kernel-node-deployment`, `core-kernel-node-readyz`), and `core_preflight_ok passed=8/8`.
 
-5. For throw-away teardown, detach and remove all Streams (A6.6 step 7), then run `make abbauen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>`: `infra/datenbank` lifts `prevent_destroy` on `aws_db_instance.zentrale` and `aws_s3_bucket.kern_blobs` (`force_destroy = true`), preserves both `aws_kms_key.kern_signer` and `aws_kms_key_policy.kern_signer` in state via `-exclude` (so the kept signing key retains both Deny statements until manual deletion; for an installation last applied before this fix, run `TG_FILTER=./infra/datenbank make ausrollen INSTALLATION=<installation>` once before `make abbauen` so state drops the old policy-to-role dependency edge), and confirms 0 leftover buckets (`aws s3api head-bucket --bucket <installation>-<account>-kern-blobs` returns 404). Schedule deletion of the retained KMS keys (including `aws_kms_key.kern_signer`) via `Abbau einer Cell` step 5. Permanent installations keep `prevent_destroy = true` on `aws_s3_bucket.kern_blobs`, `aws_kms_key.kern_signer`, and `aws_kms_key_policy.kern_signer`.
+4f. **Live kernel archive, verify, and scratch-database restore proof (`#73`, `nexus_v2 #197`, `#201`, `#208`):** proves on AWS EKS with Pod Identity (`core/nexus-kernel-node`) and KMS Ed25519 signing (`kinds: [gate, checkpoint, report]`) that `nexus-kernel-node` rolls out cleanly with zero signer/config errors, signs a `POST /v1/gate` passage (`4c`), writes an archive to S3 via `POST /v1/archive` (`200`), verifies that archive from S3 inside the node container (`kernel-node verify sha256:<M>`), and restores + re-verifies it into an empty scratch database on RDS (`kernel-node restore sha256:<M>` and `kernel-node verify sha256:<M>`) with identical `projections` digest.
+
+**What lets `nexus-kernel-node` reach KMS and the object store:**
+- `infra/datenbank` attaches EKS Pod Identity to `ServiceAccount/core/nexus-kernel-node` with `s3:GetObject`, `s3:PutObject`, `s3:ListBucket` on `<installation>-<account>-kern-blobs` and `kms:Sign` on `aws_kms_key.kern_signer` (admitted by `aws_kms_key_policy.kern_signer`).
+- `infra/host/chart/vorlagen/core/namespace.yaml` renders `CiliumNetworkPolicy/core/nexus-kernel-pod-identity` opening TCP `80` to Cilium entity `host` for the EKS Pod Identity agent (`169.254.170.23:80`), because Cilium does not match Kubernetes `ipBlock` rules for link-local host traffic.
+- `infra/host/chart/vorlagen/core/application.yaml` passes `egress.objectStore` and `egress.keyService` (`0.0.0.0/0` excluding RFC 1918, link-local/IMDS, VPC, and Service CIDRs on TCP `443`) for public S3 and KMS endpoints; on installations routing S3/KMS through VPC interface/gateway endpoints or enforcing FQDN egress under Cilium, allow those VPC endpoint CIDRs or `s3.<region>.amazonaws.com` / `kms.<region>.amazonaws.com` on TCP `443` via `CiliumNetworkPolicy`.
+- `spec.core.operatorCalls` must grant `spiffe://<trustDomain>/core/b6-kms-probe` `{call: gate, objectType: pin}`, `{call: checkpoint}`, and `{call: archive}`.
+
+The subshell below runs steps 1–5 end-to-end: (1) confirms `deploy/nexus-kernel-node` rollout and zero `node-config-invalid|key-service-|signer-credentials-failed` log lines; (2–3) launches temporary `restricted` pod `b6-archive-probe` (`spiffe://<trustDomain>/core/b6-kms-probe`) to execute `POST /v1/gate` (`200`) and `POST /v1/archive` (`200` `{"manifest":"sha256:<M>","note":"…"}`); (4) runs `kernel-node verify sha256:<M>` inside `deploy/nexus-kernel-node`; (5) creates an empty scratch database `kern_restore_probe` owned by `kern_owner` via a short-lived `psql` pod in `zentrale` (keeping RDS master credentials strictly out of `core`), creates temporary `Secret/core/b6-restore-db` pointing `kern_owner` at `kern_restore_probe`, constructs a `restartPolicy: Never` pod directly from `deploy/nexus-kernel-node`'s `.spec.template` (preserving labels, `serviceAccountName`, volumes, and env so Pod Identity and NetworkPolicies apply, while dropping `restartPolicy: Always` sidecar initContainers and probes) to run `kernel-node restore sha256:<M>` and then `kernel-node verify sha256:<M>`, verifies `after == 0` and identical `projections` digest `<P>`, and drops the scratch database plus all temporary objects on `EXIT`:
+
+```sh
+(
+  set -euo pipefail
+  I="<installation>"; R="<region>"; F="<factory>"
+  VPC_CIDR=$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["spec"]["netz"]["cidr"])' "infra/installationen/$I.yaml")
+  REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
+  RDS_HOST=$(cd infra/datenbank && INSTALLATION=$I terragrunt output -json database | jq -er '.address')
+  MASTER_ARN=$(cd infra/datenbank && INSTALLATION=$I terragrunt output -json database | jq -er '.master_secret')
+  HELPER_IMG=$(kubectl --context "$I" -n core get deploy nexus-kernel-node -o jsonpath='{.spec.template.spec.initContainers[?(@.name=="svid-first")].image}')
+  PY_IMG="$REGISTRY/spiegel/docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67"
+  PG_REF=$(grep -m1 '^ghcr\.io/cloudnative-pg/postgresql:' infra/spiegel/images.txt)
+  test -n "$PG_REF"
+  PG_IMG="$REGISTRY/spiegel/$PG_REF"
+  TRUST_DOMAIN=$(kubectl --context "$I" -n core get cm nexus-kernel-input -o jsonpath='{.data.input\.json}' | jq -er '.workloads.trust_domain')
+  SCRATCH_DB="kern_restore_probe"
+
+  WORK=$(mktemp -d); chmod 700 "$WORK"
+  run_scratch_sql() {
+    local sql="$1"
+    kubectl --context "$I" -n zentrale delete pod b6-restore-db-admin --ignore-not-found >/dev/null 2>&1 || true
+    python3 - "$PG_IMG" "$RDS_HOST" "$sql" <<'PY' | kubectl --context "$I" -n zentrale apply -f - >/dev/null
+import json, sys
+pg_img, rds_host, sql = sys.argv[1:4]
+pod = {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {"name": "b6-restore-db-admin", "namespace": "zentrale", "labels": {"app": "b6-restore-db-admin"}},
+    "spec": {
+        "automountServiceAccountToken": False,
+        "enableServiceLinks": False,
+        "restartPolicy": "Never",
+        "securityContext": {"runAsNonRoot": True, "runAsUser": 26, "runAsGroup": 26, "fsGroup": 26, "seccompProfile": {"type": "RuntimeDefault"}},
+        "containers": [{
+            "name": "psql",
+            "image": pg_img,
+            "env": [
+                {"name": "PGHOST", "value": rds_host},
+                {"name": "PGPORT", "value": "5432"},
+                {"name": "PGDATABASE", "value": "postgres"},
+                {"name": "PGSSLMODE", "value": "verify-full"},
+                {"name": "PGSSLROOTCERT", "value": "/run/rds/ca.crt"},
+            ],
+            "command": ["/bin/bash", "-euo", "pipefail", "-c",
+                        'export PGUSER="$(cat /run/master/username)" PGPASSWORD="$(cat /run/master/password)"; psql -v ON_ERROR_STOP=1 -c "$1"',
+                        "--", sql],
+            "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"memory": "64Mi"}},
+            "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}},
+            "volumeMounts": [
+                {"name": "master", "mountPath": "/run/master", "readOnly": True},
+                {"name": "rds-ca", "mountPath": "/run/rds", "readOnly": True},
+                {"name": "tmp", "mountPath": "/tmp"},
+            ],
+        }],
+        "volumes": [
+            {"name": "master", "secret": {"secretName": "b6-restore-master", "defaultMode": 0o440}},
+            {"name": "rds-ca", "configMap": {"name": "b6-restore-rds-ca", "defaultMode": 0o444}},
+            {"name": "tmp", "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"}},
+        ],
+    },
+}
+print(json.dumps(pod))
+PY
+    i=0; until kubectl --context "$I" -n zentrale get pod b6-restore-db-admin >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 60 ] || { echo "timed out waiting for pod/b6-restore-db-admin" >&2; return 1; }; sleep 2; done
+    if ! kubectl --context "$I" -n zentrale wait pod/b6-restore-db-admin --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s >/dev/null; then
+      kubectl --context "$I" -n zentrale logs b6-restore-db-admin --tail=50 >&2 || true
+      return 1
+    fi
+    kubectl --context "$I" -n zentrale delete pod b6-restore-db-admin --ignore-not-found >/dev/null 2>&1 || true
+  }
+  cleanup() {
+    rc=$?
+    if kubectl --context "$I" -n zentrale get secret b6-restore-master >/dev/null 2>&1; then
+      run_scratch_sql "DROP DATABASE IF EXISTS $SCRATCH_DB WITH (FORCE);" >/dev/null 2>&1 || true
+    fi
+    kubectl --context "$I" -n core delete pod b6-archive-probe b6-restore-probe b6-restore-verify --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+    kubectl --context "$I" -n core delete cm b6-archive-probe-helper --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+    kubectl --context "$I" -n core delete secret b6-restore-db --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+    kubectl --context "$I" delete clusterspiffeid b6-archive-probe --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+    kubectl --context "$I" -n zentrale delete pod b6-restore-db-admin --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+    kubectl --context "$I" -n zentrale delete netpol b6-restore-db-admin --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+    kubectl --context "$I" -n zentrale delete secret b6-restore-master --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+    kubectl --context "$I" -n zentrale delete cm b6-restore-rds-ca --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+    rm -rf "$WORK"
+    exit "$rc"
+  }
+  trap cleanup EXIT
+
+  # 1. Node rollout and clean signer/config logs (#197)
+  kubectl --context "$I" -n core rollout status deploy/nexus-kernel-node --timeout=300s
+  ERR_COUNT=$(kubectl --context "$I" -n core logs deploy/nexus-kernel-node -c node | grep -cE 'node-config-invalid|key-service-|signer-credentials-failed' || true)
+  echo "node_signer_errors=$ERR_COUNT"
+  test "$ERR_COUNT" = "0"
+
+  # 2-3. One Gate passage (#201) + Archive to S3 via Pod Identity & KMS (#197)
+  kubectl --context "$I" -n core delete pod b6-archive-probe --ignore-not-found >/dev/null
+  cat <<'YAML' | sed "s#__TRUST_DOMAIN__#$TRUST_DOMAIN#g; s#__HELPER_IMG__#$HELPER_IMG#g; s#__PY_IMG__#$PY_IMG#g; s#__FACTORY__#$F#g" | kubectl --context "$I" apply -f - >/dev/null
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: b6-archive-probe
+spec:
+  className: spire-spire
+  spiffeIDTemplate: "spiffe://__TRUST_DOMAIN__/core/b6-kms-probe"
+  namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: core}}
+  podSelector: {matchLabels: {app: b6-archive-probe}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: b6-archive-probe-helper
+  namespace: core
+data:
+  helper.conf: |
+    agent_address = "/spiffe-workload-api/spire-agent.sock"
+    cert_dir = "/var/run/svid"
+    svid_file_name = "svid.pem"
+    svid_key_file_name = "svid_key.pem"
+    svid_bundle_file_name = "svid_bundle.pem"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: b6-archive-probe
+  namespace: core
+  labels: {app: b6-archive-probe}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+  initContainers:
+    - name: svid-first
+      image: __HELPER_IMG__
+      command: ["/spiffe-helper", "-config", "/etc/spiffe-helper/helper.conf", "-daemon-mode=false"]
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumeMounts:
+        - {name: workload-api, mountPath: /spiffe-workload-api, readOnly: true}
+        - {name: helper-cfg, mountPath: /etc/spiffe-helper, readOnly: true}
+        - {name: svid, mountPath: /var/run/svid}
+  containers:
+    - name: probe
+      image: __PY_IMG__
+      env: [{name: FACTORY, value: "__FACTORY__"}]
+      command:
+        - python3
+        - -B
+        - -c
+        - |
+          import json, os, ssl, time, urllib.request
+          ctx = ssl.create_default_context(cafile="/var/run/svid/svid_bundle.pem")
+          ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+          ctx.load_cert_chain("/var/run/svid/svid.pem", "/var/run/svid/svid_key.pem")
+          def post(path, body):
+              req = urllib.request.Request(
+                  f"https://nexus-kernel-node.core.svc.cluster.local:8443{path}",
+                  data=json.dumps(body).encode("utf-8"),
+                  headers={"Content-Type": "application/json"},
+                  method="POST",
+              )
+              with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
+                  assert r.status == 200, (path, r.status)
+                  return json.loads(r.read().decode("utf-8"))
+          gate = post("/v1/gate", {
+              "kind": "pin",
+              "factory": os.environ["FACTORY"],
+              "stream": "probe",
+              "task": "betrieb/archive-probe",
+              "objects": ["probe/archive-verify"],
+              "body": {"probe": "archive-verify"},
+              "time": int(time.time() * 1000),
+          })
+          arch = post("/v1/archive", {})
+          assert isinstance(arch.get("manifest"), str) and arch["manifest"].startswith("sha256:"), arch
+          assert isinstance(arch.get("note"), str) and "\n\n" in arch["note"], arch
+          print(json.dumps({"gate": gate, "archive": arch}))
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumeMounts: [{name: svid, mountPath: /var/run/svid, readOnly: true}]
+  volumes:
+    - {name: workload-api, csi: {driver: csi.spiffe.io, readOnly: true}}
+    - {name: helper-cfg, configMap: {name: b6-archive-probe-helper}}
+    - {name: svid, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+YAML
+  i=0; until kubectl --context "$I" -n core get pod b6-archive-probe >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 60 ] || { echo "timed out waiting for pod/b6-archive-probe" >&2; exit 1; }; sleep 2; done
+  if ! kubectl --context "$I" -n core wait pod/b6-archive-probe --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s; then
+    kubectl --context "$I" -n core logs b6-archive-probe -c svid-first --tail=50 >&2 || true
+    kubectl --context "$I" -n core logs b6-archive-probe -c probe --tail=50 >&2 || true
+    exit 1
+  fi
+  MANIFEST=$(kubectl --context "$I" -n core logs b6-archive-probe -c probe | jq -er '.archive.manifest')
+  echo "archive_ok manifest=$MANIFEST"
+
+  # 4. Verify in the running node container (reads S3 via Pod Identity, checks KMS checkpoint + gate signatures under key list)
+  VERIFY_LIVE=$(kubectl --context "$I" -n core exec deploy/nexus-kernel-node -c node -- /usr/local/bin/kernel-node verify "$MANIFEST")
+  echo "verify_live=$VERIFY_LIVE"
+  PROJ_LIVE=$(printf '%s' "$VERIFY_LIVE" | jq -er '.projections')
+  test -n "$PROJ_LIVE"
+
+  # 5. Create empty scratch database owned by kern_owner (master login stays strictly in namespace zentrale)
+  umask 077
+  kubectl --context "$I" -n core get secret kern-db-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > "$WORK/rds-ca.crt"
+  kubectl --context "$I" -n zentrale create configmap b6-restore-rds-ca --from-file=ca.crt="$WORK/rds-ca.crt" --dry-run=client -o yaml | kubectl --context "$I" apply -f - >/dev/null
+  MASTER_JSON=$(aws secretsmanager get-secret-value --region "$R" --secret-id "$MASTER_ARN" --query SecretString --output text)
+  printf '%s' "$MASTER_JSON" | jq -jr '.username' > "$WORK/m-user"
+  printf '%s' "$MASTER_JSON" | jq -jr '.password' > "$WORK/m-pass"
+  kubectl --context "$I" -n zentrale create secret generic b6-restore-master \
+    --from-file=username="$WORK/m-user" --from-file=password="$WORK/m-pass" \
+    --dry-run=client -o yaml | kubectl --context "$I" apply -f - >/dev/null
+  cat <<YAML | kubectl --context "$I" apply -f - >/dev/null
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: b6-restore-db-admin
+  namespace: zentrale
+spec:
+  podSelector: {matchLabels: {app: b6-restore-db-admin}}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{ipBlock: {cidr: $VPC_CIDR}}]
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+YAML
+  run_scratch_sql "DROP DATABASE IF EXISTS $SCRATCH_DB WITH (FORCE);"
+  run_scratch_sql "CREATE DATABASE $SCRATCH_DB OWNER kern_owner;"
+
+  # Derive scratch DB URL in core strictly from existing core/kern-migration-db (kern_owner)
+  kubectl --context "$I" -n core get secret kern-migration-db -o jsonpath='{.data.url}' | base64 -d \
+    | sed "s#/kern\$#/$SCRATCH_DB#" > "$WORK/scratch-url"
+  grep -q "/$SCRATCH_DB\$" "$WORK/scratch-url"
+  kubectl --context "$I" -n core create secret generic b6-restore-db \
+    --from-file=url="$WORK/scratch-url" --dry-run=client -o yaml | kubectl --context "$I" apply -f - >/dev/null
+
+  # Build one-shot restore and verify pods directly from deploy/nexus-kernel-node's pod template
+  run_from_node_template() {
+    local pod_name="$1" subcmd="$2"
+    kubectl --context "$I" -n core delete pod "$pod_name" --ignore-not-found >/dev/null
+    kubectl --context "$I" -n core get deploy nexus-kernel-node -o json \
+      | python3 - "$pod_name" "$subcmd" "$MANIFEST" <<'PY' | kubectl --context "$I" -n core apply -f - >/dev/null
+import json, sys
+pod_name, subcmd, manifest = sys.argv[1:4]
+dep = json.load(sys.stdin)
+tmpl = dep["spec"]["template"]
+spec = tmpl["spec"]
+spec["restartPolicy"] = "Never"
+spec.pop("affinity", None)
+# Keep only one-shot initContainers (drop restartPolicy: Always sidecars so pod terminates cleanly on completion).
+spec["initContainers"] = [c for c in spec.get("initContainers", []) if c.get("restartPolicy") != "Always"]
+node = next(c for c in spec["containers"] if c["name"] == "node")
+for k in ("livenessProbe", "readinessProbe", "startupProbe", "lifecycle", "ports"):
+    node.pop(k, None)
+node["command"] = ["/usr/local/bin/kernel-node", subcmd, manifest]
+node.pop("args", None)
+new_env = []
+found_db = False
+for e in node.get("env", []):
+    if e.get("name") == "NEXUS_NODE_ARCHIVE":
+        continue
+    if e.get("name") == "NEXUS_NODE_DATABASE":
+        new_env.append({"name": "NEXUS_NODE_DATABASE", "valueFrom": {"secretKeyRef": {"name": "b6-restore-db", "key": "url"}}})
+        found_db = True
+    else:
+        new_env.append(e)
+assert found_db, "NEXUS_NODE_DATABASE not found in node container env"
+node["env"] = new_env
+spec["containers"] = [node]
+pod = {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+        "name": pod_name,
+        "namespace": "core",
+        "labels": dict(tmpl["metadata"].get("labels", {}), **{"app.kubernetes.io/part-of": "b6-restore-drill"}),
+    },
+    "spec": spec,
+}
+print(json.dumps(pod))
+PY
+    i=0; until kubectl --context "$I" -n core get pod "$pod_name" >/dev/null 2>&1; do i=$((i + 1)); [ "$i" -lt 60 ] || { echo "timed out waiting for pod/$pod_name" >&2; return 1; }; sleep 2; done
+    if ! kubectl --context "$I" -n core wait "pod/$pod_name" --for=jsonpath='{.status.phase}'=Succeeded --timeout=300s >/dev/null; then
+      kubectl --context "$I" -n core get pod "$pod_name" -o wide >&2 || true
+      kubectl --context "$I" -n core logs "$pod_name" -c node --tail=50 >&2 || true
+      return 1
+    fi
+    kubectl --context "$I" -n core logs "$pod_name" -c node | tail -n 1
+  }
+
+  RESTORE_OUT=$(run_from_node_template b6-restore-probe restore)
+  echo "restore_scratch=$RESTORE_OUT"
+  printf '%s' "$RESTORE_OUT" | jq -e --arg p "$PROJ_LIVE" '.after == 0 and .projections == $p' >/dev/null
+
+  VERIFY_SCRATCH=$(run_from_node_template b6-restore-verify verify)
+  echo "verify_scratch=$VERIFY_SCRATCH"
+  printf '%s' "$VERIFY_SCRATCH" | jq -e --arg p "$PROJ_LIVE" '.after == 0 and .projections == $p' >/dev/null
+
+  printf 'archive_verify_restore_ok manifest=%s projections=%s\n' "$MANIFEST" "$PROJ_LIVE"
+)
+```
+
+Expected output: `deployment "nexus-kernel-node" successfully rolled out`, `node_signer_errors=0`, `archive_ok manifest=sha256:<M>`, `verify_live={"after":<n>,"note":"…","projections":"<P>"}`, `restore_scratch={"after":0,"note":"…","open":0,"projections":"<P>","reconciled":0}`, `verify_scratch={"after":0,"note":"…","projections":"<P>"}`, and `archive_verify_restore_ok manifest=sha256:<M> projections=<P>`.
+
+5. **Removing a Stream with `usesKernel: true` and throw-away teardown:** non-kernel Streams (`usesKernel: false`) still go `active -> detached` directly (`SPEC 4.6`, A6.6 step 7 `(1a)` -> `(1b)`). A Stream with `usesKernel: true` MUST drain through the kernel before detaching (`active -> draining -> detached -> tombstone`). Requires the A6.3 Forgejo port-forward (`kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/forgejo 8444:8444`) and the probe reviewing accounts (`pruefer-eins`, `pruefer-zwei`) created above:
+   - **(5a) Drain PR (`1` non-author approval under the default Gate bundle):** change `lifecycle: active` to `lifecycle: draining` in `streams/<stream>.yaml`, open the PR as `<probeUser>`, submit 1 official non-author `APPROVED` review (`pruefer-eins`), wait for both `<statusContext>/check` and `<statusContext>/gate` to report `success`, and merge:
+
+   ```sh
+   (
+     set -euo pipefail
+     I="<installation>"; REPO="<owner>/<repository>"; PROBE="<probeUser>"
+     STREAM="<usesKernel-true-stream>"; STATUS_CTX="<statusContext>"
+     WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+     CA="$WORK/forgejo-ca.crt"
+     kubectl --context "$I" -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "$CA"
+     umask 077
+     TOK=$(kubectl --context "$I" -n zentrale exec deploy/forgejo -c forgejo -- \
+       /app/gitea/forgejo-cli --config /etc/forgejo/app.ini admin user generate-access-token \
+       --username "$PROBE" --token-name "b6-drain-$(openssl rand -hex 4)" --scopes write:repository --raw | tr -d '\r\n')
+     printf 'Authorization: token %s\n' "$TOK" > "$WORK/probe.hdr"
+     fapi() {
+       curl -sSf --cacert "$CA" --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 \
+         -H "@$WORK/probe.hdr" -H 'Content-Type: application/json' "$@"
+     }
+
+     FILE_JSON=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/$STREAM.yaml?ref=main")
+     FILE_SHA=$(printf '%s' "$FILE_JSON" | jq -er '.sha')
+     CUR_YAML=$(printf '%s' "$FILE_JSON" | jq -er '.content' | tr -d '\r\n' | base64 -d)
+     NEXT_YAML=$(printf '%s\n' "$CUR_YAML" | sed 's/^\([[:space:]]*lifecycle:[[:space:]]*\)active[[:space:]]*$/\1draining/')
+     test "$NEXT_YAML" != "$CUR_YAML"
+     BRANCH="b6-drain-$STREAM-$(openssl rand -hex 3)"
+     SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$FILE_SHA" --arg br "$BRANCH" --arg msg "chore: drain stream $STREAM" \
+       --arg c "$(printf '%s\n' "$NEXT_YAML" | base64 | tr -d '\n')" \
+       '{sha:$sha,branch:"main",new_branch:$br,message:$msg,content:$c}')" \
+       "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/$STREAM.yaml" | jq -er '.commit.sha')
+     PR=$(fapi -X POST -d "$(jq -nc --arg t "Drain stream $STREAM" --arg br "$BRANCH" '{title:$t,head:$br,base:"main"}')" \
+       "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
+
+     REV_TOK=$(kubectl --context "$I" -n zentrale exec deploy/forgejo -c forgejo -- \
+       /app/gitea/forgejo-cli --config /etc/forgejo/app.ini admin user generate-access-token \
+       --username pruefer-eins --token-name "b6-rev-$(openssl rand -hex 4)" --scopes write:repository --raw | tr -d '\r\n')
+     printf 'Authorization: token %s\n' "$REV_TOK" > "$WORK/pruefer-eins.hdr"
+     curl -sSf --cacert "$CA" --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 \
+       -H "@$WORK/pruefer-eins.hdr" -H 'Content-Type: application/json' -X POST \
+       -d '{"event":"APPROVED","body":"probe peer review (drain)"}' \
+       "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/reviews" >/dev/null
+
+     CHECK_STATE=pending; GATE_STATE=pending
+     for _ in $(seq 36); do
+       STATUS_JSON=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status")
+       CHECK_STATE=$(printf '%s' "$STATUS_JSON" | jq -r --arg ctx "$STATUS_CTX/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+       GATE_STATE=$(printf '%s' "$STATUS_JSON" | jq -r --arg ctx "$STATUS_CTX/gate" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+       case "$CHECK_STATE" in failure|error) break ;; esac
+       if [ "$CHECK_STATE" = "success" ] && [ "$GATE_STATE" = "success" ]; then break; fi
+       sleep 5
+     done
+     echo "drain PR #$PR check=$CHECK_STATE gate=$GATE_STATE"
+     test "$CHECK_STATE" = "success" && test "$GATE_STATE" = "success"
+     fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
+       "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge" >/dev/null
+   )
+   ```
+
+   - **(5b) Wait for kernel quiesce (~90 s after merge; opening the `detached` PR earlier fails closed and `workspace-controller` does not recompute PR status without a new push):**
+
+   ```sh
+   (
+     set -euo pipefail
+     I="<installation>"; CTRL_NS="<controllerNs>"; STREAM="<usesKernel-true-stream>"
+     QUIESCED=false
+     for _ in $(seq 48); do
+       if kubectl --context "$I" -n "$CTRL_NS" logs -l app.kubernetes.io/name=workspace-controller --all-containers=true --since=15m --tail=-1 \
+         | jq -Rre --arg s "$STREAM" 'sub("^\\[[^]]+\\] "; "") | fromjson? | objects | ((.fields | objects | select(has("event"))) // .) | select(.event == "quiesce_stream_quiesced" and .stream == $s and .lifecycle == "draining" and .quiesced == true)' >/dev/null; then
+         QUIESCED=true
+         break
+       fi
+       sleep 5
+     done
+     echo "quiesce_stream_quiesced stream=$STREAM quiesced=$QUIESCED"
+     test "$QUIESCED" = "true"
+   )
+   ```
+
+   - **(5c) Detach PR (`1` non-author approval):** only after `quiesced=true`, change `lifecycle: draining` to `lifecycle: detached` in `streams/<stream>.yaml`, submit 1 official non-author `APPROVED` review (`pruefer-eins`), wait for `<statusContext>/check` and `<statusContext>/gate` = `success`, merge, and wait for `appproject`, `vcluster`, and `detached_prune_status` (`ready_for_deletion=true`):
+
+   ```sh
+   (
+     set -euo pipefail
+     I="<installation>"; CTRL_NS="<controllerNs>"; REPO="<owner>/<repository>"; PROBE="<probeUser>"
+     STREAM="<usesKernel-true-stream>"; STATUS_CTX="<statusContext>"
+     WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+     CA="$WORK/forgejo-ca.crt"
+     kubectl --context "$I" -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "$CA"
+     umask 077
+     TOK=$(kubectl --context "$I" -n zentrale exec deploy/forgejo -c forgejo -- \
+       /app/gitea/forgejo-cli --config /etc/forgejo/app.ini admin user generate-access-token \
+       --username "$PROBE" --token-name "b6-detach-$(openssl rand -hex 4)" --scopes write:repository --raw | tr -d '\r\n')
+     printf 'Authorization: token %s\n' "$TOK" > "$WORK/probe.hdr"
+     fapi() {
+       curl -sSf --cacert "$CA" --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 \
+         -H "@$WORK/probe.hdr" -H 'Content-Type: application/json' "$@"
+     }
+
+     FILE_JSON=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/$STREAM.yaml?ref=main")
+     FILE_SHA=$(printf '%s' "$FILE_JSON" | jq -er '.sha')
+     CUR_YAML=$(printf '%s' "$FILE_JSON" | jq -er '.content' | tr -d '\r\n' | base64 -d)
+     NEXT_YAML=$(printf '%s\n' "$CUR_YAML" | sed 's/^\([[:space:]]*lifecycle:[[:space:]]*\)draining[[:space:]]*$/\1detached/')
+     test "$NEXT_YAML" != "$CUR_YAML"
+     BRANCH="b6-detach-$STREAM-$(openssl rand -hex 3)"
+     SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$FILE_SHA" --arg br "$BRANCH" --arg msg "chore: detach stream $STREAM" \
+       --arg c "$(printf '%s\n' "$NEXT_YAML" | base64 | tr -d '\n')" \
+       '{sha:$sha,branch:"main",new_branch:$br,message:$msg,content:$c}')" \
+       "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/$STREAM.yaml" | jq -er '.commit.sha')
+     PR=$(fapi -X POST -d "$(jq -nc --arg t "Detach stream $STREAM" --arg br "$BRANCH" '{title:$t,head:$br,base:"main"}')" \
+       "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
+
+     REV_TOK=$(kubectl --context "$I" -n zentrale exec deploy/forgejo -c forgejo -- \
+       /app/gitea/forgejo-cli --config /etc/forgejo/app.ini admin user generate-access-token \
+       --username pruefer-eins --token-name "b6-rev-$(openssl rand -hex 4)" --scopes write:repository --raw | tr -d '\r\n')
+     printf 'Authorization: token %s\n' "$REV_TOK" > "$WORK/pruefer-eins.hdr"
+     curl -sSf --cacert "$CA" --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 \
+       -H "@$WORK/pruefer-eins.hdr" -H 'Content-Type: application/json' -X POST \
+       -d '{"event":"APPROVED","body":"probe peer review (detach)"}' \
+       "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/reviews" >/dev/null
+
+     CHECK_STATE=pending; GATE_STATE=pending
+     for _ in $(seq 36); do
+       STATUS_JSON=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status")
+       CHECK_STATE=$(printf '%s' "$STATUS_JSON" | jq -r --arg ctx "$STATUS_CTX/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+       GATE_STATE=$(printf '%s' "$STATUS_JSON" | jq -r --arg ctx "$STATUS_CTX/gate" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+       case "$CHECK_STATE" in failure|error) break ;; esac
+       if [ "$CHECK_STATE" = "success" ] && [ "$GATE_STATE" = "success" ]; then break; fi
+       sleep 5
+     done
+     echo "detach PR #$PR check=$CHECK_STATE gate=$GATE_STATE"
+     test "$CHECK_STATE" = "success" && test "$GATE_STATE" = "success"
+     fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
+       "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge" >/dev/null
+
+     kubectl --context "$I" -n argocd wait "appproject/stream-$STREAM" --for=delete --timeout=300s
+     kubectl --context "$I" -n "stream-$STREAM" wait pod -l app=vcluster --for=delete --timeout=300s
+     READY=false
+     for _ in $(seq 18); do
+       if kubectl --context "$I" -n "$CTRL_NS" logs -l app.kubernetes.io/name=workspace-controller --all-containers=true --since=15m --tail=-1 \
+         | jq -Rre --arg s "$STREAM" 'sub("^\\[[^]]+\\] "; "") | fromjson? | objects | ((.fields | objects | select(has("event"))) // .) | select(.event == "detached_prune_status" and .stream == $s and .ready_for_deletion == true)' >/dev/null; then
+         READY=true
+         break
+       fi
+       sleep 5
+     done
+     echo "detached_prune_status stream=$STREAM ready_for_deletion=$READY"
+     test "$READY" = "true"
+   )
+   ```
+
+   - **(5d) Tombstone PR (`2` distinct non-author approvals because `tombstones.yaml` is Class 3):** remove `streams/<stream>.yaml` and append `<stream>` to `tombstones.yaml` (preserving existing tombstones) on one branch, submit 2 distinct non-author `APPROVED` reviews (`pruefer-eins` and `pruefer-zwei`), wait for `<statusContext>/check` and `<statusContext>/gate` = `success`, merge, then remove snapshots and the Stream namespace and verify it is gone:
+
+   ```sh
+   (
+     set -euo pipefail
+     I="<installation>"; REPO="<owner>/<repository>"; PROBE="<probeUser>"
+     STREAM="<usesKernel-true-stream>"; STATUS_CTX="<statusContext>"; LABEL_PREFIX="<labelPrefix>"
+     WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+     CA="$WORK/forgejo-ca.crt"
+     kubectl --context "$I" -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "$CA"
+     umask 077
+     TOK=$(kubectl --context "$I" -n zentrale exec deploy/forgejo -c forgejo -- \
+       /app/gitea/forgejo-cli --config /etc/forgejo/app.ini admin user generate-access-token \
+       --username "$PROBE" --token-name "b6-tomb-$(openssl rand -hex 4)" --scopes write:repository --raw | tr -d '\r\n')
+     printf 'Authorization: token %s\n' "$TOK" > "$WORK/probe.hdr"
+     fapi() {
+       curl -sSf --cacert "$CA" --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 \
+         -H "@$WORK/probe.hdr" -H 'Content-Type: application/json' "$@"
+     }
+
+     FILE_SHA=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/$STREAM.yaml?ref=main" | jq -er '.sha')
+     TOMB_JSON=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/tombstones.yaml?ref=main")
+     TOMB_SHA=$(printf '%s' "$TOMB_JSON" | jq -er '.sha')
+     TOMB_CUR=$(printf '%s' "$TOMB_JSON" | jq -er '.content' | tr -d '\r\n' | base64 -d)
+     BRANCH="b6-delete-$STREAM-$(openssl rand -hex 3)"
+     fapi -X DELETE -d "$(jq -nc --arg sha "$FILE_SHA" --arg br "$BRANCH" --arg msg "chore: remove detached stream $STREAM" \
+       '{sha:$sha,branch:"main",new_branch:$br,message:$msg}')" \
+       "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/$STREAM.yaml" | jq -er '.commit.sha' >/dev/null
+     TOMB_NEW=$(printf '%s\n' "$TOMB_CUR" | python3 -c '
+import re, sys
+stream = sys.argv[1]
+items = []
+for line in sys.stdin:
+    line = line.split("#", 1)[0].strip()
+    m = re.match(r"^tombstones:\s*\[(.*)\]$", line)
+    if m:
+        items.extend(x.strip().strip("\"\x27") for x in m.group(1).split(",") if x.strip())
+    elif line.startswith("- "):
+        v = line[2:].strip().strip("\"\x27")
+        if v:
+            items.append(v)
+if stream not in items:
+    items.append(stream)
+sys.stdout.write("schema: workspaces/v1\ntombstones:\n" + "".join(f"  - {x}\n" for x in dict.fromkeys(items)))
+' "$STREAM")
+     TOMB_CONTENT=$(printf '%s\n' "$TOMB_NEW" | base64 | tr -d '\n')
+     SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$TOMB_SHA" --arg br "$BRANCH" --arg msg "chore: tombstone stream $STREAM" --arg c "$TOMB_CONTENT" \
+       '{sha:$sha,branch:$br,message:$msg,content:$c}')" \
+       "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/tombstones.yaml" | jq -er '.commit.sha')
+     PR=$(fapi -X POST -d "$(jq -nc --arg t "Remove and tombstone stream $STREAM" --arg br "$BRANCH" '{title:$t,head:$br,base:"main"}')" \
+       "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
+
+     for u in pruefer-eins pruefer-zwei; do
+       REV_TOK=$(kubectl --context "$I" -n zentrale exec deploy/forgejo -c forgejo -- \
+         /app/gitea/forgejo-cli --config /etc/forgejo/app.ini admin user generate-access-token \
+         --username "$u" --token-name "b6-rev-$(openssl rand -hex 4)" --scopes write:repository --raw | tr -d '\r\n')
+       printf 'Authorization: token %s\n' "$REV_TOK" > "$WORK/$u.hdr"
+       curl -sSf --cacert "$CA" --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 \
+         -H "@$WORK/$u.hdr" -H 'Content-Type: application/json' -X POST \
+         -d '{"event":"APPROVED","body":"probe peer review (tombstone)"}' \
+         "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/reviews" >/dev/null
+     done
+
+     CHECK_STATE=pending; GATE_STATE=pending
+     for _ in $(seq 36); do
+       STATUS_JSON=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status")
+       CHECK_STATE=$(printf '%s' "$STATUS_JSON" | jq -r --arg ctx "$STATUS_CTX/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+       GATE_STATE=$(printf '%s' "$STATUS_JSON" | jq -r --arg ctx "$STATUS_CTX/gate" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+       case "$CHECK_STATE" in failure|error) break ;; esac
+       if [ "$CHECK_STATE" = "success" ] && [ "$GATE_STATE" = "success" ]; then break; fi
+       sleep 5
+     done
+     echo "tombstone PR #$PR check=$CHECK_STATE gate=$GATE_STATE"
+     test "$CHECK_STATE" = "success" && test "$GATE_STATE" = "success"
+     fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
+       "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge" >/dev/null
+
+     kubectl --context "$I" -n argocd wait "application/stream-$STREAM" --for=delete --timeout=300s
+     kubectl --context "$I" -n "stream-$STREAM" delete volumesnapshot --all --ignore-not-found
+     kubectl --context "$I" label namespace "stream-$STREAM" "$LABEL_PREFIX/deletion-approved=true" --overwrite
+     kubectl --context "$I" delete namespace "stream-$STREAM" --timeout=600s
+     ! kubectl --context "$I" get namespace "stream-$STREAM" >/dev/null 2>&1
+   )
+   ```
+
+   - **(5e) Full throw-away teardown:** once all Streams are removed, run `make abbauen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>`: `infra/datenbank` lifts `prevent_destroy` on `aws_db_instance.zentrale` and `aws_s3_bucket.kern_blobs` (`force_destroy = true`), preserves both `aws_kms_key.kern_signer` and `aws_kms_key_policy.kern_signer` in state via `-exclude` (so the kept signing key retains both Deny statements until manual deletion; for an installation last applied before this fix, run `TG_FILTER=./infra/datenbank make ausrollen INSTALLATION=<installation>` once before `make abbauen` so state drops the old policy-to-role dependency edge), `infra/external-secrets` removes `core/kern-views-key` with `recovery_window_in_days = 0`, and confirms 0 leftover buckets (`aws s3api head-bucket --bucket <installation>-<account>-kern-blobs` returns 404). Schedule deletion of the retained KMS keys (including `aws_kms_key.kern_signer`) via `Abbau einer Cell` step 5. Permanent installations keep `prevent_destroy = true` on `aws_s3_bucket.kern_blobs`, `aws_kms_key.kern_signer`, and `aws_kms_key_policy.kern_signer`.

@@ -773,11 +773,11 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                 if t_from is not None and t_until is not None and t_until <= t_from:
                     out.append(f"{name}: spec.core.keyList.list.keys[{idx}].until ({k['until']}) must be after from ({k['from']})")
         if signer_kms:
-            s_kinds = signer.get("kinds", ["gate", "checkpoint"])
-            missing_kinds = [k for k in ("gate", "checkpoint") if not isinstance(s_kinds, list) or k not in s_kinds]
+            s_kinds = signer.get("kinds", ["gate", "checkpoint", "report"])
+            missing_kinds = [k for k in ("gate", "checkpoint", "report") if not isinstance(s_kinds, list) or k not in s_kinds]
             if missing_kinds:
                 out.append(
-                    f"{name}: spec.core.signer.kinds must include both 'gate' and 'checkpoint' "
+                    f"{name}: spec.core.signer.kinds must include 'gate', 'checkpoint', and 'report' "
                     f"(missing: {', '.join(missing_kinds)})"
                 )
             s_from_raw = signer.get("from", "1970-01-01T00:00:00Z")
@@ -811,10 +811,10 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(f"{name}: spec.core.signer.key {s_key!r} is not present in spec.core.keyList.list.keys")
                 else:
                     s_kinds = keys_by_id[s_key].get("kinds")
-                    missing_kinds = [k for k in ("gate", "checkpoint") if not isinstance(s_kinds, list) or k not in s_kinds]
+                    missing_kinds = [k for k in ("gate", "checkpoint", "report") if not isinstance(s_kinds, list) or k not in s_kinds]
                     if missing_kinds:
                         out.append(
-                            f"{name}: spec.core.signer.key {s_key!r} must include kinds 'gate' and 'checkpoint' "
+                            f"{name}: spec.core.signer.key {s_key!r} must include kinds 'gate', 'checkpoint', and 'report' "
                             f"in spec.core.keyList.list.keys (missing: {', '.join(missing_kinds)})"
                         )
         publish = core.get("publish")
@@ -1020,6 +1020,20 @@ def manifest_findings(paths, schema):
                     out.append(
                         f"{path.name}: external-secrets/eingabe/{path.name} {section}.{ctrl_ns} "
                         f"must not declare {c_secret!r} (owned solely by infra/zentrale/keycloak)"
+                    )
+        if isinstance(dig(doc, "spec", "core"), dict) and es_file.is_file():
+            es_doc = parse_yaml(es_file.read_text(encoding="utf-8"))
+            if not isinstance(dig(es_doc, "namensraeume"), dict) or "core" not in es_doc["namensraeume"]:
+                out.append(
+                    f"{path.name}: external-secrets/eingabe/{path.name} namensraeume must include 'core' "
+                    "when spec.core is declared"
+                )
+            for section in ("namensraeume", "uebernahme", "erzeugen"):
+                sec_entry = dig(es_doc, section, "core")
+                if isinstance(sec_entry, (list, dict)) and "kern-views-key" in sec_entry:
+                    out.append(
+                        f"{path.name}: external-secrets/eingabe/{path.name} {section}.core "
+                        "must not declare 'kern-views-key' (owned solely by infra/external-secrets)"
                     )
         if port is not None:
             if port in ports:

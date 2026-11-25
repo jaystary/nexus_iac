@@ -91,6 +91,7 @@
         "tombstones.yaml" 3)
       "names" (dict
         "evidenz.befugnis.grant" "int"
+        "evidenz.befugnis.principle" "int"
         "evidenz.code.approved" "int")
       "required" (dict
         "authority" (list "authority-no-grant")
@@ -104,8 +105,8 @@
         (dict
           "name" "authority-no-grant"
           "gilt" "art == \"authority\""
-          "regel" "evidenz.befugnis.grant == 0"
-          "meldung" "authority grant count must be zero")) }}
+          "regel" "evidenz.befugnis.principle == 0 && (evidenz.befugnis.grant == 0 || evidenz.code.approved >= 2)"
+          "meldung" "authority principle violation is forbidden and authority grants require at least two non-author approvals")) }}
 {{- with $core.gate }}
 {{- $gateRules = .rules }}
 {{- /* Guard UTF-8 vs UTF-16 map key order parity (all keys < U+E000 sort identically in UTF-8 and RFC 8785 UTF-16). */ -}}
@@ -346,8 +347,9 @@ spec:
             databaseCa: kern-db-ca
             objectStore: ""
             forgeToken: forge-token
-            # Optional in nexus_v2@60f28c5 (N21a): pinned empty so enterprise values cannot inject a Secret name until views are declared by the installation.
-            viewsKey: ""
+            # Cursor sealing key (Issue #71, nexus_v2@60f28c5 N21a): pinned to the installation's own Secret synced by
+            # ExternalSecret/kern-views-key so declarations.views renders while enterprise values cannot substitute another Secret.
+            viewsKey: kern-views-key
           spire:
             helper: {{ printf "%s/spiegel/ghcr.io/spiffe/spiffe-helper@sha256:58f28329f6be32ab5a80248931845157d858f0aebdf7e462217a43f019e3452f" .Values.installation.registry | quote }}
             driver: csi.spiffe.io
