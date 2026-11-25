@@ -6,6 +6,11 @@ include "root" {
   expose = true
 }
 
+locals {
+  # Every KMS key and key policy of the root stays with its state entry when a throw-away installation ends.
+  schluessel = ["aws_kms_key.kern_signer", "aws_kms_key_policy.kern_signer"]
+}
+
 dependencies {
   paths = ["../cell", "../cell-addons"]
 }
@@ -29,11 +34,11 @@ generate "abbau" {
   EOF
 }
 
-# The teardown never deletes a KMS key nor schedules its deletion (decision of the owner): it stays with its state entry.
+# The teardown never deletes a KMS key or resets its key policy (decision of the owner): both stay with their state entries.
 terraform {
   extra_arguments "kms" {
     commands  = ["plan", "apply", "destroy"]
-    arguments = include.root.locals.zerstoeren ? ["-exclude=aws_kms_key.kern_signer"] : []
+    arguments = include.root.locals.zerstoeren ? [for k in local.schluessel : "-exclude=${k}"] : []
   }
 }
 
