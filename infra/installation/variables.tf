@@ -70,6 +70,15 @@ variable "workspaces" {
       serviceAccount    = string
       webhookSecretName = string
     })
+    connect = optional(object({
+      clientId                 = string
+      hostname                 = optional(string)
+      entryPort                = optional(number)
+      rightsFile               = optional(string)
+      identityGroupUrlTemplate = optional(string)
+      credentialsSecretName    = optional(string)
+      secretVersion            = optional(number)
+    }))
     catalogSources = list(string)
     sizes = map(object({
       controlPlane = object({

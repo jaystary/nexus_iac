@@ -74,6 +74,8 @@ IMAGE_RELEASES = {
     "docker.io/envoyproxy/ratelimit:3dfe2f9a@sha256:c695e3a40d6047621ed05346147f23c919beb50a7943b1e32a241b549362a93f": "2026-11-13T17:22:36.980849143Z",
     "docker.io/valkey/valkey:8.1.11-alpine@sha256:2602ace2be6569bc2bbb06f873776516ab9089821525be34f4305c67eb9db02a": "2026-10-27T01:54:05.772490483Z",
     "ghcr.io/spiffe/spiffe-helper:0.12.3@sha256:58f28329f6be32ab5a80248931845157d858f0aebdf7e462217a43f019e3452f": "2026-10-28T03:54:12.688825456Z",
+    # Issue #59, connect page oauth2-proxy sidecar: multi-arch index (amd64+arm64), linux/arm64 creation instant read on 2026-11-25.
+    "quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048": "2026-11-05T15:20:02.381672788Z",
 }
 
 

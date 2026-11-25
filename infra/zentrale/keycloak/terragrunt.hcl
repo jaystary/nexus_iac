@@ -7,12 +7,16 @@ include "root" {
 
 locals {
   endet = include.root.locals.endet
-  # Keycloak data of an installation without an end is never deleted (AGENTS.md): every resource of this root, read from its
-  # .tf files so a new one is covered.
-  objekte = concat([], [
-    for f in fileset(get_terragrunt_dir(), "*.tf") : regexall("(?m)^resource \"([a-z0-9_]+)\" \"([a-z0-9_]+)\"", file("${get_terragrunt_dir()}/${f}"))
-    if length(regexall("override\\.tf$", f)) == 0
-  ]...)
+  # Keycloak data and secret containers of an installation without an end are never deleted (AGENTS.md): every resource of
+  # this root, read from its .tf files so a new one is covered — excluding aws_secretsmanager_secret_version, whose
+  # secret_string_wo_version rotation is ForceNew in hashicorp/aws 6.69.1 while aws_secretsmanager_secret stays protected.
+  objekte = [
+    for o in concat([], [
+      for f in fileset(get_terragrunt_dir(), "*.tf") : regexall("(?m)^resource \"([a-z0-9_]+)\" \"([a-z0-9_]+)\"", file("${get_terragrunt_dir()}/${f}"))
+      if length(regexall("override\\.tf$", f)) == 0
+    ]...) : o
+    if o[0] != "aws_secretsmanager_secret_version"
+  ]
 }
 
 dependencies {

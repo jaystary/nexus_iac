@@ -1,7 +1,76 @@
 {{- /* Without spec.eintritt.domain the installation has no entry. */}}
 {{- if (.Values.spec.eintritt | default dict).domain }}
-# The entry: one Gateway that passes TLS through by server name to each Stream's API server. No load balancer: the
-# parameters make its Service a ClusterIP (the controller's default is LoadBalancer), reached through kubectl port-forward.
+{{- $connect := (.Values.spec.workspaces | default dict).connect }}
+{{- $connectHost := "" }}
+{{- $connectForwardedHost := "" }}
+{{- $ctrlNs := "" }}
+{{- if $connect }}
+{{- $connectHost = $connect.hostname | default (printf "connect.%s" .Values.spec.eintritt.domain) }}
+{{- $connectPort := int ($connect.entryPort | default 443) }}
+{{- $connectForwardedHost = ternary $connectHost (printf "%s:%d" $connectHost $connectPort) (eq $connectPort 443) }}
+{{- $ctrlNs = required "spec.workspaces.controller.namespace is required with spec.workspaces.connect" ((.Values.spec.workspaces.controller | default dict).namespace) }}
+# Installation-local CA and leaf TLS certificate for the optional connect page HTTPS listener (SPEC 4.4, Issue #59).
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: entry-selfsigned
+  namespace: agentgateway-system
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: entry-ca
+  namespace: agentgateway-system
+spec:
+  isCA: true
+  commonName: {{ .Values.installation.name }}-entry-ca
+  secretName: entry-ca
+  duration: 8760h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  issuerRef:
+    name: entry-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: entry-ca
+  namespace: agentgateway-system
+spec:
+  ca: {secretName: entry-ca}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: entry-connect-tls
+  namespace: agentgateway-system
+spec:
+  secretName: entry-connect-tls
+  duration: 2160h
+  renewBefore: 360h
+  dnsNames:
+    - {{ $connectHost | quote }}
+  usages:
+    - digital signature
+    - server auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: entry-ca
+    kind: Issuer
+---
+{{- end }}
+# The entry: one Gateway that passes TLS through by server name to each Stream's API server, and optionally terminates TLS
+# for the self-service Stream connect page (spec.workspaces.connect). No load balancer: the parameters make its Service a
+# ClusterIP (the controller's default is LoadBalancer), reached through kubectl port-forward.
 # Their CRDs (agentgateway/crds.yaml, gateway-api/crds.yaml) sync in the same Application and come first.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayParameters
@@ -67,4 +136,59 @@ spec:
             matchExpressions:
               - key: {{ .Values.installation.labelPrefix }}/stream
                 operator: Exists
+{{- if $connect }}
+    - name: connect
+      protocol: HTTPS
+      port: 443
+      hostname: {{ $connectHost | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: entry-connect-tls
+      allowedRoutes:
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ctrlNs | quote }}
+---
+# Strip client-supplied identity/forwarding headers and overwrite X-Forwarded-{For,Host,Proto} before routing to oauth2-proxy.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: entry-connect-headers
+  namespace: agentgateway-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: connect
+  traffic:
+    phase: PreRouting
+    transformation:
+      request:
+        set:
+          - name: x-forwarded-for
+            value: "string(source.address)"
+          - name: x-forwarded-host
+            value: {{ printf "%q" $connectForwardedHost | quote }}
+          - name: x-forwarded-proto
+            value: '"https"'
+        remove:
+          - forwarded
+          - x-forwarded-uri
+          - x-forwarded-port
+          - x-real-ip
+          - x-forwarded-user
+          - x-forwarded-groups
+          - x-forwarded-email
+          - x-forwarded-preferred-username
+          - x-forwarded-client-cert
+{{- end }}
 {{- end }}

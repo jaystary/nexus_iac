@@ -554,9 +554,9 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
     """Rules of one manifest the schema cannot express alone; konto is its parsed account file, if there is one; zentrale: the
     installation has infra/zentrale/eingabe/<name>; spec.identity or spec.git counts as a Zentrale as well."""
     out, spec = [], doc.get("spec", {})
-    # spec.identity, spec.git or spec.core means a Zentrale too: infra/datenbank and infra/zentrale/wurzel read their sections.
-    if zentrale or "identity" in spec or "git" in spec or "core" in spec:
-        out += [f"{name}: spec.{'.'.join(k)} is required with a Zentrale (spec.identity, spec.git, spec.core or infra/zentrale/eingabe/{name})"
+    # spec.identity, spec.git, spec.core or spec.workspaces.connect means a Zentrale too: infra/datenbank, infra/zentrale/wurzel and infra/zentrale/keycloak read their sections.
+    if zentrale or "identity" in spec or "git" in spec or "core" in spec or dig(spec, "workspaces", "connect") is not None:
+        out += [f"{name}: spec.{'.'.join(k)} is required with a Zentrale (spec.identity, spec.git, spec.core, spec.workspaces.connect or infra/zentrale/eingabe/{name})"
                 for k in ZENTRALE_PFLICHT if dig(spec, *k) is None]
     if "git" in spec or "core" in spec:
         out += [f"{name}: spec.{'.'.join(k)} is required with spec.git or spec.core (for infra/installation)"
@@ -667,8 +667,46 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
             for req in (("workspaces", "installationChart"), ("workspaces", "controller", "image"), ("git", "declarationRepo")):
                 if dig(spec, *req) is None:
                     out.append(f"{name}: spec.{'.'.join(req)} is required when spec.workspaces.installationReady is true")
+        connect = ws.get("connect")
+        if isinstance(connect, dict):
+            c_id = connect.get("clientId")
+            ctrl_cid = dig(spec, "identity", "controllerClientId")
+            k_aud = dig(spec, "core", "kernelAudience")
+            if isinstance(c_id, str):
+                if c_id == "forgejo":
+                    out.append(f"{name}: spec.workspaces.connect.clientId must not be reserved 'forgejo'")
+                if isinstance(ctrl_cid, str) and c_id == ctrl_cid:
+                    out.append(f"{name}: spec.workspaces.connect.clientId ({c_id!r}) must be distinct from spec.identity.controllerClientId")
+                if isinstance(k_aud, str) and c_id == k_aud:
+                    out.append(f"{name}: spec.workspaces.connect.clientId ({c_id!r}) must be distinct from spec.core.kernelAudience")
+            c_secret = connect.get("credentialsSecretName", "workspace-connect-oauth2")
+            wh_secret = dig(ws, "controller", "webhookSecretName")
+            if isinstance(c_secret, str):
+                if c_secret == "git-token":
+                    out.append(f"{name}: spec.workspaces.connect.credentialsSecretName must not be reserved 'git-token'")
+                if isinstance(wh_secret, str) and c_secret == wh_secret:
+                    out.append(f"{name}: spec.workspaces.connect.credentialsSecretName ({c_secret!r}) must be distinct from spec.workspaces.controller.webhookSecretName")
+            domain = dig(spec, "eintritt", "domain")
+            streams = dig(spec, "identity", "streams") or []
+            c_host = connect.get("hostname")
+            if isinstance(c_host, str) and isinstance(domain, str):
+                suffix = f".{domain}"
+                label = c_host[:-len(suffix)] if c_host.endswith(suffix) else ""
+                if not label or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label):
+                    out.append(f"{name}: spec.workspaces.connect.hostname ({c_host!r}) must equal <dnsLabel>.{domain}")
+                elif label in streams:
+                    out.append(f"{name}: spec.workspaces.connect.hostname label {label!r} collides with spec.identity.streams")
+            elif c_host is None and "connect" in streams:
+                out.append(f"{name}: default connect hostname label 'connect' collides with spec.identity.streams; set spec.workspaces.connect.hostname")
     core = spec.get("core")
     if isinstance(core, dict):
+        k_aud = core.get("kernelAudience")
+        if isinstance(k_aud, str):
+            if k_aud == "forgejo":
+                out.append(f"{name}: spec.core.kernelAudience must not be reserved 'forgejo'")
+            ctrl_cid = dig(spec, "identity", "controllerClientId")
+            if isinstance(ctrl_cid, str) and k_aud == ctrl_cid:
+                out.append(f"{name}: spec.core.kernelAudience ({k_aud!r}) must be distinct from spec.identity.controllerClientId")
         k_chart_commit = dig(core, "kernelChart", "commit")
         if isinstance(k_chart_commit, str) and re.fullmatch(r"[0-9a-f]{40}", k_chart_commit):
             pin_commit = kernel_pin_commit()
@@ -970,6 +1008,19 @@ def manifest_findings(paths, schema):
         if name != path.stem:
             out.append(f"{path.name}: metadata.name {name!r} must equal the file name")
         out += manifest_findings_of(doc, path.name, konto, (path.parent.parent / "zentrale" / "eingabe" / path.name).is_file())
+        connect = dig(doc, "spec", "workspaces", "connect")
+        ctrl_ns = dig(doc, "spec", "workspaces", "controller", "namespace")
+        es_file = path.parent.parent / "external-secrets" / "eingabe" / path.name
+        if isinstance(connect, dict) and isinstance(ctrl_ns, str) and es_file.is_file():
+            es_doc = parse_yaml(es_file.read_text(encoding="utf-8"))
+            c_secret = connect.get("credentialsSecretName", "workspace-connect-oauth2")
+            for section in ("namensraeume", "uebernahme", "erzeugen"):
+                sec_entry = dig(es_doc, section, ctrl_ns)
+                if isinstance(sec_entry, (list, dict)) and c_secret in sec_entry:
+                    out.append(
+                        f"{path.name}: external-secrets/eingabe/{path.name} {section}.{ctrl_ns} "
+                        f"must not declare {c_secret!r} (owned solely by infra/zentrale/keycloak)"
+                    )
         if port is not None:
             if port in ports:
                 out.append(f"{path.name}: tunnelPort {port} is also used by {ports[port]}")

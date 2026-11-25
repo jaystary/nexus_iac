@@ -163,7 +163,7 @@ def second_installation_manifest() -> dict:
         "installationReady": False,
         "installationChart": {
             "commit": pin["commit"],
-            "version": "0.1.1",
+            "version": "0.1.5",
             "digest": "sha256:" + "7" * 64,
         },
         "controller": {
@@ -171,6 +171,14 @@ def second_installation_manifest() -> dict:
             "serviceAccount": "suedsee-ctrl-sa",
             "webhookSecretName": "suedsee-webhook-hmac",
             "image": {"tag": "0.1.0", "digest": "sha256:" + "8" * 64},
+        },
+        "connect": {
+            "clientId": "suedsee-connect",
+            "hostname": "portal.streams.suedsee.internal",
+            "entryPort": 8443,
+            "rightsFile": "enterprise/hafen.yaml",
+            "credentialsSecretName": "suedsee-connect-oauth2",
+            "secretVersion": 2,
         },
         "catalogSources": ["oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/spiegel/catalog"],
         "modelTokensPerDay": 25000000,
@@ -268,6 +276,8 @@ class InstallationRootTests(unittest.TestCase):
         inst = yaml.safe_load(rendered)["installation"]
         self.assertNotIn("core", inst)
         self.assertEqual(inst["identity"]["tokenProxyPath"], "/identity/token")
+        # Connect invariant: nordwind emits installation.connect with clientId only (IaC-only fields stay out).
+        self.assertEqual(inst["connect"], {"clientId": "workspace-connect"})
         # Sandboxed bridge invariant: nordwind forwards nestedVirtualization=true and instanceFamilies=[m7i].
         self.assertIs(inst["pools"]["own"]["sandboxedNestedVirtualization"], True)
         self.assertEqual(inst["pools"]["own"]["sandboxedInstanceFamilies"], ["m7i"])
@@ -293,6 +303,7 @@ class InstallationRootTests(unittest.TestCase):
         self.assertEqual(inst["identity"]["issuer"], "https://keycloak.zentrale.svc.cluster.local:8443/realms/harbor")
         self.assertEqual(inst["identity"]["groupScheme"], "/{factory}/{stream}/{role}")
         self.assertEqual(inst["identity"]["tokenProxyPath"], "/oidc/token")
+        self.assertNotIn("connect", inst)
         self.assertEqual(inst["git"]["declarationRepo"], "https://forgejo.zentrale.svc.cluster.local:8444/harbor/declarations.git")
         self.assertEqual(inst["core"]["trustDomain"], "harbor.example")
         self.assertEqual(inst["core"]["kernelAudience"], "nexus-kernel")
@@ -665,6 +676,15 @@ class InstallationRootTests(unittest.TestCase):
         self.assertEqual(sorted(inst["rings"].keys()), ["0", "1"])
         self.assertEqual(inst["runtimes"]["allowed"], ["runc", "kata-clh-runtime-rs"])
         self.assertEqual(len(inst["declassifications"]), 1)
+        self.assertEqual(
+            inst["connect"],
+            {
+                "clientId": "suedsee-connect",
+                "hostname": "portal.streams.suedsee.internal",
+                "entryPort": 8443,
+                "rightsFile": "enterprise/hafen.yaml",
+            },
+        )
         self.assertEqual(
             inst["pools"]["controlPlane"]["tolerations"],
             [{"key": "ws.suedsee.example.org/pool", "operator": "Equal", "value": "steuerung", "effect": "NoSchedule"}],

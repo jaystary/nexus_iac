@@ -2,6 +2,8 @@
   "capacity":
     "cpu": "16"
     "memory": "64Gi"
+  "connect":
+    "clientId": "workspace-connect"
   "controller":
     "identityClientId": "workspace-controller"
     "namespace": "ws-ctrl"

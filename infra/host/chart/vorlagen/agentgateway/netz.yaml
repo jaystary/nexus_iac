@@ -60,6 +60,13 @@ spec:
             matchExpressions: [{key: {{ .Values.installation.labelPrefix }}/stream, operator: Exists}]
           podSelector: {matchLabels: {app: vcluster}}
       ports: [{protocol: TCP, port: 8443}]
+    {{- if and (.Values.spec.workspaces | default dict).connect ((.Values.spec.workspaces.controller | default dict).namespace) }}
+    # Sidecar form: oauth2-proxy runs inside Deployment/workspace-controller on TCP 4180 (no separate proxy Deployment).
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.spec.workspaces.controller.namespace | quote }}}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: workspace-controller}}
+      ports: [{protocol: TCP, port: 4180}]
+    {{- end }}
     - to:
         - ipBlock: {cidr: {{ .Values.installation.kubeDns }}/32}
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}

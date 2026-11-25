@@ -127,5 +127,41 @@ spec:
     - secretKey: token
       remoteRef:
         key: {{ $.Values.installation.secretPraefix }}/{{ .namespace }}/git-token
+{{- with ($.Values.spec.workspaces | default dict).connect }}
+{{- $connectSecret := .credentialsSecretName | default "workspace-connect-oauth2" }}
+---
+# OIDC client-secret and 32-byte cookie-secret for the oauth2-proxy sidecar inside workspace-controller (SPEC 4.7, 6.8, Issue #59).
+# Written write-only to Secrets Manager by infra/zentrale/keycloak; zero secret values enter OpenTofu state.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $connectSecret }}
+  namespace: {{ $.Values.spec.workspaces.controller.namespace }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1114-workspaces
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: {{ $connectSecret }}
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ $.Values.installation.factory }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1114-workspaces
+  dataFrom:
+    - extract:
+        key: {{ $.Values.installation.secretPraefix }}/{{ $.Values.spec.workspaces.controller.namespace }}/{{ $connectSecret }}
+{{- end }}
 {{- end }}
 {{- end }}

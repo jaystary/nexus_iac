@@ -168,6 +168,18 @@ locals {
     declassifications = var.workspaces.declassifications
   }
 
+  # Optional self-service Stream connect page block (SPEC.md section 5, Issue #59); credentialsSecretName and
+  # secretVersion remain AWS/IaC-side only and are not emitted into installation.yaml.
+  installation_connect = var.workspaces.connect == null ? {} : {
+    connect = merge(
+      { clientId = var.workspaces.connect.clientId },
+      var.workspaces.connect.hostname != null ? { hostname = var.workspaces.connect.hostname } : {},
+      var.workspaces.connect.entryPort != null ? { entryPort = var.workspaces.connect.entryPort } : {},
+      var.workspaces.connect.rightsFile != null ? { rightsFile = var.workspaces.connect.rightsFile } : {},
+      var.workspaces.connect.identityGroupUrlTemplate != null ? { identityGroupUrlTemplate = var.workspaces.connect.identityGroupUrlTemplate } : {},
+    )
+  }
+
   # Optional W1 binding-adapter runtime slot (SPEC.md 4.11, 5, Issue #49, nexus-workspaces SPEC.md §8.5):
   # emitted only when spec.core is declared AND spec.core.adapterChart (or non-empty spec.core.adapters) is configured.
   installation_core_adapters = var.core == null ? {} : (
@@ -227,6 +239,6 @@ locals {
 
   installation_doc = {
     schema       = "workspaces/v1"
-    installation = merge(local.installation_base, local.installation_declassifications, local.installation_core)
+    installation = merge(local.installation_base, local.installation_declassifications, local.installation_connect, local.installation_core)
   }
 }

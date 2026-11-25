@@ -13,6 +13,11 @@ spec:
     controller:
       namespace: suedwind-controller
       webhookSecretName: hook-secret-sued
+    connect:
+      clientId: suedwind-connect
+      hostname: portal.streams.suedwind.internal
+      entryPort: 8443
+      credentialsSecretName: suedwind-connect-oauth2
   observability:
     alertReceiver: https://alertmanager.suedwind.example.org/alertmanager
   namen:

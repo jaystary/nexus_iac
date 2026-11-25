@@ -240,6 +240,7 @@ Preconditions that this repository does not fulfil yet (issue #6 and the layer):
 | 5 Login | per session | `kubectl oidc-login get-token --oidc-issuer-url=https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm> --oidc-client-id=<login client> --oidc-pkce-method=S256 --certificate-authority=<dir>/<installation>-ca.pem`; the browser must trust `<installation>-ca.pem` too, or the login page is refused |
 | 5a Cluster entry of a Stream | once per Stream | `kubectl config set-cluster <stream> --server=https://127.0.0.1:9443 --tls-server-name=<stream>.<domain> --certificate-authority=<dir>/<stream>-ca.pem --embed-certs` |
 | 5b User and context of a Stream | once per Stream | `kubectl config set-credentials <stream>-login --exec-api-version=client.authentication.k8s.io/v1 --exec-interactive-mode=IfAvailable --exec-command=kubectl --exec-arg=oidc-login --exec-arg=get-token --exec-arg=--oidc-issuer-url=https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm> --exec-arg=--oidc-client-id=<login client> --exec-arg=--oidc-pkce-method=S256 --exec-arg=--certificate-authority=<dir>/<installation>-ca.pem`, then `kubectl config set-context <stream> --cluster=<stream> --user=<stream>-login` |
+| 6 Connect page CA and host entry (optional, when `spec.workspaces.connect` is set, issue `#59`) | once per machine | `kubectl --context <installation> -n agentgateway-system get secret entry-ca -o jsonpath='{.data.ca\.crt}' \| base64 -d > <dir>/<installation>-entry-ca.pem` (import into browser trust store alongside `<installation>-ca.pem`), add `127.0.0.1 <connectHost>` and `::1 <connectHost>` to `/etc/hosts` (`<connectHost>` defaults to `connect.<domain>`), and open `https://<connectHost>:9443` (matching `spec.workspaces.connect.entryPort`, or forward `443:443` for default `443`) while steps 1–3 are running. Right after A5.1 (2) (`infra/zentrale/keycloak`) on initial bootstrap, force-sync `ExternalSecret/<credentialsSecretName>` (`kubectl --context <installation> -n <controllerNs> annotate externalsecret <credentialsSecretName> external-secrets.io/force-sync="$(date +%s)" --overwrite`) so `Deployment/workspace-controller` mounts the secret immediately instead of waiting for ESO retry backoff. Rotate `<credentialsSecretName>` (default `workspace-connect-oauth2`) by bumping `spec.workspaces.connect.secretVersion`, applying `infra/zentrale/keycloak`, force-syncing `ExternalSecret/<credentialsSecretName>`, and restarting `Deployment/workspace-controller` |
 
 Nothing resolves `<stream>.<domain>`: the client connects to the local port and sends the name as the TLS server name.
 
@@ -262,7 +263,7 @@ Steps outside OpenTofu for publishing the workspace layer's OCI artifacts, deliv
 
 ### A6.1 · Build and push the workspace layer's OCI artifacts (`linux/arm64`)
 
-Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,charts/boundary,workspace-controller}` repositories exist in ECR). The layer's `deploy/throwaway-host/scripts/oci-push.py` is not reused because it only pushes unauthenticated to the local throwaway registry and does not cross-build `controller/Containerfile` for `linux/arm64` or authenticate to ECR. Host nodes are Graviton (`linux/arm64`), so `workspace-controller` is built with `docker buildx build --platform linux/arm64 --provenance=false --sbom=false` (before switching `DOCKER_CONFIG` so BuildKit keeps its configured builder), then pushed from its extracted OCI layout directory via toolchain `crane push`; both charts are packaged and pushed via toolchain `helm` with an isolated `DOCKER_CONFIG`. The subshell keeps `set -euo pipefail`, `DOCKER_CONFIG`, and the `EXIT` trap isolated from your interactive shell.
+Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,charts/boundary,workspace-controller}` repositories exist in ECR, plus `spiegel/nexus-workspaces/charts/adapter` when `spec.core` is declared). The layer's `deploy/throwaway-host/scripts/oci-push.py` is not reused because it only pushes unauthenticated to the local throwaway registry and does not cross-build `controller/Containerfile` for `linux/arm64` or authenticate to ECR. Host nodes are Graviton (`linux/arm64`), so `workspace-controller` is built with `docker buildx build --platform linux/arm64 --provenance=false --sbom=false` (before switching `DOCKER_CONFIG` so BuildKit keeps its configured builder), then pushed from its extracted OCI layout directory via toolchain `crane push`; the charts (`installation`, `boundary`, and `adapter` when `charts/adapter` exists in `$LAYER_DIR` and its ECR repository exists) are packaged and pushed via toolchain `helm` with an isolated `DOCKER_CONFIG`. The subshell keeps `set -euo pipefail`, `DOCKER_CONFIG`, and the `EXIT` trap isolated from your interactive shell.
 
 ```sh
 (
@@ -299,6 +300,16 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
   helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/installation-$INST_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
   helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/boundary-$BND_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
 
+  ADAPTER_REF="$REGISTRY/spiegel/nexus-workspaces/charts/adapter"
+  ADAPTER_REPO="${ADAPTER_REF#*/}"
+  ADP_VER=""; ADP_DIGEST=""
+  if [ -f "$LAYER_DIR/charts/adapter/Chart.yaml" ] && aws ecr describe-repositories --region "$R" --repository-names "$ADAPTER_REPO" >/dev/null 2>&1; then
+    ADP_VER=$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/adapter/Chart.yaml")
+    helm package "$LAYER_DIR/charts/adapter" --destination "$WORK/charts"
+    helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/adapter-$ADP_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+    ADP_DIGEST=$(crane digest "$ADAPTER_REF:$ADP_VER")
+  fi
+
   # 3. Read back immutable digests and confirm linux/arm64 architecture.
   INST_DIGEST=$(crane digest "$REGISTRY/spiegel/nexus-workspaces/charts/installation:$INST_VER")
   BND_DIGEST=$(crane digest "$REGISTRY/spiegel/nexus-workspaces/charts/boundary:$BND_VER")
@@ -306,13 +317,17 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
   CTRL_ARCH=$(crane config --platform linux/arm64 "$REGISTRY/spiegel/nexus-workspaces/workspace-controller@$CTRL_DIGEST" | jq -r '"\(.os)/\(.architecture)"')
   printf 'commit: %s\ninstallationChart: %s@%s\nboundaryChart: %s@%s\ncontroller.image: %s@%s (%s)\n' \
     "$LAYER_COMMIT" "$INST_VER" "$INST_DIGEST" "$BND_VER" "$BND_DIGEST" "$CTRL_TAG" "$CTRL_DIGEST" "$CTRL_ARCH"
+  if [ -n "$ADP_DIGEST" ]; then
+    printf 'adapterChart: %s@%s\n' "$ADP_VER" "$ADP_DIGEST"
+  fi
 )
 ```
 
-Expected output: three `sha256:<64 hex>` digests and `(linux/arm64)` for `controller.image`. **Set** these values in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest):
+Expected output: three `sha256:<64 hex>` digests and `(linux/arm64)` for `controller.image` (plus `adapterChart: <ver>@<digest>` when `charts/adapter` exists in `$LAYER_DIR` and its ECR repository exists). **Set** these values in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest):
 - `spec.workspaces.installationChart`: `{commit: <LAYER_COMMIT>, version: <INST_VER>, digest: <INST_DIGEST>}`
 - `spec.workspaces.controller.image`: `{tag: <CTRL_TAG>, digest: <CTRL_DIGEST>}`
 - `spec.workspaces.rings."0".boundaryChart`: `{version: <BND_VER>, digest: <BND_DIGEST>}`
+- `spec.core.adapterChart` (when `spec.core` uses W1 binding adapters): `{version: <ADP_VER>, digest: <ADP_DIGEST>}`
 
 If upgrading an existing host to host chart `0.1.14` and observability chart `0.1.3`, follow the five-step order in `## B4 · Metrics and alerts (issue #11)` below (`TG_FILTER=./infra/cell make ausrollen`, `make spiegel`, set both chart versions and digests in `infra/installationen/<installation>.yaml`, `TG_FILTER=./infra/cell-addons make ausrollen` followed by a full `make ausrollen` so `infra/cell`'s `cell_identity.manifest_sha256` output updates, then sync `host` and `observability`).
 
