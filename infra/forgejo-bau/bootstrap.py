@@ -12,8 +12,12 @@ installation.yaml), Argo CD's read-only account and the controller's Git status 
 write:repository; decision 18) with their tokens in Secrets Manager, and the webhook for push, pull request and review to the
 layer's controller Service (WEBHOOK), signed with the key infra/external-secrets generated in Secrets Manager. A missing
 container or an unreadable value there fails the run; a second run changes nothing.
---rotate (docs/SPEC.md 6.8) deletes each technical account with all its tokens, makes it again with one new token in Secrets
-Manager, and writes the webhook's key again from Secrets Manager. --dry-run reads, then prints only the writes it would
+--rotate (docs/SPEC.md 6.8) first replaces the webhook with the key from Secrets Manager (requiring the controller's
+Kubernetes Secret to hold the new key and every Ready workspace-controller pod to have started strictly after that update,
+creating the new hook, proving webhook_authenticated with secret_slot: current via a test delivery, then deleting the old
+hook, since Forgejo 15.0.11 PATCH ignores config.secret), and only then deletes each technical account with all its tokens
+and makes it again with one new token in Secrets Manager.
+--dry-run reads, then prints only the writes it would
 make (method and path, never a body). It reaches the installation's Forgejo through its own
 `kubectl --context INSTALLATION -n zentrale port-forward service/forgejo :8444` on a free local port, closed at the end;
 --connect names another loopback forward.
@@ -23,6 +27,8 @@ no secret value is ever printed. Exit 0 done, 1 Forgejo or cluster failed, 2 inp
 import argparse
 import base64
 import contextlib
+import datetime
+import hmac
 import importlib.util
 import http.client
 import json
@@ -35,6 +41,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("installationen_check", HERE.parent / "installationen" / "check.py")
@@ -60,6 +67,15 @@ NAME = re.compile(r"^[a-z][a-z0-9-]{1,38}$")
 TASK, AGENT = "t-1107-forgejo-bau", "forgejo-bau"
 TOKEN = re.compile(r"^[0-9a-f]{40}$")
 MARKE = "Keycloak group "  # the description of every team this bootstrap makes
+CONTROLLER_LABEL = "app.kubernetes.io/name=workspace-controller"
+VERIFY_TIMEOUT = 15.0
+VERIFY_POLL = 0.5
+LOG_TAIL = 200
+RFC3339 = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$")
+LOG_TS = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s+(.*)$")
+WEBHOOK_AUTH_RE = re.compile(r"\bwebhook_authenticated\b")
+WEBHOOK_REJECT_RE = re.compile(r"\bwebhook_hmac_rejected\b")
+SUBPROC_TIMEOUT = 30
 
 
 class Fehler(Exception):
@@ -68,6 +84,171 @@ class Fehler(Exception):
 
 class Eingabefehler(Fehler):
     pass
+
+
+def _kubectl_verb(args):
+    """Best-effort kubectl subcommand name for error messages (skips leading -n <ns> / --flag value)."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-n", "--namespace", "--context"):
+            i += 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        return a
+    return args[0] if args else "command"
+
+
+def _parse_rfc3339(ts):
+    """Parse an RFC3339/RFC3339Nano timestamp into (UTC datetime at second precision, nanoseconds int), or None."""
+    if not isinstance(ts, str):
+        return None
+    m = RFC3339.fullmatch(ts.strip())
+    if not m:
+        return None
+    base, frac, tz = m.groups()
+    dt = datetime.datetime.fromisoformat(base + ("+00:00" if tz == "Z" else tz)).astimezone(datetime.timezone.utc)
+    ns = int((frac or "0")[:9].ljust(9, "0"))
+    return dt, ns
+
+
+def _rfc3339_floor_second(ts):
+    """Floor an RFC3339Nano timestamp to whole-second UTC RFC3339 for kubectl --since-time (metav1.Time)."""
+    parsed = _parse_rfc3339(ts)
+    if parsed is None:
+        return None
+    return parsed[0].strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _secret_data_mtime(secret_obj):
+    """Last modification time of Secret.data from managedFields (fallback: creationTimestamp), or None."""
+    meta = secret_obj.get("metadata") or {}
+    times = []
+    for entry in meta.get("managedFields") or []:
+        if not isinstance(entry, dict):
+            continue
+        fields = entry.get("fieldsV1") or {}
+        if isinstance(fields, dict) and "f:data" in fields:
+            t = _parse_rfc3339(entry.get("time"))
+            if t is not None:
+                times.append(t)
+    if times:
+        return max(times)
+    return _parse_rfc3339(meta.get("creationTimestamp"))
+
+
+def _pod_ready_info(pod):
+    """Return (pod_name, log_containers, started_at_list) if Running and Ready, else None."""
+    meta = pod.get("metadata") or {}
+    status = pod.get("status") or {}
+    if meta.get("deletionTimestamp") or status.get("phase") != "Running":
+        return None
+    if not any(isinstance(c, dict) and c.get("type") == "Ready" and c.get("status") == "True"
+               for c in status.get("conditions") or []):
+        return None
+    name = meta.get("name")
+    containers = [c["name"] for c in (pod.get("spec") or {}).get("containers") or [] if isinstance(c, dict) and c.get("name")]
+    if not name or not containers:
+        return None
+    statuses = {s["name"]: s for s in status.get("containerStatuses") or [] if isinstance(s, dict) and s.get("name")}
+    started = {}
+    for cname in containers:
+        st = statuses.get(cname)
+        if not st or not st.get("ready"):
+            return None
+        ts = _parse_rfc3339(((st.get("state") or {}).get("running") or {}).get("startedAt"))
+        if ts is None:
+            return None
+        started[cname] = ts
+    if "workspace-controller" in started:
+        return name, ["workspace-controller"], [started["workspace-controller"]]
+    return name, containers, list(started.values())
+
+
+def _log_timestamp(line):
+    m = LOG_TS.match(line)
+    return m.group(1) if m else None
+
+
+def _new_log_lines(before, after):
+    """Lines in after strictly following the before snapshot of one container; fails closed if untimestamped anchor is lost."""
+    if not before:
+        return list(after)
+    # Match a short suffix first to stay exact if identical lines appear; fall back to the final anchor line.
+    for width in (min(len(before), 3), 1):
+        suffix = before[-width:]
+        for i in range(len(after) - width, -1, -1):
+            if after[i:i + width] == suffix:
+                return list(after[i + width:])
+    anchor = before[-1]
+    anchor_ts = _log_timestamp(anchor)
+    anchor_parsed = _parse_rfc3339(anchor_ts) if anchor_ts else None
+    if anchor_parsed is not None:
+        out = []
+        for line in after:
+            ts = _log_timestamp(line)
+            parsed = _parse_rfc3339(ts) if ts else None
+            if parsed is not None and parsed > anchor_parsed:
+                out.append(line)
+        return out
+    if after[:len(before)] == before:
+        return list(after[len(before):])
+    raise Fehler("controller log anchor lost; cannot isolate new webhook delivery")
+
+
+def _classify_rejection(text):
+    """Fail-closed whitelist: only explicit webhook-signature-invalid counts as 'rejected'."""
+    low = text.lower()
+    if "webhook-signature-invalid" in low:
+        return "rejected"
+    if "webhook-signature-missing" in low:
+        return "rejected-missing"
+    if "webhook-signature-malformed" in low:
+        return "rejected-malformed"
+    if "webhook-secret-unavailable" in low:
+        return "rejected-unavailable"
+    return "rejected-other"
+
+
+def _parse_webhook_event(line):
+    """Extract webhook auth outcome from one workspace-controller log line, or None.
+
+    Real workspace-controller emits flattened tracing-subscriber JSON with fields:
+      - event: "webhook_authenticated", secret_slot: "current"
+      - event: "webhook_hmac_rejected", error_code: "webhook-signature-invalid" | "webhook-signature-missing" | ...
+    Decision 17 has a single webhook key with no second slot: any webhook_authenticated entry whose secret_slot is not
+    strictly "current" returns "authenticated-<slot>" and is treated as a mismatch.
+    """
+    m = LOG_TS.match(line)
+    body = m.group(2) if m else line
+    body = re.sub(r"^\[[^\]]+\]\s+", "", body.strip())
+    try:
+        obj = json.loads(body)
+    except ValueError:
+        obj = None
+    if isinstance(obj, dict):
+        fields = obj.get("fields") if isinstance(obj.get("fields"), dict) else {}
+        events = [obj.get("event"), fields.get("event")]
+        messages = [obj.get("message"), fields.get("message")]
+        if "webhook_authenticated" in events or any(isinstance(x, str) and WEBHOOK_AUTH_RE.search(x) for x in messages):
+            slot = next((d.get(k) for d in (obj, fields) for k in ("secret_slot", "slot") if isinstance(d.get(k), str)), None)
+            if slot != "current":
+                return f"authenticated-{slot or 'unknown'}"
+            return "authenticated"
+        if "webhook_hmac_rejected" in events or any(isinstance(x, str) and WEBHOOK_REJECT_RE.search(x) for x in messages):
+            details = [d.get(k) for d in (obj, fields) for k in ("error_code", "reason", "error", "message", "detail")
+                       if isinstance(d.get(k), str)]
+            return _classify_rejection(" ".join(details))
+        return None
+    if WEBHOOK_AUTH_RE.search(body):
+        m_slot = re.search(r'\b(?:secret_slot|slot)\s*[=:]\s*"?([A-Za-z0-9_-]+)"?', body)
+        slot = m_slot.group(1) if m_slot else "unknown"
+        return "authenticated" if slot == "current" else f"authenticated-{slot}"
+    if WEBHOOK_REJECT_RE.search(body):
+        return _classify_rejection(body)
+    return None
 
 
 def installation(name):
@@ -112,6 +293,8 @@ def schicht_eingabe(name, spec):
                                 "ablage": {"name": f"fabrik/{spec['factory']}/{name}/core/forge-token"}}
     return {"installation": name, "factory": spec["factory"], "organisation": org, "repository": repo, "status": f"{git['statusContext']}/check",
             "webhook": WEBHOOK.format(namespace=controller["namespace"]),
+            "controller_namespace": controller["namespace"],
+            "webhook_secret_name": controller["webhookSecretName"],
             "hmac": f"fabrik/{spec['factory']}/{name}/{controller['namespace']}/{controller['webhookSecretName']}",
             "probe_user": probe_user,
             "konten": konten}
@@ -138,7 +321,14 @@ class Forgejo:
                          {"Authorization": "token " + (token or self.token), "Accept": "application/json", "Content-Type": "application/json"})
             r = conn.getresponse()
             raw = r.read()
-            return r.status, (json.loads(raw) if raw else None)
+            if not raw:
+                return r.status, None
+            try:
+                return r.status, json.loads(raw)
+            except ValueError:
+                if r.status in (200, 201, 204):
+                    raise Fehler(f"{method} {path} returned non-JSON response (status {r.status})") from None
+                return r.status, None
         finally:
             conn.close()
 
@@ -150,9 +340,14 @@ class Kube:
         self.installation = installation
 
     def kubectl(self, *args):
-        r = subprocess.run(["kubectl", "--context", self.installation, *args], capture_output=True, text=True)
+        verb = _kubectl_verb(args)
+        try:
+            r = subprocess.run(["kubectl", "--context", self.installation, *args],
+                               capture_output=True, text=True, timeout=SUBPROC_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise Fehler(f"kubectl {verb} timed out") from None
         if r.returncode:
-            raise Fehler(f"kubectl {args[0]} failed")
+            raise Fehler(f"kubectl {verb} failed")
         return r.stdout
 
     def secret(self, ns, name, key):
@@ -162,7 +357,11 @@ class Kube:
     def sm(self, verb, name, eingabe=None):
         """One Secrets Manager call with the caller's AWS profile; the answer is returned, never printed."""
         tail = ["--secret-string", "file:///dev/stdin"] if eingabe is not None else []
-        return subprocess.run(["aws", "secretsmanager", verb, "--region", installation(self.installation)["region"], "--secret-id", name, *tail], input=eingabe, capture_output=True, text=True)
+        try:
+            return subprocess.run(["aws", "secretsmanager", verb, "--region", installation(self.installation)["region"], "--secret-id", name, *tail],
+                                  input=eingabe, capture_output=True, text=True, timeout=SUBPROC_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise Fehler(f"secretsmanager {verb} timed out") from None
 
     def sm_stufen(self, name):
         """Version stages of a container from describe-secret (metadata only); None while infra/external-secrets has not made it."""
@@ -171,7 +370,10 @@ class Kube:
             if "ResourceNotFoundException" in r.stderr:
                 return None
             raise Fehler("secretsmanager describe-secret failed")
-        return json.loads(r.stdout or "{}").get("VersionIdsToStages") or {}
+        try:
+            return json.loads(r.stdout or "{}").get("VersionIdsToStages") or {}
+        except ValueError:
+            raise Fehler("secretsmanager describe-secret returned invalid JSON") from None
 
     def ablage_bereit(self, a):
         return self.sm_stufen(a["name"]) is not None
@@ -184,8 +386,11 @@ class Kube:
         r = self.sm("get-secret-value", a["name"])
         if r.returncode:
             return None
-        antwort = json.loads(r.stdout)
-        return (antwort["SecretString"] if "SecretString" in antwort else base64.b64decode(antwort["SecretBinary"]).decode()).strip()
+        try:
+            antwort = json.loads(r.stdout)
+            return (antwort["SecretString"] if "SecretString" in antwort else base64.b64decode(antwort["SecretBinary"]).decode()).strip()
+        except (KeyError, ValueError, TypeError):
+            raise Fehler("secretsmanager get-secret-value returned unreadable JSON") from None
 
     def ablegen(self, a, wert):
         """The token travels on stdin only; the container and its key belong to infra/external-secrets."""
@@ -200,12 +405,54 @@ class Kube:
         return self.kubectl("-n", "zentrale", "exec", "deploy/forgejo", "-c", "forgejo", "--", "/app/gitea/forgejo-cli", "--config", "/etc/forgejo/app.ini",
                             "admin", "user", "generate-access-token", "--username", konto, "--token-name", name, "--scopes", ",".join(scopes), "--raw").strip()
 
+    def controller_deployed(self, ns):
+        """True if Deployment/workspace-controller exists in ns (distinguishes A5.2 pre-deploy from replicas=0/evicted)."""
+        out = self.kubectl("-n", ns, "get", "deployment", "workspace-controller", "--ignore-not-found", "-o", "name")
+        return bool(out.strip())
+
+    def controller_pods(self, ns):
+        """List workspace-controller pods in ns as Kubernetes Pod dicts (read-only)."""
+        out = self.kubectl("-n", ns, "get", "pods", "-l", CONTROLLER_LABEL, "-o", "json")
+        try:
+            return json.loads(out or "{}").get("items") or []
+        except ValueError:
+            raise Fehler(f"kubectl get pods in {ns} returned invalid JSON") from None
+
+    def controller_webhook_secret(self, ns, name):
+        """Return (current_key, data_mtime) of Secret ns/name; key stays in memory and is never printed."""
+        out = self.kubectl("-n", ns, "get", "secret", name, "-o", "json")
+        try:
+            obj = json.loads(out or "{}")
+        except ValueError:
+            raise Fehler(f"secret {ns}/{name} returned invalid JSON") from None
+        data = obj.get("data") or {}
+        raw = data.get("current")
+        if not isinstance(raw, str) or not raw:
+            raise Fehler(f"secret {ns}/{name} has no data.current")
+        try:
+            key = base64.b64decode(raw).decode().strip()
+        except (ValueError, UnicodeDecodeError):
+            raise Fehler(f"secret {ns}/{name} data.current is unreadable") from None
+        if not key:
+            raise Fehler(f"secret {ns}/{name} has an empty data.current")
+        return key, _secret_data_mtime(obj)
+
+    def container_logs(self, ns, pod, container, tail=LOG_TAIL, since_time=None):
+        """Read timestamped log lines for one container of pod (read-only)."""
+        args = ["-n", ns, "logs", pod, "-c", container, "--timestamps=true"]
+        if since_time:
+            args.append(f"--since-time={since_time}")
+        else:
+            args.append(f"--tail={tail}")
+        return self.kubectl(*args).splitlines()
+
 
 class Bootstrap:
     def __init__(self, e, api, umgebung, dry, rotate=False):
         self.e, self.api, self.umg, self.dry, self.rotate = e, api, umgebung, dry, rotate
         self.org, self.repo = e["organisation"], e["repository"]
         self.offen, self.geloescht, self.schluessel = [], set(), None
+        self.zustand, self.zustand_geprueft = None, False
 
     def lies(self, path):
         status, data = self.api.request("GET", path)
@@ -353,8 +600,12 @@ class Bootstrap:
         return status == 200 and isinstance(repo, dict)
 
     def vorpruefung(self):
-        """--rotate checks everything it needs before it deletes an account: none is an admin, owns a repository or belongs to an
-        organisation (Forgejo refuses to delete it then), and the webhook's key is readable."""
+        """--rotate checks everything it needs before writing anything: every Secrets Manager container exists, no technical
+        account is an admin or owns a repository/organisation, the webhook key is readable, and any running controller holds
+        the new key as current in Ready pods started strictly after the Secret update."""
+        for name, k in self.e["konten"].items():
+            if not self.dry and not self.umg.ablage_bereit(k["ablage"]):
+                raise Fehler(f"{k['ablage']['name']}: no container in Secrets Manager for the token of {name}; apply infra/external-secrets first")
         for name in self.e["konten"]:
             u = self.lies(f"/users/{name}")
             if u is None:
@@ -363,10 +614,15 @@ class Bootstrap:
             self.geloescht.add(name)
         if not self.dry:
             self.schluessel = self.lies_schluessel()
+            self.zustand = self.controller_zustand(self.schluessel)
+            self.zustand_geprueft = True
 
     def schicht(self):
         """The declaration repository of the workspace layer (docs/SPEC.md 4.8). A second run changes nothing."""
         e, repo = self.e, f"{self.org}/{self.repo}"
+        if self.rotate:
+            # Verify every rotation precondition (including synced & restarted controller) BEFORE any write.
+            self.vorpruefung()
         self.organisation()
         r = self.lies(f"/repos/{repo}")
         if r is None:
@@ -392,17 +648,21 @@ class Bootstrap:
                      "enable_status_check": installiert, "status_check_contexts": [e["status"]] if installiert else []})
         # Technical accounts (Argo CD reader and controller Git status writer): each token lands in its container from
         # infra/external-secrets; the host chart and release zentrale project them as Secrets without OpenTofu holding a value.
-        for name, k in e["konten"].items():
-            if not self.dry and not self.umg.ablage_bereit(k["ablage"]):
-                raise Fehler(f"{k['ablage']['name']}: no container in Secrets Manager for the token of {name}; apply infra/external-secrets first")
         if self.rotate:
+            # Rotate and positively prove the webhook BEFORE deleting technical accounts: a failed webhook
+            # replacement rolls back cleanly without revoking live tokens for Argo CD, controller, or kernel.
+            self.schicht_hook(repo)
             # Forgejo deletes a token only with basic auth, which is off (routers/api/v1/api.go, /users/{username}/tokens/{id});
             # deleting the account takes all of its tokens, and konten() makes it again with one new token.
-            self.vorpruefung()
             for name in sorted(self.geloescht):
                 self.schreibe("DELETE", f"/admin/users/{name}")
-        self.konten()
-        self.schicht_hook(repo)
+            self.konten()
+        else:
+            for name, k in e["konten"].items():
+                if not self.dry and not self.umg.ablage_bereit(k["ablage"]):
+                    raise Fehler(f"{k['ablage']['name']}: no container in Secrets Manager for the token of {name}; apply infra/external-secrets first")
+            self.konten()
+            self.schicht_hook(repo)
 
     def schicht_team(self, repo):
         """The team the Forgejo login maps the Keycloak group /forgejo to (templates/forgejo.yaml of infra/zentrale): write on
@@ -419,21 +679,170 @@ class Bootstrap:
         self.team_repository(name, cur, repo)
         self.probe_benutzer(cur)
 
+    def controller_zustand(self, geheim):
+        """Inspect running workspace-controller pods and require them to hold geheim as current, or return None if not deployed.
+
+        Decision 17 has a single webhook key with no second slot; B3.7 uses one positive proof order:
+          1. ESO force-syncs Secret/<webhookSecretName> to the new key.
+          2. deploy/workspace-controller rolls out so every Ready pod starts strictly after Secret.data's mtime.
+          3. bootstrap.py --rotate replaces the hook and proves webhook_authenticated with secret_slot: current.
+        If Secret/<webhookSecretName> still holds an older key or any Ready pod started at/before Secret.data's mtime,
+        fail closed before writing anything and print the two commands to run first.
+        """
+        ns, sec_name, inst = self.e["controller_namespace"], self.e["webhook_secret_name"], self.e["installation"]
+        live_pods = [p for p in self.umg.controller_pods(ns)
+                     if (p.get("status") or {}).get("phase") not in ("Succeeded", "Failed")]
+        if not live_pods:
+            if self.umg.controller_deployed(ns):
+                raise Fehler(f"deployment workspace-controller in {ns} has no running pods; cannot verify webhook delivery")
+            return None
+        if any((p.get("metadata") or {}).get("deletionTimestamp") for p in live_pods):
+            raise Fehler(f"workspace-controller rollout in progress in {ns}; retry once all pods are Ready")
+        ready_pods = []
+        for pod in live_pods:
+            info = _pod_ready_info(pod)
+            if info is None:
+                raise Fehler(f"workspace-controller pod in {ns} is not Ready; cannot verify webhook delivery")
+            ready_pods.append(info)
+        sync_cmd = (
+            f"kubectl --context {inst} -n {ns} annotate externalsecret {sec_name} "
+            f'external-secrets.io/force-sync="$(date +%s)" --overwrite'
+        )
+        restart_cmd = (
+            f"kubectl --context {inst} -n {ns} rollout restart deploy/workspace-controller && "
+            f"kubectl --context {inst} -n {ns} rollout status deploy/workspace-controller --timeout=300s"
+        )
+        k8s_key, secret_mtime = self.umg.controller_webhook_secret(ns, sec_name)
+        if not hmac.compare_digest(k8s_key, geheim):
+            raise Fehler(
+                f"secret {ns}/{sec_name} still holds an older key; sync it and restart workspace-controller first, "
+                f"then rerun: (1) {sync_cmd}  (2) {restart_cmd}"
+            )
+        if secret_mtime is None:
+            raise Fehler(f"secret {ns}/{sec_name} has no modification timestamp; cannot determine controller key state")
+        all_starts = [t for _, _, starts in ready_pods for t in starts]
+        if all(t > secret_mtime for t in all_starts):
+            return ready_pods
+        raise Fehler(
+            f"secret {ns}/{sec_name} was updated at or after workspace-controller started; ensure it is synced and "
+            f"restart workspace-controller first, then rerun: (1) {sync_cmd}  (2) {restart_cmd}"
+        )
+
+    def _hook_passt(self, cur, want, events):
+        def event_match(ev, have):
+            if ev == "pull_request":
+                return any(x == "pull_request" or (x.startswith("pull_request_") and not x.startswith("pull_request_review")) for x in have)
+            return any(x == ev or x.startswith(f"{ev}_") for x in have)
+
+        have_events = cur.get("events") or []
+        return (
+            all(cur.get(k) == v for k, v in want.items())
+            and (cur.get("config") or {}).get("url") == self.e["webhook"]
+            and (cur.get("config") or {}).get("content_type") == "json"
+            and all(event_match(ev, have_events) for ev in events)
+        )
+
+    def hook_pruefen(self, repo, hook_id, want, events, zustand, skip_reason=None):
+        """Verify Forgejo persisted the hook and prove webhook_authenticated (secret_slot: current) against workspace-controller."""
+        path = f"/repos/{repo}/hooks/{hook_id}"
+        cur = self.lies(path)
+        if cur is None or not self._hook_passt(cur, want, events):
+            raise Fehler(f"webhook {hook_id} not persisted as requested")
+        if zustand is None:
+            reason = skip_reason or f"workspace-controller not deployed in {self.e['controller_namespace']}"
+            print(f"webhook {hook_id}: {reason}, delivery proof skipped")
+            return
+        ready_pods = zustand
+        ns = self.e["controller_namespace"]
+        # Snapshot every controller container's log tail before triggering the test delivery so prior deliveries never match.
+        vorher = {}
+        for pod_name, containers, _ in ready_pods:
+            for c in containers:
+                lines = self.umg.container_logs(ns, pod_name, c, tail=LOG_TAIL)
+                ts = _log_timestamp(lines[-1]) if lines else None
+                vorher[(pod_name, c)] = (lines, _rfc3339_floor_second(ts) if ts else None)
+        test_path = f"{path}/tests"
+        print(f"POST {test_path}")
+        status, _ = self.api.request("POST", test_path)
+        if status != 204:
+            raise Fehler(f"POST {test_path} -> {status}")
+        deadline = time.monotonic() + VERIFY_TIMEOUT
+        seen = []
+        last_log_err = None
+        while True:
+            seen = []
+            for (pod_name, c), (before_lines, since_sec) in vorher.items():
+                try:
+                    after_lines = self.umg.container_logs(ns, pod_name, c, tail=LOG_TAIL, since_time=since_sec)
+                except Fehler as err:
+                    last_log_err = err
+                    continue
+                for line in _new_log_lines(before_lines, after_lines):
+                    ev = _parse_webhook_event(line)
+                    if ev is not None:
+                        seen.append(ev)
+            if seen:
+                break
+            if time.monotonic() >= deadline:
+                extra = f" (last log read error: {last_log_err})" if last_log_err is not None else ""
+                raise Fehler(f"webhook {hook_id} test delivery not observed in {ns} workspace-controller logs within {int(VERIFY_TIMEOUT)}s{extra}")
+            time.sleep(VERIFY_POLL)
+        if any(ev != "authenticated" for ev in seen):
+            raise Fehler(f"webhook {hook_id} test delivery mismatch: expected authenticated (secret_slot: current), observed {', '.join(sorted(set(seen)))}")
+        print(f"webhook {hook_id} verified: delivery accepted by controller (secret_slot: current)")
+
     def schicht_hook(self, repo):
         e, path = self.e, f"/repos/{repo}/hooks"
         want = {"type": "forgejo", "active": True, "branch_filter": "*"}
         # The events of the layer's own harness; Forgejo answers pull_request as the family pull_request_* on a read.
         events = ["pull_request", "pull_request_review", "push"]
-        cur = next((h for h in self.liste(path) if (h.get("config") or {}).get("url") == e["webhook"]), None)
-        if cur is not None and all(cur.get(k) == v for k, v in want.items()) and (cur.get("config") or {}).get("content_type") == "json" \
-                and all(any(x == ev or x.startswith(f"{ev}_") for x in cur.get("events") or []) for ev in events) and not self.rotate:
+        alt = [h for h in self.liste(path) if (h.get("config") or {}).get("url") == e["webhook"]]
+        if len(alt) == 1 and self._hook_passt(alt[0], want, events) and not self.rotate:
             return
-        methode, ziel = ("POST", path) if cur is None else ("PATCH", f"{path}/{cur['id']}")
+        # Forgejo 15.0.11 PATCH /repos/{o}/{r}/hooks/{id} (routers/api/v1/utils/hook.go editHook) silently ignores
+        # config.secret and leaves the stored key unchanged, while POST (addHook) sets Secret and allows multiple hooks
+        # for the same URL. Always create the new hook first, prove it when replacing or rotating, then delete old hook(s).
+        # On a plain run with no existing hook, there is nothing to protect: create it without requiring controller proof.
+        need_proof = self.rotate or bool(alt)
         if self.dry:
-            self.schreibe(methode, ziel)
+            self.schreibe("POST", path)
+            if need_proof:
+                self.schreibe("POST", f"{path}/<new>/tests")
+            for h in alt:
+                self.schreibe("DELETE", f"{path}/{h['id']}")
             return
         geheim = self.schluessel or self.lies_schluessel()
-        self.schreibe(methode, ziel, dict(want, events=events, config={"url": e["webhook"], "content_type": "json", "secret": geheim}))
+        if need_proof:
+            zustand = self.zustand if self.zustand_geprueft else self.controller_zustand(geheim)
+            skip_reason = None
+        else:
+            zustand = None
+            skip_reason = "no existing hook to replace"
+        body = dict(want, events=events, config={"url": e["webhook"], "content_type": "json", "secret": geheim})
+        print(f"POST {path}")
+        status, data = self.api.request("POST", path, body)
+        if status not in (200, 201):
+            msg = data.get("message", "") if isinstance(data, dict) and isinstance(data.get("message"), str) else ""
+            if (alt and status in (409, 422)) or any(w in msg.lower() for w in ("duplicate", "already exists", "unique")):
+                raise Fehler(f"POST {path} -> {status}: refused as duplicate webhook URL; existing hook left untouched")
+            raise Fehler(f"POST {path} -> {status}")
+        new_id = data.get("id") if isinstance(data, dict) else None
+        old_ids = {h.get("id") for h in alt}
+        if type(new_id) is not int or new_id < 1 or new_id in old_ids:
+            raise Fehler(f"POST {path} returned no valid new hook id")
+        try:
+            self.hook_pruefen(repo, new_id, want, events, zustand, skip_reason=skip_reason)
+        except Exception:
+            try:
+                print(f"rollback: DELETE {path}/{new_id}")
+                rb_status, _ = self.api.request("DELETE", f"{path}/{new_id}")
+                if rb_status not in (200, 204, 404):
+                    print(f"warning: rollback DELETE {path}/{new_id} -> {rb_status}; duplicate hook may remain, rerun bootstrap.py", file=sys.stderr)
+            except Exception as rb_err:
+                print(f"warning: rollback DELETE {path}/{new_id} failed ({type(rb_err).__name__}); duplicate hook may remain, rerun bootstrap.py", file=sys.stderr)
+            raise
+        for h in alt:
+            self.schreibe("DELETE", f"{path}/{h['id']}")
 
     def lies_schluessel(self):
         e = self.e
