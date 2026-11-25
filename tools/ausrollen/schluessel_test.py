@@ -25,7 +25,7 @@ PROBE = "schluesseltest"
 FORMEN = (["destroy"], ["plan", "-destroy"], ["apply", "-destroy"])
 KEY = re.compile(r'(?m)^\s*resource\s+"aws_kms_key"\s+"([A-Za-z0-9_-]+)"|^\s*from\s*=\s*aws_kms_key\.([A-Za-z0-9_-]+)')
 FAKE_TOFU = """#!/bin/sh
-case "$1" in version|-version|--version) echo "OpenTofu v1.11.7"; exit 0;; esac
+case "$1" in version|-version|--version) echo "OpenTofu v1.12.12"; exit 0;; esac
 echo "$*" >>"$FAKE_LOG"
 """
 

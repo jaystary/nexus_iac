@@ -25,6 +25,9 @@ locals {
     TF_DATA_DIR                         = "${get_terragrunt_dir()}/.terraform/installations/${local.installation}"
     TF_IN_AUTOMATION                    = "1"
     TF_CLI_ARGS                         = ""
+    TF_CLI_ARGS_plan                    = ""
+    TF_CLI_ARGS_apply                   = ""
+    TF_CLI_ARGS_destroy                 = ""
     TF_CLI_CONFIG_FILE                  = ""
     AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = "true"
     AWS_ENDPOINT_URL                    = ""
@@ -50,13 +53,14 @@ terraform {
     env_vars  = merge(local.umgebung, { TF_WORKSPACE = "default" })
   }
 
-  # ESO and Cilium stay until the cluster goes. Only a running ESO clears the finalizers of the ExternalSecrets other
-  # releases hold; uninstalled here, ESO waited on its CRDs for ever. Cilium's CNI plugin stays in every node's chain, and
-  # without its agent a pod's network teardown fails while the later units still delete pods. Their releases and ESO's
-  # namespace keep their state entry.
-  extra_arguments "eso_bleibt" {
-    commands  = ["plan", "apply", "destroy"]
-    arguments = local.abbau ? ["-exclude=helm_release.external_secrets", "-exclude=helm_release.cilium"] : []
+  # ESO and Cilium stay running until the cluster goes: only a running ESO clears the finalizers of ExternalSecrets other
+  # releases hold, and without Cilium's agent pod network teardown fails while later units still delete pods.
+  # abbau_override.tf sets lifecycle { destroy = false } on Cilium, ESO and the external-secrets namespace so OpenTofu 1.12
+  # forgets them from state without deleting them; -suppress-forget-errors applies only on apply/destroy during throw-away
+  # teardown (never on plan, which rejects the flag, and never on a permanent installation).
+  extra_arguments "abbau_forget" {
+    commands  = ["apply", "destroy"]
+    arguments = local.abbau ? ["-suppress-forget-errors"] : []
   }
 
   extra_arguments "installation" {
@@ -64,7 +68,7 @@ terraform {
     env_vars = merge(local.umgebung, { TF_WORKSPACE = local.installation })
   }
 
-  # The S3 backend of OpenTofu 1.11 has no expected_bucket_owner; this read binds the state bucket to the installation's account first.
+  # Binds the state bucket to the installation's account before init.
   before_hook "state_bucket_owner" {
     commands = ["init"]
     execute  = ["aws", "--region", local.region, "--no-cli-pager", "s3api", "head-bucket", "--bucket", local.bucket, "--expected-bucket-owner", include.root.locals.account]
@@ -88,7 +92,9 @@ generate "registry" {
 }
 
 # The add-ons of an installation with an end or of a rebuild probe go with its teardown; every other run, and every run of a
-# permanent installation, goes without the file and keeps them (prevent_destroy in main.tf and cilium.tf).
+# permanent installation, goes without the file and keeps them (prevent_destroy in main.tf and cilium.tf). Cilium, ESO and
+# the external-secrets namespace additionally set destroy = false so OpenTofu 1.12 forgets them from state while leaving them
+# running in the cluster until infra/cell deletes EKS.
 generate "abbau" {
   path        = "abbau_override.tf"
   if_exists   = "overwrite_terragrunt"
@@ -108,11 +114,19 @@ generate "abbau" {
     resource "kubernetes_namespace_v1" "external_secrets" {
       lifecycle {
         prevent_destroy = false
+        destroy         = false
       }
     }
     resource "helm_release" "external_secrets" {
       lifecycle {
         prevent_destroy = false
+        destroy         = false
+      }
+    }
+    resource "helm_release" "cilium" {
+      lifecycle {
+        prevent_destroy = false
+        destroy         = false
       }
     }
     resource "helm_release" "host" {

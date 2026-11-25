@@ -2,7 +2,7 @@
 # Application host (host.tf). The EKS endpoint is private, so this root is applied after infra/cell through infra/tunnel.sh;
 # the providers talk to its local port and still verify the EKS name and CA.
 terraform {
-  required_version = ">= 1.11.0"
+  required_version = ">= 1.12.0"
   required_providers {
     aws        = { source = "hashicorp/aws", version = "6.69.1" }
     helm       = { source = "hashicorp/helm", version = "3.3.0" }
@@ -494,6 +494,21 @@ resource "kubernetes_namespace_v1" "external_secrets" {
   }
 }
 
+# A namespace external-secrets left behind by a partial or failed teardown (destroy = false in abbau_override.tf) is
+# adopted back on the next apply; an empty installation has none to import.
+data "kubernetes_resources" "external_secrets_namespace" {
+  count          = local.standalone ? 1 : 0
+  api_version    = "v1"
+  kind           = "Namespace"
+  field_selector = "metadata.name=external-secrets"
+}
+
+import {
+  for_each = local.standalone ? (length(coalesce(data.kubernetes_resources.external_secrets_namespace[0].objects, [])) == 1 ? toset(["external-secrets"]) : toset([])) : toset([])
+  to       = kubernetes_namespace_v1.external_secrets[0]
+  id       = each.value
+}
+
 # The operator's render, like data.helm_template.argocd: read at plan, client-only with the cluster's version, and held to the
 # per-namespace boundary: the catalog's image only, no cluster-wide store, push or generator kind.
 data "helm_template" "external_secrets" {
@@ -526,6 +541,27 @@ resource "helm_release" "external_secrets" {
   lifecycle {
     prevent_destroy = true
   }
+}
+
+# An External Secrets release left behind by a partial or failed teardown (destroy = false in abbau_override.tf) is
+# adopted back on the next apply; checks its public ServiceAccount (never a Helm release Secret, so no Secret enters state).
+data "kubernetes_resources" "external_secrets_release" {
+  count          = local.standalone ? 1 : 0
+  api_version    = "v1"
+  kind           = "ServiceAccount"
+  namespace      = "external-secrets"
+  field_selector = "metadata.name=external-secrets"
+  label_selector = "app.kubernetes.io/managed-by=Helm"
+}
+
+import {
+  for_each = local.standalone ? (length([
+    for o in coalesce(data.kubernetes_resources.external_secrets_release[0].objects, []) : o
+    if try(o.metadata.annotations["meta.helm.sh/release-name"], "") == "external-secrets"
+    && try(o.metadata.annotations["meta.helm.sh/release-namespace"], "") == "external-secrets"
+  ]) == 1 ? toset(["external-secrets/external-secrets"]) : toset([])) : toset([])
+  to = helm_release.external_secrets[0]
+  id = each.value
 }
 
 # The cluster these add-ons live in. A rebuild keeps name and ARN but gets a new endpoint host; the record shows which

@@ -2,14 +2,14 @@
   "tools": [
     {
       "name": "tofu",
-      "version": "1.11.7",
-      "released": "2026-05-11",
-      "source": "https://github.com/opentofu/opentofu/releases/tag/v1.11.7",
-      "checksums": "https://github.com/opentofu/opentofu/releases/download/v1.11.7/tofu_1.11.7_SHA256SUMS",
+      "version": "1.12.12",
+      "released": "2026-11-05",
+      "source": "https://github.com/opentofu/opentofu/releases/tag/v1.12.12",
+      "checksums": "https://github.com/opentofu/opentofu/releases/download/v1.12.12/tofu_1.12.12_SHA256SUMS",
       "platforms": {
-        "linux_amd64": {"url": "https://github.com/opentofu/opentofu/releases/download/v1.11.7/tofu_1.11.7_linux_amd64.tar.gz", "member": "tofu", "sha256": "ed10a0aa2624c87138464f22eda3de13ba0f118fc8677b977fec4318949fddd0"},
-        "linux_arm64": {"url": "https://github.com/opentofu/opentofu/releases/download/v1.11.7/tofu_1.11.7_linux_arm64.tar.gz", "member": "tofu", "sha256": "ba60522d74e2d31b01f2d4bc663b328c4894b1d0d94c6074ec06dd4dd87e8d4e"},
-        "darwin_arm64": {"url": "https://github.com/opentofu/opentofu/releases/download/v1.11.7/tofu_1.11.7_darwin_arm64.tar.gz", "member": "tofu", "sha256": "c4eae8c8eaa3ccc3e85245736159cc96e35d5f4c3dd609393673eefd932cb198"}
+        "linux_amd64": {"url": "https://github.com/opentofu/opentofu/releases/download/v1.12.12/tofu_1.12.12_linux_amd64.tar.gz", "member": "tofu", "sha256": "b2a2e0ebdebf410d07706e67fb1b6ffc27e049dd80600188d9acc9634035e3a7"},
+        "linux_arm64": {"url": "https://github.com/opentofu/opentofu/releases/download/v1.12.12/tofu_1.12.12_linux_arm64.tar.gz", "member": "tofu", "sha256": "6fff506545782de496d7cb29653359b9fca29b0b9979eb9e985fd8092e89f289"},
+        "darwin_arm64": {"url": "https://github.com/opentofu/opentofu/releases/download/v1.12.12/tofu_1.12.12_darwin_arm64.tar.gz", "member": "tofu", "sha256": "47f72f1662dfbf5c0f39b213f189be04df6a44f1c666f455ceb54390eb5dbb0a"}
       }
     },
     {
