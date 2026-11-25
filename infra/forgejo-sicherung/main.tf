@@ -39,9 +39,10 @@ variable "abbau" {
 }
 
 locals {
-  spec      = yamldecode(file("${path.module}/../installationen/${var.installation}.yaml")).spec
-  region    = data.aws_region.current.region
-  volume    = var.abbau ? { id = "", kms_key_id = "" } : data.aws_ebs_volume.forgejo[0]
+  spec   = yamldecode(file("${path.module}/../installationen/${var.installation}.yaml")).spec
+  region = data.aws_region.current.region
+  # Both branches carry the same two members: a conditional needs one type, and the data source's object has more.
+  volume    = var.abbau ? { id = "", kms_key_id = "" } : { id = data.aws_ebs_volume.forgejo[0].id, kms_key_id = data.aws_ebs_volume.forgejo[0].kms_key_id }
   snapshots = "arn:aws:ec2:${local.region}::snapshot/*"
   # DLM targets by tag across the whole account and region, so a tag of our own selects exactly this volume; a volume
   # restored from a snapshot never carries it (copy_tags = false).
