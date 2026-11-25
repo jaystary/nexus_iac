@@ -44,6 +44,7 @@ pre-ci: toolchain
 	$(PYTHON) tools/guard/guard.py
 	$(PYTHON) -m unittest discover -s tools/guard
 	$(PYTHON) infra/cell/no_name_literals_test.py
+	$(PYTHON) infra/cell/karpenter_policy_test.py
 	$(PYTHON) infra/zentrale/wurzel/keycloak_proxy_test.py
 	$(PYTHON) infra/zentrale/wurzel/kern_db_wait_test.py
 	$(PYTHON) infra/zentrale/keycloak/wait_ready_test.py
@@ -134,6 +135,7 @@ pre-ci: toolchain
 	$(PYTHON) infra/cell-addons/declaration_url_test.py
 	$(PYTHON) infra/cell-addons/helm_template_plan_test.py
 	$(PYTHON) infra/cell-addons/karpenter_drain_test.py
+	$(PYTHON) infra/forgejo-sicherung/destroy_rerun_test.py
 	$(PYTHON) infra/cell-addons/rechte_test.py "$(WORK)/core-observability.yaml" "$(WORK)"/children/*.yaml
 	$(PYTHON) tools/ausrollen/otelcol_validate.py $(HOST_GOLDEN) $(HOST_CORE_GOLDEN) "$(WORK)/children/observability.yaml" "$(WORK)/core-observability.yaml" "$(WORK)/second.yaml" "$(WORK)/second-observability.yaml"
 

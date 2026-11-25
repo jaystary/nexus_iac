@@ -60,4 +60,5 @@ terraform {
 inputs = {
   eingabe = "${get_terragrunt_dir()}/../eingabe/${local.installation}.yaml"
   endet   = local.endet
+  abbau   = include.root.locals.abbau
 }

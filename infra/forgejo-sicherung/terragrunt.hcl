@@ -10,6 +10,8 @@ dependencies {
 
 inputs = {
   installation = include.root.locals.installation
+  endet        = include.root.locals.endet
+  abbau        = include.root.locals.abbau
 }
 
 # The teardown never deletes a KMS key nor schedules its deletion: the key of the former bucket, which a state may still

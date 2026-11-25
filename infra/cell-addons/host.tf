@@ -366,22 +366,37 @@ resource "helm_release" "host" {
   depends_on = [helm_release.cilium, helm_release.project, helm_release.argocd_registry]
 }
 
-# Drain ESO PushSecrets and Karpenter objects before helm_release.host cascades Application/host. Argo CD's finalizer
-# cascade deletes all objects of Application/host concurrently without honoring sync-wave, which can remove SecretStore /
-# ServiceAccount / RoleBinding before PushSecret finalizers delete their Secrets Manager entries and terminate
-# Deployment/karpenter before it deletes the EC2 instances behind its NodeClaims and the EC2 Launch Templates behind its
-# EC2NodeClasses (leaving orphaned nodes, launch templates, stuck EC2NodeClass finalizers and the EKS cluster security
-# group holding infra/cell's private subnets and VPC). Only throw-away installations carry this resource (count =
-# local.wegwerf ? 1 : 0), so permanent installations show zero plan diff and never hold a destroy hook in state. On apply
-# this resource is a no-op created after helm_release.host; on destroy it runs after helm_release.installation (removing
-# workspace ApplicationSets and tenant NodePools first) and before helm_release.host:
+# Drain ESO PushSecrets, SPIFFE-CSI workloads (Application/kernel, Gateways), non-system PodDisruptionBudgets, and
+# Karpenter objects before helm_release.host cascades Application/host. Argo CD's finalizer cascade deletes all objects
+# of Application/host concurrently without honoring sync-wave, which can:
+# - remove SecretStore / ServiceAccount / RoleBinding before PushSecret finalizers delete Secrets Manager entries;
+# - delete Application/spire (spiffe-csi-driver / csi.spiffe.io) while pods mounting csi.spiffe.io (nexus-kernel-node,
+#   core-gateway proxies, etc.) are still terminating, leaving kubelet unable to unmount their SPIFFE volumes;
+# - terminate Deployment/karpenter before it deletes the EC2 instances behind its NodeClaims and the EC2 Launch
+#   Templates behind its EC2NodeClasses (leaving orphaned nodes, launch templates, stuck EC2NodeClass finalizers and the
+#   EKS cluster security group holding infra/cell's private subnets and VPC).
+# And because Terragrunt destroys infra/datenbank before infra/cell-addons, RDS-backed workloads on Karpenter nodes
+# (such as nexus-kernel-node in core) lose their database and drop their PodDisruptionBudgets to disruptionsAllowed=0,
+# blocking Karpenter eviction until timeout. Only throw-away installations carry this resource
+# (count = local.wegwerf ? 1 : 0), so permanent installations show zero plan diff and never hold a destroy hook in
+# state. On apply this resource is a no-op created after helm_release.host; on destroy it runs after
+# helm_release.installation (removing workspace ApplicationSets, workspace-controller and tenant NodePools first) and
+# before helm_release.host:
 # 1. Pause Application/host automated sync, terminate any active or retrying sync operation (setting
 #    status.operationState.phase=Terminating just as `argocd app terminate-op` does in argoproj/argo-cd@v3.6.1), and
-#    wait up to 660 s (> controller.sync.timeout.seconds=600) for .operation to clear.
+#    wait up to 660 s (> controller.sync.timeout.seconds=600) for .operation to clear; then pause every remaining child
+#    Application in argocd (kernel, observability, agentgateway, spire, etc.) and clear their operations so none can
+#    selfHeal PushSecrets, Application/kernel, Gateways, PodDisruptionBudgets, or workloads back during drain.
 # 2. Delete all PushSecrets first while ESO and every namespace's SecretStore / ServiceAccount / RoleBinding still run.
-# 3. Delete all Karpenter NodePools, wait until every NodeClaim is gone (printing blocking NodeClaims, do-not-disrupt
-#    pods, and zero-disruption PDBs on timeout), and delete all EC2NodeClasses while Deployment/karpenter still runs on
-#    the managed system node group (karpenter.sh/nodepool DoesNotExist).
+# 3. Delete Application/kernel (if present) and all Gateways (core-gateway/model-gateway*, agentgateway-system/entry)
+#    while spiffe-csi-driver and agentgateway still run, wait up to 300 s until zero active or terminating pods anywhere
+#    in the cluster mount csi.spiffe.io, and remove all PodDisruptionBudgets outside the protected control-plane
+#    namespaces (kube-system, external-secrets, argocd, karpenter) so degraded or zero-disruption workloads on Karpenter
+#    nodes cannot block eviction and Application/spire is never removed while a SPIFFE CSI volume is still mounted.
+# 4. Delete all Karpenter NodePools, wait until every NodeClaim is gone (clearing any recreated zero-disruption
+#    non-system PodDisruptionBudget while waiting, and printing blocking NodeClaims, do-not-disrupt pods, and
+#    zero-disruption PDBs on timeout), and delete all EC2NodeClasses while Deployment/karpenter still runs on the
+#    managed system node group (karpenter.sh/nodepool DoesNotExist).
 # Uses an ephemeral kubeconfig bound directly to data.aws_eks_cluster.cell (never ambient KUBECONFIG / ~/.kube/config),
 # and fails closed on any kubectl error or timeout before helm_release.host runs.
 resource "terraform_data" "karpenter_drain" {
@@ -457,30 +472,74 @@ resource "terraform_data" "karpenter_drain" {
       # (controller/appcontroller.go:1747), and clears .operation on completion (controller/appcontroller.go:1805-1817).
       # Re-assert Terminating if an in-flight failure transitioned back into Running retry backoff
       # (controller/appcontroller.go:1746-1759); wait up to 660s (> controller.sync.timeout.seconds=600 in main.tf).
+      patch_app() {
+        p_app="$1"
+        p_json="$2"
+        if ! p_err=$(k -n argocd patch application.argoproj.io "$p_app" --type=merge -p "$p_json" 2>&1); then
+          if [ -z "$(k -n argocd get application.argoproj.io "$p_app" --ignore-not-found -o name)" ]; then
+            return 0
+          fi
+          printf '%s\n' "$p_err" >&2
+          return 1
+        fi
+      }
+
+      wait_app_op() {
+        app_name="$1"
+        op_elapsed=0
+        while :; do
+          op=$(k -n argocd get application.argoproj.io "$app_name" --ignore-not-found -o jsonpath='{.operation}')
+          [ -n "$op" ] && [ "$op" != "null" ] || break
+          op_phase=$(k -n argocd get application.argoproj.io "$app_name" --ignore-not-found -o jsonpath='{.status.operationState.phase}')
+          if [ "$op_elapsed" -ge 660 ]; then
+            op_msg=$(k -n argocd get application.argoproj.io "$app_name" --ignore-not-found -o jsonpath='{.status.operationState.message}' || true)
+            [ -n "$op_phase" ] || op_phase="<empty>"
+            [ -n "$op_msg" ] || op_msg="<none>"
+            echo "timed out waiting for Application/$app_name operation to finish (phase=$op_phase, message=$op_msg)" >&2
+            exit 1
+          fi
+          if [ "$op_phase" = "Running" ]; then
+            patch_app "$app_name" '{"status":{"operationState":{"phase":"Terminating"}}}'
+          fi
+          sleep 2
+          op_elapsed=$((op_elapsed + 2))
+        done
+      }
+
+      clear_workload_pdbs() {
+        pdb_mode="$1"
+        if [ "$pdb_mode" = "blocking" ]; then
+          k get poddisruptionbudgets.policy -A -o 'jsonpath={range .items[?(@.status.disruptionsAllowed==0)]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' >"$tmp/pdbs"
+        else
+          k get poddisruptionbudgets.policy -A -o 'jsonpath={range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}' >"$tmp/pdbs"
+        fi
+        while IFS=' ' read -r pdb_ns pdb_name || [ -n "$pdb_ns" ]; do
+          [ -n "$pdb_ns" ] && [ -n "$pdb_name" ] || continue
+          case "$pdb_ns" in
+            kube-system|external-secrets|argocd|karpenter) continue ;;
+          esac
+          k -n "$pdb_ns" delete poddisruptionbudgets.policy "$pdb_name" --ignore-not-found --wait=true --timeout=60s
+        done <"$tmp/pdbs"
+      }
+
       app_crd=$(k get crd applications.argoproj.io --ignore-not-found -o name)
       if [ -n "$app_crd" ]; then
         host_app=$(k -n argocd get application.argoproj.io host --ignore-not-found -o name)
         if [ -n "$host_app" ]; then
-          k -n argocd patch application.argoproj.io host --type=merge -p '{"spec":{"syncPolicy":{"automated":null}}}'
-          op_elapsed=0
-          while :; do
-            op=$(k -n argocd get application.argoproj.io host --ignore-not-found -o jsonpath='{.operation}')
-            [ -n "$op" ] && [ "$op" != "null" ] || break
-            op_phase=$(k -n argocd get application.argoproj.io host --ignore-not-found -o jsonpath='{.status.operationState.phase}')
-            if [ "$op_elapsed" -ge 660 ]; then
-              op_msg=$(k -n argocd get application.argoproj.io host --ignore-not-found -o jsonpath='{.status.operationState.message}' || true)
-              [ -n "$op_phase" ] || op_phase="<empty>"
-              [ -n "$op_msg" ] || op_msg="<none>"
-              echo "timed out waiting for Application/host operation to finish (phase=$op_phase, message=$op_msg)" >&2
-              exit 1
-            fi
-            if [ "$op_phase" = "Running" ]; then
-              k -n argocd patch application.argoproj.io host --type=merge -p '{"status":{"operationState":{"phase":"Terminating"}}}'
-            fi
-            sleep 2
-            op_elapsed=$((op_elapsed + 2))
-          done
+          patch_app host '{"spec":{"syncPolicy":{"automated":null}}}'
+          wait_app_op host
         fi
+        # Pause every remaining child Application in argocd (kernel, observability, agentgateway, spire, etc.) after
+        # Application/host is idle so none can selfHeal PushSecrets, PodDisruptionBudgets, or workloads back.
+        k -n argocd get applications.argoproj.io -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' >"$tmp/child_apps"
+        while IFS= read -r child_app || [ -n "$child_app" ]; do
+          [ -n "$child_app" ] && [ "$child_app" != "host" ] || continue
+          patch_app "$child_app" '{"spec":{"syncPolicy":{"automated":null}}}'
+        done <"$tmp/child_apps"
+        while IFS= read -r child_app || [ -n "$child_app" ]; do
+          [ -n "$child_app" ] && [ "$child_app" != "host" ] || continue
+          wait_app_op "$child_app"
+        done <"$tmp/child_apps"
       fi
 
       # Drain PushSecrets first while ESO and each namespace's SecretStore, ServiceAccount and RoleBinding are still intact.
@@ -497,6 +556,47 @@ resource "terraform_data" "karpenter_drain" {
           fi
         fi
       fi
+
+      # Remove SPIFFE-CSI consumers (Application/kernel and Gateways such as core-gateway/model-gateway*) while
+      # spiffe-csi-driver (Application/spire) and agentgateway still run, wait until zero active or terminating pods
+      # anywhere mount csi.spiffe.io, and delete every PodDisruptionBudget outside protected control-plane namespaces
+      # before deleting Karpenter NodePools so degraded workloads (such as nexus-kernel-node after RDS teardown) or any
+      # other zero-disruption PDB on a Karpenter node cannot block eviction and kubelet never hangs unmounting SPIFFE.
+      if [ -n "$app_crd" ]; then
+        kernel_app=$(k -n argocd get application.argoproj.io kernel --ignore-not-found -o name)
+        if [ -n "$kernel_app" ]; then
+          k -n argocd delete application.argoproj.io kernel --ignore-not-found --wait=true --timeout=300s
+          stray_kernel=$(k -n argocd get application.argoproj.io kernel --ignore-not-found -o name)
+          if [ -n "$stray_kernel" ]; then
+            echo "Application/kernel still exists after delete: $stray_kernel" >&2
+            exit 1
+          fi
+        fi
+      fi
+      gw_crd=$(k get crd gateways.gateway.networking.k8s.io --ignore-not-found -o name)
+      if [ -n "$gw_crd" ]; then
+        k delete gateways.gateway.networking.k8s.io -A --all --ignore-not-found --wait=true --timeout=300s
+        stray_gw=$(k get gateways.gateway.networking.k8s.io -A -o name)
+        if [ -n "$stray_gw" ]; then
+          echo "Gateways still exist after delete: $stray_gw" >&2
+          exit 1
+        fi
+      fi
+      spiffe_elapsed=0
+      while :; do
+        spiffe_pods=$(k get pods -A -o 'go-template={{range $p := .items}}{{if or $p.metadata.deletionTimestamp (and (ne (or $p.status.phase "") "Succeeded") (ne (or $p.status.phase "") "Failed"))}}{{range $v := $p.spec.volumes}}{{if $v.csi}}{{if eq (or $v.csi.driver "") "csi.spiffe.io"}}{{$p.metadata.namespace}}/{{$p.metadata.name}}{{"\n"}}{{end}}{{end}}{{end}}{{end}}{{end}}')
+        [ -n "$spiffe_pods" ] || break
+        if [ "$spiffe_elapsed" -ge 300 ]; then
+          echo "timed out waiting for pods mounting csi.spiffe.io to terminate before removing spire:" >&2
+          printf '%s\n' "$spiffe_pods" >&2
+          echo "--- CSIDrivers ---" >&2
+          k get csidrivers -o wide >&2 || true
+          exit 1
+        fi
+        sleep 5
+        spiffe_elapsed=$((spiffe_elapsed + 5))
+      done
+      clear_workload_pdbs all
 
       np_crd=$(k get crd nodepools.karpenter.sh --ignore-not-found -o name)
       if [ -n "$np_crd" ]; then
@@ -530,6 +630,7 @@ resource "terraform_data" "karpenter_drain" {
             k get poddisruptionbudgets.policy -A -o 'jsonpath={range .items[?(@.status.disruptionsAllowed==0)]}{.metadata.namespace}/{.metadata.name} disruptionsAllowed={.status.disruptionsAllowed} currentHealthy={.status.currentHealthy} desiredHealthy={.status.desiredHealthy}{"\n"}{end}' >&2 || true
             exit 1
           fi
+          clear_workload_pdbs blocking
           sleep 5
           elapsed=$((elapsed + 5))
           remaining=$(k get nodeclaims.karpenter.sh -o name)

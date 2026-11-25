@@ -28,6 +28,13 @@ variable "endet" {
   }
 }
 
+variable "abbau" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "true only during throw-away teardown (root.hcl, abbau): skips live RDS, remote-state, node, and helm_template lookups so a destroy plan or partial-teardown rerun succeeds even after infra/datenbank is gone."
+}
+
 variable "eingabe" {
   type        = string
   description = "Path of this root's input file infra/zentrale/eingabe/<installation>.yaml; zentrale.schema.json next to it explains every field."
@@ -77,8 +84,8 @@ locals {
         secret = "fabrik/${local.spec.factory}/${local.name}/argocd/argocd-deklaration"
       }
       datenbank = {
-        host            = data.aws_db_instance.zentrale.address
-        masterSecretARN = data.aws_db_instance.zentrale.master_user_secret[0].secret_arn
+        host            = var.abbau ? "" : data.aws_db_instance.zentrale[0].address
+        masterSecretARN = var.abbau ? "" : data.aws_db_instance.zentrale[0].master_user_secret[0].secret_arn
         netzCIDR        = local.spec.netz.cidr
         caPEM           = file("${path.module}/../../datenbank/rds-ca/${local.spec.region}-bundle.pem")
         rollenSQL       = file("${path.module}/../../datenbank/bootstrap.sql")
@@ -86,7 +93,7 @@ locals {
     })],
     try(local.eingabe.datenknoten, false) ? [yamlencode({ datenPool = "zentrale-daten" })] : [],
     # gp3 before Forgejo for an installation with spec.grundlageVorForgejo (templates/speicherklasse.yaml), reclaimed as its end says.
-    local.grundlage_vor_forgejo ? [yamlencode({ speicherklasse = { kmsKeyId = data.terraform_remote_state.cell[0].outputs.ebs_key_arn, wegwerf = var.endet } })] : [],
+    !var.abbau && local.grundlage_vor_forgejo ? [yamlencode({ speicherklasse = { kmsKeyId = data.terraform_remote_state.cell[0].outputs.ebs_key_arn, wegwerf = var.endet } })] : [],
     # The claim forgejo-data of an installation with an end goes with the release; every other one keeps it.
     var.endet ? [yamlencode({ wegwerf = true })] : [],
     # The release's policies are the first in such an installation that select kube-dns, Keycloak and Forgejo (templates/grundlage-netz.yaml).
@@ -135,6 +142,10 @@ data "aws_eks_cluster" "cell" {
       condition     = try(!contains([8443, 8444, try(local.spec.zugang.keycloakPort, 8443)], local.spec.zugang.tunnelPort), false)
       error_message = "spec.zugang.tunnelPort of the installation collides with the Keycloak or Forgejo port-forward (8443, 8444)."
     }
+    precondition {
+      condition     = !var.abbau || var.endet
+      error_message = "abbau is true only for a throw-away installation (endet = true)."
+    }
     postcondition {
       condition     = !self.vpc_config[0].endpoint_public_access
       error_message = "The root expects the installation's private-only endpoint behind infra/tunnel.sh."
@@ -165,8 +176,10 @@ provider "helm" {
 }
 
 # The instance of infra/datenbank, named <installation>-zentrale and read back fresh; without it the plan fails, so this root
-# follows its apply. spec.datenbank.endpunkt names an instance restored to a point in time instead (SPEC 6.7).
+# follows its apply. spec.datenbank.endpunkt names an instance restored to a point in time instead (SPEC 6.7). Skipped during
+# throw-away teardown (var.abbau) so a destroy rerun succeeds after infra/datenbank is already gone.
 data "aws_db_instance" "zentrale" {
+  count                  = var.abbau ? 0 : 1
   db_instance_identifier = try(local.spec.datenbank.endpunkt, "${local.name}-zentrale")
   lifecycle {
     postcondition {
@@ -179,7 +192,7 @@ data "aws_db_instance" "zentrale" {
 # The installation's key for gp3: the state of infra/cell in the account's state bucket (infra/konten/<account>.yaml), read only
 # for an installation with spec.grundlageVorForgejo.
 data "terraform_remote_state" "cell" {
-  count     = local.grundlage_vor_forgejo ? 1 : 0
+  count     = !var.abbau && local.grundlage_vor_forgejo ? 1 : 0
   backend   = "s3"
   workspace = local.name
   config = {
@@ -414,6 +427,10 @@ resource "helm_release" "zentrale" {
   depends_on       = [terraform_data.kern_db_secrets]
   lifecycle {
     precondition {
+      condition     = !var.abbau
+      error_message = "abbau=true is allowed only on throw-away teardown (destroy), never on apply."
+    }
+    precondition {
       condition     = local.gelesen_vollstaendig
       error_message = "datenknoten is set, but no node of the pool zentrale-daten is Ready (apply spec.datenKnoten of the installation first)."
     }
@@ -422,6 +439,7 @@ resource "helm_release" "zentrale" {
 
 # The same chart and values rendered without a cluster, so the plan shows the objects the release would hold.
 data "helm_template" "zentrale" {
+  count     = var.abbau ? 0 : 1
   name      = "zentrale"
   namespace = "zentrale"
   chart     = local.chart

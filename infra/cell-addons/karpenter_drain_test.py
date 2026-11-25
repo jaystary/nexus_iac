@@ -429,6 +429,62 @@ class KarpenterDrainGuards(unittest.TestCase):
         syntax = subprocess.run(["/bin/sh", "-n"], input=script, text=True, capture_output=True)
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
+    def test_drain_script_orders_child_apps_kernel_gateways_spiffe_and_pdbs_before_nodepools(self):
+        """Guard the drain sequence order, protected control-plane namespaces, and real kubectl go-template in host.tf."""
+        script = extract_drain_command()
+        markers = [
+            'patch_app host \'{"spec":{"syncPolicy":{"automated":null}}}\'',
+            'wait_app_op host',
+            'k -n argocd get applications.argoproj.io -o',
+            'patch_app "$child_app" \'{"spec":{"syncPolicy":{"automated":null}}}\'',
+            'wait_app_op "$child_app"',
+            'k delete pushsecrets.external-secrets.io -A --all',
+            'k -n argocd delete application.argoproj.io kernel --ignore-not-found --wait=true --timeout=300s',
+            'k delete gateways.gateway.networking.k8s.io -A --all --ignore-not-found --wait=true --timeout=300s',
+            'spiffe_pods=$(k get pods -A -o',
+            'clear_workload_pdbs all',
+            'k delete nodepools.karpenter.sh --all',
+            'clear_workload_pdbs blocking',
+            'k delete ec2nodeclasses.karpenter.k8s.aws --all',
+        ]
+        positions = []
+        for marker in markers:
+            pos = script.find(marker)
+            self.assertNotEqual(pos, -1, f"missing required drain step: {marker}")
+            positions.append((pos, marker))
+        for (p1, m1), (p2, m2) in zip(positions, positions[1:]):
+            self.assertLess(p1, p2, f"drain step out of order: {m1!r} must precede {m2!r}")
+        # Control-plane namespaces stay protected; never read Secrets in the drain hook.
+        self.assertIn("kube-system|external-secrets|argocd|karpenter) continue ;;", script)
+        self.assertNotRegex(script, r"\bget\s+secrets?\b")
+
+        # Validate the exact SPIFFE CSI pod go-template from host.tf with the real pinned kubectl binary (offline --local).
+        # kubectl annotate --local visits each Pod in a PodList individually, so bind $p to . while keeping host.tf's exact body.
+        m = re.search(r"spiffe_pods=\$\(k get pods -A -o '(go-template=[^']+)'\)", script)
+        self.assertIsNotNone(m, "could not extract spiffe_pods go-template from host.tf")
+        raw_tmpl = m.group(1)
+        prefix = "go-template={{range $p := .items}}"
+        self.assertTrue(raw_tmpl.startswith(prefix) and raw_tmpl.endswith("{{end}}"), raw_tmpl)
+        per_pod_tmpl = "go-template={{with $p := .}}" + raw_tmpl[len(prefix):]
+        pod_list = json.dumps({
+            "apiVersion": "v1",
+            "kind": "PodList",
+            "items": [
+                {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "no-status", "namespace": "core"}, "spec": {"volumes": [{"name": "s", "csi": {"driver": "csi.spiffe.io"}}]}},
+                {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "other-csi", "namespace": "default"}, "spec": {"volumes": [{"name": "e", "emptyDir": {}}, {"name": "b", "csi": {"driver": "ebs.csi.aws.com"}}, {"name": "n", "csi": {}}]}},
+                {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "completed-job", "namespace": "core"}, "spec": {"volumes": [{"name": "s", "csi": {"driver": "csi.spiffe.io"}}]}, "status": {"phase": "Succeeded"}},
+                {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "terminating-exited", "namespace": "core", "deletionTimestamp": "2026-11-25T10:00:00Z"}, "spec": {"volumes": [{"name": "s", "csi": {"driver": "csi.spiffe.io"}}]}, "status": {"phase": "Succeeded"}},
+                {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "model-gateway-0", "namespace": "core-gateway"}, "spec": {"volumes": [{"name": "s", "csi": {"driver": "csi.spiffe.io"}}]}, "status": {"phase": "Running"}},
+            ],
+        })
+        kubectl = toolchain_bin("kubectl")
+        res = subprocess.run(
+            [kubectl, "annotate", "--local", "--dry-run=client", "-f", "-", "x=1", "-o", per_pod_tmpl],
+            input=pod_list, text=True, capture_output=True, env={"KUBECONFIG": "/dev/null", "PATH": os.environ.get("PATH", "")},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.splitlines(), ["core/no-status", "core/terminating-exited", "core-gateway/model-gateway-0"])
+
     def test_terragrunt_lifts_prevent_destroy_and_forgets_addons_only_on_throwaway_destroy(self):
         hcl = strip_comments(TERRAGRUNT_HCL.read_text(encoding="utf-8"))
         self.assertRegex(

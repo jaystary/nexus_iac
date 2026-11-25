@@ -31,6 +31,13 @@ variable "endet" {
   description = "A throw-away installation (root.hcl, endet): only it may carry the synthetic probe user, and its secret goes without a recovery window."
 }
 
+variable "abbau" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "true only during throw-away teardown (root.hcl, abbau): tolerates absent keycloak-tls / bootstrap secret when infra/zentrale/wurzel was already destroyed on an earlier teardown run."
+}
+
 locals {
   spec     = yamldecode(file("${path.module}/../../installationen/${var.installation}.yaml")).spec
   identity = local.spec.identity
@@ -92,6 +99,10 @@ data "aws_eks_cluster" "cell" {
       error_message = "spec.identity.groupScheme must give three levels from {factory}, {stream} and {role}, like /{factory}/{stream}/{role}."
     }
     precondition {
+      condition     = !var.abbau || var.endet
+      error_message = "abbau is true only for a throw-away installation (endet = true)."
+    }
+    precondition {
       condition     = local.probe == null || length(setsubtract(toset(try(local.probe.groups, [])), toset(concat([for p in local.blaetter : "/${p}"], ["/forgejo"])))) == 0
       error_message = "spec.identity.probeUser.groups names only /forgejo and groups of spec.identity.groupScheme for spec.identity.streams."
     }
@@ -120,14 +131,14 @@ data "kubernetes_resources" "zertifikat" {
   field_selector = "metadata.name=keycloak-tls"
   lifecycle {
     postcondition {
-      condition     = (self.objects == null ? 0 : length(self.objects)) == 1
+      condition     = (self.objects == null ? 0 : length(self.objects)) == 1 || (var.abbau && (self.objects == null ? 0 : length(self.objects)) == 0)
       error_message = "zentrale has no Certificate keycloak-tls: apply infra/zentrale/wurzel first."
     }
   }
 }
 
 locals {
-  # The Certificate's identity and current revision; null while cert-manager has not issued it yet.
+  # The Certificate's identity and current revision; null while cert-manager has not issued it yet or after Zentrale teardown.
   zertifikat = try({
     uid      = data.kubernetes_resources.zertifikat.objects[0].metadata.uid
     revision = tostring(data.kubernetes_resources.zertifikat.objects[0].status.revision)
@@ -139,12 +150,13 @@ data "kubernetes_resources" "zertifikatsanfrage" {
   kind        = "CertificateRequest"
   namespace   = "zentrale"
   lifecycle {
-    # Before the provider below dials Keycloak with it: exactly one issued request of the current revision.
+    # Before the provider below dials Keycloak with it: exactly one issued request of the current revision (or absent during
+    # a teardown rerun after infra/zentrale/wurzel already removed keycloak-tls).
     postcondition {
-      condition = local.zertifikat != null && length([
+      condition = (var.abbau && local.zertifikat == null) || (local.zertifikat != null && length([
         for i in range(try(length(self.objects), 0)) : i
         if try(self.objects[i].metadata.ownerReferences[0].uid == local.zertifikat.uid && self.objects[i].metadata.annotations["cert-manager.io/certificate-revision"] == local.zertifikat.revision && self.objects[i].status.ca != "", false)
-      ]) == 1
+      ]) == 1)
       error_message = "The Certificate keycloak-tls in zentrale has no issued CertificateRequest of its current revision yet: wait for cert-manager (kubectl -n zentrale get certificate keycloak-tls), then run again."
     }
   }
@@ -154,7 +166,7 @@ locals {
   # try() only sets aside requests of other owners and requests not yet issued; the postcondition above holds the count.
   # By index: requests of different shapes (a CA's, a leaf's) are a tuple that neither coalesce() nor a conditional unifies with [].
   zertifikatsanfragen = [for i in range(try(length(data.kubernetes_resources.zertifikatsanfrage.objects), 0)) : data.kubernetes_resources.zertifikatsanfrage.objects[i]]
-  keycloak_ca = one([
+  keycloak_ca = local.zertifikat == null ? null : one([
     for r in local.zertifikatsanfragen : base64decode(r.status.ca)
     if try(r.metadata.ownerReferences[0].uid == local.zertifikat.uid && r.metadata.annotations["cert-manager.io/certificate-revision"] == local.zertifikat.revision && r.status.ca != "", false)
   ])
@@ -162,18 +174,20 @@ locals {
 
 # The provider logs in as Keycloak's bootstrap admin from its Secrets Manager entry, read as an ephemeral value at plan and
 # again at apply; it reaches neither state, plan file nor a person's environment. The PushSecret keycloak-bootstrap of the
-# namespace zentrale makes the entry once from its Password generator (host chart).
+# namespace zentrale makes the entry once from its Password generator (host chart). Skipped on a teardown rerun once
+# infra/zentrale/wurzel already removed Certificate/keycloak-tls (the PushSecret drain may already have deleted the secret).
 ephemeral "aws_secretsmanager_secret_version" "keycloak_admin" {
+  count     = var.abbau && local.zertifikat == null ? 0 : 1
   secret_id = local.admin_secret
 }
 
 # External Secrets pushes the entry as a binary value (the default of a PushSecret), a person writes it as a string; both hold
 # the same JSON document. Without this the provider gets no login and Keycloak answers 400.
 locals {
-  keycloak_admin = try(
-    jsondecode(ephemeral.aws_secretsmanager_secret_version.keycloak_admin.secret_string),
-    jsondecode(ephemeral.aws_secretsmanager_secret_version.keycloak_admin.secret_binary),
-    jsondecode(base64decode(ephemeral.aws_secretsmanager_secret_version.keycloak_admin.secret_binary)),
+  keycloak_admin = var.abbau && local.zertifikat == null ? {} : try(
+    jsondecode(ephemeral.aws_secretsmanager_secret_version.keycloak_admin[0].secret_string),
+    jsondecode(ephemeral.aws_secretsmanager_secret_version.keycloak_admin[0].secret_binary),
+    jsondecode(base64decode(ephemeral.aws_secretsmanager_secret_version.keycloak_admin[0].secret_binary)),
     {},
   )
 }
@@ -219,6 +233,10 @@ resource "keycloak_realm" "realm" {
   lifecycle {
     # The Keycloak version that created the realm sets these; the provider would send its own empty defaults instead.
     ignore_changes = [default_signature_algorithm, default_default_client_scopes, default_optional_client_scopes]
+    precondition {
+      condition     = !var.abbau
+      error_message = "abbau=true is allowed only on throw-away teardown (destroy), never on apply."
+    }
   }
 }
 
