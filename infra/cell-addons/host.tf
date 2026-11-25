@@ -27,8 +27,14 @@ locals {
     flatten([for ns, names in try(local.eso_doc.erzeugen, {}) : [for n, _ in names : "${ns}/${n}"]]),
     try(yamldecode(file(local.zentrale_eingabe)).uebernahme.zentrale, true) ? [] : ["zentrale/keycloak-bootstrap"],
   )))
-  # Only a throw-away installation (root.hcl endet, infra/installationen/check.py ende_grund) gives a volume up with its claim.
-  wegwerf = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", try(local.spec.lebensdauer, ""))) && local.standalone && try(local.konto.spec.kontoweiteInstallation, var.installation) != var.installation
+  # Only a throw-away installation (root.hcl endet, infra/installationen/check.py ende_grund) gives a volume up with its
+  # claim, deletes PushSecret entries and cascades Application/host. Fail closed: an account without kontoObjekte or an
+  # eigen account without kontoweiteInstallation stops the run, and any null/empty/non-string/invalid owner, unknown
+  # kontoObjekte or impossible calendar date counts as permanent.
+  konto_eigen  = local.konto.spec.kontoObjekte == "eigen"
+  konto_eigner = local.konto_eigen ? local.konto.spec.kontoweiteInstallation : null
+  kontoweit    = local.konto.spec.kontoObjekte == "vorhanden" ? false : (local.konto_eigen ? (can(regex("^[a-z][a-z0-9-]{0,19}[a-z0-9]$", local.konto_eigner)) && try(local.konto_eigner == tostring(local.konto_eigner), false) ? local.konto_eigner == var.installation : true) : true)
+  wegwerf      = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", try(local.spec.lebensdauer, ""))) && can(formatdate("YYYY-MM-DD", "${try(local.spec.lebensdauer, "")}T00:00:00Z")) && local.standalone && !local.kontoweit
   derived = {
     registry    = local.ecr
     serviceCidr = local.service
@@ -329,4 +335,199 @@ resource "helm_release" "host" {
   }
 
   depends_on = [helm_release.cilium, helm_release.project, helm_release.argocd_registry]
+}
+
+# Drain ESO PushSecrets and Karpenter objects before helm_release.host cascades Application/host. Argo CD's finalizer
+# cascade deletes all objects of Application/host concurrently without honoring sync-wave, which can remove SecretStore /
+# ServiceAccount / RoleBinding before PushSecret finalizers delete their Secrets Manager entries and terminate
+# Deployment/karpenter before it deletes the EC2 instances behind its NodeClaims and the EC2 Launch Templates behind its
+# EC2NodeClasses (leaving orphaned nodes, launch templates, stuck EC2NodeClass finalizers and the EKS cluster security
+# group holding infra/cell's private subnets and VPC). Only throw-away installations carry this resource (count =
+# local.wegwerf ? 1 : 0), so permanent installations show zero plan diff and never hold a destroy hook in state. On apply
+# this resource is a no-op created after helm_release.host; on destroy it runs after helm_release.installation (removing
+# workspace ApplicationSets and tenant NodePools first) and before helm_release.host:
+# 1. Pause Application/host automated sync, terminate any active or retrying sync operation (setting
+#    status.operationState.phase=Terminating just as `argocd app terminate-op` does in argoproj/argo-cd@v3.6.1), and
+#    wait up to 660 s (> controller.sync.timeout.seconds=600) for .operation to clear.
+# 2. Delete all PushSecrets first while ESO and every namespace's SecretStore / ServiceAccount / RoleBinding still run.
+# 3. Delete all Karpenter NodePools, wait until every NodeClaim is gone (printing blocking NodeClaims, do-not-disrupt
+#    pods, and zero-disruption PDBs on timeout), and delete all EC2NodeClasses while Deployment/karpenter still runs on
+#    the managed system node group (karpenter.sh/nodepool DoesNotExist).
+# Uses an ephemeral kubeconfig bound directly to data.aws_eks_cluster.cell (never ambient KUBECONFIG / ~/.kube/config),
+# and fails closed on any kubectl error or timeout before helm_release.host runs.
+resource "terraform_data" "karpenter_drain" {
+  count = local.wegwerf ? 1 : 0
+  input = {
+    installation = var.installation
+    region       = local.spec.region
+    api_host     = local.api_host
+    api_name     = local.api_name
+    api_ca_b64   = data.aws_eks_cluster.cell.certificate_authority[0].data
+  }
+
+  provisioner "local-exec" {
+    when        = destroy
+    interpreter = ["/bin/sh", "-c"]
+    environment = {
+      INST       = self.input.installation
+      REGION     = self.input.region
+      API_HOST   = self.input.api_host
+      API_NAME   = self.input.api_name
+      API_CA_B64 = self.input.api_ca_b64
+    }
+    command = <<-EOT
+      set -eu
+      for v in "$INST" "$REGION" "$API_HOST" "$API_NAME" "$API_CA_B64"; do
+        [ -n "$v" ] || { echo "karpenter_drain: missing cluster connection input" >&2; exit 1; }
+      done
+
+      tmp=$(mktemp -d)
+      trap 'rm -rf "$tmp"' EXIT
+      kubeconfig="$tmp/kubeconfig"
+      (
+        umask 077
+        cat >"$kubeconfig" <<EOF
+      apiVersion: v1
+      kind: Config
+      current-context: $INST
+      clusters:
+      - name: $INST
+        cluster:
+          server: $API_HOST
+          tls-server-name: $API_NAME
+          certificate-authority-data: $API_CA_B64
+      contexts:
+      - name: $INST
+        context:
+          cluster: $INST
+          user: $INST
+      users:
+      - name: $INST
+        user:
+          exec:
+            apiVersion: client.authentication.k8s.io/v1beta1
+            command: aws
+            args:
+            - eks
+            - get-token
+            - --cluster-name
+            - $INST
+            - --region
+            - $REGION
+      EOF
+      )
+      k() { kubectl --kubeconfig "$kubeconfig" --context "$INST" "$@"; }
+
+      # Pause automated sync first; never null .operation directly (argoproj/argo-cd@v3.6.1
+      # controller/appcontroller.go:1145-1147 only processes operations while app.Operation != nil, so nulling .operation
+      # strands status.operationState.phase=Running). If .operation is set (running or waiting in retry backoff),
+      # terminate it as `argocd app terminate-op` does (server/application/application.go:2545-2555; Application CRD
+      # manifests/crds/application-crd.yaml:7229 has subresources: {}): set status.operationState.phase=Terminating so
+      # the controller preempts retry backoff and calls syncCtx.Terminate (controller/appcontroller.go:1666-1670,
+      # controller/sync.go:438-439, gitops-engine/pkg/sync/sync_context.go:743-766), skips retries
+      # (controller/appcontroller.go:1747), and clears .operation on completion (controller/appcontroller.go:1805-1817).
+      # Re-assert Terminating if an in-flight failure transitioned back into Running retry backoff
+      # (controller/appcontroller.go:1746-1759); wait up to 660s (> controller.sync.timeout.seconds=600 in main.tf).
+      app_crd=$(k get crd applications.argoproj.io --ignore-not-found -o name)
+      if [ -n "$app_crd" ]; then
+        host_app=$(k -n argocd get application.argoproj.io host --ignore-not-found -o name)
+        if [ -n "$host_app" ]; then
+          k -n argocd patch application.argoproj.io host --type=merge -p '{"spec":{"syncPolicy":{"automated":null}}}'
+          op_elapsed=0
+          while :; do
+            op=$(k -n argocd get application.argoproj.io host --ignore-not-found -o jsonpath='{.operation}')
+            [ -n "$op" ] && [ "$op" != "null" ] || break
+            op_phase=$(k -n argocd get application.argoproj.io host --ignore-not-found -o jsonpath='{.status.operationState.phase}')
+            if [ "$op_elapsed" -ge 660 ]; then
+              op_msg=$(k -n argocd get application.argoproj.io host --ignore-not-found -o jsonpath='{.status.operationState.message}' || true)
+              [ -n "$op_phase" ] || op_phase="<empty>"
+              [ -n "$op_msg" ] || op_msg="<none>"
+              echo "timed out waiting for Application/host operation to finish (phase=$op_phase, message=$op_msg)" >&2
+              exit 1
+            fi
+            if [ "$op_phase" = "Running" ]; then
+              k -n argocd patch application.argoproj.io host --type=merge -p '{"status":{"operationState":{"phase":"Terminating"}}}'
+            fi
+            sleep 2
+            op_elapsed=$((op_elapsed + 2))
+          done
+        fi
+      fi
+
+      # Drain PushSecrets first while ESO and each namespace's SecretStore, ServiceAccount and RoleBinding are still intact.
+      ps_crd=$(k get crd pushsecrets.external-secrets.io --ignore-not-found -o name)
+      if [ -n "$ps_crd" ]; then
+        k delete pushsecrets.external-secrets.io -A --all --ignore-not-found --wait=true --timeout=300s
+        stray_ps=$(k get pushsecrets.external-secrets.io -A -o name)
+        if [ -n "$stray_ps" ]; then
+          k delete pushsecrets.external-secrets.io -A --all --ignore-not-found --wait=true --timeout=300s
+          stray_ps=$(k get pushsecrets.external-secrets.io -A -o name)
+          if [ -n "$stray_ps" ]; then
+            echo "ESO PushSecrets still exist after delete: $stray_ps" >&2
+            exit 1
+          fi
+        fi
+      fi
+
+      np_crd=$(k get crd nodepools.karpenter.sh --ignore-not-found -o name)
+      if [ -n "$np_crd" ]; then
+        k delete nodepools.karpenter.sh --all --ignore-not-found --wait=true --timeout=600s
+        stray_np=$(k get nodepools.karpenter.sh -o name)
+        if [ -n "$stray_np" ]; then
+          k delete nodepools.karpenter.sh --all --ignore-not-found --wait=true --timeout=600s
+          stray_np=$(k get nodepools.karpenter.sh -o name)
+          if [ -n "$stray_np" ]; then
+            echo "Karpenter NodePools still exist after delete: $stray_np" >&2
+            exit 1
+          fi
+        fi
+      fi
+
+      nc_crd=$(k get crd nodeclaims.karpenter.sh --ignore-not-found -o name)
+      if [ -n "$nc_crd" ]; then
+        remaining=$(k get nodeclaims.karpenter.sh -o name)
+        if [ -n "$remaining" ]; then
+          k delete nodeclaims.karpenter.sh --all --ignore-not-found --wait=false
+        fi
+        elapsed=0
+        while [ -n "$remaining" ]; do
+          if [ "$elapsed" -ge 600 ]; then
+            echo "timed out waiting for Karpenter NodeClaims to terminate: $remaining" >&2
+            echo "--- remaining NodeClaims ---" >&2
+            k get nodeclaims.karpenter.sh -o wide >&2 || true
+            echo "--- pods with karpenter.sh/do-not-disrupt ---" >&2
+            k get pods -A -o 'go-template={{range $p := .items}}{{if $p.metadata.annotations}}{{with index $p.metadata.annotations "karpenter.sh/do-not-disrupt"}}{{$p.metadata.namespace}}/{{$p.metadata.name}} node={{or $p.spec.nodeName "<unscheduled>"}} karpenter.sh/do-not-disrupt={{.}}{{"\n"}}{{end}}{{end}}{{end}}' >&2 || true
+            echo "--- PodDisruptionBudgets with disruptionsAllowed=0 ---" >&2
+            k get poddisruptionbudgets.policy -A -o 'jsonpath={range .items[?(@.status.disruptionsAllowed==0)]}{.metadata.namespace}/{.metadata.name} disruptionsAllowed={.status.disruptionsAllowed} currentHealthy={.status.currentHealthy} desiredHealthy={.status.desiredHealthy}{"\n"}{end}' >&2 || true
+            exit 1
+          fi
+          sleep 5
+          elapsed=$((elapsed + 5))
+          remaining=$(k get nodeclaims.karpenter.sh -o name)
+        done
+      fi
+
+      # Delete EC2NodeClasses after all NodeClaims are gone so Karpenter deletes its Launch Templates and clears finalizers.
+      ec2nc_crd=$(k get crd ec2nodeclasses.karpenter.k8s.aws --ignore-not-found -o name)
+      if [ -n "$ec2nc_crd" ]; then
+        k delete ec2nodeclasses.karpenter.k8s.aws --all --ignore-not-found --wait=true --timeout=300s
+        stray_ec2nc=$(k get ec2nodeclasses.karpenter.k8s.aws -o name)
+        if [ -n "$stray_ec2nc" ]; then
+          k delete ec2nodeclasses.karpenter.k8s.aws --all --ignore-not-found --wait=true --timeout=300s
+          stray_ec2nc=$(k get ec2nodeclasses.karpenter.k8s.aws -o name)
+          if [ -n "$stray_ec2nc" ]; then
+            echo "Karpenter EC2NodeClasses still exist after delete: $stray_ec2nc" >&2
+            exit 1
+          fi
+        fi
+      fi
+    EOT
+  }
+
+  lifecycle {
+    # Never goes with a plan of a permanent installation; the unit lifts it only for one with an end (terragrunt.hcl).
+    prevent_destroy = true
+  }
+
+  depends_on = [helm_release.host]
 }

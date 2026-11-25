@@ -33,6 +33,7 @@ locals {
     AWS_ENDPOINT_URL_EKS                = ""
     AWS_S3_ENDPOINT                     = ""
     AWS_STS_ENDPOINT                    = ""
+    KUBECONFIG                          = ""
     KUBE_CONFIG_PATH                    = ""
     KUBE_CONFIG_PATHS                   = ""
     KUBE_CTX                            = ""
@@ -54,7 +55,7 @@ terraform {
   # without its agent a pod's network teardown fails while the later units still delete pods. Their releases and ESO's
   # namespace keep their state entry.
   extra_arguments "eso_bleibt" {
-    commands  = ["plan", "destroy"]
+    commands  = ["plan", "apply", "destroy"]
     arguments = local.abbau ? ["-exclude=helm_release.external_secrets", "-exclude=helm_release.cilium"] : []
   }
 
@@ -115,6 +116,11 @@ generate "abbau" {
       }
     }
     resource "helm_release" "host" {
+      lifecycle {
+        prevent_destroy = false
+      }
+    }
+    resource "terraform_data" "karpenter_drain" {
       lifecycle {
         prevent_destroy = false
       }

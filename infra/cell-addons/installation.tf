@@ -164,5 +164,5 @@ resource "helm_release" "installation" {
     }
   }
 
-  depends_on = [helm_release.cilium, helm_release.project, helm_release.argocd_registry, helm_release.host]
+  depends_on = [helm_release.cilium, helm_release.project, helm_release.argocd_registry, helm_release.host, terraform_data.karpenter_drain]
 }
