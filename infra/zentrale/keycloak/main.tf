@@ -142,8 +142,8 @@ data "kubernetes_resources" "zertifikatsanfrage" {
     # Before the provider below dials Keycloak with it: exactly one issued request of the current revision.
     postcondition {
       condition = local.zertifikat != null && length([
-        for r in coalesce(self.objects, []) : r
-        if try(r.metadata.ownerReferences[0].uid == local.zertifikat.uid && r.metadata.annotations["cert-manager.io/certificate-revision"] == local.zertifikat.revision && r.status.ca != "", false)
+        for i in range(try(length(self.objects), 0)) : i
+        if try(self.objects[i].metadata.ownerReferences[0].uid == local.zertifikat.uid && self.objects[i].metadata.annotations["cert-manager.io/certificate-revision"] == local.zertifikat.revision && self.objects[i].status.ca != "", false)
       ]) == 1
       error_message = "The Certificate keycloak-tls in zentrale has no issued CertificateRequest of its current revision yet: wait for cert-manager (kubectl -n zentrale get certificate keycloak-tls), then run again."
     }
@@ -152,8 +152,10 @@ data "kubernetes_resources" "zertifikatsanfrage" {
 
 locals {
   # try() only sets aside requests of other owners and requests not yet issued; the postcondition above holds the count.
+  # By index: requests of different shapes (a CA's, a leaf's) are a tuple that neither coalesce() nor a conditional unifies with [].
+  zertifikatsanfragen = [for i in range(try(length(data.kubernetes_resources.zertifikatsanfrage.objects), 0)) : data.kubernetes_resources.zertifikatsanfrage.objects[i]]
   keycloak_ca = one([
-    for r in coalesce(data.kubernetes_resources.zertifikatsanfrage.objects, []) : base64decode(r.status.ca)
+    for r in local.zertifikatsanfragen : base64decode(r.status.ca)
     if try(r.metadata.ownerReferences[0].uid == local.zertifikat.uid && r.metadata.annotations["cert-manager.io/certificate-revision"] == local.zertifikat.revision && r.status.ca != "", false)
   ])
 }
