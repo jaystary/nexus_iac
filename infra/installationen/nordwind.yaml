@@ -45,8 +45,8 @@ spec:
     labelPrefix: ws.nordwind.example.org
     installationReady: false
     installationChart:
-      commit: 70efdfdc38440905ff6a96e3777cdcbfc2f1f7c5
-      version: 0.1.0
+      commit: 72111ddac22910e76ffb4ac2494a6eb240673430
+      version: 0.1.1
       digest: sha256:3333333333333333333333333333333333333333333333333333333333333333
     controller:
       namespace: ws-ctrl
