@@ -98,6 +98,11 @@ pruefungen:
     befehl: [tofu, -chdir=infra/cell-addons, state, list]
     beziehung: gleich-nach-namen
     weglassen: []
+    erklaert:
+      - merkmal: lebensdauer
+        wert: wegwerf
+        muster: '^terraform_data\.karpenter_drain\[0\]$'
+        grund: "Only a throw-away installation carries the destroy-time PushSecret and Karpenter drain resource (infra/cell-addons/host.tf)."
   # Pod Identity associations of the roots cell to spire-aws, the last of them in the order; the list form names no
   # role (open in spec 11), a role of the other Cell shows only through a name in namespace or service account.
   - id: pod-identitaet
