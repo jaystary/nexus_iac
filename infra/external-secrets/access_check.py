@@ -34,7 +34,7 @@ GRANTS = sorted([
     '[for statement in(local.rds_master && each.key == "zentrale" ? [jsonencode({',
     'Action = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]',
     'Resource = ["arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:rds!db-*"]',
-    'Condition = { StringEquals = { "secretsmanager:ResourceTag/aws:rds:primaryDBInstanceArn" = local.rds_instanz } }',
+    'Condition = { StringLike = { "secretsmanager:ResourceTag/aws:rds:primaryDBInstanceArn" = [local.rds_instanz, "${local.rds_instanz}-????????????"] } }',
     'Action = ["kms:Decrypt"]',
     'Resource = ["arn:aws:kms:${local.spec.region}:${local.spec.account}:key/*"]',
     'Condition = {',

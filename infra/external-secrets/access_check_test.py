@@ -57,7 +57,7 @@ class Root(unittest.TestCase):
         self.assertEqual(ac.root_findings({"main.tf": TF}), [])
 
     def test_each_widening_of_a_grant_fails(self):
-        rds = 'Condition = { StringEquals = { "secretsmanager:ResourceTag/aws:rds:primaryDBInstanceArn" = local.rds_instanz } }'
+        rds = 'Condition = { StringLike = { "secretsmanager:ResourceTag/aws:rds:primaryDBInstanceArn" = [local.rds_instanz, "${local.rds_instanz}-????????????"] } }'
         planted = {
             "secrets manager on every resource": TF.replace('    { Sid = "EcrToken"', '    { Sid = "X", Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = ["*"] },\n    { Sid = "EcrToken"'),
             "any region and account": TF.replace(':secret:${each.value}*"]', ':secret:${each.value}*", "arn:aws:secretsmanager:*:*:*"]'),

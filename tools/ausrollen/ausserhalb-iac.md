@@ -70,7 +70,7 @@ Außerhalb von IaC heißt hier: ein Schritt, den eine Person von Hand oder ein S
 
 Nicht in der Tabelle, weil kein Schreiber: der SSM-Tunnel (`infra/tunnel.sh <installation>`, Wartepunkt `tunnel`) und die Port-Forwards des Laptops, die ein Mensch offen hält; sie ändern kein Objekt.
 
-**Anzahl:** A 16, B 23, C 10 (die 10 Einträge der Baseline mit 15 Treffern stehen in 9 Zeilen, dazu eine Zeile für die Schreiber, die der Lint nicht sieht), D 12; zusammen 61 Zeilen.
+**Anzahl:** A 16, B 22, C 9 (die 9 Einträge der Baseline mit 12 Treffern stehen in 8 Zeilen, dazu eine Zeile für die Schreiber, die der Lint nicht sieht), D 12; zusammen 59 Zeilen.
 
 Diese Liste hält nur die Durchsicht wahr: `make lint` meldet einen neuen Schreiber, wenn `tools/schreiber/lint.py` ein `kubectl` mit `apply`, `create`, `patch`, `replace`, `delete`, `annotate`, `label` oder `scale` oder ein `helm install` oder `upgrade` auf einer Zeile einer `.py`-, `.sh`-, `.go`-, `.tf`-, `.mk`-Datei oder des Makefiles findet, ein `metav1.*Options` in Go außerhalb von `cmd/`, `internal/` und `api/`, ein `backend "local"` oder eine State-Datei; nicht bewacht sind ein Schreibaufruf, dessen Verb auf einer anderen Zeile oder in einer Hülle steht (`M1.kube`, `L.realm`), jeder Schreibaufruf der AWS CLI (`aws ecr put-image`, `aws kms sign`, `aws secretsmanager put-secret-value`, E23.349), ein Job in einem Helm-Template (E23.330), JavaScript und Markdown, die Ausgabe der Generatoren in `make lint` (nur `make pre-ci` prüft sie) und die Wartepunkte selbst, denn kein Test vergleicht diese Datei mit den Einheiten oder `tools/schreiber/baseline.txt`.
 
