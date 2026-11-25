@@ -35,6 +35,11 @@ spec:
     fabrik.example.org/installation: {{ $i.name }}
     fabrik.example.org/factory: {{ $i.factory }}
     fabrik.example.org/typ: {{ $.Values.spec.typ }}
+  # Karpenter knows nothing of the VPC CNI's prefix delegation and would give a node its ENI arithmetic (35 on t4g.large).
+  # 110 is AWS's number with prefix delegation below 30 vCPU, the same EKS writes for the managed node groups
+  # (docs/verified.md point 9).
+  kubelet:
+    maxPods: 110
   # The EC2NodeClass of Karpenter 1.15 has no podPidsLimit; nodeadm merges this NodeConfig into the one Karpenter writes.
   userData: |
     apiVersion: node.eks.aws/v1alpha1

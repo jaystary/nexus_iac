@@ -15,7 +15,8 @@ The workspace is the installation's name; every value comes from its manifest
   `aws-ebs-csi-driver` with its snapshotter, `snapshot-controller` and `cert-manager`, each at
   `spec.kubernetes.addons.<key>`. The network policy agent of `vpc-cni` is off from birth on purpose: Cilium, chained
   to it by `infra/cell-addons`, is the one enforcer, and a fresh installation holds no network policy before Cilium
-  comes. `spec.netz.cni: eni` is refused by a precondition: ENI mode is not built, and without it the nodes would join
+  comes. `vpc-cni` assigns /28 prefixes (`ENABLE_PREFIX_DELEGATION`, `WARM_PREFIX_TARGET=1`), so EKS gives every node
+  of both groups 110 pods instead of its ENI arithmetic. `spec.netz.cni: eni` is refused by a precondition: ENI mode is not built, and without it the nodes would join
   without a CNI.
 - **Nodes** (`eks.tf`, `steuerung.tf`): the managed node groups `system-ondemand` (`spec.systemKnoten` nodes of the size
   class, untainted) and `steuerung-ondemand` (`spec.knoten.steuerung`, label and `NoSchedule` taint

@@ -142,8 +142,14 @@ resource "aws_eks_addon" "vpc_cni" {
   configuration_values = jsonencode({
     enableNetworkPolicy = "false"
     podLabels           = local.bootstrap_pod_labels
-    # aws-node tags the ENIs it creates (Spec 03); ENIs that exist keep their tags until their node goes.
-    env = { ADDITIONAL_ENI_TAGS = jsonencode(local.installation_volume_tags) }
+    env = {
+      # aws-node tags the ENIs it creates (Spec 03); ENIs that exist keep their tags until their node goes.
+      ADDITIONAL_ENI_TAGS = jsonencode(local.installation_volume_tags)
+      # /28 prefixes instead of single addresses, so a node's pod count is EKS's 110 and not its ENI arithmetic (17 on
+      # t4g.medium); one warm prefix is AWS's recommended value (docs/verified.md point 9).
+      ENABLE_PREFIX_DELEGATION = "true"
+      WARM_PREFIX_TARGET       = "1"
+    }
   })
 }
 
