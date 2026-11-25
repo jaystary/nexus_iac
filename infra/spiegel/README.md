@@ -8,6 +8,10 @@ so a change under `infra/host/chart` or `infra/host/observability` raises that c
 `infra/spiegel.sh` for every line of `images.txt`. `chart-oci.sh --archive=<dir> <chart>` only writes the checked archive
 (used by `make pre-ci` to render the SPIRE chart). The versions in force are the lines of `images.txt` (Argo CD chart
 10.18.0, External Secrets 2.15.0); `age.py` holds charts to `CHART_RELEASES` and the host's images to `IMAGE_RELEASES`.
+A line stays only while something runs it: `consumers.py` (in `make pre-ci`) fails on a line whose source or digest no file
+of this repository names, outside `docs/`, this directory and READMEs, and that is not one of the workspace layer's images
+in its list `LAYER` (each with its reason), and on a mirror reference in the tree or the renders that is not a line here.
+Removing a line removes its ECR repository with the next apply of `infra/cell` (`tools/ausrollen/ausserhalb-iac.md`, issue #4).
 The sections below describe the starting material.
 
 `images.txt` ist der gemeinsame Source-Katalog. Das vorhandene permanente Cell-Modul erzeugt pro Repository genau ein ECR-Repository mit unveränderlichen Tags und Scan-on-push; Cell99 erzeugt keines. `make spiegel` kopiert mit dem vorhandenen Root-Werkzeug digesttreu in den eigenen Account. Es gibt keinen Modellaufruf und keine zusätzliche IAM-Rolle.

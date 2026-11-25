@@ -3,8 +3,8 @@
 # infra/cell) are restarted once by hand: tools/ausrollen/ausserhalb-iac.md.
 locals {
   # Chart and images at the catalog's pins, pulled by digest from the installation's mirror.
-  cilium_pin = { for n in ["charts/cilium", "cilium", "operator-generic", "cilium-envoy"] :
-  n => regex("^([^@]+):([^:/@]+)@(sha256:[0-9a-f]{64})$", one([for l in local.catalog : l if startswith(l, "quay.io/cilium/${n}:")])) }
+  cilium_pin = { for s in ["quay.io/cilium/charts/cilium", "quay.io/cilium/cilium", "quay.io/cilium/operator-generic", "quay.io/cilium/cilium-envoy"] :
+  trimprefix(s, "quay.io/cilium/") => regex("^([^@]+):([^:/@]+)@(sha256:[0-9a-f]{64})$", one([for l in local.catalog : l if startswith(l, "${s}:")])) }
   cilium_chart  = "oci://${local.registry}/${local.cilium_pin["charts/cilium"][0]}@${local.cilium_pin["charts/cilium"][2]}"
   cilium_image  = { for n, p in local.cilium_pin : n => { repository = "${local.registry}/${p[0]}", tag = p[1], digest = p[2], useDigest = true } }
   cilium_images = [for n, p in local.cilium_pin : "${local.registry}/${p[0]}:${p[1]}@${p[2]}" if n != "charts/cilium"]
@@ -35,7 +35,7 @@ locals {
     operator = {
       # The chart appends the flavour to the repository: operator-generic outside ENI mode.
       image = {
-        repository    = "${local.registry}/quay.io/cilium/operator"
+        repository    = "${local.registry}/${trimsuffix(local.cilium_pin["operator-generic"][0], "-generic")}"
         tag           = local.cilium_pin["operator-generic"][1]
         genericDigest = local.cilium_pin["operator-generic"][2]
         useDigest     = true

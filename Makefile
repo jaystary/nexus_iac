@@ -58,6 +58,7 @@ pre-ci: toolchain
 	$(PYTHON) tools/toolchain/fetch_test.py
 	$(PYTHON) infra/host/observability/render_test.py
 	$(PYTHON) infra/spiegel/age.py infra/spiegel/images.txt >/dev/null
+	$(PYTHON) infra/spiegel/consumers_test.py
 	tofu fmt -check -recursive $(ROOTS)
 	@set -e; for r in $(filter-out $(foreach x,$(NOCH_NICHT_VALIDE),$(firstword $(subst :, ,$(x)))),$(ROOTS)); do \
 	  echo "validate $$r"; \
@@ -106,6 +107,8 @@ pre-ci: toolchain
 	@# The Zentrale's release is held to the same rules; its images live in the installation's registry under a path too.
 	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml >"$(WORK)/zentrale.yaml"
 	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml "$(WORK)/zentrale.yaml"
+	@# Every line of the mirror list has a consumer, and every mirror reference of the tree and the renders is a line of it.
+	$(PYTHON) infra/spiegel/consumers.py infra/spiegel/images.txt "$(WORK)"/children/*.yaml "$(WORK)/zentrale.yaml" "$(WORK)/second.yaml" "$(WORK)/second-observability.yaml"
 	$(PYTHON) infra/external-secrets/access_check.py $(BEISPIEL) $(HOST_GOLDEN) "$(WORK)/zentrale.yaml"
 	$(PYTHON) infra/host/chart/ci/kata_test.py
 	$(PYTHON) infra/cell-addons/declaration_url_test.py
