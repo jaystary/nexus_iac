@@ -1,0 +1,18 @@
+name: kosten
+version: 1.0.0
+config-version: 2
+profile: kosten
+model-paths: [models]
+test-paths: [tests]
+seed-paths: [fixtures]
+flags:
+  send_anonymous_usage_stats: false
+on-run-start:
+  - "{{ validate_aws_target() }}"
+models:
+  kosten:
+    +materialized: view
+seeds:
+  kosten:
+    +enabled: "{{ target.name == 'test' }}"
+    +quote_columns: true

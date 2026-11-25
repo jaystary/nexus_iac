@@ -1,5 +1,5 @@
 # Storage and snapshot classes of the installation, encrypted with its EBS key (output ebs_key_arn of infra/cell).
-# StorageClass parameters are immutable; gp3-retain sets Force=true,Replace=true so a parameter change deletes and recreates
+# StorageClass parameters are immutable; every class sets Force=true,Replace=true so a parameter change deletes and recreates
 # the class without affecting already-bound volumes (a new key still needs a new class for existing volumes).
 {{- $key := printf "arn:aws:kms:%s:%s:key/%s" .Values.installation.region .Values.installation.konto .Values.rueck.ebsSchluessel }}
 {{- /* With grundlageVorForgejo the release of infra/zentrale/wurzel writes gp3; one writer. */}}
@@ -8,11 +8,17 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: gp3
+  annotations:
+    # Delete and recreate the StorageClass when immutable parameters change; bound volumes are not affected.
+    argocd.argoproj.io/sync-options: Force=true,Replace=true
 provisioner: ebs.csi.aws.com
 parameters:
   type: gp3
   encrypted: "true"
   kmsKeyId: {{ $key }}
+  # Installation-scoped PVC tag: DLM policies of a shared account match only this installation's volumes (DLM ORs
+  # target_tags), and the cost ledger reads the Stream of a volume from it (docs/SPEC.md 6.12).
+  tagSpecification_1: "fabrik.example.org/installation-pvc={{ .Values.installation.name }}/{{ `{{ .PVCNamespace }}/{{ .PVCName }}` }}"
 reclaimPolicy: {{ if .Values.installation.wegwerf }}Delete{{ else }}Retain{{ end }}
 volumeBindingMode: WaitForFirstConsumer
 allowVolumeExpansion: true
@@ -32,7 +38,8 @@ parameters:
   type: gp3
   encrypted: "true"
   kmsKeyId: {{ $key }}
-  # Installation-scoped PVC tag so DLM policies in a shared AWS account match only this installation's volume (DLM ORs target_tags).
+  # Installation-scoped PVC tag: DLM policies of a shared account match only this installation's volumes (DLM ORs
+  # target_tags), and the cost ledger reads the Stream of a volume from it (docs/SPEC.md 6.12).
   tagSpecification_1: "fabrik.example.org/installation-pvc={{ .Values.installation.name }}/{{ `{{ .PVCNamespace }}/{{ .PVCName }}` }}"
 reclaimPolicy: Retain
 volumeBindingMode: WaitForFirstConsumer
@@ -43,11 +50,17 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: gp3-wegwerf
+  annotations:
+    # Delete and recreate the StorageClass when immutable parameters change; bound volumes are not affected.
+    argocd.argoproj.io/sync-options: Force=true,Replace=true
 provisioner: ebs.csi.aws.com
 parameters:
   type: gp3
   encrypted: "true"
   kmsKeyId: {{ $key }}
+  # Installation-scoped PVC tag: DLM policies of a shared account match only this installation's volumes (DLM ORs
+  # target_tags), and the cost ledger reads the Stream of a volume from it (docs/SPEC.md 6.12).
+  tagSpecification_1: "fabrik.example.org/installation-pvc={{ .Values.installation.name }}/{{ `{{ .PVCNamespace }}/{{ .PVCName }}` }}"
 reclaimPolicy: Delete
 volumeBindingMode: WaitForFirstConsumer
 allowVolumeExpansion: true
@@ -57,5 +70,11 @@ apiVersion: snapshot.storage.k8s.io/v1
 kind: VolumeSnapshotClass
 metadata:
   name: ebs-delete
+  annotations:
+    # Delete and recreate the class when immutable parameters change; bound volumes are not affected.
+    argocd.argoproj.io/sync-options: Force=true,Replace=true
 driver: ebs.csi.aws.com
 deletionPolicy: Delete
+parameters:
+  # A snapshot of a Stream's volume stays the Stream's in the cost ledger (template fields of the EBS CSI driver, unverified).
+  tagSpecification_1: "fabrik.example.org/installation-pvc={{ .Values.installation.name }}/{{ `{{ .VolumeSnapshotNamespace }}/{{ .VolumeSnapshotName }}` }}"

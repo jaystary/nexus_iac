@@ -95,6 +95,16 @@
       "platforms": {
         "any": {"url": "https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz", "member": "pyyaml-6.0.3/lib/yaml/", "sha256": "d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f"}
       }
+    },
+    {
+      "name": "pip",
+      "version": "26.3",
+      "released": "2026-11-02",
+      "source": "https://pypi.org/project/pip/26.3/",
+      "checksums": "https://pypi.org/pypi/pip/26.3/json",
+      "platforms": {
+        "any": {"url": "https://files.pythonhosted.org/packages/53/c7/f8d9e2e0e7c1ed8a22a10eeb3b5bf7860bc07d8446c7a978a882c5c8214b/pip-26.3.tar.gz", "member": "pip-26.3/src/pip/", "sha256": "6c36ae7da8695be67e3cd9f7d87919667ced53f57ce2ede75d89b5912ed2bc4c"}
+      }
     }
   ]
 }

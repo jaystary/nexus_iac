@@ -1,13 +1,16 @@
-# Budget alarms and cost tags belong to the account, not to a Cell lifecycle.
+# Budget alarms and cost tags belong to the account, not to a Cell lifecycle. The budget only in an account of ours; the cost
+# tags in either kind of account, one object per key the account file names (one writer per key, docs/SPEC.md 4.12).
 locals {
-  budget              = local.konto.spec.budgetDeckel
-  budget_installation = yamldecode(file("${dirname(var.konto_datei)}/${local.budget.installationDatei}"))
-  budget_name         = "${local.budget_installation.metadata.name}-vor-steuern"
-  monthly_euro        = local.budget_installation.spec.budgetDeckel.euroProMonat
-  monthly_usd         = floor(local.monthly_euro * local.budget.usdProEuro * 100) / 100
-  budget_imports      = try(local.budget.uebernehmen, false) ? toset(["${local.konto.metadata.name}:${local.budget_name}"]) : toset([])
-  cost_tags           = { for tag in values(local.konto.spec.costAllocationTags) : tag.schluessel => tag }
-  tag_imports         = { for key, tag in local.cost_tags : key => key if try(tag.uebernehmen, false) }
+  budget              = local.eigen ? local.konto.spec.budgetDeckel : null
+  budget_installation = local.eigen ? yamldecode(file("${dirname(var.konto_datei)}/${local.budget.installationDatei}")) : null
+  budget_name         = local.eigen ? "${local.budget_installation.metadata.name}-vor-steuern" : null
+  monthly_euro        = local.eigen ? local.budget_installation.spec.budgetDeckel.euroProMonat : null
+  monthly_usd         = local.eigen ? floor(local.monthly_euro * local.budget.usdProEuro * 100) / 100 : null
+  budget_imports      = local.eigen && try(local.budget.uebernehmen, false) ? toset(["${local.konto.metadata.name}:${local.budget_name}"]) : toset([])
+  # Who applies the tags: the budget's installation in an account of ours, costAllocationTagsInstallation otherwise.
+  tag_eigner  = local.eigen ? local.budget_installation.metadata.name : local.konto.spec.costAllocationTagsInstallation
+  cost_tags   = { for tag in values(local.konto.spec.costAllocationTags) : tag.schluessel => tag }
+  tag_imports = { for key, tag in local.cost_tags : key => key if try(tag.uebernehmen, false) }
 }
 
 provider "aws" {
@@ -16,11 +19,12 @@ provider "aws" {
   allowed_account_ids = [local.konto.metadata.name]
   default_tags {
     # Retain the existing budget's ownership tag during adoption.
-    tags = yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "installation.${local.budget_installation.metadata.name}" }))
+    tags = yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "installation.${local.tag_eigner}" }))
   }
 }
 
 data "aws_secretsmanager_secret_version" "budget_recipient" {
+  count     = local.eigen ? 1 : 0
   secret_id = local.budget.empfaengerSecret
 }
 
@@ -68,7 +72,7 @@ resource "aws_budgets_budget" "account" {
       threshold                  = notification.value
       threshold_type             = "PERCENTAGE"
       notification_type          = "ACTUAL"
-      subscriber_email_addresses = [data.aws_secretsmanager_secret_version.budget_recipient.secret_string]
+      subscriber_email_addresses = [data.aws_secretsmanager_secret_version.budget_recipient[0].secret_string]
     }
   }
 
@@ -79,6 +83,7 @@ resource "aws_budgets_budget" "account" {
   }
 
   lifecycle {
+    enabled         = local.eigen
     prevent_destroy = true
     precondition {
       condition = (
@@ -92,7 +97,7 @@ resource "aws_budgets_budget" "account" {
       error_message = "Budget limits and exchange rate must be positive, the date valid and one to five thresholds between 0 and 100 percent."
     }
     precondition {
-      condition     = can(regex("^[^[:space:]@]+@[^[:space:]@]+\\.[^[:space:]@]+$", data.aws_secretsmanager_secret_version.budget_recipient.secret_string))
+      condition     = can(regex("^[^[:space:]@]+@[^[:space:]@]+\\.[^[:space:]@]+$", data.aws_secretsmanager_secret_version.budget_recipient[0].secret_string))
       error_message = "The referenced secret must hold one valid notification email address as SecretString."
     }
   }
@@ -123,12 +128,12 @@ import {
 
 output "budget_before_tax" {
   description = "Account budget limits and exchange-rate provenance; never includes the recipient."
-  value = {
+  value = local.eigen ? {
     cell               = local.budget_installation.metadata.name
     eur                = local.monthly_euro
     usd                = local.monthly_usd
     usd_per_euro       = local.budget.usdProEuro
     exchange_rate_date = local.budget.kursdatum
     thresholds_percent = local.budget.schwellenProzent
-  }
+  } : null
 }

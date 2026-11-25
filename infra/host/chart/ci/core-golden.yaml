@@ -83,6 +83,19 @@ metadata:
     argocd.argoproj.io/sync-wave: "-3"
   labels:
     fabrik.example.org/installation: nordwind
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.36
+  name: kosten
+---
+# Source: host-chart/templates/host.yaml
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
+  labels:
+    fabrik.example.org/installation: nordwind
     pod-security.kubernetes.io/enforce: privileged
     pod-security.kubernetes.io/enforce-version: v1.36
   name: spire
@@ -574,6 +587,20 @@ kind: NetworkPolicy
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-3"
+  name: kosten-default-deny
+  namespace: kosten
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
   labels:
     app.kubernetes.io/name: otel-node
     fabrik.example.org/agent: bootstrap
@@ -747,6 +774,22 @@ metadata:
     fabrik.example.org/task: t-1031-cloud-build
   name: kata-deploy-sa
   namespace: kata-system
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  labels:
+    fabrik.example.org/agent: kosten-publisher
+    fabrik.example.org/factory: werk
+    fabrik.example.org/installation: nordwind
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-kosten
+  name: kosten-publisher
+  namespace: kosten
 ---
 # Source: host-chart/templates/host.yaml
 ---
@@ -940,6 +983,28 @@ metadata:
 # Source: host-chart/templates/host.yaml
 apiVersion: v1
 data:
+  ca.crt: |
+    -----BEGIN CERTIFICATE-----
+    ZXhhbXBsZQ==
+    -----END CERTIFICATE-----
+  eingabe.json: '{"account":"999988887777","deklaration":"https://forgejo.zentrale.svc.cluster.local:8444/nordwind/declarations.git","factory":"werk","installation":"nordwind","natTyp":"t4g.nano","region":"eu-central-1","zeitplan":"15
+    6 * * *"}'
+kind: ConfigMap
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  labels:
+    fabrik.example.org/agent: kosten-publisher
+    fabrik.example.org/factory: werk
+    fabrik.example.org/installation: nordwind
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-kosten
+  name: kosten-publisher
+  namespace: kosten
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: v1
+data:
   metering.yaml: |
     receivers:
       kubeletstats:
@@ -1099,11 +1164,14 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   annotations:
+    argocd.argoproj.io/sync-options: Force=true,Replace=true
     argocd.argoproj.io/sync-wave: "-2"
   name: gp3-wegwerf
 parameters:
   encrypted: "true"
   kmsKeyId: arn:aws:kms:eu-central-1:999988887777:key/1a2b3c4d-1111-2222-3333-a1b2c3d4e5f6
+  tagSpecification_1: fabrik.example.org/installation-pvc=nordwind/{{ .PVCNamespace
+    }}/{{ .PVCName }}
   type: gp3
 provisioner: ebs.csi.aws.com
 reclaimPolicy: Delete
@@ -68237,6 +68305,86 @@ spec:
       serviceAccountName: karpenter
 ---
 # Source: host-chart/templates/host.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  labels:
+    fabrik.example.org/agent: kosten-publisher
+    fabrik.example.org/factory: werk
+    fabrik.example.org/installation: nordwind
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-kosten
+  name: kosten-publisher
+  namespace: kosten
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 5400
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: kosten-publisher
+            fabrik.example.org/agent: kosten-publisher
+            fabrik.example.org/factory: werk
+            fabrik.example.org/installation: nordwind
+            fabrik.example.org/stream: plattform
+            fabrik.example.org/task: t-1125-kosten
+        spec:
+          automountServiceAccountToken: false
+          containers:
+          - args:
+            - /etc/kosten/eingabe.json
+            - /arbeit
+            env:
+            - name: GIT_SSL_CAINFO
+              value: /etc/kosten/ca.crt
+            - name: HOME
+              value: /arbeit
+            - name: TMPDIR
+              value: /arbeit
+            image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-iac/kosten-publisher@sha256:5555555555555555555555555555555555555555555555555555555555555555
+            name: publisher
+            resources:
+              limits:
+                memory: 1Gi
+              requests:
+                cpu: 250m
+                memory: 512Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                - ALL
+              readOnlyRootFilesystem: true
+            volumeMounts:
+            - mountPath: /etc/kosten
+              name: eingabe
+              readOnly: true
+            - mountPath: /arbeit
+              name: arbeit
+          restartPolicy: Never
+          securityContext:
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          serviceAccountName: kosten-publisher
+          volumes:
+          - configMap:
+              name: kosten-publisher
+            name: eingabe
+          - emptyDir:
+              sizeLimit: 2Gi
+            name: arbeit
+  schedule: 15 6 * * *
+  successfulJobsHistoryLimit: 3
+  timeZone: Etc/UTC
+---
+# Source: host-chart/templates/host.yaml
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayBackend
 metadata:
@@ -68939,6 +69087,58 @@ spec:
     matchLabels:
       app.kubernetes.io/component: node
       app.kubernetes.io/name: nexus-kernel
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
+  labels:
+    fabrik.example.org/agent: kosten-publisher
+    fabrik.example.org/factory: werk
+    fabrik.example.org/installation: nordwind
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-kosten
+  name: kosten-publisher
+  namespace: kosten
+spec:
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        k8s-app: kube-dns
+        k8s:io.kubernetes.pod.namespace: kube-system
+    toPorts:
+    - ports:
+      - port: "53"
+        protocol: ANY
+  - toEntities:
+    - host
+    toPorts:
+    - ports:
+      - port: "80"
+        protocol: TCP
+  - toEndpoints:
+    - matchLabels:
+        app.kubernetes.io/name: forgejo
+        k8s:io.kubernetes.pod.namespace: zentrale
+    toPorts:
+    - ports:
+      - port: "8444"
+        protocol: TCP
+  - toCIDRSet:
+    - cidr: 0.0.0.0/0
+      except:
+      - 169.254.0.0/16
+      - 10.61.0.0/16
+      - 172.20.0.0/16
+    toPorts:
+    - ports:
+      - port: "443"
+        protocol: TCP
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: kosten-publisher
 ---
 # Source: host-chart/templates/host.yaml
 apiVersion: cilium.io/v2
@@ -70415,5 +70615,9 @@ driver: ebs.csi.aws.com
 kind: VolumeSnapshotClass
 metadata:
   annotations:
+    argocd.argoproj.io/sync-options: Force=true,Replace=true
     argocd.argoproj.io/sync-wave: "-2"
   name: ebs-delete
+parameters:
+  tagSpecification_1: fabrik.example.org/installation-pvc=nordwind/{{ .VolumeSnapshotNamespace
+    }}/{{ .VolumeSnapshotName }}

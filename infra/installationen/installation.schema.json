@@ -944,7 +944,7 @@
               }
             },
             "groupScheme": {
-              "description": "How a Stream's group path is formed from {factory}, {stream} and {role}: identity.groupScheme of the layer's installation.yaml. infra/zentrale/keycloak builds the group tree of streams with it and reads three levels.",
+              "description": "How a Stream's group path is formed from {factory}, {stream} and {role}: identity.groupScheme of the layer's installation.yaml. infra/zentrale/keycloak builds the group tree of the declared Streams with it and reads three levels.",
               "type": "string",
               "pattern": "^(/[a-z0-9{}-]+){3}$",
               "x-wirkung": {
@@ -964,7 +964,7 @@
               }
             },
             "streams": {
-              "description": "Streams whose groups <groupScheme> with the roles admin, gitops, and lead infra/zentrale/keycloak creates (proposal: the layer's controller creates no group, and the realm root does not read the declaration repository). Memberships are set by a realm admin; each Stream's lead group receives a read-only FGAP v2 role limited strictly to that Stream's groups.",
+              "description": "Streams pre-declared for the identity unit, not the complete set: infra/zentrale/keycloak writes the groups <groupScheme> (roles admin, gitops, lead) of these and of every Stream whose namespace it reads (the layer's SPEC.md 5.7). A listed Stream keeps its groups whether or not its namespace exists, which the first apply and anything that must exist before the Stream need. Three checks read only this list, and a Stream declared only by pull request is outside them: the connect host label (check.py, infra/zentrale/keycloak), the core adapters' names (check.py, infra/installation, the host chart), and the system pool's <labelPrefix>/pool value (infra/installation).",
               "type": "array",
               "uniqueItems": true,
               "default": [],
@@ -1017,6 +1017,46 @@
                     "riskClass": 2,
                     "aenderbar": "jederzeit"
                   }
+                }
+              }
+            }
+          }
+        },
+        "kosten": {
+          "description": "The cost ledger's daily run (docs/SPEC.md 6.12, ledger/README.md): the host chart's CronJob kosten/kosten-publisher with the Pod Identity of ledger/aws. Set, this installation gets its own export and bucket, image repository, Athena workgroup, Glue databases and publisher identity (infra/cell, ledger/aws), in any account; absent, none of them exists.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["abbild", "zeitplan"],
+          "x-optional": true,
+          "x-wirkung": {"kosten": "one Pod a day and the Athena queries of one month's export, bounded at 100 MB scanned per query by the workgroup of ledger/aws", "riskClass": 2, "aenderbar": "jederzeit"},
+          "properties": {
+            "abbild": {
+              "description": "Digest of the publisher image built from ledger/Dockerfile and pushed under spiegel/nexus-iac/kosten-publisher (tools/ausrollen/ausserhalb-iac.md).",
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "x-wirkung": {"kosten": "ECR image storage", "riskClass": 2, "aenderbar": "jederzeit"}
+            },
+            "zeitplan": {
+              "description": "Cron schedule of the run in UTC (proposal: 15 6 * * *, after AWS's nightly refresh of the export, unverified).",
+              "type": "string",
+              "pattern": "^[0-9*/,-]+( [0-9*/,-]+){4}$",
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "curAusschluesse": {
+              "description": "Lines of another cluster's probe billed into this export by a known mislabel, excluded by cluster, Task and a window of at most 24 hours (ledger/macros/cur_exclusions.sql); each needs a reason.",
+              "type": "array",
+              "x-optional": true,
+              "x-wirkung": {"kosten": "keine; excluded lines leave the statement", "riskClass": 2, "aenderbar": "jederzeit"},
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["eks_cluster", "task", "starts_after", "ends_before", "grund"],
+                "properties": {
+                  "eks_cluster": {"type": "string", "description": "Cluster tag of the excluded lines, not this installation.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+                  "task": {"type": "string", "description": "Task tag of the excluded lines.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+                  "starts_after": {"type": "string", "description": "Exclusive start, RFC 3339 UTC.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+                  "ends_before": {"type": "string", "description": "Exclusive end, RFC 3339 UTC.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+                  "grund": {"type": "string", "description": "Why the lines are not this installation's.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}}
                 }
               }
             }

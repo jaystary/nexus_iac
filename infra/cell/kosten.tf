@@ -1,14 +1,11 @@
-# CUR 2.0 collection. SCAD and cost-tag activation are payer prerequisites.
+# CUR 2.0 collection, read by the cost ledger (ledger/README.md). SCAD and cost-tag activation are payer prerequisites.
+# The tag column names follow CUR 2.0's rule user_<key with every other character as _> (unverified for karpenter.sh/nodepool).
 
 locals {
   cost_prefix = "cur"
-  # The cost report is account-wide: only an installation of an account whose objects this repository owns makes one.
-  kosten = local.owns_shared_resources && local.konto_eigen
-  # This Cell and every disposable Cell whose manifest names it in wiederaufbauVon (they share its account and budget).
-  cost_cells = concat([local.name], sort([
-    for f in fileset("${path.module}/../installationen", "*.yaml") : trimsuffix(f, ".yaml")
-    if try(yamldecode(file("${path.module}/../installationen/${f}")).spec.wiederaufbauVon, "") == local.name
-  ]))
+  # The installation's own export, exactly when its manifest runs the cost ledger (spec.kosten, docs/SPEC.md 6.12), in an
+  # account of ours or of another owner alike; a throw-away installation's export and bucket go with its teardown (endet).
+  kosten     = try(local.spec.kosten, null) != null
   cost_query = <<-SQL
     SELECT
       identity_line_item_id,
@@ -45,10 +42,12 @@ locals {
       resource_tags.user_fabrik_example_org_task AS task,
       resource_tags.user_fabrik_example_org_agent AS agent,
       resource_tags.aws_eks_cluster_name AS eks_cluster,
-      resource_tags.aws_eks_namespace AS eks_namespace
+      resource_tags.aws_eks_namespace AS eks_namespace,
+      resource_tags.user_karpenter_sh_nodepool AS karpenter_nodepool,
+      resource_tags.user_fabrik_example_org_installation_pvc AS installation_pvc
     FROM COST_AND_USAGE_REPORT
-    WHERE resource_tags.user_fabrik_example_org_installation IN (${join(", ", formatlist("'%s'", local.cost_cells))})
-       OR resource_tags.aws_eks_cluster_name IN (${join(", ", formatlist("'%s'", local.cost_cells))})
+    WHERE resource_tags.user_fabrik_example_org_installation = '${local.name}'
+       OR resource_tags.aws_eks_cluster_name = '${local.name}'
   SQL
 }
 

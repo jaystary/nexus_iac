@@ -338,7 +338,7 @@ def technical_accounts(name, spec):
     ns = spec["workspaces"]["controller"]["namespace"]
     accounts = [
         ("argocd-deklaration", "read", ["read:repository"], f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"),
-        ("workspace-controller-git", "write", ["write:repository"], f"fabrik/{spec['factory']}/{name}/{ns}/git-token"),
+        ("workspace-controller-git", "write", ["write:repository", "read:issue"], f"fabrik/{spec['factory']}/{name}/{ns}/git-token"),
     ]
     if spec.get("core") is not None:
         accounts.append(("nexus-kernel-git", "read", ["read:repository"], f"fabrik/{spec['factory']}/{name}/core/forge-token"))
@@ -362,6 +362,7 @@ class Schicht(unittest.TestCase):
             self.assertLess(team[0], rule[0])
             self.assertEqual(base64.b64decode(api.writes[seed[0]][2]["content"]), b"schema: workspaces/v1\ntombstones: []\n")
             self.assertTrue(api.da[f"/repos/{repo}"]["private"])
+            self.assertLessEqual(bootstrap.MERGE.items(), api.da[f"/repos/{repo}"].items())
             regel = api.da[f"/repos/{repo}/branch_protections/main"]
             self.assertTrue(regel["apply_to_admins"] and not regel["enable_push"])
             self.assertTrue(regel["enable_merge_whitelist"])
@@ -410,14 +411,14 @@ class Schicht(unittest.TestCase):
             repo = spec["git"]["declarationRepo"]
             # Running controller holding the matching key "k"*40 (started after Secret mtime): repair proves delivery too.
             umgebung.set_controller(in_memory_key="k" * 40, k8s_key="k" * 40, secret_mtime="2026-11-25T09:00:00Z")
-            api.da[f"/repos/{repo}"]["private"] = False
+            api.da[f"/repos/{repo}"].update(private=False, allow_rebase=True)
             old_hook = api.listen[f"/repos/{repo}/hooks"][0]
             old_id = old_hook["id"]
             old_hook["config"]["content_type"], old_hook["events"] = "form", ["push"]
             written = len(api.writes)
             self.assertEqual(lauf(name, api, umgebung), 0)
             new_writes = api.writes[written:]
-            self.assertIn(("PATCH", f"/repos/{repo}", {"private": True}), new_writes)
+            self.assertIn(("PATCH", f"/repos/{repo}", {"private": True, "allow_rebase": False}), new_writes)
             self.assertIn(("DELETE", f"/repos/{repo}/hooks/{old_id}", None), new_writes)
             hooks = api.listen[f"/repos/{repo}/hooks"]
             self.assertEqual(len(hooks), 1)

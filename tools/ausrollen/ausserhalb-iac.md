@@ -20,10 +20,10 @@ Placeholders: `<installation>` (the manifest `infra/installationen/<installation
 | 9 | `installation.yaml` | Coordinator | A6.2, then A6.3 (first pull request, clone, `bootstrap.py` again) | `instance /tmp/installation.yaml: ok`; `merged PR #1`; `done` |
 | 10 | Pass 2 | Coordinator | without `spec.core` A6.4, with it B6.2 step 3 (`installationReady: true`, and `kernelReady: true`), each ending with a full `make ausrollen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<port>` | every Application `Synced/Healthy`; `deployment "workspace-controller" successfully rolled out` |
 | 11 | Installation ready | Coordinator | A6.5 (drift, and the issuer from a pod); `make ausrollen-plan INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<port>` | `installation-diff` exit 0; `matches=True`; no unit plans a change |
-| 12 | People | Realm admin, person | A5.3, A5.4, Issue #5 | a person's `kubectl` reaches a Stream |
-| 13 | Streams | Member of `deklaration` | one pull request per Stream to the declaration repository (A6.6 step 1) | the Stream's `vc-<stream>` is ready |
+| 12 | Streams | Member of `deklaration` (a realm admin puts that person into `/forgejo`, A5.4) | one pull request per Stream to the declaration repository (A6.6 step 1), then the identity unit's apply (A6.6 step 2a) | the Stream's `vc-<stream>` is ready; its three groups are in the unit's state |
+| 13 | People | Realm admin, person | A5.3, A5.4, Issue #5 | a person's `kubectl` reaches a Stream |
 
-A standing installation is checked by hand until a scheduled check exists: `make ausrollen-plan INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<port>` plans no change in any unit, and `make installation-diff INSTALLATION=<installation>` exits 0.
+A standing installation is checked by hand until a scheduled check exists: `make ausrollen-plan INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<port>` plans no change in any unit, and `make installation-diff INSTALLATION=<installation>` exits 0. The first such plan after `infra/zentrale/keycloak` began to read the Stream namespaces shows what `infra/zentrale/keycloak/README.md`, "What a plan shows on an existing installation", says: adds only, `0 to destroy`; read it before any apply.
 
 ## Teardown of an installation
 
@@ -49,7 +49,7 @@ What a person does by hand around `infra/cell`, in this order, before the first 
 | 2 | Node image release | Coordinator | `aws ssm get-parameter --region <region> --name /aws/service/eks/optimized-ami/<minor>/amazon-linux-2023/arm64/standard/recommended/release_version --query Parameter.Value --output text` *(proposal: the parameter path is not yet read against AWS)*; a release younger than 7 days is replaced by the newest older one from the release notes of awslabs/amazon-eks-ami | `spec.kubernetes.nodeRelease` (required) |
 | 3 | Spot role of the account | Coordinator | `aws iam get-role --role-name AWSServiceRoleForEC2Spot --query Role.Arn --output text`; `infra/cell` grants this role the use of the volume key, and the apply fails without it. A missing role is created by an admin, once per account: `aws iam create-service-linked-role --aws-service-name spot.amazonaws.com` | nothing; a precondition |
 | 4 | Break-glass role | Admin | only with `spec.zugang.breakGlassRole`: `aws iam get-role --role-name <role> --query Role.Arn --output text`; the role exists before the apply, `infra/cell` only gives it the access entry | `spec.zugang.breakGlassRole` |
-| 5 | Account file of an account with objects of another owner | Coordinator | `infra/konten/<account>.yaml` with `spec.kontoObjekte: vorhanden`, `spec.region`, `spec.stateBucket.name` (the existing bucket) and `spec.kapazitaet` (the capacity limit `infra/cell` checks), optionally `spec.quote`, nothing else; `python3 infra/konten/check.py infra/konten/<account>.yaml` | the backend of every root; `infra/konto` and `ledger/aws` then run for no installation of the account |
+| 5 | Account file of an account with objects of another owner | Coordinator | `infra/konten/<account>.yaml` with `spec.kontoObjekte: vorhanden`, `spec.region`, `spec.stateBucket.name` (the existing bucket) and `spec.kapazitaet` (the capacity limit `infra/cell` checks), optionally `spec.quote`, nothing else; `python3 infra/konten/check.py infra/konten/<account>.yaml` | the backend of every root; `infra/konto` then runs for no installation of the account, unless the file also names `costAllocationTags` and `costAllocationTagsInstallation` (Issue #86) |
 | 6 | Free registry path | Coordinator | only with `spec.registry.art: eigen`: ``aws ecr describe-repositories --region <region> --query 'length(repositories[?starts_with(repositoryName, `<pfad>`)])' --output text`` prints `0`; `<pfad>` is `spec.registry.pfad` | nothing; a precondition (another installation's repositories under the same path would stop the apply) |
 | 7 | After the teardown of an installation with an end | Coordinator | the same command prints `0`: the teardown deleted the installation's repositories with their images | nothing; a check |
 | 8 | A permanent installation retires a line of `infra/spiegel/images.txt` | Admin | only without an end (an installation with an end deletes the repository with its images in the apply, `force_delete`). AWS refuses to delete a repository that still holds images, so the admin removes each retired repository with its images, indexes included, by the one command AWS has for it, after checking that no workload still pulls them: `TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION=<installation> >plan.txt`, then `for k in $(sed -n 's/.*aws_ecr_repository\.spiegel\["\([^"]*\)"\].*will be.*destroyed.*/\1/p' plan.txt); do aws ecr delete-repository --region <region> --repository-name "<pfad>$k" --force; done` (`<pfad>` is `spec.registry.pfad`), then `TG_FILTER=./infra/cell make ausrollen INSTALLATION=<installation>`. Its refresh drops each vanished repository and its lifecycle policy from the state (provider `hashicorp/aws` 6.69.1: both reads take `RepositoryNotFoundException` as gone, and the policy's delete ignores it), so the apply destroys nothing of them | nothing; the plan before shows the destroy, the apply after shows none |
@@ -153,9 +153,9 @@ Steps outside OpenTofu for the database, the identity service and Git of an inst
 | # | Step | Who | Command | Needs |
 |---|---|---|---|---|
 | A5.1 | rollout in two steps | Admin | with `bash infra/tunnel.sh <installation>` open in its own terminal: (1) `make ausrollen INSTALLATION=<installation>`; it applies `infra/cell-addons`, `infra/datenbank` and `infra/zentrale/wurzel` in that order and leaves `infra/zentrale/keycloak` out. (2) In a second terminal start `python3 infra/zentrale/wurzel/keycloak_proxy.py --context <installation>` (prints `<port>`; manages its own read-only `kubectl port-forward` to `service/keycloak` and reconnects automatically when Keycloak pods roll out; alternatively run `kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/keycloak <keycloakPort>:8443` and `python3 infra/zentrale/wurzel/keycloak_proxy.py <keycloakPort>` in two terminals, restarting the port-forward whenever Keycloak rolls), then `make ausrollen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<port the proxy printed>`; only that unit goes through the proxy, its read-only `before_hook` (`infra/zentrale/keycloak/wait_ready.py`) waits for `Deployment/keycloak` rollout completion and verified `/realms/master/.well-known/openid-configuration` `200` before `provider "keycloak"` connects, and every other unit shows no change. The realm root reads the Keycloak login from `fabrik/<factory>/<installation>/zentrale/keycloak-bootstrap`, which the PushSecret `keycloak-bootstrap` of the host chart makes once from its Password generator and removes at the teardown of an installation with an end; check before (2): `aws secretsmanager describe-secret --secret-id fabrik/<factory>/<installation>/zentrale/keycloak-bootstrap --query Name`. Nobody creates it by hand | `infra/cell`, `make spiegel` |
-| A5.2 | `forgejo-bootstrap` | Coordinator | `python3 infra/forgejo-bau/bootstrap.py <installation>`; it prints `done`. It creates the organisation and the private repository of `spec.git.declarationRepo` with the first commit `tombstones.yaml`, the team `deklaration` (and, on a throw-away installation whose `spec.identity.probeUser` includes `/forgejo`, creates that non-admin Forgejo user and adds it to `deklaration` for headless A6.3), then the rule of `main` (no push, admins included, merge restricted to `deklaration`), the accounts `argocd-deklaration` (read on that repository, token into `fabrik/<factory>/<installation>/argocd/argocd-deklaration`) and `workspace-controller-git` (write on that repository, scope `write:repository`, token into `fabrik/<factory>/<installation>/<controllerNs>/git-token`), and the webhook to `http://workspace-controller.<controllerNs>.svc.cluster.local:8080/webhooks/git`. A missing container or value in Secrets Manager fails it (exit 1). Note: the host chart renders `ExternalSecret/git-token` in `<controllerNs>` from the first sync before A5.2 writes its Secrets Manager value, so `Application/host` stays `Degraded` on `ExternalSecret/git-token` until A5.2 writes the value plus ESO's retry backoff; force an immediate refresh right after A5.2: `kubectl --context <installation> -n <controllerNs> annotate externalsecret git-token external-secrets.io/force-sync="$(date +%s)" --overwrite && kubectl --context <installation> -n argocd annotate externalsecret deklaration-repo external-secrets.io/force-sync="$(date +%s)" --overwrite && kubectl --context <installation> -n <controllerNs> wait externalsecret/git-token --for=condition=Ready=True --timeout=120s`. The first pull request of A6.3 (`installation.yaml`) merges by a member of `deklaration` while no status is required; after that merge run `bootstrap.py` again so it adds `<spec.git.statusContext>/check` to the rule. A run after that prints no write | A5.1 (1) with `forgejoAdmin: true`, `infra/external-secrets` (the containers `<controllerNs>/<webhookSecretName>`, `<controllerNs>/git-token`, and `argocd/argocd-deklaration`) |
+| A5.2 | `forgejo-bootstrap` | Coordinator | `python3 infra/forgejo-bau/bootstrap.py <installation>`; it prints `done`. It creates the organisation and the private repository of `spec.git.declarationRepo` with the first commit `tombstones.yaml`, the team `deklaration` (and, on a throw-away installation whose `spec.identity.probeUser` includes `/forgejo`, creates that non-admin Forgejo user and adds it to `deklaration` for headless A6.3), then the rule of `main` (no push, admins included, merge restricted to `deklaration`), the accounts `argocd-deklaration` (read on that repository, token into `fabrik/<factory>/<installation>/argocd/argocd-deklaration`) and `workspace-controller-git` (write on that repository, scopes `write:repository` and `read:issue`, token into `fabrik/<factory>/<installation>/<controllerNs>/git-token`), and the webhook to `http://workspace-controller.<controllerNs>.svc.cluster.local:8080/webhooks/git`. A missing container or value in Secrets Manager fails it (exit 1). Note: the host chart renders `ExternalSecret/git-token` in `<controllerNs>` from the first sync before A5.2 writes its Secrets Manager value, so `Application/host` stays `Degraded` on `ExternalSecret/git-token` until A5.2 writes the value plus ESO's retry backoff; force an immediate refresh right after A5.2: `kubectl --context <installation> -n <controllerNs> annotate externalsecret git-token external-secrets.io/force-sync="$(date +%s)" --overwrite && kubectl --context <installation> -n argocd annotate externalsecret deklaration-repo external-secrets.io/force-sync="$(date +%s)" --overwrite && kubectl --context <installation> -n <controllerNs> wait externalsecret/git-token --for=condition=Ready=True --timeout=120s`. The first pull request of A6.3 (`installation.yaml`) merges by a member of `deklaration` while no status is required; after that merge run `bootstrap.py` again so it adds `<spec.git.statusContext>/check` to the rule. A run after that prints no write | A5.1 (1) with `forgejoAdmin: true`, `infra/external-secrets` (the containers `<controllerNs>/<webhookSecretName>`, `<controllerNs>/git-token`, and `argocd/argocd-deklaration`) |
 | A5.3 | a person's access | Person | two port-forwards (`service/keycloak 8443:8443`, `service/forgejo 8444:8444`) and two hosts lines `127.0.0.1 keycloak.zentrale.svc.cluster.local forgejo.zentrale.svc.cluster.local` and `::1 keycloak.zentrale.svc.cluster.local forgejo.zentrale.svc.cluster.local` (both, so the `.local` lookup never leaves the machine); the browser trusts the CA of `terragrunt output -raw issuer_ca_pem` in `infra/zentrale/keycloak` | `infra/zentrale/keycloak` applied |
-| A5.4 | memberships | Realm admin | the groups of `spec.identity.streams` and `/forgejo` get their members in Keycloak's admin console; no root writes a membership but the probe user's. A member of `/forgejo` lands in the team `deklaration` at the next Forgejo login | A5.1 (2) |
+| A5.4 | memberships | Realm admin | the groups of the Streams (made by `infra/zentrale/keycloak`: for a Stream listed in `spec.identity.streams` at A5.1 (2), for one declared only by pull request at the unit's apply after its namespace exists, A6.6 step 2a) and `/forgejo` get their members in Keycloak's admin console; no root writes a membership but the probe user's. A member of `/forgejo` lands in the team `deklaration` at the next Forgejo login | A5.1 (2); for a Stream declared only by pull request A6.6 step 2a |
 
 ## Issue #5: reaching a Stream through the entry (the people path)
 
@@ -408,7 +408,7 @@ Expected output: `discovery HTTP 200 issuer https://keycloak.zentrale.svc.cluste
 
 ### A6.6 · Live proof and clean teardown (`docs/SPEC.md` section 9)
 
-Needs: A6.4 (`host` and `installation` both `Synced/Healthy`), `probe` listed in `spec.identity.streams` with the logging-in user (`probeUser` or human) a member of `/<factory>/probe/admin`, `service/forgejo 8444:8444`, `service/entry 9443:443`, and `service/keycloak 8443:8443` port-forwards plus the `/etc/hosts` lines of Issue #5 step 3a. Reuse `$I`, `$R`, `$F`, `$REPO`, `$CA`, `$TOK`, and `fapi` from A6.3.
+Needs: A6.4 (`host` and `installation` both `Synced/Healthy`), the logging-in user (`probeUser` with `/<factory>/probe/admin` among its groups, or a human a realm admin puts into that group after step 2a), `service/forgejo 8444:8444`, `service/entry 9443:443`, and `service/keycloak 8443:8443` port-forwards plus the `/etc/hosts` lines of Issue #5 step 3a, and `python3 infra/zentrale/wurzel/keycloak_proxy.py --context <installation>` running with its port `<port>` (A5.1 (2)). Reuse `$I`, `$R`, `$F`, `$REPO`, `$CA`, `$TOK`, and `fapi` from A6.3.
 
 **1. Open PR adding `streams/probe.yaml`, verify `<statusContext>/check`, and merge:**
 
@@ -458,6 +458,16 @@ kubectl --context "$I" -n argocd get application -l <labelPrefix>/stream=probe \
 ```
 
 Expected output: `statefulset.apps/vc-probe condition met`, and `stream-probe=Synced/Healthy` (plus `stream-probe-root=Synced/Healthy` when `stream.delivery` is declared).
+
+**2a. Make the Stream's groups:** the identity unit writes the groups of the Streams of `spec.identity.streams` and of the Streams it reads from their namespaces (`docs/SPEC.md` 4.7), so its apply after the merge makes `/<factory>/probe/{admin,gitops,lead}` and the lead group's permissions, and joins `probeUser` to the groups it names. No manifest edit. The first time this unit is applied after it began to read the namespaces, read its plan first: `infra/zentrale/keycloak/README.md`, "What a plan shows on an existing installation".
+
+```sh
+kubectl --context "$I" get namespace stream-probe -L '<labelPrefix>/stream' -L '<labelPrefix>/installation'
+make ausrollen INSTALLATION="$I" KEYCLOAK_PROXY=http://127.0.0.1:<port>
+(cd infra/zentrale/keycloak && INSTALLATION="$I" KEYCLOAK_PROXY=http://127.0.0.1:<port> terragrunt state list) | grep -F '/probe/'
+```
+
+Expected output: the namespace with the labels `probe` and `$I`; the apply adds `keycloak_group.ebene2["<factory>/probe"]`, three `keycloak_group.blatt`, and the lead group's role, policy and permission (`stream_lead`), and changes `keycloak_openid_client_group_policy.factory_leads["<factory>"]` in place; for the installation's first Stream it adds instead of changing that and also adds `keycloak_group.ebene1["<factory>"]` and `keycloak_group_admin_permissions.factory_view["<factory>"]` (when `probe` is listed in `spec.identity.streams` all of these exist since A5.1 (2) and the apply changes nothing); the list shows `keycloak_group.blatt["<factory>/probe/admin"]`, `["<factory>/probe/gitops"]` and `["<factory>/probe/lead"]`.
 
 **3. Human login (`kubectl oidc-login`), `auth whoami`, and `get ns` through `svc/entry`:**
 
@@ -737,6 +747,16 @@ make abbauen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<proxyP
 
 (3) Delete retained `gp3-retain` EBS volumes (Issue #4 step above) and DLM snapshots (`Teardown of an installation` step `4`), verify `Teardown of an installation` step `6` counts `0` for instances, volumes, snapshots, ENIs, VPCs, and Secrets Manager secrets, and schedule KMS key deletion (`Teardown of an installation` step `7`).
 
+### A6.7 · Removing a deleted Stream's groups (installation without an end)
+
+A Stream's groups go only once it is off `spec.identity.streams` and its namespace is gone (`infra/zentrale/keycloak/README.md`, "Removing a Stream's groups"). In an installation with an end the next `make ausrollen` removes them. In one without an end `prevent_destroy` refuses that plan and every later plan of the unit, so a realm admin removes the objects by hand. Needs: the Stream's deletion done (the layer's `SPEC.md` 4.6: tombstone merged, `namespace "stream-<stream>" deleted`), `<stream>` removed from `spec.identity.streams` if it was listed, and `keycloak_proxy.py` running with its port `<port>`.
+
+| # | Step | Who | Command | Needs |
+|---|---|---|---|---|
+| A6.7 (1) | the plan names the objects | Coordinator | `make ausrollen-plan INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<port>`; it stops in `infra/zentrale/keycloak` with `Instance cannot be destroyed` for `keycloak_group.ebene2["<factory>/<stream>"]`, the three `keycloak_group.blatt["<factory>/<stream>/<role>"]` and the three `stream_lead` objects, with the last Stream also `keycloak_group.ebene1["<factory>"]`, `factory_leads` and `factory_view` | the Stream's deletion |
+| A6.7 (2) | delete in Keycloak | Realm admin | admin console, realm `<realm>`: Groups → `/<factory>/<stream>` → Delete (its three groups and their memberships go with it); Permissions → Policies → `stream-lead-<stream>` → Delete; Permissions → `stream-lead-read-<stream>` → Delete; with the last Stream also the group `/<factory>`, the policy `factory-leads-<factory>` and the permission `factory-view-<factory>` | A6.7 (1) names exactly these |
+| A6.7 (3) | state follows | Coordinator | the plan of A6.7 (1) again: its refresh drops the deleted objects from state; no `state rm` | `infra/zentrale/keycloak` plans no change |
+
 ## B1 (issue #8): Zentrale data, backups and restore drills
 
 Backups are declared (RDS automated backups from `spec.datenbank.sicherungTage`, `infra/datenbank`; the DLM policy of `infra/forgejo-sicherung`); every restore is a step here. The drill runs on a probe with the layer on top (A6), with `bash infra/tunnel.sh <installation>` open. Placeholders: `<installation>`, `<region>`, `<factory>` (`spec.factory`), `<realm>` (`spec.identity.realm`), `<probe user>` (`spec.identity.probeUser.name`), `<owner>/<repository>` (`spec.git.declarationRepo`, lower case), `<registry>` (`cd infra/cell && INSTALLATION=<installation> terragrunt output -raw registry`), `<major>` (of `spec.datenbank.version`), `<klasse>` (`spec.datenbank.klasse`), `<sicherungTage>` (`spec.datenbank.sicherungTage`, without the key 7), `<controller namespace>` and `<controller service account>` (`spec.workspaces.controller.namespace`, `.serviceAccount`), `<controller client>` (`spec.identity.controllerClientId`). Shorthand: `k() { kubectl --context <installation> -n zentrale "$@"; }`.
@@ -1001,7 +1021,7 @@ Upgrade order on a running installation when rolling out `host-chart` `0.1.14`, 
 
 Live AWS proof of Kata Containers (`kata-clh-runtime-rs`), `EC2NodeClass/sandboxed` (nested virtualization on `m7i`), per-Stream own-pool `NodePool` provisioning, kernel separation, `shared`-pool isolation, and scale-to-zero on `sleeping` (`docs/SPEC.md` 4.1, issue #12).
 
-Needs: a throw-away installation with A6.4 complete (`host` and `installation` both `Synced/Healthy`, `installation.yaml` on `main` carrying `pools.own.sandboxedNestedVirtualization: true` and `pools.own.sandboxedInstanceFamilies: [m7i]`), `kata-probe` listed in `spec.identity.streams` with the logging-in user (`probeUser` or human) a member of `/<factory>/kata-probe/admin`, `bash infra/tunnel.sh <installation>` running, the port-forwards (`service/forgejo 8444:8444`, `service/entry 9443:443`, `service/keycloak 8443:8443`) plus the `/etc/hosts` lines of Issue #5 step 3a, and `$I`, `$R`, `$F`, `$REPO`, `$CA`, `$TOK`, and `fapi` from A6.3.
+Needs: a throw-away installation with A6.4 complete (`host` and `installation` both `Synced/Healthy`, `installation.yaml` on `main` carrying `pools.own.sandboxedNestedVirtualization: true` and `pools.own.sandboxedInstanceFamilies: [m7i]`), the logging-in user (`probeUser` or human) a member of `/<factory>/kata-probe/admin` after step 1a, `bash infra/tunnel.sh <installation>` running, the port-forwards (`service/forgejo 8444:8444`, `service/entry 9443:443`, `service/keycloak 8443:8443`) plus the `/etc/hosts` lines of Issue #5 step 3a, and `$I`, `$R`, `$F`, `$REPO`, `$CA`, `$TOK`, and `fapi` from A6.3.
 
 **1. Declare `kata-probe` (`pool: own`, `runtime: sandboxed`, `size: small`, `usesKernel: false`) via PR, merge, and verify `vc-kata-probe` and `NodePool/workspace-own-kata-probe`:**
 
@@ -1063,6 +1083,16 @@ EOF
 ```
 
 Expected output: `PR #<n> status=success`, `statefulset.apps/vc-kata-probe condition met`, `stream-kata-probe=Synced/Healthy`, and the `NodePool` summary showing `limits: {"cpu": "4", "memory": "16Gi"}`, `nodeClass: "sandboxed"`, `runtimeLabel: "sandboxed"`, `instanceFamilies: ["m7i"]`.
+
+**1a. Make the Stream's groups** (as A6.6 step 2a; `keycloak_proxy.py` running with its port `<port>`):
+
+```sh
+kubectl --context "$I" get namespace stream-kata-probe -L '<labelPrefix>/stream' -L '<labelPrefix>/installation'
+make ausrollen INSTALLATION="$I" KEYCLOAK_PROXY=http://127.0.0.1:<port>
+(cd infra/zentrale/keycloak && INSTALLATION="$I" KEYCLOAK_PROXY=http://127.0.0.1:<port> terragrunt state list) | grep -F '/kata-probe/'
+```
+
+Expected output: the namespace with the labels `kata-probe` and `$I`; the list shows `keycloak_group.blatt["<factory>/kata-probe/admin"]`, `["<factory>/kata-probe/gitops"]` and `["<factory>/kata-probe/lead"]`, and `probeUser` is in the groups it names.
 
 **2. Run a `restricted` workload pod inside `vc-kata-probe` and verify Kata scheduling on `EC2NodeClass/sandboxed` (`m7i`):**
 
@@ -3310,3 +3340,79 @@ sys.stdout.write("schema: workspaces/v1\ntombstones:\n" + "".join(f"  - {x}\n" f
    ```
 
    - **(5e) Full throw-away teardown:** once all Streams are removed, run `make abbauen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>`: `infra/datenbank` lifts `prevent_destroy` on `aws_db_instance.zentrale` and `aws_s3_bucket.kern_blobs` (`force_destroy = true`), preserves both `aws_kms_key.kern_signer` and `aws_kms_key_policy.kern_signer` in state via `-exclude` (so the kept signing key retains both Deny statements until manual deletion; for an installation last applied before this fix, run `TG_FILTER=./infra/datenbank make ausrollen INSTALLATION=<installation>` once before `make abbauen` so state drops the old policy-to-role dependency edge), `infra/external-secrets` removes `core/kern-views-key` with `recovery_window_in_days = 0`, and confirms 0 leftover buckets (`aws s3api head-bucket --bucket <installation>-<account>-kern-blobs` returns 404). Schedule deletion of the retained KMS keys (including `aws_kms_key.kern_signer`) via `Teardown of an installation` step 7. Permanent installations keep `prevent_destroy = true` on `aws_s3_bucket.kern_blobs`, `aws_kms_key.kern_signer`, and `aws_kms_key_policy.kern_signer`.
+
+## Issue #86: cost ledger (`docs/SPEC.md` 6.12)
+
+For one installation, in an account of ours or of another owner; everything below exists exactly while its manifest sets `spec.kosten`. `<installation>`, `<account>`, `<region>` and `<factory>` are its manifest's; `<inst_>` is `<installation>` with `-` replaced by `_`. Every step runs from the repository root of `main`. In this order:
+
+1. **Cost tag keys.** The keys that decide this installation's lines must be active in the account before its export starts: `fabrik.example.org/installation` (the export's filter), `aws:eks:namespace`, `karpenter.sh/nodepool`, `fabrik.example.org/installation-pvc` (the Stream keys), and `aws:eks:cluster-name`. In an account of ours they are in `spec.costAllocationTags` of the account file already. In an account of another owner (`kontoObjekte: vorhanden`) the account file lists, under `spec.costAllocationTags`, only the keys no other repository writes there, each with `uebernehmen: true` if AWS already shows it active, and `spec.costAllocationTagsInstallation: <installation>`; `python3 infra/konten/check.py infra/konten/<account>.yaml` exits 0. Then `TG_FILTER=./infra/konto make ausrollen-plan INSTALLATION=<installation>`: it shows only `aws_ce_cost_allocation_tag.account["<key>"]`, one per listed key (created, or imported with `uebernehmen`), and no bucket, budget, policy or attachment; then `TG_FILTER=./infra/konto make ausrollen INSTALLATION=<installation>`. The one hand step that stays: a key AWS has not yet seen in a bill cannot be activated *(unverified)*; it is applied once the first delivered export carries it, by the same two commands.
+2. **Base image.** The publisher's image builds on `docker.io/library/python` of the installation's mirror (`infra/spiegel/images.txt`). `TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION=<installation>` shows `aws_ecr_repository.spiegel["spiegel/docker.io/library/python"]` to add and no cost object yet; then `TG_FILTER=./infra/cell make ausrollen INSTALLATION=<installation>` and `make spiegel INSTALLATION=<installation>`.
+3. **Image and manifest.** The image repository appears only with `spec.kosten`, so the image is built first and its digest is read from the local layout; the push in step 5 keeps it and checks that:
+
+```sh
+(
+  set -euo pipefail
+  TOOLCHAIN=$(python3 tools/toolchain/fetch.py --dir); export PATH="$TOOLCHAIN/bin:$PATH"
+  REGISTRY=$(cd infra/cell && INSTALLATION=<installation> terragrunt output -raw registry)
+  WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT; mkdir -p "$WORK/oci"
+  docker buildx build --platform linux/arm64 --provenance=false --sbom=false --build-arg "REGISTRY=$REGISTRY" \
+    --output "type=oci,dest=$WORK/publisher.oci.tar" ledger
+  tar -xf "$WORK/publisher.oci.tar" -C "$WORK/oci"
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["manifests"][0]["digest"])' "$WORK/oci/index.json"
+  command cp -f "$WORK/publisher.oci.tar" "${TMPDIR:-/tmp}/kosten-publisher.oci.tar"
+)
+```
+
+   Set `spec.kosten: {abbild: <digest>, zeitplan: "15 6 * * *"}` in `infra/installationen/<installation>.yaml` on `main`.
+4. **Export, bucket and repository.** `TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION=<installation>`: it creates `aws_s3_bucket.kosten` and its versioning, public access block, ownership controls, encryption and policy, `aws_bcmdataexports_export.kosten` and `aws_ecr_repository.spiegel["spiegel/nexus-iac/kosten-publisher"]`, and changes nothing else. Then `TG_FILTER=./infra/cell make ausrollen INSTALLATION=<installation>`. AWS delivers the first export within 24 hours *(unverified)*; the ledger has nothing to build until then and reports the month `ausstehend`.
+5. **Push.** With the digest of step 3 as `<digest>`:
+
+```sh
+(
+  set -euo pipefail
+  TOOLCHAIN=$(python3 tools/toolchain/fetch.py --dir); export PATH="$TOOLCHAIN/bin:$PATH"
+  REGISTRY=$(cd infra/cell && INSTALLATION=<installation> terragrunt output -raw registry)
+  WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT; mkdir -p "$WORK/docker" "$WORK/oci"
+  export DOCKER_CONFIG="$WORK/docker"
+  aws ecr get-login-password --region <region> | crane auth login "${REGISTRY%%/*}" -u AWS --password-stdin
+  tar -xf "${TMPDIR:-/tmp}/kosten-publisher.oci.tar" -C "$WORK/oci"
+  crane push "$WORK/oci" "$REGISTRY/spiegel/nexus-iac/kosten-publisher:$(git rev-parse --short=12 HEAD)"
+  test "$(crane digest "$REGISTRY/spiegel/nexus-iac/kosten-publisher:$(git rev-parse --short=12 HEAD)")" = "<digest>"
+  command rm -f "${TMPDIR:-/tmp}/kosten-publisher.oci.tar"
+)
+```
+
+6. **Ledger objects.** `TG_FILTER=./ledger/aws make ausrollen-plan INSTALLATION=<installation>`: nine to add, nothing else: `aws_athena_workgroup.ledger` (`<installation>-kosten`), `aws_glue_catalog_database.ledger["<inst_>_kosten_roh"]` and `["<inst_>_kosten"]`, `aws_glue_catalog_table.raw["cur_rows"]` and `["model_usage"]`, `aws_iam_policy.publisher`, `aws_iam_role.publisher`, `aws_iam_role_policy_attachment.publisher`, `aws_eks_pod_identity_association.publisher`. Then `TG_FILTER=./ledger/aws make ausrollen INSTALLATION=<installation>`.
+7. **Storage class of the Zentrale.** Only with `spec.grundlageVorForgejo`, and before any run that applies `infra/zentrale/wurzel`: its release writes `gp3` with the new tag parameter, and Helm cannot change a StorageClass's immutable parameters, so the upgrade would fail. `TG_FILTER=./infra/zentrale/wurzel make ausrollen-plan INSTALLATION=<installation>` shows the release changed in place (`gp3` with `tagSpecification_1`, and `kostenEnabled`, which admits the publisher to Forgejo); then `kubectl --context <installation> delete storageclass gp3` and at once `TG_FILTER=./infra/zentrale/wurzel make ausrollen INSTALLATION=<installation>`; Helm 3 creates an object of the release that is missing from the cluster. Without `spec.grundlageVorForgejo` the host chart's sync replaces `gp3`, `gp3-wegwerf` and `ebs-delete` itself (`Force=true,Replace=true`). Bound volumes keep their tags: only volumes made afterwards carry `fabrik.example.org/installation-pvc`, and an existing Stream volume stays `fixed` until it is recreated.
+8. **Board read and merge styles.** `python3 infra/forgejo-bau/bootstrap.py <installation>` sets merge commits and squash merges only on the declaration repository. The controller's token with `read:issue` needs a token rotation: run B3.7 (1) to (5) of Issue #10 (B3) above, with its force-syncs and the controller's restart, at a time when no merge is expected; a bare `--rotate` would leave Argo CD, the controller and the kernel on stale tokens until their ExternalSecrets refresh. The ledger reads the new token at its next run.
+9. **Roll out.** `make ausrollen-plan INSTALLATION=<installation>` shows no change in the units applied above, and in the host chart only the new objects in `kosten` (Namespace, NetworkPolicy, CiliumNetworkPolicy, ServiceAccount, ConfigMap, CronJob) and the storage classes; then `make ausrollen INSTALLATION=<installation>`.
+10. **Proof.** One run without waiting for the schedule, bounded at 90 minutes and ended by success or failure, whichever comes first:
+
+```sh
+(
+  set -euo pipefail
+  k() { kubectl --context <installation> -n kosten "$@"; }
+  k create job --from=cronjob/kosten-publisher kosten-probe
+  s=; i=0
+  while [ -z "$s" ] && [ "$i" -lt 180 ]; do
+    s=$(k get job kosten-probe -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}{" "}{end}' | grep -Eo 'Complete|Failed' || true)
+    [ -n "$s" ] || { sleep 30; i=$((i + 1)); }
+  done
+  k logs job/kosten-probe
+  test "$s" = Complete
+)
+```
+
+   The last log line is the JSON evidence with `"status": "succeeded"` (or `ausstehend` before the first delivery) per month. The statement of a day, in the Athena console or `aws athena start-query-execution --work-group <installation>-kosten --query-execution-context Database=<inst_>_kosten --query-string "<query>"`; the views hold the month built last in the run (the current one), so a day of the previous month needs a run that ended with it:
+
+```sql
+SELECT linie, stream, board_repo, board_item, waehrung, sum(betrag) AS betrag
+FROM kosten_bezug_tag
+WHERE tag = DATE '<YYYY-MM-DD>'
+GROUP BY 1, 2, 3, 4, 5
+ORDER BY 1, 2, 4
+```
+
+One row per Stream and board item (`board-item`), per Stream without a reference (`unreferenced`), and one row per overhead line; per currency their sum equals `betrag_cur` of `abgleich_tag` for that day.
+
+**Teardown.** A throw-away installation's `make abbauen` (Teardown of an installation) destroys `ledger/aws` (the workgroup with `force_destroy`, both Glue databases with every table and view in them, the role, boundary and Pod Identity) and `infra/cell`'s export, bucket (`force_destroy`: delivered bills, day files and statements) and image repository; step 6 of that table finds none of them left. `infra/konto` is in no teardown: the tag keys stay, like state and KMS keys. Nothing here needs `state rm` or a deletion by hand. A permanent installation is never torn down.

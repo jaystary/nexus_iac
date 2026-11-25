@@ -62,7 +62,9 @@ def values(name):
     if spec.get("grundlageVorForgejo"):
         out["grundlageNetz"] = True
         out["speicherklasse"] = {"kmsKeyId": f"arn:aws:kms:{spec['region']}:{spec['account']}:key/abcdefab-abcd-4abc-8abc-abcdefabcdef",
-                                 "wegwerf": False}
+                                 "wegwerf": False, "installation": name}
+    if spec.get("kosten"):
+        out["kostenEnabled"] = True
     if eingabe.get("forgejoAdmin"):
         out["forgejoAdmin"] = {"enabled": True, "netzCIDR": spec["netz"]["cidr"]}
     return out
@@ -192,6 +194,17 @@ class Render(unittest.TestCase):
             self.assertIn("gateway.networking.k8s.io/gateway-name: model-gateway", kc_core)
             self.assertIn("app.kubernetes.io/name: nexus-kernel", kc_core)
             self.assertIn("app.kubernetes.io/name: nexus-kernel", fg_core)
+
+    def test_forgejo_admits_the_cost_publisher_only_with_spec_kosten(self):
+        for name in self.docs:
+            v = values(name)
+            if not v.get("grundlageNetz"):
+                continue
+            def forgejo(vals):
+                return [d for d in render_values(vals) if kind_name(d) == ("NetworkPolicy", "zentrale-grundlage-forgejo")][0]
+            self.assertIn("app.kubernetes.io/name: kosten-publisher", forgejo({**v, "kostenEnabled": True}), name)
+            self.assertIn("kubernetes.io/metadata.name: kosten}", forgejo({**v, "kostenEnabled": True}), name)
+            self.assertNotIn("kosten-publisher", forgejo({k: x for k, x in v.items() if k != "kostenEnabled"}), name)
 
     def test_core_enabled_bootstraps_kernel_roles_in_zentrale_hooks(self):
         kern_sql = (ROOT / "infra" / "datenbank" / "bootstrap-kern.sql").read_text(encoding="utf-8")

@@ -1,5 +1,6 @@
-# Account level: state bucket, budget and cost tags. The account file owns the inputs
-# and references the Cell manifest, which remains the single owner of its monthly EUR budget.
+# Account level: state bucket, budget, deletion protection and cost tags. The account file owns the inputs
+# and references the Cell manifest, which remains the single owner of its monthly EUR budget. In an account whose objects
+# another repository owns (kontoObjekte: vorhanden) only the cost tags the account file names are written here (budget.tf).
 terraform {
   required_version = ">= 1.11.0"
   required_providers {
@@ -20,18 +21,20 @@ variable "konto_datei" {
     condition     = can(regex("(^|/)[0-9]{12}\\.yaml$", var.konto_datei)) && try(yamldecode(file(var.konto_datei)).metadata.name == trimsuffix(basename(var.konto_datei), ".yaml"), false)
     error_message = "konto_datei must be an account file <account>.yaml whose metadata.name equals the file name."
   }
-  # Also outside run --all, where the exclude of the unit does not hold: only an account of ours is written here.
+  # Also outside run --all, where the exclude of the unit does not hold: an account of ours, or one of another owner that
+  # names the cost tags this repository adds there.
   validation {
-    condition     = try(yamldecode(file(var.konto_datei)).spec.kontoObjekte == "eigen", false)
-    error_message = "The account file must say spec.kontoObjekte: eigen; with vorhanden (or without the key) another repository owns the state bucket, the budget and the cost tags, and infra/konto writes nothing."
+    condition     = try(yamldecode(file(var.konto_datei)).spec.kontoObjekte == "eigen" || (yamldecode(file(var.konto_datei)).spec.kontoObjekte == "vorhanden" && length(yamldecode(file(var.konto_datei)).spec.costAllocationTags) > 0), false)
+    error_message = "The account file must say spec.kontoObjekte: eigen, or vorhanden with costAllocationTags; otherwise another repository owns the state bucket, the budget and the cost tags, and infra/konto writes nothing."
   }
 }
 
 locals {
   konto  = yamldecode(file(var.konto_datei))
+  eigen  = local.konto.spec.kontoObjekte == "eigen"
   bucket = local.konto.spec.stateBucket.name
   # Adopt the bucket an earlier writer created instead of creating it (konto.schema.json, uebernehmen).
-  uebernehmen = try(local.konto.spec.stateBucket.uebernehmen, false) ? toset([local.bucket]) : toset([])
+  uebernehmen = local.eigen && try(local.konto.spec.stateBucket.uebernehmen, false) ? toset([local.bucket]) : toset([])
 }
 
 provider "aws" {
@@ -50,6 +53,7 @@ resource "aws_s3_bucket" "state" {
   bucket        = local.bucket
   force_destroy = false
   lifecycle {
+    enabled         = local.eigen
     prevent_destroy = true
   }
 }
@@ -60,6 +64,7 @@ resource "aws_s3_bucket_versioning" "state" {
     status = "Enabled"
   }
   lifecycle {
+    enabled         = local.eigen
     prevent_destroy = true
   }
 }
@@ -71,6 +76,7 @@ resource "aws_s3_bucket_public_access_block" "state" {
   ignore_public_acls      = true
   restrict_public_buckets = true
   lifecycle {
+    enabled         = local.eigen
     prevent_destroy = true
   }
 }
@@ -81,6 +87,7 @@ resource "aws_s3_bucket_ownership_controls" "state" {
     object_ownership = "BucketOwnerEnforced"
   }
   lifecycle {
+    enabled         = local.eigen
     prevent_destroy = true
   }
 }
@@ -93,6 +100,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "state" {
     }
   }
   lifecycle {
+    enabled         = local.eigen
     prevent_destroy = true
   }
 }
@@ -111,6 +119,7 @@ resource "aws_s3_bucket_policy" "state" {
     }]
   })
   lifecycle {
+    enabled         = local.eigen
     prevent_destroy = true
   }
 }
@@ -150,11 +159,11 @@ import {
 
 output "state_backend" {
   description = "Backend settings for every root of the account (-backend-config); grants nothing."
-  value = {
+  value = local.eigen ? {
     bucket                = aws_s3_bucket.state.bucket
     region                = local.konto.spec.region
     expected_bucket_owner = local.konto.metadata.name
     encrypt               = true
     use_lockfile          = true
-  }
+  } : null
 }

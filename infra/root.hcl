@@ -10,10 +10,11 @@ locals {
 
   # The installation's input of a root by the rule of infra/installationen/check.py (eingabe), relative to the root.
   eingabe = "eingabe/${local.installation}.json"
-  # Who owns the account-wide objects (konto.schema.json kontoObjekte): with vorhanden another repository does, and the units
-  # konto and ledger/aws run for no installation of the account.
+  # Who owns the account-wide objects (konto.schema.json kontoObjekte): with vorhanden another repository does, and the unit
+  # konto runs only for costAllocationTagsInstallation, to write the cost tags the account file names.
   # The key is required: an account file without it stops every run here, it is never taken for eigen.
   konto_eigen          = local.konto.spec.kontoObjekte == "eigen"
+  konto_tags           = local.konto.spec.kontoObjekte == "vorhanden" && try(local.konto.spec.costAllocationTagsInstallation, null) == local.installation
   konto_eigner         = local.konto_eigen ? local.konto.spec.kontoweiteInstallation : null
   konto_eigner_gueltig = local.konto_eigen && can(regex("^[a-z][a-z0-9-]{0,19}[a-z0-9]$", local.konto_eigner)) && try(local.konto_eigner == tostring(local.konto_eigner), false)
   # Owner of the account-wide objects (konto.schema.json kontoweiteInstallation): only it runs the roots once per account. In an
@@ -34,8 +35,9 @@ locals {
   # installation is torn down; every other run writes the literal true again.
   abbau = local.endet && local.zerstoeren
 
-  # The state of a root: the installation's workspace, or the account's one state (konto).
-  workspace = path_relative_to_include() == "konto" ? "default" : local.installation
+  # The state of a root: the installation's workspace, or the account's one state (konto). In an account of another owner
+  # konto keeps its tag objects in the applying installation's workspace, beside nothing of that owner's states.
+  workspace = path_relative_to_include() == "konto" && local.konto_eigen ? "default" : local.installation
   daten     = "${get_terragrunt_dir()}/.terraform/installations/${local.installation}"
 }
 
