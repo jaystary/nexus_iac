@@ -20,10 +20,14 @@ _spec.loader.exec_module(bootstrap)
 
 class Forgejo:
     def __init__(self):
-        self.da, self.writes, self.listen = {}, [], {}
+        self.da, self.writes, self.listen, self.tokens, self.fehlt_bei = {}, [], {}, {}, None
 
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, token=None):
         path = path.split("?")[0]
+        if token is not None:  # a call with a stored token: GET /user answers its account while the token lives
+            return (200, {"login": self.tokens[token]}) if path == "/user" and token in self.tokens else (401, None)
+        if self.fehlt_bei == (method, path):
+            raise SystemExit("crash")
         if method == "GET":
             if path in self.listen:
                 return 200, self.listen[path]
@@ -54,8 +58,9 @@ class Forgejo:
             self.listen.setdefault("/teams/7/repos", []).append({"full_name": f"{teile[2]}/{teile[3]}"})
         elif method == "DELETE" and path.startswith("/admin/users/"):
             self.da = {k: v for k, v in self.da.items() if k != f"/users/{teile[3]}" and f"/collaborators/{teile[3]}/" not in k}
+            self.tokens = {t: u for t, u in self.tokens.items() if u != teile[3]}
         elif path == "/admin/users":
-            self.da[f"/users/{body['username']}"] = {"login": body["username"], "id": 11}
+            self.da[f"/users/{body['username']}"] = {"login": body["username"], "id": len(self.writes) + 10}
         elif "/collaborators/" in path:
             self.da[f"{path}/permission"] = {"permission": body["permission"]}
         return 201, None
@@ -64,7 +69,7 @@ class Forgejo:
 class Umgebung:
     def __init__(self, antwort=None, container=True):
         self.antwort = antwort if antwort is not None else {"SecretString": json.dumps({"current": "k" * 40})}
-        self.container, self.abgelegt, self.asked = container, {}, None
+        self.container, self.abgelegt, self.asked, self.api, self.ablegen_scheitert = container, {}, None, None, False
 
     def sm(self, verb, name, eingabe=None):
         self.asked = (verb, name)
@@ -78,16 +83,24 @@ class Umgebung:
     def ablage_da(self, a):
         return a["name"] in self.abgelegt
 
+    def wert(self, a):
+        return self.abgelegt.get(a["name"])
+
     def token_ausstellen(self, konto, scopes):
         self.scopes = scopes
         self.ausgestellt = getattr(self, "ausgestellt", 0) + 1
-        return f"{self.ausgestellt:x}" * 40
+        token = f"{self.ausgestellt:x}" * 40
+        self.api.tokens[token] = konto
+        return token
 
     def ablegen(self, a, wert):
+        if self.ablegen_scheitert:
+            raise bootstrap.Fehler("secretsmanager put-secret-value failed")
         self.abgelegt[a["name"]] = wert
 
 
 def lauf(name, api, umgebung, *args):
+    umgebung.api = api
     with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
         return bootstrap.main([name, *args], umgebung=umgebung, api=api)
 
@@ -190,6 +203,52 @@ class Schicht(unittest.TestCase):
             written = len(api.writes)
             self.assertEqual(lauf(name, api, umgebung, "--rotate"), 1)
             self.assertEqual([w for w in api.writes[written:] if w[0] == "DELETE"], [])
+
+    def test_rotate_checks_everything_before_it_deletes(self):
+        for name in NAMES:
+            spec = bootstrap.installation(name)
+            for falle in ("orgs", "repos", "schluessel"):
+                api, umgebung = Forgejo(), Umgebung()
+                lauf(name, api, umgebung)
+                if falle == "schluessel":
+                    umgebung.antwort = {"SecretString": "{}"}
+                else:
+                    api.listen[f"/users/argocd-deklaration/{falle}"] = [{"id": 1}]
+                written = len(api.writes)
+                self.assertEqual(lauf(name, api, umgebung, "--rotate"), 1, falle)
+                self.assertEqual(api.writes[written:], [], falle)
+                self.assertEqual(api.tokens.get(umgebung.abgelegt[f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"]), "argocd-deklaration")
+
+    def test_a_plain_rerun_after_a_crash_in_the_rotation_issues_a_working_token(self):
+        for name in NAMES:
+            spec = bootstrap.installation(name)
+            ablage = f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"
+            for crash in ("nach dem Loeschen", "vor dem Ablegen"):
+                api, umgebung = Forgejo(), Umgebung()
+                lauf(name, api, umgebung)
+                if crash == "nach dem Loeschen":
+                    api.fehlt_bei = ("POST", "/admin/users")
+                    with self.assertRaises(SystemExit):
+                        lauf(name, api, umgebung, "--rotate")
+                    api.fehlt_bei = None
+                else:
+                    umgebung.ablegen_scheitert = True
+                    self.assertEqual(lauf(name, api, umgebung, "--rotate"), 1)
+                    umgebung.ablegen_scheitert = False
+                self.assertNotIn(umgebung.abgelegt[ablage], api.tokens, crash)  # the stored token died with its account
+                self.assertEqual(lauf(name, api, umgebung), 0, crash)
+                self.assertEqual(api.tokens.get(umgebung.abgelegt[ablage]), "argocd-deklaration", crash)
+
+    def test_dry_run_of_a_rotation_plans_the_account_again(self):
+        for name in NAMES:
+            api, umgebung = Forgejo(), Umgebung()
+            lauf(name, api, umgebung)
+            out = io.StringIO()
+            umgebung.api = api
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                self.assertEqual(bootstrap.main([name, "--dry-run", "--rotate"], umgebung=umgebung, api=api), 0)
+            self.assertIn("plan: DELETE /admin/users/argocd-deklaration", out.getvalue())
+            self.assertIn("plan: POST /admin/users", out.getvalue())
 
     def test_dry_run_writes_nothing(self):
         for name in NAMES:

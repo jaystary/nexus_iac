@@ -92,7 +92,7 @@ class Forgejo:
         self.token, self.connect = token, connect
         self.ctx = ssl.create_default_context(cadata=ca_pem)
 
-    def request(self, method, path, body=None):
+    def request(self, method, path, body=None, token=None):
         outer = self
 
         class Verbindung(http.client.HTTPSConnection):
@@ -103,7 +103,7 @@ class Forgejo:
         conn = Verbindung(HOST, PORT, timeout=30)
         try:
             conn.request(method, "/api/v1" + path, json.dumps(body) if body is not None else None,
-                         {"Authorization": "token " + self.token, "Accept": "application/json", "Content-Type": "application/json"})
+                         {"Authorization": "token " + (token or self.token), "Accept": "application/json", "Content-Type": "application/json"})
             r = conn.getresponse()
             raw = r.read()
             return r.status, (json.loads(raw) if raw else None)
@@ -147,6 +147,14 @@ class Kube:
     def ablage_da(self, a):
         return any("AWSCURRENT" in s for s in (self.sm_stufen(a["name"]) or {}).values())
 
+    def wert(self, a):
+        """The current value of a container, or None; it stays in memory and is never printed."""
+        r = self.sm("get-secret-value", a["name"])
+        if r.returncode:
+            return None
+        antwort = json.loads(r.stdout)
+        return (antwort["SecretString"] if "SecretString" in antwort else base64.b64decode(antwort["SecretBinary"]).decode()).strip()
+
     def ablegen(self, a, wert):
         """The token travels on stdin only; the container and its key belong to infra/external-secrets."""
         if self.sm("put-secret-value", a["name"], eingabe=wert).returncode:
@@ -165,7 +173,7 @@ class Bootstrap:
     def __init__(self, e, api, umgebung, dry, rotate=False):
         self.e, self.api, self.umg, self.dry, self.rotate = e, api, umgebung, dry, rotate
         self.org, self.repo = e["organisation"], e["repository"]
-        self.offen = []
+        self.offen, self.geloescht, self.schluessel = [], set(), None
 
     def lies(self, path):
         status, data = self.api.request("GET", path)
@@ -225,7 +233,7 @@ class Bootstrap:
     def konten(self):
         repo = f"{self.org}/{self.repo}"
         for name, k in self.e["konten"].items():
-            u = self.lies(f"/users/{name}")
+            u = None if self.dry and name in self.geloescht else self.lies(f"/users/{name}")
             if u is None:
                 # The password is random, unused (local sign-in is off) and kept nowhere.
                 self.schreibe("POST", "/admin/users", {"username": name, "email": f"{name}@fabrik.invalid", "password": secrets.token_urlsafe(32),
@@ -244,7 +252,7 @@ class Bootstrap:
 
     def token(self, name, k):
         a = k["ablage"]
-        if self.umg.ablage_da(a) and not self.rotate:
+        if self.umg.ablage_da(a) and not self.rotate and self.gilt(name, a):
             return
         if not self.umg.ablage_bereit(a):  # a token without a place to go would be lost, it is shown only once
             self.offen.append(name)
@@ -260,6 +268,30 @@ class Bootstrap:
             self.umg.ablegen(a, wert)
         except Fehler as err:
             raise Fehler(f"{err}; open: the token of {name} named in the output is valid in Forgejo and stored nowhere, revoke it there")
+
+    def gilt(self, name, a):
+        """The stored token signs in as its account. It does not after a run that deleted the account and stopped before the
+        new token was stored (--rotate), so a plain rerun issues one."""
+        wert = self.umg.wert(a)
+        if not wert:
+            return False
+        status, user = self.api.request("GET", "/user", token=wert)
+        return status == 200 and (user or {}).get("login") == name
+
+    def vorpruefung(self):
+        """--rotate checks everything it needs before it deletes an account: none is an admin, owns a repository or belongs to an
+        organisation (Forgejo refuses to delete it then), and the webhook's key is readable."""
+        for name in self.e["konten"]:
+            u = self.lies(f"/users/{name}")
+            if u is None:
+                continue
+            if u.get("is_admin"):
+                raise Fehler(f"technical account {name} must not be an admin")
+            if self.liste(f"/users/{name}/repos") or self.liste(f"/users/{name}/orgs"):
+                raise Fehler(f"technical account {name} owns a repository or belongs to an organisation; nothing deleted")
+            self.geloescht.add(name)
+        if not self.dry:
+            self.schluessel = self.lies_schluessel()
 
     def schicht(self):
         """The declaration repository of the workspace layer (docs/SPEC.md 4.8). A second run changes nothing."""
@@ -291,12 +323,9 @@ class Bootstrap:
         if self.rotate:
             # Forgejo deletes a token only with basic auth, which is off (routers/api/v1/api.go, /users/{username}/tokens/{id});
             # deleting the account takes all of its tokens, and konten() makes it again with one new token.
-            for name in e["konten"]:
-                u = self.lies(f"/users/{name}")
-                if u is not None and u.get("is_admin"):
-                    raise Fehler(f"technical account {name} must not be an admin")
-                if u is not None:
-                    self.schreibe("DELETE", f"/admin/users/{name}")
+            self.vorpruefung()
+            for name in sorted(self.geloescht):
+                self.schreibe("DELETE", f"/admin/users/{name}")
         self.konten()
         self.schicht_hook(repo)
 
@@ -327,6 +356,11 @@ class Bootstrap:
         if self.dry:
             self.schreibe(methode, ziel)
             return
+        geheim = self.schluessel or self.lies_schluessel()
+        self.schreibe(methode, ziel, dict(want, events=events, config={"url": e["webhook"], "content_type": "json", "secret": geheim}))
+
+    def lies_schluessel(self):
+        e = self.e
         r = self.umg.sm("get-secret-value", e["hmac"])
         if r.returncode:
             raise Fehler(f"{e['hmac']}: Secrets Manager answered no value, no webhook; apply infra/external-secrets, then run again")
@@ -339,7 +373,7 @@ class Bootstrap:
                 raise ValueError
         except (KeyError, ValueError, TypeError):
             raise Fehler(f"{e['hmac']}: the value is no JSON document with a non-empty key current") from None
-        self.schreibe(methode, ziel, dict(want, events=events, config={"url": e["webhook"], "content_type": "json", "secret": geheim}))
+        return geheim
 
 
 def verbindung(text):
