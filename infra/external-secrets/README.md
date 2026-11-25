@@ -25,7 +25,7 @@ One variable `eingabe`: `eingabe/<installation>.yaml` with `installation`, `name
 
 ## Checks
 
-`python3 infra/external-secrets/access_test.py <installation> <render>...` (part of `make pre-ci`) holds the access rule as declared data: each role reads only its namespace's prefix, and every store, `ExternalSecret` and `PushSecret` of the host chart and the release `zentrale` stays inside the prefix of its own namespace.
+`python3 infra/external-secrets/access_check.py <installation> <render>...` (part of `make pre-ci`) holds the access rule as declared data: each role reads only its namespace's prefix, and every store, `ExternalSecret` and `PushSecret` of the host chart and the release `zentrale` stays inside the prefix of its own namespace. Every line of `main.tf` that grants or bounds access is written out in the checker, so a change shows in review; an `erzeugen` entry without fields or with a `version` below 1 fails. `access_check_test.py` plants one counter-example per rule.
 
 ## Mode C and outages
 

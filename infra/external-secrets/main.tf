@@ -111,6 +111,12 @@ data "aws_eks_cluster" "cell" {
       [for n in names : can(regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", n)) && !contains(keys(local.secrets), "${ns}/${n}")])]))
       error_message = "uebernahme names only namespaces of namensraeume and secret names that are no container of this root."
     }
+    # A version raise must still write a value: an entry without fields would write "{}" over the key (docs/SPEC.md 6.8).
+    precondition {
+      condition = alltrue([for k, s in local.erzeugen : contains(keys(local.eingabe.namensraeume), s.ns) && length(s.felder) > 0
+      && can(regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", split("/", k)[1])) && floor(s.version) == s.version && s.version >= 1])
+      error_message = "erzeugen names only namespaces of namensraeume and DNS labels, each with zufall or fest and a whole version of at least 1."
+    }
     precondition {
       condition     = (local.rds_master == true || local.rds_master == false) && (!local.rds_master || contains(keys(local.eingabe.namensraeume), "zentrale"))
       error_message = "rdsMaster is a boolean, and true needs zentrale in namensraeume."
