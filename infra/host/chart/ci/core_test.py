@@ -60,6 +60,7 @@ DEFAULT_GATE_RULES = {
     },
     "names": {
         "evidenz.befugnis.grant": "int",
+        "evidenz.befugnis.principle": "int",
         "evidenz.code.approved": "int",
     },
     "required": {
@@ -76,12 +77,12 @@ DEFAULT_GATE_RULES = {
         {
             "name": "authority-no-grant",
             "gilt": 'art == "authority"',
-            "regel": "evidenz.befugnis.grant == 0",
-            "meldung": "authority grant count must be zero",
+            "regel": "evidenz.befugnis.principle == 0 && (evidenz.befugnis.grant == 0 || evidenz.code.approved >= 2)",
+            "meldung": "authority principle violation is forbidden and authority grants require at least two non-author approvals",
         },
     ],
 }
-DEFAULT_GATE_DIGEST = "sha256:3c18b899f8685d9ad47fa24aef77d8eb94fd25c82925cf38dd850cc729afeb19"
+DEFAULT_GATE_DIGEST = "sha256:cc484fe183e059af358c29c3c290cd013e656709a18c1894b647aa259165dd8c"
 # Enterprise-owned kernel chart members (nexus-workspaces SPEC.md §8.4): sole writer is kernel/enterprise.generated.yaml.
 ENTERPRISE_OWNED_KERNEL_PATHS = frozenset({
     ("streams", "reads"),
@@ -1191,7 +1192,7 @@ class CoreHostChartTest(unittest.TestCase):
         r_vals = kernel_values(r_by_id[("Application", "argocd", "kernel")])
         r_keys = r_vals["declarations"]["keys"]["list"]["keys"]
         self.assertEqual([k["id"] for k in r_keys], ["node-kms-2", "node-1"])
-        self.assertEqual(r_keys[0]["kinds"], ["gate", "checkpoint"])
+        self.assertEqual(r_keys[0]["kinds"], ["gate", "checkpoint", "report"])
         self.assertEqual(r_keys[0]["from"], "1970-01-01T00:00:00Z")
         self.assertEqual(r_keys[0]["public"], base_core["rueck"]["kernSignerPublicKey"])
         r_cm_json = r_by_id[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"]
@@ -1321,8 +1322,10 @@ class CoreHostChartTest(unittest.TestCase):
             ("signer-special-char", ("/spec/core/signer/key",), lambda c: c["spec"]["core"]["signer"].update(key="node&1")),
             ("mix-kms-endpoint", ("/spec/core/signer", "oneOf"), lambda c: c["spec"]["core"]["signer"].update(endpoint="signer.core.invalid:8080")),
             ("endpoint-without-keylist", ("spec.core.keyList is required when spec.core.signer.endpoint is set",), lambda c: c["spec"]["core"].update(signer={"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"})),
-            ("missing-checkpoint", ("must include both gate and checkpoint",), lambda c: c["spec"]["core"]["signer"].update(kinds=["gate", "report"])),
-            ("missing-gate", ("must include both gate and checkpoint",), lambda c: c["spec"]["core"]["signer"].update(kinds=["checkpoint", "report"])),
+            ("missing-checkpoint", ("must include gate, checkpoint, and report",), lambda c: c["spec"]["core"]["signer"].update(kinds=["gate", "report", "statement"])),
+            ("missing-gate", ("must include gate, checkpoint, and report",), lambda c: c["spec"]["core"]["signer"].update(kinds=["checkpoint", "report", "statement"])),
+            ("missing-report", ("must include gate, checkpoint, and report",), lambda c: c["spec"]["core"]["signer"].update(kinds=["gate", "checkpoint", "statement"])),
+            ("only-two-kinds", ("/spec/core/signer/kinds",), lambda c: c["spec"]["core"]["signer"].update(kinds=["gate", "checkpoint"])),
             ("bad-pubkey", ("rueck.kernSignerPublicKey must be a non-zero 64-char",), lambda c: c["rueck"].update(kernSignerPublicKey="0" * 64)),
             ("rotation", ("/spec/core", "additional properties 'rotation' not allowed"), lambda c: c["spec"]["core"].update(rotation=0)),
             ("merged-keylist-exceeds-64", ("merged kernel key list has 65 keys (max 64)",), lambda c: c["spec"]["core"].update(keyList=extra_keylist(64))),

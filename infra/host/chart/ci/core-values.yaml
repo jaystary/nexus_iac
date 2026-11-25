@@ -27,15 +27,12 @@ spec:
     kernelImage:
       tag: 0.2.0-60f28c5
       digest: sha256:c22e2b918bfffa9f087630df6f3c4c1cb92ca2a355ec7524b3a33205fab2b8f2
-    # AWS KMS Ed25519 signing under EKS Pod Identity (nexus_v2@1dc0962 N60, Issue #45): spec.core.keyList omitted
-    # so the public key and canonical digest flow automatically from infra/datenbank with zero manual copying.
+    # AWS KMS Ed25519 signing under EKS Pod Identity (nexus_v2@1dc0962 N60, Issue #45 / #73): spec.core.keyList
+    # and spec.core.signer.kinds omitted so the public key flows from infra/datenbank and the chart default kinds
+    # ["gate", "checkpoint", "report"] are exercised directly in core-golden.yaml.
     signer:
       kms: true
       key: node-1
-      kinds:
-        - gate
-        - checkpoint
-        - report
       from: "1970-01-01T00:00:00Z"
 rueck:
   observabilityCa: |

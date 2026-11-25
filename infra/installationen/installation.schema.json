@@ -1285,11 +1285,11 @@
                 "endpoint": {"description": "Multi-label DNS host and TCP port (host:port, 1-65535; RFC 2606 .invalid disables signing fail-closed; in-cluster services use <svc>.<ns>.svc[.cluster.local]) of a stand-in signing service. Mutually exclusive with kms.", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})$", "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
                 "key": {"description": "Key identifier in the Cell key list (must include kinds 'gate' and 'checkpoint'); example-* key ids are refused (nexus_v2 N59a).", "type": "string", "pattern": "^[A-Za-z0-9._-]+$", "not": {"pattern": "^example-"}, "maxLength": 128, "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
                 "kinds": {
-                  "description": "Signature kinds admitted for the declared KMS key (only valid with kms: true; default [\"gate\", \"checkpoint\"]). Must include both \"gate\" and \"checkpoint\" (and optionally \"report\", \"fact-block\", or \"statement\").",
+                  "description": "Signature kinds admitted for the declared KMS key (only valid with kms: true; default [\"gate\", \"checkpoint\", \"report\"]). Must include \"gate\", \"checkpoint\", and \"report\" (and optionally \"fact-block\" or \"statement\").",
                   "type": "array",
-                  "minItems": 2,
+                  "minItems": 3,
                   "uniqueItems": true,
-                  "default": ["gate", "checkpoint"],
+                  "default": ["gate", "checkpoint", "report"],
                   "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement"]},
                   "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
                 },

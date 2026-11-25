@@ -389,7 +389,7 @@
                 "kms": {"type": "boolean", "const": true},
                 "endpoint": {"type": "string", "minLength": 3},
                 "key": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "maxLength": 128, "not": {"pattern": "^example-"}},
-                "kinds": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement"]}},
+                "kinds": {"type": "array", "minItems": 3, "uniqueItems": true, "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement"]}},
                 "from": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                 "until": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"}
               },

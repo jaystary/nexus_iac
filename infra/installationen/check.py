@@ -773,11 +773,11 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                 if t_from is not None and t_until is not None and t_until <= t_from:
                     out.append(f"{name}: spec.core.keyList.list.keys[{idx}].until ({k['until']}) must be after from ({k['from']})")
         if signer_kms:
-            s_kinds = signer.get("kinds", ["gate", "checkpoint"])
-            missing_kinds = [k for k in ("gate", "checkpoint") if not isinstance(s_kinds, list) or k not in s_kinds]
+            s_kinds = signer.get("kinds", ["gate", "checkpoint", "report"])
+            missing_kinds = [k for k in ("gate", "checkpoint", "report") if not isinstance(s_kinds, list) or k not in s_kinds]
             if missing_kinds:
                 out.append(
-                    f"{name}: spec.core.signer.kinds must include both 'gate' and 'checkpoint' "
+                    f"{name}: spec.core.signer.kinds must include 'gate', 'checkpoint', and 'report' "
                     f"(missing: {', '.join(missing_kinds)})"
                 )
             s_from_raw = signer.get("from", "1970-01-01T00:00:00Z")
@@ -811,10 +811,10 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(f"{name}: spec.core.signer.key {s_key!r} is not present in spec.core.keyList.list.keys")
                 else:
                     s_kinds = keys_by_id[s_key].get("kinds")
-                    missing_kinds = [k for k in ("gate", "checkpoint") if not isinstance(s_kinds, list) or k not in s_kinds]
+                    missing_kinds = [k for k in ("gate", "checkpoint", "report") if not isinstance(s_kinds, list) or k not in s_kinds]
                     if missing_kinds:
                         out.append(
-                            f"{name}: spec.core.signer.key {s_key!r} must include kinds 'gate' and 'checkpoint' "
+                            f"{name}: spec.core.signer.key {s_key!r} must include kinds 'gate', 'checkpoint', and 'report' "
                             f"in spec.core.keyList.list.keys (missing: {', '.join(missing_kinds)})"
                         )
         publish = core.get("publish")
