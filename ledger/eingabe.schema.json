@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fabrik.example.org/schemas/ledger-eingabe.schema.json",
+  "title": "Cost ledger input",
+  "description": "eingabe.json of ledger/publish.py, rendered by the host chart (vorlagen/kosten/publisher.yaml) from the installation manifest into ConfigMap kosten/kosten-publisher; ledger/cloud_run.py configure() enforces the same rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["installation", "factory", "account", "region", "natTyp", "deklaration", "zeitplan"],
+  "properties": {
+    "installation": {"description": "metadata.name: the cluster, the export <installation>-kosten and the bucket <installation>-<account>-kosten.", "type": "string", "pattern": "^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"},
+    "factory": {"description": "spec.factory: the prefix kosten/<factory>/ of the daily files and statements.", "type": "string", "pattern": "^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"},
+    "account": {"description": "spec.account, the expected owner of the bucket and the account of the Pod Identity.", "type": "string", "pattern": "^[0-9]{12}$"},
+    "region": {"description": "spec.region.", "type": "string", "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]$"},
+    "natTyp": {"description": "spec.natTyp: the NAT instance's usage lines are overhead network.", "type": "string", "pattern": "^[a-z0-9]+\\.[a-z0-9]+$"},
+    "deklaration": {"description": "HTTPS clone URL of spec.git.declarationRepo in the Zentrale's Forgejo, read for stream_bezug.", "type": "string", "pattern": "^https://"},
+    "zeitplan": {"description": "spec.kosten.zeitplan, the CronJob's schedule; carried for the record.", "type": "string"},
+    "cur_exclusions": {"description": "spec.kosten.curAusschluesse (macros/cur_exclusions.sql checks each entry).", "type": "array", "items": {"type": "object"}}
+  }
+}

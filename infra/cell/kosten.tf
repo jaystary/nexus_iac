@@ -1,4 +1,5 @@
-# CUR 2.0 collection. SCAD and cost-tag activation are payer prerequisites.
+# CUR 2.0 collection, read by the cost ledger (ledger/README.md). SCAD and cost-tag activation are payer prerequisites.
+# The tag column names follow CUR 2.0's rule user_<key with every other character as _> (unverified for karpenter.sh/nodepool).
 
 locals {
   cost_prefix = "cur"
@@ -45,7 +46,9 @@ locals {
       resource_tags.user_fabrik_example_org_task AS task,
       resource_tags.user_fabrik_example_org_agent AS agent,
       resource_tags.aws_eks_cluster_name AS eks_cluster,
-      resource_tags.aws_eks_namespace AS eks_namespace
+      resource_tags.aws_eks_namespace AS eks_namespace,
+      resource_tags.user_karpenter_sh_nodepool AS karpenter_nodepool,
+      resource_tags.user_fabrik_example_org_installation_pvc AS installation_pvc
     FROM COST_AND_USAGE_REPORT
     WHERE resource_tags.user_fabrik_example_org_installation IN (${join(", ", formatlist("'%s'", local.cost_cells))})
        OR resource_tags.aws_eks_cluster_name IN (${join(", ", formatlist("'%s'", local.cost_cells))})

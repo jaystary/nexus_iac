@@ -1,0 +1,148 @@
+{{- /* The cost ledger's daily run (docs/SPEC.md 6.12, ledger/README.md): CronJob kosten/kosten-publisher with the Pod Identity
+     of ledger/aws, its input eingabe.json (ledger/eingabe.schema.json) from the manifest, and the Zentrale's CA for its
+     read-only clone of the declaration repository. Only where spec.kosten is set, the account's kontoweiteInstallation. */ -}}
+{{- with .Values.spec.kosten }}
+{{- $labels := dict "fabrik.example.org/agent" "kosten-publisher" "fabrik.example.org/factory" $.Values.installation.factory "fabrik.example.org/installation" $.Values.installation.name "fabrik.example.org/stream" "plattform" "fabrik.example.org/task" "t-1125-kosten" }}
+{{- $eingabe := dict "installation" $.Values.installation.name "factory" $.Values.installation.factory "account" ($.Values.installation.konto | toString) "region" $.Values.installation.region "natTyp" ($.Values.spec.natTyp | default "t4g.nano") "deklaration" (printf "https://forgejo.zentrale.svc.cluster.local:8444/%s.git" $.Values.spec.git.declarationRepo) "zeitplan" .zeitplan }}
+{{- with .curAusschluesse }}{{ $_ := set $eingabe "cur_exclusions" . }}{{ end }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kosten
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v{{ $.Values.spec.kubernetes.minor }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kosten-default-deny
+  namespace: kosten
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# DNS, EKS Pod Identity (169.254.170.23:80, entity host in Cilium's chained mode), the Zentrale's Forgejo, and the AWS APIs
+# (S3, Athena, Glue, STS, Secrets Manager) over HTTPS through the NAT instance.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: kosten-publisher
+  namespace: kosten
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: kosten-publisher
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+    - toEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "80"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: zentrale
+      toPorts:
+        - ports:
+            - port: "8444"
+              protocol: TCP
+    - toEntities:
+        - world
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kosten-publisher
+  namespace: kosten
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kosten-publisher
+  namespace: kosten
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+data:
+  eingabe.json: {{ toJson $eingabe | quote }}
+  ca.crt: |
+{{ $.Values.rueck.zentraleCa | trim | indent 4 }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: kosten-publisher
+  namespace: kosten
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  schedule: {{ .zeitplan | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 5400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: kosten-publisher
+            {{- toYaml $labels | nindent 12 }}
+        spec:
+          serviceAccountName: kosten-publisher
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: publisher
+              image: {{ $.Values.installation.registry }}/spiegel/nexus-iac/kosten-publisher@{{ .abbild }}
+              args: [/etc/kosten/eingabe.json, /arbeit]
+              env:
+                - name: GIT_SSL_CAINFO
+                  value: /etc/kosten/ca.crt
+                - name: HOME
+                  value: /arbeit
+              resources:
+                requests: {cpu: 250m, memory: 512Mi}
+                limits: {memory: 1Gi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - {name: eingabe, mountPath: /etc/kosten, readOnly: true}
+                - {name: arbeit, mountPath: /arbeit}
+          volumes:
+            - name: eingabe
+              configMap:
+                name: kosten-publisher
+            - name: arbeit
+              emptyDir:
+                sizeLimit: 2Gi
+{{- end }}

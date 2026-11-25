@@ -1,0 +1,3 @@
+aws/
+*_test.py
+Dockerfile

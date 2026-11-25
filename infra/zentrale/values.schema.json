@@ -93,7 +93,8 @@
       "additionalProperties": false,
       "required": [
         "kmsKeyId",
-        "wegwerf"
+        "wegwerf",
+        "installation"
       ],
       "properties": {
         "kmsKeyId": {
@@ -110,6 +111,17 @@
         "wegwerf": {
           "type": "boolean",
           "description": "true für eine Cell, die endet (var.endet der Wurzel): reclaimPolicy Delete, sonst Retain.",
+          "x-wirkung": {
+            "kosten": "keine",
+            "riskClass": null,
+            "aenderbar": "nie",
+            "text": "Parameter einer StorageClass sind unveränderlich."
+          }
+        },
+        "installation": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$",
+          "description": "Name of the installation, the first part of the tag fabrik.example.org/installation-pvc each volume of the class gets (DLM target, cost ledger docs/SPEC.md 6.12).",
           "x-wirkung": {
             "kosten": "keine",
             "riskClass": null,

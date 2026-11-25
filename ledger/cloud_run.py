@@ -1,0 +1,433 @@
+"""One bounded, manifest-scoped Athena build of the ledger for one installation, run by publish.py (ledger/README.md)."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+
+# Set by configure() from the publisher's input (eingabe.schema.json); the run names no installation of its own.
+ACCOUNT = REGION = CELL = FACTORY = BUCKET = EXPORT = RESULTS = TASK = NAT_TYP = None
+WORKGROUP = "fabrik-ledger"
+INPUT_FIELDS = frozenset(("installation", "factory", "account", "region", "natTyp", "deklaration", "zeitplan"))
+NAME = re.compile(r"[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
+VIEWS = frozenset(("cur_zeilen", "scad_parent", "model_aufrufe", "model_zuordnung", "kosten_ereignis",
+                   "kosten_task_tag", "kosten_stream_tag", "abgleich_tag", "stream_bezug", "kosten_bezug_tag"))
+TERMINAL = frozenset(("SUCCEEDED", "FAILED", "CANCELLED"))
+MAX_QUERIES = 100
+MAX_MANIFEST = 8 << 20
+PRIVACY_TEST = "no_person_columns"
+EXCLUSION_FIELDS = frozenset(("eks_cluster", "task", "starts_after", "ends_before", "grund"))
+EXCLUSION_ID = re.compile(r"[a-z0-9-]+")
+EXCLUSION_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z")
+MAX_EXCLUSION_WINDOW = timedelta(hours=24)
+
+
+def timestamp(value):
+    parsed = value if isinstance(value, datetime) else datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("source timestamp requires a timezone")
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def configure(value):
+    """Binds the run to the installation of the input: its export, bucket, account and region (ledger/aws, infra/cell)."""
+    global ACCOUNT, REGION, CELL, FACTORY, BUCKET, EXPORT, RESULTS, TASK, NAT_TYP
+    if not isinstance(value, dict) or not INPUT_FIELDS <= set(value) <= INPUT_FIELDS | {"cur_exclusions"}:
+        raise ValueError("input fields differ from ledger/eingabe.schema.json")
+    installation, factory, account = value["installation"], value["factory"], value["account"]
+    if (not all(isinstance(v, str) and NAME.fullmatch(v) for v in (installation, factory))
+            or not isinstance(account, str) or not re.fullmatch(r"[0-9]{12}", account)
+            or not isinstance(value["region"], str) or not re.fullmatch(r"[a-z]{2}(-[a-z]+)+-[0-9]", value["region"])
+            or not isinstance(value["natTyp"], str) or not re.fullmatch(r"[a-z0-9]+\.[a-z0-9]+", value["natTyp"])):
+        raise ValueError("input names an invalid installation, Factory, account, region or NAT type")
+    ACCOUNT, REGION, CELL, FACTORY, NAT_TYP = account, value["region"], installation, factory, value["natTyp"]
+    BUCKET, EXPORT = f"{CELL}-{ACCOUNT}-kosten", f"{CELL}-kosten"
+    RESULTS = f"s3://{BUCKET}/athena-results/"
+    TASK = f"kosten/{CELL}"
+    return validate_exclusions(value.get("cur_exclusions", []), CELL)
+
+
+def prepare_manifest(data, modified):
+    """dbt variables of one delivered CUR 2.0 manifest: its Parquet files of this export, one month, and its digest."""
+    if len(data) > MAX_MANIFEST:
+        raise ValueError("manifest exceeds its bound")
+    manifest = json.loads(data)
+    if not isinstance(manifest, dict):
+        raise ValueError("manifest must be a JSON object")
+    pattern = re.compile(rf"cur/{re.escape(EXPORT)}/data/BILLING_PERIOD=(\d{{4}}-(?:0[1-9]|1[0-2]))/"
+                         rf"{re.escape(EXPORT)}-\d{{5}}\.snappy\.parquet")
+    files, months = set(), set()
+
+    def visit(item):
+        if isinstance(item, dict):
+            for key, child in item.items():
+                if key != "additionalOutputFiles":
+                    visit(child)
+        elif isinstance(item, list):
+            for child in item:
+                visit(child)
+        elif isinstance(item, str):
+            if item.endswith(".csv.gz"):
+                raise ValueError("manifest must contain only the configured Parquet data format")
+            if not item.endswith(".parquet"):
+                return
+            key = item.removeprefix(f"s3://{BUCKET}/")
+            match = pattern.fullmatch(key)
+            if not match:
+                raise ValueError("manifest contains a data file outside the expected export")
+            if key in files:
+                raise ValueError("manifest contains a duplicate data file")
+            files.add(key)
+            months.add(match[1])
+
+    visit(manifest)
+    if not files:
+        raise ValueError("manifest has no Parquet data files")
+    if len(months) != 1:
+        raise ValueError("manifest mixes billing months")
+    return {"cost_bucket": BUCKET, "factory": FACTORY, "cell": CELL, "nat_typ": NAT_TYP,
+            "snapshot_id": hashlib.sha256(data).hexdigest(),
+            "source_stand": datetime.fromisoformat(timestamp(modified)).strftime("%Y-%m-%d %H:%M:%S"),
+            "billing_month": months.pop(), "cur_files": sorted(f"s3://{BUCKET}/{key}" for key in files)}
+
+
+def validate_exclusions(raw, cell):
+    """Fail-closed validation of the optional exclusions of another cluster's mislabelled CUR lines (spec.kosten.curAusschluesse)."""
+    if not isinstance(raw, list):
+        raise ValueError("cur_exclusions must be a list")
+    validated, seen = [], set()
+    for entry in raw:
+        if not isinstance(entry, dict) or set(entry) != EXCLUSION_FIELDS:
+            raise ValueError("cur_exclusions entry must have exactly eks_cluster, task, starts_after, ends_before and grund")
+        cluster, task, grund = entry["eks_cluster"], entry["task"], entry["grund"]
+        if not isinstance(cluster, str) or not EXCLUSION_ID.fullmatch(cluster) or len(cluster) > 63:
+            raise ValueError("cur_exclusions eks_cluster must match ^[a-z0-9-]+$ (max 63 chars)")
+        if cluster == cell:
+            raise ValueError("cur_exclusions eks_cluster must never equal this installation")
+        if not isinstance(task, str) or not EXCLUSION_ID.fullmatch(task) or len(task) > 63:
+            raise ValueError("cur_exclusions task must match ^[a-z0-9-]+$ (max 63 chars)")
+        if not isinstance(grund, str) or not grund.strip() or len(grund) > 500 or any(ord(c) < 32 or ord(c) == 127 for c in grund):
+            raise ValueError("cur_exclusions grund must be a non-empty single-line reason without control chars (max 500 chars)")
+        starts_after, ends_before = entry["starts_after"], entry["ends_before"]
+        if (not isinstance(starts_after, str) or not EXCLUSION_TIME.fullmatch(starts_after)
+                or not isinstance(ends_before, str) or not EXCLUSION_TIME.fullmatch(ends_before)):
+            raise ValueError("cur_exclusions timestamps must be ISO-8601 UTC ending in Z")
+        start_dt = datetime.fromisoformat(starts_after[:-1] + "+00:00")
+        end_dt = datetime.fromisoformat(ends_before[:-1] + "+00:00")
+        window = end_dt - start_dt
+        if not timedelta(0) < window <= MAX_EXCLUSION_WINDOW:
+            raise ValueError("cur_exclusions window must satisfy 0 < ends_before - starts_after <= 24h")
+        fingerprint = (cluster, task, starts_after, ends_before, grund)
+        if fingerprint in seen:
+            raise ValueError("cur_exclusions contains a duplicate entry")
+        seen.add(fingerprint)
+        validated.append({"eks_cluster": cluster, "task": task, "starts_after": starts_after,
+                          "ends_before": ends_before, "grund": grund})
+    return validated
+
+
+def validate_snapshot(snapshot):
+    expected = {"billing_month", "manifest_key", "manifest_sha256", "manifest_etag",
+                "manifest_last_modified", "manifest_size", "data_objects"}
+    if not isinstance(snapshot, dict) or not expected <= set(snapshot) <= expected | {"cur_exclusions"} or not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", snapshot["billing_month"]):
+        raise ValueError("invalid snapshot fields or billing month")
+    if "cur_exclusions" in snapshot:
+        validate_exclusions(snapshot["cur_exclusions"], CELL)
+    month = snapshot["billing_month"]
+    if snapshot["manifest_key"] != f"cur/{EXPORT}/metadata/BILLING_PERIOD={month}/{EXPORT}-Manifest.json":
+        raise ValueError("manifest outside selected export")
+    if not re.fullmatch(r"[0-9a-f]{64}", snapshot["manifest_sha256"]):
+        raise ValueError("invalid manifest digest")
+    if not 0 < snapshot["manifest_size"] <= MAX_MANIFEST or not snapshot["data_objects"]:
+        raise ValueError("empty or oversized snapshot")
+    objects = {snapshot["manifest_key"]: {
+        "etag": snapshot["manifest_etag"], "last_modified": snapshot["manifest_last_modified"],
+        "size": snapshot["manifest_size"],
+    }, **snapshot["data_objects"]}
+    for key, metadata in objects.items():
+        if key != snapshot["manifest_key"] and not re.fullmatch(
+                rf"cur/{EXPORT}/data/BILLING_PERIOD={month}/{EXPORT}-\d{{5}}\.snappy\.parquet", key):
+            raise ValueError("data object outside selected export")
+        if set(metadata) != {"etag", "last_modified", "size"} or not metadata["size"] > 0:
+            raise ValueError("invalid object metadata")
+        if not re.fullmatch(r'"[0-9a-f]{32}(?:-\d+)?"', metadata["etag"]):
+            raise ValueError("invalid object ETag")
+        timestamp(metadata["last_modified"])
+    return objects
+
+
+def check_objects(s3, objects):
+    for key, expected in objects.items():
+        actual = s3.head_object(Bucket=BUCKET, Key=key, ExpectedBucketOwner=ACCOUNT)
+        if (actual["ETag"] != expected["etag"] or actual["ContentLength"] != expected["size"]
+                or timestamp(actual["LastModified"]) != timestamp(expected["last_modified"])):
+            raise ValueError("selected source object changed")
+
+
+def usage_snapshot(s3, month):
+    result = s3.list_objects_v2(Bucket=BUCKET, Prefix=f"model-usage/BILLING_PERIOD={month}/",
+                                MaxKeys=1000, ExpectedBucketOwner=ACCOUNT)
+    if result.get("IsTruncated"):
+        raise ValueError("model usage exceeds this bounded run")
+    rows = sorted((item["Key"], item["ETag"], item["Size"], timestamp(item["LastModified"]))
+                  for item in result.get("Contents", []))
+    return {"objects": len(rows), "sha256": hashlib.sha256(json.dumps(rows).encode()).hexdigest()}
+
+
+def check_workgroup(athena):
+    group = athena.get_work_group(WorkGroup=WORKGROUP)["WorkGroup"]
+    config = group["Configuration"]
+    output = config["ResultConfiguration"]
+    if (group["State"] != "ENABLED" or not config["EnforceWorkGroupConfiguration"]
+            or config["BytesScannedCutoffPerQuery"] != 100000000
+            or config["EngineVersion"]["SelectedEngineVersion"] != "Athena engine version 3"
+            or output["OutputLocation"] != RESULTS or output["ExpectedBucketOwner"] != ACCOUNT
+            or output["EncryptionConfiguration"]["EncryptionOption"] != "SSE_S3"):
+        raise ValueError("workgroup differs from the bounded Ledger contract")
+
+
+def check_dbt_manifest(manifest):
+    models = set()
+    guards = 0
+    for node in manifest["nodes"].values():
+        kind, config = node["resource_type"], node["config"]
+        if any(config.get(key) for key in ("pre-hook", "post-hook", "pre_hook", "post_hook")):
+            raise ValueError("dbt node contains an unapproved hook")
+        if kind == "model":
+            models.add(node["name"])
+            if (config.get("materialized") != "view" or node["schema"] != "fabrik_ledger"
+                    or node["database"] != "AwsDataCatalog" or node.get("alias") != node["name"]):
+                raise ValueError("dbt plan contains an unexpected target")
+        elif kind == "operation":
+            if (node.get("package_name") != "fabrik_ledger"
+                    or node.get("name") != "fabrik_ledger-on-run-start-0" or node.get("tags") != ["on-run-start"]
+                    or node.get("raw_code", "").strip() != "{{ validate_aws_target() }}"):
+                raise ValueError("dbt plan contains an unapproved operation")
+            guards += 1
+        elif kind != "test" or config.get("store_failures") or config.get("store_failures_as"):
+            raise ValueError("dbt plan contains a write outside the ledger views")
+    if models != VIEWS or guards != 1:
+        raise ValueError("dbt plan does not contain exactly the ledger views and target guard")
+    sources = {(node["database"], node["schema"], node["identifier"])
+               for node in manifest["sources"].values()}
+    if sources != {("AwsDataCatalog", "fabrik_cur", "cur_rows"),
+                   ("AwsDataCatalog", "fabrik_cur", "model_usage")}:
+        raise ValueError("dbt source scope changed")
+
+
+class QueryJournal:
+    def __init__(self, path, run_id):
+        self.path, self.run_id = Path(path), run_id
+        self.ids, self.requests = set(), 0
+        self.lock = threading.Lock()
+
+    def append(self, entry):
+        with self.lock, self.path.open("a", encoding="utf-8") as output:
+            output.write(json.dumps({"task": TASK, "run_id": self.run_id, **entry}) + "\n")
+            output.flush()
+            os.fsync(output.fileno())
+
+    def before_start(self, params, context=None, **_):
+        query_context = params.get("QueryExecutionContext", {})
+        if (params.get("WorkGroup") != WORKGROUP or query_context.get("Catalog") != "AwsDataCatalog"
+                or query_context.get("Database") != "fabrik_ledger"
+                or params.get("ResultConfiguration", {}).get("OutputLocation") != RESULTS):
+            raise ValueError("query escaped its Ledger workgroup or schema")
+        sql = re.sub(r"\A(?:\s|/\*.*?\*/|--[^\r\n]*(?:\r\n|\r|\n|\Z))*", "", params["QueryString"], flags=re.S)
+        if not re.match(r"(?i)^(SELECT|WITH)\b", sql):
+            match = re.match(r'(?is)^CREATE\s+OR\s+REPLACE\s+VIEW\s+([\w".]+)\s+AS\b', sql)
+            target = match[1].replace('"', '').split('.') if match else []
+            if (not target or target[-1] not in VIEWS
+                    or target[:-1] not in ([], ["fabrik_ledger"], ["AwsDataCatalog", "fabrik_ledger"])):
+                raise ValueError("query is not a Ledger read or approved view replacement")
+        with self.lock:
+            if self.requests >= MAX_QUERIES:
+                raise ValueError("Ledger query count exceeded")
+            self.requests += 1
+            submission = hashlib.sha256(f"{TASK}/{self.run_id}/{self.requests}".encode()).hexdigest()
+        if not isinstance(context, dict):
+            raise ValueError("Athena request context is missing")
+        context["ledger_submission"] = submission
+        params["ClientRequestToken"] = submission
+        self.append({"submission_id": submission, "state": "SUBMITTING"})
+        params["QueryString"] = f"-- task={TASK} run={self.run_id}\n" + params["QueryString"]
+
+    def started(self, parsed, context=None, **_):
+        query_id = parsed.get("QueryExecutionId")
+        if not query_id:
+            # Preserve the SDK error; the durable submission remains explicitly unresolved.
+            return
+        if not re.fullmatch(r"[0-9a-f-]{36}", query_id):
+            raise ValueError("Athena did not return a query ID")
+        self.ids.add(query_id)
+        self.append({"query_id": query_id, "state": "STARTED",
+                     "submission_id": (context or {}).get("ledger_submission")})
+
+    def own_query(self, params, **_):
+        if params.get("QueryExecutionId") not in self.ids:
+            raise ValueError("query ID was not started by this run")
+
+    def observed(self, parsed, **_):
+        query = parsed.get("QueryExecution")
+        if query:
+            self.append({"query_id": query["QueryExecutionId"], "state": query["Status"]["State"],
+                         "scanned_bytes": query.get("Statistics", {}).get("DataScannedInBytes", 0)})
+
+    def attach(self, client):
+        events = client.meta.events
+        events.register("before-parameter-build.athena.StartQueryExecution", self.before_start)
+        events.register("after-call.athena.StartQueryExecution", self.started)
+        events.register("after-call.athena.GetQueryExecution", self.observed)
+        for operation in ("GetQueryExecution", "GetQueryResults", "StopQueryExecution"):
+            events.register(f"before-parameter-build.athena.{operation}", self.own_query)
+
+
+def read_journal(path, run_id):
+    queries, submissions, resolved = {}, set(), {}
+    valid = True
+    for line in Path(path).read_text().splitlines():
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            valid = False
+            continue
+        if not isinstance(item, dict) or item.get("task") != TASK or item.get("run_id") != run_id:
+            valid = False
+            continue
+        submission = item.get("submission_id")
+        if item.get("state") == "SUBMITTING" and isinstance(submission, str) and re.fullmatch(r"[0-9a-f]{64}", submission):
+            submissions.add(submission)
+            continue
+        query_id = item.get("query_id")
+        if not isinstance(query_id, str) or not re.fullmatch(r"[0-9a-f-]{36}", query_id):
+            valid = False
+            continue
+        if item.get("state") == "STARTED":
+            if not isinstance(submission, str) or submission not in submissions or resolved.get(submission, query_id) != query_id:
+                valid = False
+                continue
+            else:
+                resolved[submission] = query_id
+        elif query_id not in queries or item.get("state") not in TERMINAL | {"QUEUED", "RUNNING"}:
+            valid = False
+            continue
+        queries[query_id] = item
+    return queries, submissions - set(resolved), valid
+
+
+def read_queries(path, run_id):
+    return read_journal(path, run_id)[0]
+
+
+def archive_dbt_json(source, destination):
+    value = json.loads(source.read_text())
+    allowed = {"dbt_schema_version", "dbt_version", "generated_at", "invocation_id", "project_name", "project_id"}
+    value["metadata"] = {key: item for key, item in value.get("metadata", {}).items() if key in allowed}
+    value.pop("args", None)
+    destination.write_text(json.dumps(value) + "\n")
+
+
+def settle_queries(athena, journal, cancel):
+    queries, unresolved, valid = read_journal(journal.path, journal.run_id)
+    deadline = time.monotonic() + 20
+    complete = valid and not unresolved
+    for query_id, item in queries.items():
+        if item["state"] in TERMINAL:
+            continue
+        if time.monotonic() >= deadline:
+            complete = False
+            break
+        try:
+            query = athena.get_query_execution(QueryExecutionId=query_id)["QueryExecution"]
+            if query["WorkGroup"] != WORKGROUP:
+                raise ValueError("recorded query belongs to a different workgroup")
+            if cancel and query["Status"]["State"] not in TERMINAL:
+                athena.stop_query_execution(QueryExecutionId=query_id)
+                query = athena.get_query_execution(QueryExecutionId=query_id)["QueryExecution"]
+            journal.observed({"QueryExecution": query})
+            complete = complete and query["Status"]["State"] in TERMINAL
+        except Exception:
+            complete = False
+    return complete
+
+
+@contextmanager
+def track_athena(journal):
+    import boto3.session
+
+    original_client = boto3.session.Session.client
+
+    def instrumented_client(session, service_name, *args, **kwargs):
+        client = original_client(session, service_name, *args, **kwargs)
+        if service_name == "athena":
+            journal.attach(client)
+        return client
+
+    # The pinned adapter creates its own sessions; attach public events to each Athena client.
+    boto3.session.Session.client = instrumented_client
+    try:
+        yield
+    finally:
+        boto3.session.Session.client = original_client
+
+
+def privacy_result(path):
+    try:
+        report = json.loads(path.read_text())
+        results = [result for result in report["results"]
+                   if result["unique_id"] == f"test.fabrik_ledger.{PRIVACY_TEST}"]
+        if len(results) == 1:
+            return {"status": results[0]["status"], "invocation_id": report["metadata"]["invocation_id"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def dbt_child(work, run_id):
+    from dbt.cli.main import dbtRunner
+
+    journal = QueryJournal(work / "ledger-queries.jsonl", run_id)
+    os.environ.update(LEDGER_SCHEMA="fabrik_ledger", LEDGER_ATHENA_WORKGROUP=WORKGROUP, LEDGER_REGION=REGION,
+                      LEDGER_ATHENA_RESULTS=RESULTS, DBT_SEND_ANONYMOUS_USAGE_STATS="false")
+    project = str(Path(__file__).resolve().parent)
+    common = ["--project-dir", project, "--profiles-dir", project, "--target", "aws",
+              "--vars", (work / "ledger-vars.json").read_text(), "--target-path", str(work / "dbt-target"),
+              "--log-path", str(work / "dbt-logs"), "--no-partial-parse", "--no-use-colors"]
+    with track_athena(journal):
+        runner = dbtRunner()
+        if not runner.invoke(["parse", *common]).success:
+            raise ValueError("dbt parse failed")
+        manifest = work / "dbt-target" / "manifest.json"
+        check_dbt_manifest(json.loads(manifest.read_text()))
+        archive_dbt_json(manifest, work / "dbt-manifest.json")
+        result = runner.invoke(["build", *common, "--threads", "1", "--exclude", PRIVACY_TEST])
+        result_file = work / "dbt-target" / "run_results.json"
+        if result_file.is_file():
+            archive_dbt_json(result_file, work / "dbt-run-results.json")
+        if not result.success:
+            raise ValueError("dbt build or data tests failed")
+        result = runner.invoke(["test", *common, "--threads", "1", "--select", PRIVACY_TEST])
+        privacy = privacy_result(result_file)
+        if not result.success or not privacy or privacy["status"] != "pass":
+            raise ValueError("dbt ledger privacy test did not pass")
+
+
+def main():
+    if len(sys.argv) != 5 or sys.argv[1] != "--dbt":
+        raise ValueError("usage: cloud_run.py --dbt INPUT_JSON WORK_DIRECTORY RUN_ID")
+    configure(json.loads(Path(sys.argv[2]).read_text()))
+    dbt_child(Path(sys.argv[3]), sys.argv[4])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        detail = f": {error}" if isinstance(error, ValueError) else ""
+        print(f"Ledger dbt run failed: {type(error).__name__}{detail}", file=sys.stderr)
+        sys.exit(1)

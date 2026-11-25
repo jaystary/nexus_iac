@@ -62,7 +62,7 @@ def values(name):
     if spec.get("grundlageVorForgejo"):
         out["grundlageNetz"] = True
         out["speicherklasse"] = {"kmsKeyId": f"arn:aws:kms:{spec['region']}:{spec['account']}:key/abcdefab-abcd-4abc-8abc-abcdefabcdef",
-                                 "wegwerf": False}
+                                 "wegwerf": False, "installation": name}
     if eingabe.get("forgejoAdmin"):
         out["forgejoAdmin"] = {"enabled": True, "netzCIDR": spec["netz"]["cidr"]}
     return out

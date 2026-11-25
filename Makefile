@@ -28,6 +28,8 @@ CHARTS := infra/host/chart:host infra/host/observability:observability infra/zen
 # The host chart reads the installation manifest as its values, with what infra/cell-addons computes beside it.
 HOST_VALUES := -f infra/installationen/$(BEISPIEL).yaml -f infra/host/chart/ci/$(BEISPIEL)-values.yaml
 HOST_GOLDEN := infra/host/chart/ci/$(BEISPIEL)-golden.yaml
+# The cost ledger's fixture run (dbt on DuckDB) in a virtualenv per content of its hashed lock, shared between checkouts.
+LEDGER_VENV := $(CACHE)/ledger-$(shell $(PYTHON) -c "import hashlib; print(hashlib.sha256(open('ledger/requirements-test.txt','rb').read()).hexdigest()[:16])")
 HOST_CORE_VALUES := $(HOST_VALUES) -f infra/host/chart/ci/core-values.yaml
 HOST_CORE_GOLDEN := infra/host/chart/ci/core-golden.yaml
 # A second invented installation over the example: other names, an end, a value of the running installation missing.
@@ -40,7 +42,15 @@ toolchain:
 	$(PYTHON) tools/toolchain/fetch.py
 	mkdir -p "$(TF_PLUGIN_CACHE_DIR)"
 
-pre-ci: toolchain
+# Built aside and renamed, so a broken install never counts as the cache; pip comes from the toolchain (PYTHONPATH).
+$(LEDGER_VENV): ledger/requirements-test.txt | toolchain
+	rm -rf $@.tmp
+	$(PYTHON) -m venv --without-pip $@.tmp
+	$@.tmp/bin/python -m pip install --quiet --disable-pip-version-check --no-deps --require-hashes --only-binary :all: \
+	  -r ledger/requirements-test.txt
+	mv $@.tmp $@
+
+pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) tools/guard/guard.py
 	$(PYTHON) -m unittest discover -s tools/guard
 	$(PYTHON) infra/cell/no_name_literals_test.py
@@ -67,6 +77,8 @@ pre-ci: toolchain
 	$(PYTHON) tools/ausrollen/otelcol_validate_test.py
 	$(PYTHON) infra/spiegel/age.py infra/spiegel/images.txt >/dev/null
 	$(PYTHON) infra/spiegel/consumers_test.py
+	$(PYTHON) ledger/publish_test.py
+	$(LEDGER_VENV)/bin/python ledger/sql_test.py
 	tofu fmt -check -recursive $(ROOTS)
 	@set -e; for r in $(filter-out $(foreach x,$(NOCH_NICHT_VALIDE),$(firstword $(subst :, ,$(x)))),$(ROOTS)); do \
 	  echo "validate $$r"; \

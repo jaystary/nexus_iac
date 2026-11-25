@@ -1022,6 +1022,46 @@
             }
           }
         },
+        "kosten": {
+          "description": "The cost ledger's daily run (docs/SPEC.md 6.12, ledger/README.md): the host chart's CronJob kosten/kosten-publisher with the Pod Identity of ledger/aws. Only on the account's kontoweiteInstallation, which owns the ledger; absent, no publisher runs.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["abbild", "zeitplan"],
+          "x-optional": true,
+          "x-wirkung": {"kosten": "one Pod a day and the Athena queries of one month's export, bounded at 100 MB scanned per query by the workgroup of ledger/aws", "riskClass": 2, "aenderbar": "jederzeit"},
+          "properties": {
+            "abbild": {
+              "description": "Digest of the publisher image built from ledger/Dockerfile and pushed under spiegel/nexus-iac/kosten-publisher (tools/ausrollen/ausserhalb-iac.md).",
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "x-wirkung": {"kosten": "ECR image storage", "riskClass": 2, "aenderbar": "jederzeit"}
+            },
+            "zeitplan": {
+              "description": "Cron schedule of the run in UTC (proposal: 15 6 * * *, after AWS's nightly refresh of the export, unverified).",
+              "type": "string",
+              "pattern": "^[0-9*/,-]+( [0-9*/,-]+){4}$",
+              "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "curAusschluesse": {
+              "description": "Lines of another cluster's probe billed into this export by a known mislabel, excluded by cluster, Task and a window of at most 24 hours (ledger/macros/cur_exclusions.sql); each needs a reason.",
+              "type": "array",
+              "x-optional": true,
+              "x-wirkung": {"kosten": "keine; excluded lines leave the statement", "riskClass": 2, "aenderbar": "jederzeit"},
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["eks_cluster", "task", "starts_after", "ends_before", "grund"],
+                "properties": {
+                  "eks_cluster": {"type": "string", "description": "Cluster tag of the excluded lines, not this installation.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+                  "task": {"type": "string", "description": "Task tag of the excluded lines.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+                  "starts_after": {"type": "string", "description": "Exclusive start, RFC 3339 UTC.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+                  "ends_before": {"type": "string", "description": "Exclusive end, RFC 3339 UTC.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}},
+                  "grund": {"type": "string", "description": "Why the lines are not this installation's.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}}
+                }
+              }
+            }
+          }
+        },
         "git": {
           "description": "The declaration repository in the installation's Forgejo (SPEC 4.8). The bootstrap step infra/forgejo-bau/bootstrap.py writes it, with the webhook to the layer's controller Service: http://workspace-controller.<workspaces.controller.namespace>.svc.cluster.local:8080/webhooks/git.",
           "type": "object",

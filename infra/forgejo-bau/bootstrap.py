@@ -62,6 +62,9 @@ TOMBSTONES = b"schema: workspaces/v1\ntombstones: []\n"
 SCHICHT_TEAM = "deklaration"
 SCHICHT_LESER = "argocd-deklaration"
 SCHICHT_CONTROLLER = "workspace-controller-git"
+# Repository settings of the declaration repository besides private (Forgejo EditRepoOption fields; unverified for 15.0.11).
+MERGE = {"allow_merge_commits": True, "allow_squash_merge": True, "allow_rebase": False, "allow_rebase_explicit": False,
+         "allow_fast_forward_only_merge": False}
 SCHICHT_KERN = "nexus-kernel-git"
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,38}$")
 TASK, AGENT = "t-1107-forgejo-bau", "forgejo-bau"
@@ -283,7 +286,8 @@ def schicht_eingabe(name, spec):
         # Controller Git API account (decision 18): Forgejo 15.0.11 POST /repos/{o}/{r}/statuses/{sha} requires
         # repo write permission (reqRepoWriter(unit.TypeCode)) and scope write:repository (which implies read:repository);
         # branch protection on main blocks direct push and restricts merge to SCHICHT_TEAM.
-        SCHICHT_CONTROLLER: {"recht": "write", "scopes": ["write:repository"],
+        # read:issue: the pull-request pipeline reads each Stream's board item (layer SPEC.md B7).
+        SCHICHT_CONTROLLER: {"recht": "write", "scopes": ["write:repository", "read:issue"],
                              "ablage": {"name": f"fabrik/{spec['factory']}/{name}/{controller['namespace']}/git-token"}},
     }
     if spec.get("core") is not None:
@@ -628,8 +632,12 @@ class Bootstrap:
         if r is None:
             self.schreibe("POST", f"/orgs/{self.org}/repos", {"name": self.repo, "private": True, "default_branch": BRANCH,
                                                               "description": "Declarations of the installation"})
-        elif not r.get("private"):
-            self.schreibe("PATCH", f"/repos/{repo}", {"private": True})
+            r = {"private": True}
+        # Merge commits and squash merges only: a first-parent commit's committer time is then its merge's, which the cost
+        # ledger reads as the hour a board reference starts (docs/SPEC.md 6.12, layer SPEC.md B8).
+        want = {"private": True, **MERGE}
+        if any(r.get(k) != v for k, v in want.items()):
+            self.schreibe("PATCH", f"/repos/{repo}", {k: v for k, v in want.items() if r.get(k) != v})
         # Seed, then lock: the first commit is the layer's empty tombstones.yaml, written while main has no rule yet.
         if self.lies(f"/repos/{repo}/branches/{BRANCH}") is None:
             self.schreibe("POST", f"/repos/{repo}/contents/tombstones.yaml", {

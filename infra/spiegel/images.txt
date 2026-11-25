@@ -77,3 +77,6 @@ ghcr.io/spiffe/spiffe-helper:0.12.3@sha256:58f28329f6be32ab5a80248931845157d858f
 # nexus-workspaces PR #112 deps.txt): GitHub release v7.15.6 published 2026-11-05T15:16:01Z; multi-arch index
 # (amd64+arm64), linux/arm64 creation instant 2026-11-05T15:20:02.381672788Z read via crane config on 2026-11-25.
 quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+# Issue #86, the cost ledger publisher image (ledger/Dockerfile): dbt-core 1.11.16 supports Python up to 3.13. Python 3.13.18
+# Alpine 3.24, index created 2026-11-05 (crane config --platform linux/arm64 on 2026-11-25).
+docker.io/library/python:3.13.18-alpine3.24@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e

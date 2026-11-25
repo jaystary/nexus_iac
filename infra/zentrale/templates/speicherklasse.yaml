@@ -14,6 +14,8 @@ parameters:
   type: gp3
   encrypted: "true"
   kmsKeyId: {{ .kmsKeyId }}
+  # The same tag as the host chart's classes: DLM target and the Stream of a volume in the cost ledger (docs/SPEC.md 6.12).
+  tagSpecification_1: "fabrik.example.org/installation-pvc={{ .installation }}/{{ `{{ .PVCNamespace }}/{{ .PVCName }}` }}"
 reclaimPolicy: {{ if .wegwerf }}Delete{{ else }}Retain{{ end }}
 volumeBindingMode: WaitForFirstConsumer
 allowVolumeExpansion: true
