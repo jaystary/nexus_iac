@@ -79,6 +79,7 @@
         "agentgateway.dev"
       ],
       "resources": [
+        "agentgatewaybackends",
         "agentgatewayparameters"
       ],
       "verbs": [
@@ -88,6 +89,23 @@
         "create",
         "update",
         "patch"
+      ]
+    },
+    {
+      "apiGroups": [
+        "agentgateway.dev"
+      ],
+      "resources": [
+        "agentgatewaypolicies"
+      ],
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
       ]
     },
     {
@@ -268,6 +286,7 @@
         "gateway.networking.k8s.io"
       ],
       "resources": [
+        "httproutes",
         "tlsroutes"
       ],
       "verbs": [
@@ -623,7 +642,15 @@
     },
     {
       "group": "agentgateway.dev",
+      "kind": "AgentgatewayBackend"
+    },
+    {
+      "group": "agentgateway.dev",
       "kind": "AgentgatewayParameters"
+    },
+    {
+      "group": "agentgateway.dev",
+      "kind": "AgentgatewayPolicy"
     },
     {
       "group": "apps",
@@ -684,6 +711,10 @@
     {
       "group": "gateway.networking.k8s.io",
       "kind": "Gateway"
+    },
+    {
+      "group": "gateway.networking.k8s.io",
+      "kind": "HTTPRoute"
     },
     {
       "group": "gateway.networking.k8s.io",

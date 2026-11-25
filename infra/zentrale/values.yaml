@@ -21,6 +21,9 @@ identity:
 controllerNamespace: ""
 # spec.workspaces.labelPrefix: the API server of each Stream (namespace label <labelPrefix>/stream) is admitted to Keycloak.
 labelPrefix: ""
+# true when spec.core is declared: admits core-gateway (model-gateway) and core (nexus-kernel) to Keycloak 8443 and
+# core (nexus-kernel) to Forgejo 8444, and bootstraps database kern and roles kern_owner/kern_node in datenbank-rollen.
+coreEnabled: false
 # The RDS instance of infra/datenbank, read back by the root; the Job datenbank-rollen writes databases and owner roles.
 datenbank:
   host: ""
@@ -28,6 +31,9 @@ datenbank:
   netzCIDR: ""
   caPEM: ""
   rollenSQL: ""
+  # Set when coreEnabled is true: infra/datenbank/bootstrap-kern.sql and fabrik/<factory>/<installation>/core.
+  kernRollenSQL: ""
+  kernSecretPraefix: ""
 # The Job forgejo-admin creates the standing site administrator bau-admin and its token Secret forgejo-bau-admin, each only if
 # missing. The root sets both fields from forgejoAdmin of its input and spec.netz.cidr of the manifest.
 forgejoAdmin:

@@ -79,20 +79,21 @@ resource "helm_release" "installation" {
             releaseName = "installation"
             valueFiles  = ["$values/installation.yaml"]
             valuesObject = {
-              controller = {
+              controller = merge({
                 image = {
                   repository = "${local.registry}/nexus-workspaces/workspace-controller"
                   tag        = try(local.controller_image.tag, "")
                   digest     = try(local.controller_image.digest, "")
                 }
-                caBundles = {
-                  gitConfigMap = "git-ca"
-                }
+                caBundles = merge(
+                  { gitConfigMap = "git-ca" },
+                  local.has_core ? { metricsConfigMap = "metrics-ca" } : {},
+                )
                 gitTokenSecret = {
                   name = "git-token"
                   key  = "token"
                 }
-                networkPolicy = {
+                networkPolicy = merge({
                   webhookIngressFrom = [{
                     namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "zentrale" } }
                     podSelector       = { matchLabels = { "app.kubernetes.io/name" = "forgejo" } }
@@ -101,8 +102,21 @@ resource "helm_release" "installation" {
                     namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "zentrale" } }
                     podSelector       = { matchLabels = { "app.kubernetes.io/name" = "forgejo" } }
                   }]
+                  }, local.has_core ? {
+                  metricsQueryEgress = [{
+                    namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "observability" } }
+                    podSelector       = { matchLabels = { "app.kubernetes.io/name" = "mimir" } }
+                  }]
+                } : {})
+                }, local.has_core ? {
+                spire = {
+                  helperImage = {
+                    repository = "${local.registry}/ghcr.io/spiffe/spiffe-helper"
+                    tag        = "0.12.3"
+                    digest     = "sha256:58f28329f6be32ab5a80248931845157d858f0aebdf7e462217a43f019e3452f"
+                  }
                 }
-              }
+              } : {})
             }
           }
         },
@@ -123,6 +137,10 @@ resource "helm_release" "installation" {
     precondition {
       condition     = local.forgejo_ca != null
       error_message = "spec.workspaces.installationReady is true, but Forgejo's public CA (Certificate zentrale/forgejo-tls) is missing (forgejo_ca is null). Apply infra/zentrale/wurzel and wait for Certificate/forgejo-tls before enabling Application/installation."
+    }
+    precondition {
+      condition     = !local.has_core || local.observability_ca != null
+      error_message = "spec.core is set and spec.workspaces.installationReady is true, but Mimir's public CA (Certificate observability/mimir-tls) is missing (observability_ca is null). Wait for Certificate/mimir-tls before enabling Application/installation."
     }
     precondition {
       condition     = local.installation_pin_valid

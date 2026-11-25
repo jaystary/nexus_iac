@@ -57,7 +57,7 @@ locals {
       podSelector = { "app.kubernetes.io/name" = "keycloak" }
       adminUrl    = var.identity_admin_url
       # (proposal) SPEC.md section 5 fallback required by the layer schema also in standalone mode.
-      tokenProxyPath = "/identity/token"
+      tokenProxyPath = var.core != null ? var.core.tokenProxyPath : "/identity/token"
       groupClaim     = var.identity.groupClaim
       groupScheme    = var.identity.groupScheme
     },
@@ -157,8 +157,51 @@ locals {
     declassifications = var.workspaces.declassifications
   }
 
+  # Optional core block (SPEC.md 4.11, 5, 6.10, Issue #13): emitted only when spec.core is declared.
+  # workspace-controller queries core.metricsQuery directly with ?query=..., so /api/v1/query is appended to metrics_query_url.
+  installation_core = var.core == null ? {} : {
+    core = {
+      kernel = {
+        service = "core/nexus-kernel-node"
+        port    = 8443
+        podSelector = {
+          "app.kubernetes.io/name"      = "nexus-kernel"
+          "app.kubernetes.io/instance"  = "nexus-kernel"
+          "app.kubernetes.io/component" = "node"
+        }
+      }
+      gateway = {
+        service           = "core-gateway/model-gateway"
+        port              = 8443
+        podSelector       = { "gateway.networking.k8s.io/gateway-name" = "model-gateway" }
+        gatewayName       = "model-gateway"
+        hostedBackend     = "hosted-models"
+        selfHostedBackend = "self-hosted-models"
+        identityBackend   = "identity-token-endpoint"
+        identityTokenPath = "${regex("^https?://[^/]+(/.+)$", var.identity_issuer)[0]}/protocol/openid-connect/token"
+        tokenLimitService = {
+          name   = "gateway-ratelimit"
+          port   = 8081
+          domain = "workspace-tokens"
+        }
+      }
+      telemetry = {
+        service     = "observability/otel-collector"
+        port        = 4320
+        podSelector = { "app.kubernetes.io/name" = "otel-collector" }
+      }
+      kernelAudience             = var.core.kernelAudience
+      trustDomain                = var.trust_domain
+      kernelSpiffeId             = "spiffe://${var.trust_domain}/${var.core.kernelPath}"
+      controllerSpiffeId         = "spiffe://${var.trust_domain}/${var.core.controllerPath}"
+      spiffeTrustBundleConfigMap = var.spiffe_bundle_configmap
+      metricsQuery               = "${trimsuffix(var.metrics_query_url, "/")}/api/v1/query"
+      usageKinds                 = var.core.usageKinds
+    }
+  }
+
   installation_doc = {
     schema       = "workspaces/v1"
-    installation = merge(local.installation_base, local.installation_declassifications)
+    installation = merge(local.installation_base, local.installation_declassifications, local.installation_core)
   }
 }

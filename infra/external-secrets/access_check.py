@@ -40,6 +40,9 @@ GRANTS = sorted([
     'Condition = {',
     'StringEquals = { "kms:ViaService" = "secretsmanager.${local.spec.region}.amazonaws.com" }',
     'StringLike = { "kms:EncryptionContext:SecretARN" = "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:rds!db-*" }',
+    'local.has_core && each.key == "zentrale" ? [{',
+    'Action = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]',
+    'Resource = [for n in ["kern-migration-db", "kern-node-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/core/${n}-??????"]',
     'permissions_boundary = aws_iam_policy.leser[each.key].arn',
     'Action = "sts:AssumeRoleWithWebIdentity"',
     'Principal = { Federated = data.aws_iam_openid_connect_provider.host.arn }',
@@ -61,7 +64,9 @@ def fold(text):
 
 def root_findings(tfs):
     """tfs maps each .tf file of the root to its text. The root grants each namespace's role its own prefix and nothing else of
-    Secrets Manager but the RDS master of its installation, and only to that namespace's ServiceAccount."""
+    Secrets Manager except (for zentrale only) the RDS master of its installation and, when spec.core is declared, the two kernel
+    DB role passwords (core/kern-migration-db, core/kern-node-db) for the ephemeral datenbank-rollen hook Job, and only to that
+    namespace's ServiceAccount."""
     out, tf = [], " ".join(fold(tfs.get("main.tf", "")))
     if 'ns => "fabrik/${local.spec.factory}/${local.installation}/${ns}/" }' not in tf:
         out.append("main.tf: local.praefix is not fabrik/<factory>/<installation>/<namespace>/ with its closing slash")
@@ -136,9 +141,20 @@ def render_findings(e, spec, docs, host_tf=""):
                     out.append(f"{where}: dataFrom.find reads by path or pattern, not by a key")
                 if "extract" in x:
                     keys.append(x["extract"]["key"])
+            anns = (d.get("metadata") or {}).get("annotations") or {}
+            delete_policies = {p.strip() for p in str(anns.get("helm.sh/hook-delete-policy", "")).split(",")}
+            target = s.get("target") or {}
+            is_ephemeral_hook = (
+                anns.get("helm.sh/hook") == "pre-install,pre-upgrade"
+                and {"hook-succeeded", "hook-failed"} <= delete_policies
+                and target.get("creationPolicy") == "Owner"
+                and target.get("deletionPolicy") == "Delete"
+            )
+            kern_db_keys = {prefix("core") + "kern-migration-db", prefix("core") + "kern-node-db"}
             for key in keys:
                 rds = ns == "zentrale" and e.get("rdsMaster") and master.match(key)
-                if not key.startswith(prefix(ns)) and not rds:
+                kern_db = ns == "zentrale" and spec.get("core") is not None and is_ephemeral_hook and key in kern_db_keys
+                if not key.startswith(prefix(ns)) and not rds and not kern_db:
                     out.append(f"{where}: reads {key} outside {prefix(ns)}")
         elif kind == "PushSecret":
             out += [f"{where}: writes through a {r['kind']}" for r in fremd(list(s.get("secretStoreRefs") or []) + [x.get("storeRef") for x in s.get("dataTo") or []])]

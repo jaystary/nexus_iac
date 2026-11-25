@@ -5,3 +5,5 @@ task: t-1102-observability
 wegwerf: false
 controllerNamespace: workspace-controller
 alertReceiver: ""
+coreEnabled: false
+coreNamespace: core

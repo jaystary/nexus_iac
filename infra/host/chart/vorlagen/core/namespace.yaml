@@ -1,0 +1,90 @@
+{{- /* Kernel namespace, Pod Identity ServiceAccount, SPIRE ClusterSPIFFEID, default-deny NetworkPolicy, and the
+     live EKS CiliumNetworkPolicy admitting EKS Pod Identity (169.254.170.23:80, classified by Cilium v1.20.5 chained
+     mode as entity host; SPEC 4.11, 6.11, Issue #13). */ -}}
+{{- if .Values.spec.core }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: core
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}
+---
+# Bound by aws_eks_pod_identity_association.kern_blobs in infra/datenbank; never mounts a Kubernetes API token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nexus-kernel-node
+  namespace: core
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+automountServiceAccountToken: false
+---
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: nexus-kernel
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  spiffeIDTemplate: {{ printf "spiffe://%s/%s" .Values.installation.trustDomain .Values.spec.core.kernelPath | quote }}
+  dnsNameTemplates:
+    - nexus-kernel-node
+    - nexus-kernel-node.core
+    - nexus-kernel-node.core.svc
+    - nexus-kernel-node.core.svc.cluster.local
+    - kernel.workspace.svc
+    - kernel.workspace.svc.cluster.local
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: core
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: nexus-kernel
+      app.kubernetes.io/component: node
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: core-default-deny
+  namespace: core
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# EKS Pod Identity runs eks-pod-identity-agent in the host network namespace on 169.254.170.23:80.
+# Under Cilium v1.20.5 chained mode, 169.254.170.23 resolves to identity 1 (host), so standard NetworkPolicy ipBlock
+# rules do not match it; this single CiliumNetworkPolicy opens only TCP 80 to entity host for kernel node pods.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: nexus-kernel-pod-identity
+  namespace: core
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: nexus-kernel
+      app.kubernetes.io/component: node
+  egress:
+    - toEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "80"
+              protocol: TCP
+{{- end }}

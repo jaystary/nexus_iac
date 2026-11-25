@@ -405,6 +405,41 @@ class Schicht(unittest.TestCase):
             self.assertEqual(api.writes[written:], [])
             self.assertEqual(umgebung.ausgestellt, issued)
 
+    def test_core_adds_read_only_kernel_account_and_standalone_omits_it(self):
+        base = copy.deepcopy(bootstrap.installation(NAMES[0]))
+        self.assertNotIn("core", base)
+        # Standalone omits nexus-kernel-git completely.
+        api_std, umg_std = Forgejo(), Umgebung()
+        self.assertEqual(lauf(NAMES[0], api_std, umg_std), 0)
+        self.assertNotIn("/users/nexus-kernel-git", api_std.da)
+
+        # With spec.core declared, bootstrap creates read-only nexus-kernel-git -> core/forge-token, verifies idempotence and rotation.
+        spec = copy.deepcopy(base)
+        spec["core"] = {"kernelAudience": "nexus-kernel"}
+        repo = spec["git"]["declarationRepo"]
+        ablage_kern = f"fabrik/{spec['factory']}/{NAMES[0]}/core/forge-token"
+        api, umg = Forgejo(), Umgebung()
+        with mock.patch.object(bootstrap, "installation", return_value=spec):
+            self.assertEqual(lauf(NAMES[0], api, umg), 0)
+            self.assertIn(ablage_kern, umg.abgelegt)
+            self.assertEqual(umg.scopes["nexus-kernel-git"], ["read:repository"])
+            self.assertEqual(api.da[f"/repos/{repo}/collaborators/nexus-kernel-git/permission"], {"permission": "read"})
+            self.assertEqual(api.request("GET", f"/repos/{repo}", token=umg.abgelegt[ablage_kern])[0], 200)
+            written, issued = len(api.writes), umg.ausgestellt
+            self.assertEqual(lauf(NAMES[0], api, umg), 0)
+            self.assertEqual(api.writes[written:], [])
+            self.assertEqual(umg.ausgestellt, issued)
+            old_kern = umg.abgelegt[ablage_kern]
+            self.assertEqual(lauf(NAMES[0], api, umg, "--rotate"), 0)
+            self.assertNotEqual(umg.abgelegt[ablage_kern], old_kern)
+            self.assertIn(("DELETE", "/admin/users/nexus-kernel-git", None), api.writes[written:])
+            # probeUser colliding with nexus-kernel-git is refused (exit 2).
+            bad = copy.deepcopy(spec)
+            bad["lebensdauer"] = "2027-01-01"
+            bad["identity"]["probeUser"] = {"name": "nexus-kernel-git", "groups": ["/forgejo"]}
+        with mock.patch.object(bootstrap, "installation", return_value=bad):
+            self.assertEqual(lauf(NAMES[0], Forgejo(), Umgebung()), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,42 @@
+{{- /* Identity token proxy backend for core-gateway (SPEC 4.11, 5.2, Issue #13):
+     forwards POST <identity.tokenProxyPath> on model-gateway to standing Keycloak 26.8.2 in zentrale, verifying
+     Keycloak's TLS certificate against the installation's own renewable CA (rueck.zentraleCa). */ -}}
+{{- if .Values.spec.core }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: identity-ca
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+data:
+  ca.crt: |
+{{ (.Values.rueck.zentraleCa | default "<<rueck:zentraleCa>>") | trim | indent 4 }}
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: identity-token-endpoint
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  static:
+    host: keycloak.zentrale.svc.cluster.local
+    port: 8443
+  policies:
+    tls:
+      sni: keycloak.zentrale.svc.cluster.local
+      caCertificateRefs:
+        - kind: ConfigMap
+          name: identity-ca
+          key: ca.crt
+{{- end }}

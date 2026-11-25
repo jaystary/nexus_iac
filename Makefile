@@ -28,6 +28,8 @@ CHARTS := infra/host/chart:host infra/host/observability:observability infra/zen
 # The host chart reads the installation manifest as its values, with what infra/cell-addons computes beside it.
 HOST_VALUES := -f infra/installationen/$(BEISPIEL).yaml -f infra/host/chart/ci/$(BEISPIEL)-values.yaml
 HOST_GOLDEN := infra/host/chart/ci/$(BEISPIEL)-golden.yaml
+HOST_CORE_VALUES := $(HOST_VALUES) -f infra/host/chart/ci/core-values.yaml
+HOST_CORE_GOLDEN := infra/host/chart/ci/core-golden.yaml
 # A second invented installation over the example: other names, an end, a value of the running installation missing.
 HOST_SECOND := infra/host/chart/ci/second-values.yaml
 # At most this many units at once (proposal: all of them together time out starting their providers on a loaded machine).
@@ -54,6 +56,7 @@ pre-ci: toolchain
 	$(PYTHON) infra/konten/check_test.py
 	$(PYTHON) infra/helm_registry_test.py
 	$(PYTHON) infra/spire/aws/destroy_exclude_test.py
+	$(PYTHON) infra/datenbank/destroy_exclude_test.py
 	$(PYTHON) tools/ausrollen/vergleich.py --check
 	$(PYTHON) tools/toolchain/fetch_test.py
 	$(PYTHON) infra/host/observability/render_test.py
@@ -89,10 +92,16 @@ pre-ci: toolchain
 	  helm template t --namespace $$n $$p $$v >/dev/null; \
 	  echo "helm $$p: lint and template ok"; \
 	done
-	@# Generator drift: a changed template or example input without the new render fails here.
+	@# Generator drift: a changed template or example input without the new render fails here (both standalone and spec.core).
 	@helm template host --namespace argocd infra/host/chart $(HOST_VALUES) | diff -q $(HOST_GOLDEN) - >/dev/null \
 	  || { echo "$(HOST_GOLDEN) differs from the render of infra/host/chart; if the change is meant, run make host-golden" >&2; exit 1; }
 	@echo "$(HOST_GOLDEN): equals the render"
+	@helm template host --namespace argocd infra/host/chart $(HOST_CORE_VALUES) | diff -q $(HOST_CORE_GOLDEN) - >/dev/null \
+	  || { echo "$(HOST_CORE_GOLDEN) differs from the core render of infra/host/chart; if the change is meant, run make host-golden" >&2; exit 1; }
+	@echo "$(HOST_CORE_GOLDEN): equals the render"
+	@$(PYTHON) tools/ausrollen/valuesobject.py observability <$(HOST_CORE_GOLDEN) >"$(WORK)/core-observability-values.yaml"
+	@helm lint --quiet --namespace observability infra/host/observability -f "$(WORK)/core-observability-values.yaml"
+	@helm template t --namespace observability infra/host/observability -f "$(WORK)/core-observability-values.yaml" >"$(WORK)/core-observability.yaml"
 	@helm template host --namespace argocd infra/host/chart $(HOST_VALUES) -f $(HOST_SECOND) >"$(WORK)/second.yaml"
 	@! grep -n $(BEISPIEL) "$(WORK)/second.yaml" || { echo "the render of $(HOST_SECOND) names the example $(BEISPIEL)" >&2; exit 1; }
 	@$(PYTHON) tools/ausrollen/valuesobject.py observability <"$(WORK)/second.yaml" >"$(WORK)/second-observability-values.yaml"
@@ -103,26 +112,31 @@ pre-ci: toolchain
 	@# by digest); rights, images and the CoreDNS rule are held to these renders, not to the values.
 	@rm -rf "$(WORK)/children"
 	CHART_CACHE="$(CACHE)/charts" $(PYTHON) tools/ausrollen/children.py $(HOST_GOLDEN) "$(WORK)/children" infra/installationen/$(BEISPIEL).yaml
-	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml $(HOST_GOLDEN) "$(WORK)"/children/*.yaml infra/cell-addons/probe/*.yaml
+	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml $(HOST_GOLDEN) $(HOST_CORE_GOLDEN) "$(WORK)/core-observability.yaml" "$(WORK)"/children/*.yaml infra/cell-addons/probe/*.yaml
 	$(PYTHON) tools/ausrollen/render_check.py $(HOST_SECOND) "$(WORK)/second.yaml" "$(WORK)/second-observability.yaml"
-	@# The Zentrale's release is held to the same rules; its images live in the installation's registry under a path too.
+	@# The Zentrale's release (standalone and coreEnabled) is held to the same rules; its images live in the installation's registry under a path too.
 	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml >"$(WORK)/zentrale.yaml"
-	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml "$(WORK)/zentrale.yaml"
+	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml \
+	  --set coreEnabled=true --set-file datenbank.kernRollenSQL=infra/datenbank/bootstrap-kern.sql \
+	  --set datenbank.kernSecretPraefix=fabrik/werk/$(BEISPIEL)/core >"$(WORK)/zentrale-core.yaml"
+	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml "$(WORK)/zentrale.yaml" "$(WORK)/zentrale-core.yaml"
 	@# Every line of the mirror list has a consumer, and every mirror reference of the tree and the renders is a line of it.
 	@# The Zentrale renders once more with the Forgejo admin Job, which the example input leaves out; any CIDR renders it.
 	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml \
 	  --set forgejoAdmin.enabled=true --set forgejoAdmin.netzCIDR=10.0.0.0/16 >"$(WORK)/zentrale-admin.yaml"
-	$(PYTHON) infra/spiegel/consumers.py infra/spiegel/images.txt $(HOST_GOLDEN) "$(WORK)"/children/*.yaml "$(WORK)/zentrale-admin.yaml" \
+	$(PYTHON) infra/spiegel/consumers.py infra/spiegel/images.txt $(HOST_GOLDEN) $(HOST_CORE_GOLDEN) "$(WORK)/core-observability.yaml" "$(WORK)"/children/*.yaml "$(WORK)/zentrale-admin.yaml" "$(WORK)/zentrale-core.yaml" \
 	  "$(WORK)/second.yaml" "$(WORK)/second-observability.yaml"
 	$(PYTHON) infra/external-secrets/access_check.py $(BEISPIEL) $(HOST_GOLDEN) "$(WORK)/zentrale.yaml"
+	$(PYTHON) infra/host/chart/ci/core_test.py
 	$(PYTHON) infra/host/chart/ci/kata_test.py
 	$(PYTHON) infra/cell-addons/declaration_url_test.py
-	$(PYTHON) infra/cell-addons/rechte_test.py "$(WORK)"/children/*.yaml
-	$(PYTHON) tools/ausrollen/otelcol_validate.py $(HOST_GOLDEN) "$(WORK)/children/observability.yaml" "$(WORK)/second.yaml" "$(WORK)/second-observability.yaml"
+	$(PYTHON) infra/cell-addons/rechte_test.py "$(WORK)/core-observability.yaml" "$(WORK)"/children/*.yaml
+	$(PYTHON) tools/ausrollen/otelcol_validate.py $(HOST_GOLDEN) $(HOST_CORE_GOLDEN) "$(WORK)/children/observability.yaml" "$(WORK)/core-observability.yaml" "$(WORK)/second.yaml" "$(WORK)/second-observability.yaml"
 
-# Rewrites the committed render after an intended change of the host chart or of the example inputs.
+# Rewrites the committed renders after an intended change of the host chart or of the example inputs.
 host-golden: toolchain
 	helm template host --namespace argocd infra/host/chart $(HOST_VALUES) > $(HOST_GOLDEN)
+	helm template host --namespace argocd infra/host/chart $(HOST_CORE_VALUES) > $(HOST_CORE_GOLDEN)
 
 # Compare a fresh render of infra/installation's inputs against origin/main:installation.yaml of the declaration
 # repository clone (defaults to .artifacts/ausrollen/<installation>/deklaration; optional override DECL_REPO=<path>).

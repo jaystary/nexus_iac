@@ -1,0 +1,19 @@
+{{- /* Canonical kernel verification key list ConfigMap in controller.namespace (SPEC 4.11, Issue #13).
+     Mounted unconditionally by nexus-workspaces charts/installation Deployment/workspace-controller at
+     /var/run/nexus/kernel-keys/key-list.json whenever installation.core is present. Public keys only. */ -}}
+{{- if .Values.spec.core }}
+{{- $ctrlNs := dig "workspaces" "controller" "namespace" "workspace-controller" .Values.spec }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nexus-cell-key-list
+  namespace: {{ $ctrlNs | quote }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+data:
+  key-list.json: {{ .Values.spec.core.keyList.list | toJson | quote }}
+{{- end }}

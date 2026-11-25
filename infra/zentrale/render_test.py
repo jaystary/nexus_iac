@@ -175,6 +175,59 @@ class Render(unittest.TestCase):
             plain = {k: v for k, v in values(name).items() if k not in ("grundlageNetz", "speicherklasse")}
             docs2 = render_values(plain)
             self.assertEqual(len([d for d in docs2 if kind_name(d) == ("NetworkPolicy", "zentrale-keycloak")]), 1, name)
+            # Standalone omits core-gateway and core peers; coreEnabled admits them cleanly.
+            self.assertNotIn("core-gateway", pol[0])
+            self.assertNotIn("nexus-kernel", pol[0])
+            v_core = values(name)
+            v_core["coreEnabled"] = True
+            v_core["datenbank"] = dict(
+                v_core["datenbank"],
+                kernRollenSQL=(ROOT / "infra" / "datenbank" / "bootstrap-kern.sql").read_text(encoding="utf-8"),
+                kernSecretPraefix=f"fabrik/{v_core['factory']}/{name}/core",
+            )
+            with_core = render_values(v_core)
+            kc_core = [d for d in with_core if kind_name(d) == ("NetworkPolicy", "zentrale-keycloak")][0]
+            fg_core = [d for d in with_core if kind_name(d) == ("NetworkPolicy", "zentrale-grundlage-forgejo")][0]
+            self.assertIn("kubernetes.io/metadata.name: core-gateway", kc_core)
+            self.assertIn("gateway.networking.k8s.io/gateway-name: model-gateway", kc_core)
+            self.assertIn("app.kubernetes.io/name: nexus-kernel", kc_core)
+            self.assertIn("app.kubernetes.io/name: nexus-kernel", fg_core)
+
+    def test_core_enabled_bootstraps_kernel_roles_in_zentrale_hooks(self):
+        kern_sql = (ROOT / "infra" / "datenbank" / "bootstrap-kern.sql").read_text(encoding="utf-8")
+        for name, docs in self.docs.items():
+            # Standalone renders zero kernel role ExternalSecrets or bootstrap-kern.sql.
+            standalone_text = "\n---\n".join(docs)
+            self.assertNotIn("datenbank-rollen-kern-owner", standalone_text, name)
+            self.assertNotIn("datenbank-rollen-kern-node", standalone_text, name)
+            self.assertNotIn("bootstrap-kern.sql", standalone_text, name)
+
+            v_core = values(name)
+            v_core["coreEnabled"] = True
+            v_core["datenbank"] = dict(
+                v_core["datenbank"],
+                kernRollenSQL=kern_sql,
+                kernSecretPraefix=f"fabrik/{v_core['factory']}/{name}/core",
+            )
+            with_core = render_values(v_core)
+            for es_name, key_suffix in (
+                ("datenbank-rollen-kern-owner", "kern-migration-db"),
+                ("datenbank-rollen-kern-node", "kern-node-db"),
+            ):
+                es = [d for d in with_core if kind_name(d) == ("ExternalSecret", es_name)]
+                self.assertEqual(len(es), 1, (name, es_name))
+                self.assertIn("helm.sh/hook: pre-install,pre-upgrade", es[0])
+                self.assertIn("hook-succeeded,hook-failed", es[0])
+                self.assertIn("creationPolicy: Owner", es[0])
+                self.assertIn(f"fabrik/{v_core['factory']}/{name}/core/{key_suffix}", es[0])
+            jobs = [d for d in with_core if kind_name(d)[0] == "Job" and kind_name(d)[1].startswith("datenbank-rollen-")]
+            self.assertEqual(len(jobs), 1, name)
+            self.assertIn("bootstrap-kern.sql", jobs[0])
+            self.assertIn("datenbank-rollen-kern-owner", jobs[0])
+            self.assertIn("datenbank-rollen-kern-node", jobs[0])
+            cms = [d for d in with_core if kind_name(d)[0] == "ConfigMap" and kind_name(d)[1] == kind_name(jobs[0])[1]]
+            self.assertEqual(len(cms), 1, name)
+            self.assertIn("bootstrap-kern.sql:", cms[0])
 
     def test_argo_cd_reads_the_declaration_repository_with_its_token(self):
         for name, docs in self.docs.items():

@@ -1,0 +1,13 @@
+{{- /* Core gateway namespace (SPEC 4.11, 6.11, Issue #13; nexus-workspaces PR #90).
+     Isolated from namespace core so the workspace layer AppProject (which writes HTTPRoute and AgentgatewayPolicy
+     in core-gateway) never receives write access to the kernel namespace or its database credentials. */ -}}
+{{- if .Values.spec.core }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: core-gateway
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}
+{{- end }}

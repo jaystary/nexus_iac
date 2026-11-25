@@ -232,6 +232,11 @@
       "maxLength": 253,
       "description": "spec.workspaces.labelPrefix: the layer labels each Stream namespace <labelPrefix>/stream; the vCluster pods there reach Keycloak on 8443."
     },
+    "coreEnabled": {
+      "type": "boolean",
+      "default": false,
+      "description": "true when spec.core is declared: admits model-gateway in core-gateway and nexus-kernel in core to Keycloak 8443, nexus-kernel in core to Forgejo 8444, and bootstraps RDS database kern and roles kern_owner/kern_node in datenbank-rollen (SPEC 4.11, Issue #13)."
+    },
     "datenbank": {
       "type": "object",
       "additionalProperties": false,
@@ -242,7 +247,7 @@
         "caPEM",
         "rollenSQL"
       ],
-      "description": "The installation's RDS instance (infra/datenbank) as the root reads it back; the Job datenbank-rollen writes the databases and owner roles keycloak and forgejo.",
+      "description": "The installation's RDS instance (infra/datenbank) as the root reads it back; the Job datenbank-rollen writes the databases and owner roles keycloak and forgejo (plus kern, kern_owner and kern_node when coreEnabled is true).",
       "properties": {
         "host": {
           "type": "string",
@@ -263,6 +268,17 @@
         "rollenSQL": {
           "type": "string",
           "description": "infra/datenbank/bootstrap.sql."
+        },
+        "kernRollenSQL": {
+          "type": "string",
+          "default": "",
+          "description": "infra/datenbank/bootstrap-kern.sql when coreEnabled is true; empty in standalone mode."
+        },
+        "kernSecretPraefix": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/core)?$",
+          "description": "Secrets Manager prefix fabrik/<factory>/<installation>/core for kern-migration-db and kern-node-db when coreEnabled is true; empty in standalone mode."
         }
       }
     },

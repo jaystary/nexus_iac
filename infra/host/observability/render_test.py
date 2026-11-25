@@ -1050,6 +1050,86 @@ class ObservabilityRenderTest(unittest.TestCase):
             actual_image = objs[("Deployment", deploy_name)]["spec"]["template"]["spec"]["containers"][0]["image"]
             self.assertEqual(actual_image, expected_image)
 
+    def test_core_enabled_k8sattributes_rbac_and_network_isolation(self):
+        # Standalone default omits core collector port 4320, k8sattributes, and cluster-wide pods/namespaces watch.
+        standalone = by_kind_name(render_observability())
+        standalone_role = standalone[("ClusterRole", "observability-otel-collector")]
+        self.assertFalse(
+            any("pods" in r.get("resources", []) or "namespaces" in r.get("resources", []) for r in standalone_role["rules"])
+        )
+        standalone_cfg = yaml.safe_load(standalone[("ConfigMap", "otel-collector-config")]["data"]["collector.yaml"])
+        self.assertNotIn("otlp/core", standalone_cfg["receivers"])
+        self.assertNotIn("k8sattributes/stream", standalone_cfg["processors"])
+        self.assertNotIn("prometheus_remote_write/mimir_core", standalone_cfg["exporters"])
+
+        # Core-enabled opens port 4320 with pod-IP-only k8sattributes Stream enrichment, anti-spoofing, and label promotion.
+        docs = render_observability({"coreEnabled": True})
+        objs = by_kind_name(docs)
+        cfg = yaml.safe_load(objs[("ConfigMap", "otel-collector-config")]["data"]["collector.yaml"])
+        self.assertEqual(cfg["receivers"]["otlp/core"]["protocols"]["http"]["endpoint"], "0.0.0.0:4320")
+        k8s_attr = cfg["processors"]["k8sattributes/stream"]
+        self.assertEqual(k8s_attr["pod_association"], [{"sources": [{"from": "connection"}]}])
+        self.assertEqual(k8s_attr["extract"]["labels"], [{"tag_name": "stream", "key": "ws.nordwind.example.org/stream", "from": "namespace"}])
+        self.assertEqual(
+            cfg["service"]["pipelines"]["metrics/core"],
+            {
+                "receivers": ["otlp/core"],
+                "processors": [
+                    "memory_limiter",
+                    "transform/strip-client-stream",
+                    "k8sattributes/stream",
+                    "resource/core",
+                    "transform/bound-core-attrs",
+                ],
+                "exporters": ["prometheus_remote_write/mimir_core"],
+            },
+        )
+        strip_blocks = {
+            b["context"]: b["statements"]
+            for b in cfg["processors"]["transform/strip-client-stream"]["metric_statements"]
+        }
+        self.assertEqual(set(strip_blocks.keys()), {"resource", "datapoint"})
+        for attr in ("stream", "factory", "cell", "k8s.namespace.name"):
+            self.assertIn(f'delete_key(attributes, "{attr}")', strip_blocks["resource"])
+            self.assertIn(f'delete_key(attributes, "{attr}")', strip_blocks["datapoint"])
+        self.assertIn(
+            'delete_matching_keys(attributes, "^k8s[^A-Za-z0-9]namespace[^A-Za-z0-9]name$")',
+            strip_blocks["datapoint"],
+        )
+        self.assertEqual(
+            cfg["processors"]["transform/bound-core-attrs"]["metric_statements"],
+            [{
+                "context": "resource",
+                "statements": ['keep_keys(attributes, ["factory", "cell", "stream", "k8s.namespace.name"])'],
+            }],
+        )
+        mimir_core = cfg["exporters"]["prometheus_remote_write/mimir_core"]
+        self.assertIs(mimir_core["resource_to_telemetry_conversion"]["enabled"], True)
+        self.assertIs(mimir_core["target_info"]["enabled"], False)
+
+        role = objs[("ClusterRole", "observability-otel-collector")]
+        self.assertIn({"apiGroups": [""], "resources": ["pods", "namespaces"], "verbs": ["get", "list", "watch"]}, role["rules"])
+        pod_spec = objs[("Deployment", "otel-collector")]["spec"]["template"]["spec"]
+        self.assertEqual(pod_spec["serviceAccountName"], "otel-collector")
+        self.assertIs(pod_spec["automountServiceAccountToken"], True)
+        svc_ports = {p["name"]: p["port"] for p in objs[("Service", "otel-collector")]["spec"]["ports"]}
+        self.assertEqual(svc_ports, {"https": 4318, "otlp-core": 4320})
+
+        collector_np = objs[("NetworkPolicy", "collector-backends")]["spec"]
+        self.assertEqual(collector_np["ingress"][0]["ports"], [{"protocol": "TCP", "port": 4320}])
+        self.assertEqual(len(collector_np["ingress"][0]["from"]), 3)
+        self.assertIn(
+            {
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "core"}},
+                "podSelector": {"matchLabels": {"app.kubernetes.io/name": "nexus-kernel", "app.kubernetes.io/component": "node"}},
+            },
+            collector_np["ingress"][0]["from"],
+        )
+
+        # Mimir port 9009 remains strictly isolated (no Stream workloads, no core namespace).
+        mimir_from = objs[("NetworkPolicy", "mimir-clients")]["spec"]["ingress"][0]["from"]
+        self.assertEqual(len(mimir_from), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -925,3 +925,221 @@ Upgrade order on a running installation when rolling out `host-chart` `0.1.14`, 
 | 3 | Pin both chart versions and digests in the manifest | Coordinator | Set `spec.host.chart` (`version: 0.1.14` and its printed digest) and `spec.host.observability` (`version: 0.1.3` and its printed digest) in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest) |
 | 4 | Apply `infra/cell-addons` | Coordinator | `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>` (enables Argo CD `controller.metrics`, applies `argocd-default-deny-ingress` + strict ingress policies, and updates `Application/host` to `0.1.14`) |
 | 5 | Sync and verify live signals | Coordinator | Wait for `Application/host` and `Application/observability` to report `Synced/Healthy`; confirm `otel-node` logs zero `/stats/summary` timeouts, query all six ceiling signal groups through `<metrics_query_url>/api/v1/query`, and with at least one Stream active confirm `<metrics_query_url>/api/v1/rules` lists `workspace.host.ceilings` (10 rules) with `WorkspaceHostCeilingMetricsAbsent` `inactive` |
+
+## B6 · Core gateway and kernel (issue #13)
+
+Steps outside OpenTofu for publishing the unpublished `nexus_v2` kernel OCI artifacts, enabling `spec.core.kernelReady`, proving the live core gateway + kernel + EKS Pod Identity S3 blob write/read-back + Mimir TLS trust + OTLP Stream enrichment on a throw-away installation, and tearing it down cleanly (`docs/SPEC.md` 4.11, 6.10, 6.11, 8). Run with `bash infra/tunnel.sh <installation>` open in another terminal.
+
+**Upgrade note for existing standalone installations (without `spec.core`):** rendered manifests (`infra/host/chart/ci/nordwind-golden.yaml`, `infra/installation/golden/nordwind.installation.yaml`) are byte-identical (`0` bytes diff) when `spec.core` is omitted. However, `make ausrollen-plan` on an existing standalone installation is **not** zero-diff: because files inside `infra/zentrale` changed (`values.yaml`, `values.schema.json`, `templates/grundlage-netz.yaml`, `templates/datenbank-rollen.yaml`), `local.chart_sha256` in `infra/zentrale/wurzel/main.tf` changes and plans an in-place update of `helm_release.zentrale` (`description`), which reruns its idempotent `pre-upgrade` `datenbank-rollen` Job (executing the same standalone `keycloak`/`forgejo` SQL).
+
+**Signing stays off on this probe:** no signer stand-in is deployed in B6. Set `spec.core.signer.endpoint` to an RFC 2606 `.invalid` placeholder (`signer-unconfigured.core.invalid:8080`, which renders a fail-closed zero-match `egress.keyService` rule opening zero egress anywhere) and `spec.core.signer.key` to a non-`example-` key ID in `spec.core.keyList.list.keys` whose `kinds` includes `gate`. The kernel node starts and becomes `Ready`, and every Gate passage stays closed until the owner decides the production signer path (`docs/SPEC.md` 6.11).
+
+### B6.1 · Push the `nexus_v2` kernel OCI artifacts (`aa6c67a7ba61879dbcd56527fe04f70b06d71abd`)
+
+Needs: `infra/cell` applied (`spiegel/nexus-v2/{charts/nexus-kernel,kernel-node}` repositories exist in ECR), a local checkout `<kernelDir>` of `nexus_v2` at `aa6c67a7ba61879dbcd56527fe04f70b06d71abd` (EKS Pod Identity `serviceAccount`, `example-*` key refusal N59a, `kernel-node check` N59b, `POST /v1/publish` N58a), and the build server handover artifacts for that commit:
+- Binaries & OpenAPI (`openapi.json` sha256 `a86125f203042a16fee4c55895ce3481e678028a91e08cf8cf1d579b58032f84`): `/opt/nexus-kernel/aa6c67a7ba61879dbcd56527fe04f70b06d71abd/` (`SHA256SUMS`)
+- Multi-arch OCI image archive (index `sha256:9b81b07b3ed79b2d5ac81f0088429d8848d3da4066631ea0e44ba1bf0a4809fa`): `/opt/nexus-kernel-image/aa6c67a7ba61879dbcd56527fe04f70b06d71abd/` (`DIGESTS`, `kernel.tar`, two `.cdx.json`, `.provenance.json`, `SHA256SUMS`)
+
+Verify the handover checksums on the build server (`(cd /opt/nexus-kernel/aa6c67a7ba61879dbcd56527fe04f70b06d71abd && sha256sum -c SHA256SUMS)` and `(cd /opt/nexus-kernel-image/aa6c67a7ba61879dbcd56527fe04f70b06d71abd && sha256sum -c SHA256SUMS)`), copy `/opt/nexus-kernel-image/aa6c67a7ba61879dbcd56527fe04f70b06d71abd/kernel.tar` locally as `<kernelImageTar>`, then push both OCI artifacts to ECR (on a reused ECR repository with immutable tags, re-pushing a second commit at the same `Chart.yaml` version requires a fresh installation prefix or a bumped chart version):
+
+```sh
+(
+  set -euo pipefail
+  I=<installation>; R=<region>; KERNEL_DIR=<kernelDir>
+  KERNEL_COMMIT=aa6c67a7ba61879dbcd56527fe04f70b06d71abd
+  KERNEL_IMAGE_TAR=<kernelImageTar>   # copied from /opt/nexus-kernel-image/$KERNEL_COMMIT/kernel.tar
+  TOOLCHAIN=$(python3 tools/toolchain/fetch.py --dir)
+  export PATH="$TOOLCHAIN/bin:$PATH"
+  REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
+
+  git -C "$KERNEL_DIR" checkout --detach "$KERNEL_COMMIT"
+  CHART_VER=$(awk '$1 == "version:" {print $2}' "$KERNEL_DIR/kernel/deploy/Chart.yaml")
+  IMG_TAG="${CHART_VER}-$(printf '%s' "$KERNEL_COMMIT" | cut -c1-7)"
+
+  WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+  mkdir -p "$WORK/docker" "$WORK/charts" "$WORK/node-oci"
+
+  tar -xf "$KERNEL_IMAGE_TAR" -C "$WORK/node-oci"
+
+  export DOCKER_CONFIG="$WORK/docker"
+  aws ecr get-login-password --region "$R" | crane auth login "${REGISTRY%%/*}" -u AWS --password-stdin
+  crane push "$WORK/node-oci" "$REGISTRY/spiegel/nexus-v2/kernel-node:$IMG_TAG"
+
+  helm package "$KERNEL_DIR/kernel/deploy" --destination "$WORK/charts"
+  helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/nexus-kernel-$CHART_VER.tgz" "oci://$REGISTRY/spiegel/nexus-v2/charts"
+
+  CHART_DIGEST=$(crane digest "$REGISTRY/spiegel/nexus-v2/charts/nexus-kernel:$CHART_VER")
+  IMG_DIGEST=$(crane digest "$REGISTRY/spiegel/nexus-v2/kernel-node:$IMG_TAG")
+  printf 'kernelChart: %s@%s\nkernelImage: %s@%s\n' "$CHART_VER" "$CHART_DIGEST" "$IMG_TAG" "$IMG_DIGEST"
+)
+```
+
+Confirm `IMG_DIGEST` equals `sha256:9b81b07b3ed79b2d5ac81f0088429d8848d3da4066631ea0e44ba1bf0a4809fa` (matching `/opt/nexus-kernel-image/aa6c67a7ba61879dbcd56527fe04f70b06d71abd/DIGESTS`). Set `spec.core.kernelChart`, `spec.core.kernelImage`, `spec.core.keyList`, `spec.core.signer` (`endpoint: signer-unconfigured.core.invalid:8080`, `key` with kind `gate` — never an `example-*` key ID, which `nexus_v2@aa6c67a` and the schemas refuse), and for the B6.2 step 4b S3 write/read-back proof `spec.core.publish` (`chain: publish/blobs`, `task: betrieb/publish`, `max: 65536`, `subjects: ["spiffe://<trustDomain>/core/b6-publish-probe"]`) in `infra/installationen/<installation>.yaml` (keep `spec.core.kernelReady: false` and `spec.workspaces.installationReady: false` during pass 1 until after `infra/datenbank`, `infra/zentrale/wurzel`, and `forgejo-bau/bootstrap.py` run). Add `core: [forge-token]` to `namensraeume` and `core: [kern-migration-db, kern-node-db]` to `uebernahme` in `infra/external-secrets/eingabe/<installation>.yaml` so ESO creates the `forge-token` Secrets Manager container (filled by `infra/forgejo-bau/bootstrap.py` for account `nexus-kernel-git`) and allows the `core` `PushSecret`s for `kern_owner`/`kern_node` (namespace `core` is never granted `rds!db-*`).
+
+### B6.2 · Enable `kernelReady`, deliver `installation.yaml`, and verify core gateway, kernel, S3 Pod Identity, and Mimir TLS
+
+1. Pass 1 (`spec.core.kernelReady: false`, `spec.workspaces.installationReady: false`): apply `infra/external-secrets`, `infra/cell-addons`, `infra/datenbank`, `infra/zentrale/wurzel` (whose existing `zentrale` `datenbank-rollen` `pre-install,pre-upgrade` hook Job creates RDS database `kern` and roles `kern_owner`/`kern_node` alongside `keycloak`/`forgejo` using `zentrale`'s RDS master login; namespace `core` never holds `rds!db-*`), `infra/zentrale/keycloak`, and run `python3 infra/forgejo-bau/bootstrap.py <installation>` (which creates the read-only `nexus-kernel-git` account and writes its token to `fabrik/<factory>/<installation>/core/forge-token`).
+2. Generate `installation.yaml` (now carrying `installation.core` and `identity.tokenProxyPath`) via `infra/installation` (A6.2) and merge its pull request onto `main` of `spec.git.declarationRepo` (A6.3) **before** flipping `spec.workspaces.installationReady: true` (because `infra/cell-addons/installation.tf` sets `controller.caBundles.metricsConfigMap` and `controller.networkPolicy.metricsQueryEgress`, which `charts/installation` validates against `installation.core` on `main`).
+3. Pass 2: once `Certificate/observability/mimir-tls` and `Certificate/zentrale/forgejo-tls` are both `Ready=True` and `installation.yaml` with `core` is on `main`, set `spec.core.kernelReady: true` and `spec.workspaces.installationReady: true` in `infra/installationen/<installation>.yaml`, then apply `infra/cell-addons`. Prove kernel `/readyz` 200 via Deployment `Available` and pod `Ready` (the kubelet's HTTPS readiness probe against `/readyz` **is** the `/readyz` call; `/readyz` reads only the PostgreSQL journal, never S3 blobs; do **not** use `kubectl get --raw …/services/nexus-kernel-node:8443/proxy/readyz` because control-plane interfaces are intentionally denied by `nexus-kernel-node`'s NetworkPolicy, and do **not** widen `core` ingress):
+
+```sh
+TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>
+kubectl --context <installation> -n argocd get application host kernel installation \
+  -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status}{"\n"}{end}'
+kubectl --context <installation> -n core-gateway get gateway model-gateway model-gateway-internal \
+  -o jsonpath='{range .items[*]}{.metadata.name}={.status.conditions[?(@.type=="Programmed")].status}{"\n"}{end}'
+kubectl --context <installation> -n core wait deploy/nexus-kernel-node --for=condition=Available --timeout=300s
+kubectl --context <installation> -n core wait pod -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node --for=condition=Ready --timeout=300s
+```
+
+4a. Verify the rendered node input with `kernel-node check` (N59b; prints `{"loaded":"/etc/nexus/input/input.json","skipped":["database","listen"]}` using `NEXUS_NODE_INPUT` from the pod environment, and can also be run offline against any rendered input via `NEXUS_NODE_INPUT=<input.json> kernel-node check`), the EKS Pod Identity association and Cilium rule, Mimir TLS trust from `ConfigMap/metrics-ca` and `ConfigMap/nexus-cell-key-list` in `<controllerNs>`, and a `usesKernel: true` Stream pod calling both `core-gateway/model-gateway` (`stream-mtls`) and `core/nexus-kernel-node` over SPIFFE mTLS:
+
+```sh
+kubectl --context <installation> -n core get ciliumnetworkpolicy nexus-kernel-pod-identity
+kubectl --context <installation> -n <controllerNs> get configmap metrics-ca nexus-cell-key-list
+kubectl --context <installation> -n core exec deploy/nexus-kernel-node -c node -- /usr/local/bin/kernel-node check
+aws eks list-pod-identity-associations --region <region> --cluster-name <installation> \
+  --query "associations[?namespace=='core' && serviceAccount=='nexus-kernel-node'].[namespace,serviceAccount]" --output text
+```
+
+4b. **Live S3 blob write and read-back proof (`POST /v1/publish`, N58a):** because `/readyz` reads only the PostgreSQL journal, prove EKS Pod Identity (`169.254.170.23:80` under Cilium `toEntities: [host]` TCP `80`), S3 Amazon Root CA TLS verification (`ConfigMap/kern-s3-roots`), `s3:PutObject` + KMS `GenerateDataKey*`, and `s3:GetObject` + KMS `Decrypt` by sending two identical `POST /v1/publish` calls from a temporary `restricted` probe pod (`b6-publish-probe` in `core`, holding `spiffe://<trustDomain>/core/b6-publish-probe` declared in `spec.core.publish.subjects`). The first call executes `S3Blobs::put` (`PUT` with `If-None-Match: *` -> `200`) and appends a `blob.veroeffentlicht` journal entry; the second call with identical bytes receives S3 `412 Precondition Failed` and forces `S3Blobs::put` to execute `S3Blobs::get` (`GET` + KMS `Decrypt` + SHA-256 verification of the read-back bytes inside `kernel-node`). The subshell `EXIT` trap removes all temporary probe objects (never widening the chart's standing policies):
+
+```sh
+(
+  set -euo pipefail
+  I=<installation>; R=<region>
+  BUCKET=$(cd infra/datenbank && INSTALLATION=$I terragrunt output -json kern_blobs | jq -er '.bucket')
+  REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
+  HELPER_IMG=$(kubectl --context "$I" -n core get deploy nexus-kernel-node -o jsonpath='{.spec.template.spec.initContainers[?(@.name=="svid-first")].image}')
+  test -n "$HELPER_IMG"
+  PY_IMG="$REGISTRY/spiegel/docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67"
+  cleanup() {
+    kubectl --context "$I" -n core delete pod b6-publish-probe --ignore-not-found >/dev/null || true
+    kubectl --context "$I" -n core delete configmap b6-publish-probe-helper --ignore-not-found >/dev/null || true
+    kubectl --context "$I" -n core delete networkpolicy b6-publish-probe-egress b6-publish-probe-ingress --ignore-not-found >/dev/null || true
+    kubectl --context "$I" delete clusterspiffeid b6-publish-probe --ignore-not-found >/dev/null || true
+  }
+  trap cleanup EXIT
+
+  BEFORE=$(aws s3api list-objects-v2 --region "$R" --bucket "$BUCKET" --query 'KeyCount' --output text)
+  cat <<'YAML' | sed "s#__HELPER_IMG__#$HELPER_IMG#g; s#__PY_IMG__#$PY_IMG#g" | kubectl --context "$I" apply -f -
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: b6-publish-probe
+spec:
+  spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/core/b6-publish-probe"
+  namespaceSelector:
+    matchLabels: {kubernetes.io/metadata.name: core}
+  podSelector:
+    matchLabels: {app: b6-publish-probe}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: b6-publish-probe-helper
+  namespace: core
+data:
+  helper.conf: |
+    agent_address = "/spiffe-workload-api/spire-agent.sock"
+    cert_dir = "/var/run/svid"
+    svid_file_name = "svid.pem"
+    svid_key_file_name = "svid_key.pem"
+    svid_bundle_file_name = "svid_bundle.pem"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: b6-publish-probe-egress
+  namespace: core
+spec:
+  podSelector: {matchLabels: {app: b6-publish-probe}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app.kubernetes.io/name: nexus-kernel, app.kubernetes.io/component: node}}}]
+      ports: [{protocol: TCP, port: 8443}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: b6-publish-probe-ingress
+  namespace: core
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: nexus-kernel, app.kubernetes.io/component: node}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: b6-publish-probe}}}]
+      ports: [{protocol: TCP, port: 8443}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: b6-publish-probe
+  namespace: core
+  labels: {app: b6-publish-probe}
+spec:
+  restartPolicy: OnFailure
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+  initContainers:
+    - name: svid-first
+      image: __HELPER_IMG__
+      command: ["/spiffe-helper", "-config", "/etc/spiffe-helper/helper.conf", "-daemon-mode=false"]
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumeMounts:
+        - {name: workload-api, mountPath: /spiffe-workload-api, readOnly: true}
+        - {name: helper-cfg, mountPath: /etc/spiffe-helper, readOnly: true}
+        - {name: svid, mountPath: /var/run/svid}
+  containers:
+    - name: probe
+      image: __PY_IMG__
+      command:
+        - python3
+        - -c
+        - |
+          import base64, hashlib, json, ssl, time, urllib.request
+          payload = f"b6-s3-probe-{int(time.time())}\n".encode()
+          want_hex = hashlib.sha256(payload).hexdigest()
+          want = f"sha256:{want_hex}"
+          body = json.dumps({"bytes": base64.b64encode(payload).decode()}).encode()
+          ctx = ssl.create_default_context(cafile="/var/run/svid/svid_bundle.pem")
+          ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+          ctx.load_cert_chain("/var/run/svid/svid.pem", "/var/run/svid/svid_key.pem")
+          url = "https://nexus-kernel-node.core.svc.cluster.local:8443/v1/publish"
+          for attempt in (1, 2):
+              req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+              with urllib.request.urlopen(req, context=ctx, timeout=15) as resp:
+                  assert resp.status == 200, (attempt, resp.status)
+                  got = json.loads(resp.read().decode())["digest"]
+                  assert got == want, (attempt, got, want)
+          print(want_hex, len(payload))
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumeMounts:
+        - {name: svid, mountPath: /var/run/svid, readOnly: true}
+  volumes:
+    - {name: workload-api, csi: {driver: csi.spiffe.io, readOnly: true}}
+    - {name: helper-cfg, configMap: {name: b6-publish-probe-helper}}
+    - {name: svid, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+YAML
+
+  if ! kubectl --context "$I" -n core wait pod/b6-publish-probe --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s; then
+    kubectl --context "$I" -n core get pod b6-publish-probe -o wide >&2 || true
+    kubectl --context "$I" -n core logs b6-publish-probe -c svid-first --tail=50 >&2 || true
+    kubectl --context "$I" -n core logs b6-publish-probe -c probe --tail=50 >&2 || true
+    exit 1
+  fi
+  OUT=$(kubectl --context "$I" -n core logs b6-publish-probe -c probe)
+  read -r HEX LEN <<< "$OUT"
+  test -n "$HEX" && test -n "$LEN"
+  AFTER=$(aws s3api list-objects-v2 --region "$R" --bucket "$BUCKET" --query 'KeyCount' --output text)
+  test "$AFTER" -eq "$((BEFORE + 1))"
+  aws s3api head-object --region "$R" --bucket "$BUCKET" --key "$HEX" --query '[ServerSideEncryption,ContentLength]' --output text
+  printf 'publish_ok count=%s->%s key=%s bytes=%s\n' "$BEFORE" "$AFTER" "$HEX" "$LEN"
+)
+```
+
+Expected output: `aws:kms <bytes>` followed by `publish_ok count=0->1 key=<64-hex> bytes=<bytes>`.
+
+5. For throw-away teardown, detach and remove all Streams (A6.6 step 7), then run `make abbauen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>`: `infra/datenbank` lifts `prevent_destroy` on both `aws_db_instance.zentrale` and `aws_s3_bucket.kern_blobs` (`force_destroy = true`), and confirms 0 leftover buckets (`aws s3api head-bucket --bucket <installation>-<account>-kern-blobs` returns 404). Permanent installations keep `prevent_destroy = true` on `aws_s3_bucket.kern_blobs`.

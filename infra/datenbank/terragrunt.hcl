@@ -10,13 +10,18 @@ dependencies {
   paths = ["../cell", "../cell-addons"]
 }
 
-# Lifts prevent_destroy of the instance only while a throw-away installation is torn down (root.hcl, abbau); any other plan
-# that would replace or remove it stops.
+# Lifts prevent_destroy of the instance and kernel blob bucket only while a throw-away installation is torn down
+# (root.hcl, abbau); any other plan that would replace or remove either stops.
 generate "abbau" {
   path      = "abbau_override.tf"
   if_exists = "overwrite_terragrunt"
   contents  = <<-EOF
     resource "aws_db_instance" "zentrale" {
+      lifecycle {
+        prevent_destroy = ${!include.root.locals.abbau}
+      }
+    }
+    resource "aws_s3_bucket" "kern_blobs" {
       lifecycle {
         prevent_destroy = ${!include.root.locals.abbau}
       }

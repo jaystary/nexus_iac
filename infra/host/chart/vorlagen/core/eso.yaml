@@ -1,0 +1,136 @@
+{{- /* Secrets Manager access and generated database role credentials for namespace core (SPEC 4.11, 6.8, Issue #13).
+     Separate passwords for the migration owner role (kern_owner -> kern-migration-db) and the runtime node role
+     (kern_node -> kern-node-db); PushSecret IfNotExists preserves existing passwords across rebuilds. */ -}}
+{{- if .Values.spec.core }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-secrets
+  namespace: core
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.installation.konto }}:role/{{ .Values.installation.name }}-eso-core
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: external-secrets-token
+  namespace: core
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [external-secrets]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: external-secrets-token
+  namespace: core
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: external-secrets-token
+subjects:
+  - kind: ServiceAccount
+    name: external-secrets
+    namespace: external-secrets
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: secrets-manager
+  namespace: core
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+{{- if include "eintrag.speicherLoescht" (list . "core" "kern-migration-db" "kern-node-db") }}
+      secretsManager: {forceDeleteWithoutRecovery: true}
+{{- end }}
+      region: {{ .Values.installation.region }}
+      auth:
+        jwt:
+          serviceAccountRef:
+            name: external-secrets
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: kern-migration-db
+  namespace: core
+spec:
+  length: 43
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata:
+  name: kern-migration-db
+  namespace: core
+spec:
+  refreshInterval: 1h
+  updatePolicy: IfNotExists
+  deletionPolicy: {{ include "eintrag.loeschen" (list . "core" "kern-migration-db") }}
+  secretStoreRefs:
+    - kind: SecretStore
+      name: secrets-manager
+  selector:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
+      name: kern-migration-db
+  template:
+    engineVersion: v2
+    data:
+      username: kern_owner
+      password: '{{ `{{ .password }}` }}'
+  dataTo:
+    - storeRef:
+        name: secrets-manager
+        kind: SecretStore
+      remoteKey: {{ .Values.installation.secretPraefix }}/core/kern-migration-db
+      conversionStrategy: None
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: kern-node-db
+  namespace: core
+spec:
+  length: 43
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata:
+  name: kern-node-db
+  namespace: core
+spec:
+  refreshInterval: 1h
+  updatePolicy: IfNotExists
+  deletionPolicy: {{ include "eintrag.loeschen" (list . "core" "kern-node-db") }}
+  secretStoreRefs:
+    - kind: SecretStore
+      name: secrets-manager
+  selector:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
+      name: kern-node-db
+  template:
+    engineVersion: v2
+    data:
+      username: kern_node
+      password: '{{ `{{ .password }}` }}'
+  dataTo:
+    - storeRef:
+        name: secrets-manager
+        kind: SecretStore
+      remoteKey: {{ .Values.installation.secretPraefix }}/core/kern-node-db
+      conversionStrategy: None
+{{- end }}

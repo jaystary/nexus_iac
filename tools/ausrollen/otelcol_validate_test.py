@@ -19,6 +19,7 @@ HOST_CHART = ROOT / "infra/host/chart"
 OBS_CHART = ROOT / "infra/host/observability"
 MANIFEST = ROOT / "infra/installationen/nordwind.yaml"
 HOST_VALUES = ROOT / "infra/host/chart/ci/nordwind-values.yaml"
+HOST_CORE = ROOT / "infra/host/chart/ci/core-values.yaml"
 HOST_SECOND = ROOT / "infra/host/chart/ci/second-values.yaml"
 
 
@@ -47,6 +48,7 @@ class OtelcolValidateTest(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.fixtures = otelcol_validate.make_fixtures(pathlib.Path(cls.tmp.name))
         cls.nordwind_host, cls.nordwind_obs = _render_pair()
+        cls.core_host, cls.core_obs = _render_pair(extra_files=(HOST_CORE,))
         cls.second_host, cls.second_obs = _render_pair(extra_files=(HOST_SECOND,))
 
     @classmethod
@@ -63,6 +65,8 @@ class OtelcolValidateTest(unittest.TestCase):
         cases = [
             ("nordwind-host", self.nordwind_host, "otel-node", "otel-node-config", "metering.yaml"),
             ("nordwind-obs", self.nordwind_obs, "otel-collector", "otel-collector-config", "collector.yaml"),
+            ("core-host", self.core_host, "otel-node", "otel-node-config", "metering.yaml"),
+            ("core-obs", self.core_obs, "otel-collector", "otel-collector-config", "collector.yaml"),
             ("second-host", self.second_host, "otel-node", "otel-node-config", "metering.yaml"),
             ("second-obs", self.second_obs, "otel-collector", "otel-collector-config", "collector.yaml"),
         ]
@@ -185,6 +189,41 @@ class OtelcolValidateTest(unittest.TestCase):
         errs = otelcol_validate.validate_config(dataclasses.replace(node, env_names=frozenset()), self.binary, self.fixtures)
         self.assertTrue(errs)
         self.assertIn("K8S_NODE_IP", errs[0])
+
+    def test_broken_core_collector_configs_fail_real_validate(self):
+        collector = self._single_config(self.core_obs, "core-obs")
+
+        # 1. Invalid OTTL function inside transform/strip-client-stream fails real validate.
+        bad_strip = collector.text.replace('delete_key(attributes, "stream")', 'no_such_func(attributes, "stream")', 1)
+        self.assertNotEqual(bad_strip, collector.text)
+        errs = otelcol_validate.validate_config(dataclasses.replace(collector, text=bad_strip), self.binary, self.fixtures)
+        self.assertTrue(errs)
+        self.assertIn("no_such_func", errs[0])
+
+        # 2. Invalid k8sattributes/stream extract metadata field fails real validate.
+        bad_meta = collector.text.replace("- k8s.namespace.name", "- k8s.not.a.real.field", 1)
+        self.assertNotEqual(bad_meta, collector.text)
+        errs = otelcol_validate.validate_config(dataclasses.replace(collector, text=bad_meta), self.binary, self.fixtures)
+        self.assertTrue(errs)
+        self.assertIn("k8s.not.a.real.field", errs[0])
+
+        # 3. Invalid k8sattributes/stream auth_type is refused before --set override runs.
+        bad_auth = collector.text.replace(
+            "k8sattributes/stream:\n    auth_type: serviceAccount",
+            "k8sattributes/stream:\n    auth_type: bogus",
+        )
+        self.assertNotEqual(bad_auth, collector.text)
+        errs = otelcol_validate.validate_config(dataclasses.replace(collector, text=bad_auth), self.binary, self.fixtures)
+        self.assertTrue(errs)
+
+        # 4. Invalid OTTL inside transform/bound-core-attrs fails real validate.
+        bad_bound = collector.text.replace(
+            'keep_keys(attributes, ["factory", "cell", "stream", "k8s.namespace.name"])',
+            'keep_keys(no_such_field, ["factory"])',
+        )
+        self.assertNotEqual(bad_bound, collector.text)
+        errs = otelcol_validate.validate_config(dataclasses.replace(collector, text=bad_bound), self.binary, self.fixtures)
+        self.assertTrue(errs)
 
     def test_discovery_edge_cases_and_per_file_requirement(self):
         # 1. Missing ConfigMap fails discovery.

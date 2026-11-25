@@ -22,7 +22,7 @@
 {{- $text := tpl ($.Files.Get $path) $ctx }}
 {{- /* A file that lacks a value of the running installation (infra/cell-addons writes <<rueck:key>>) or of an input waits for
      a later apply; Argo CD syncs the others. */ -}}
-{{- if not (or (contains "<<rueck:" $text) (contains "<<eingabe:" $text)) }}
+{{- if and (trim $text) (not (or (contains "<<rueck:" $text) (contains "<<eingabe:" $text))) }}
 ---
 {{ include "welle.dokumente" $text }}
 {{- end }}

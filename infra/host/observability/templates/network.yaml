@@ -45,8 +45,26 @@ spec:
     matchLabels: {app.kubernetes.io/name: otel-collector}
   policyTypes: [Ingress, Egress]
   ingress:
+    {{- if .Values.coreEnabled }}
+    {{- $labelPrefix := required "labelPrefix is required when coreEnabled is true" .Values.labelPrefix }}
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.coreNamespace | default "core" | quote }}}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: nexus-kernel, app.kubernetes.io/component: node}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.controllerNamespace | default "workspace-controller" | quote }}}
+        - namespaceSelector:
+            matchExpressions:
+              - {key: {{ printf "%s/stream" $labelPrefix | quote }}, operator: Exists}
+          podSelector:
+            matchExpressions:
+              - {key: vcluster.loft.sh/managed-by, operator: Exists}
+      ports: [{protocol: TCP, port: 4320}]
+    {{- else }}
     {{- /* Nothing on the host sends to the OTLP port 4318 yet; who does gets a rule here and a certificate of the observability CA. */}}
     []
+    {{- end }}
   egress:
     - to:
         - podSelector: {matchLabels: {app.kubernetes.io/name: mimir}}
@@ -62,7 +80,7 @@ spec:
       ports: [{protocol: TCP, port: 8082}]
 ---
 # Cilium entity egress for otel-collector:
-# - kube-apiserver (TCP 443) for Kubernetes SD and /metrics scraping;
+# - kube-apiserver (TCP 443) for Kubernetes SD, /metrics scraping, and k8sattributes Stream enrichment;
 # - host and remote-node (TCP 10250 for kubelet cAdvisor, TCP 61678 for hostNetwork aws-node pods), because Cilium's
 #   default policy-cidr-match-mode does not match cluster node IPs through plain NetworkPolicy ipBlock rules.
 apiVersion: cilium.io/v2

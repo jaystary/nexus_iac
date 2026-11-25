@@ -62,6 +62,7 @@ locals {
   # any character, so the pattern allows any twelve; infra/installationen/check.py refuses an installation name with
   # -zentrale-, so no other installation's instance has such a name.
   rds_master  = try(local.eingabe.rdsMaster, false)
+  has_core    = try(local.spec.core, null) != null
   rds_instanz = "arn:aws:rds:${local.spec.region}:${local.spec.account}:db:${local.installation}-zentrale"
   oidc        = trimprefix(data.aws_eks_cluster.cell.identity[0].oidc[0].issuer, "https://")
   tags = {
@@ -179,7 +180,16 @@ resource "aws_iam_policy" "leser" {
         StringEquals = { "kms:ViaService" = "secretsmanager.${local.spec.region}.amazonaws.com" }
         StringLike   = { "kms:EncryptionContext:SecretARN" = "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:rds!db-*" }
       }
-  })] : []) : jsondecode(statement)]) })
+    })] : []) : jsondecode(statement)],
+    local.has_core && each.key == "zentrale" ? [{
+      # When spec.core is declared, the Job datenbank-rollen in namespace zentrale bootstraps kern_owner and kern_node
+      # (bootstrap-kern.sql) using its RDS master access, so namespace core never holds rds!db-*. Scoped strictly to those
+      # two DB role password entries (never core/forge-token or core/*).
+      Sid      = "ReadKernDbRoles"
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+      Resource = [for n in ["kern-migration-db", "kern-node-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/core/${n}-??????"]
+  }] : []) })
 }
 
 # ESO asks the API server for a token of <namespace>/external-secrets (SecretStore auth.jwt) and exchanges it for this role.

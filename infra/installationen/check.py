@@ -12,6 +12,7 @@ stay the second lock; this is the first, before any plan. Manifest schema valida
 `jv` binary (`validate_schema`); `validate` stays for account and comparison schemas that still use RE2-incompatible patterns.
 """
 import datetime
+import hashlib
 import json
 import pathlib
 import re
@@ -345,6 +346,18 @@ def _duration_seconds(value):
     return None
 
 
+def _parse_rfc3339_z(value):
+    """Parse a strict UTC RFC 3339 calendar timestamp into integer milliseconds since epoch (matching kernel-core instant), or raise ValueError."""
+    if not isinstance(value, str):
+        raise ValueError("not a string")
+    m = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?Z", value)
+    if not m:
+        raise ValueError(f"{value!r} is not a UTC RFC 3339 timestamp")
+    dt = datetime.datetime.fromisoformat(m.group(1) + "+00:00")
+    frac_ms = int((m.group(2) or "").ljust(3, "0")[:3])
+    return int(dt.timestamp()) * 1_000 + frac_ms
+
+
 def sandboxed_family_check(prefix, sandboxed, strict_types=False):
     """Validate spec.knoten.sandboxed families against nestedVirtualization; return (nested, supported_families, findings)."""
     if not isinstance(sandboxed, dict):
@@ -390,14 +403,16 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
     """Rules of one manifest the schema cannot express alone; konto is its parsed account file, if there is one; zentrale: the
     installation has infra/zentrale/eingabe/<name>; spec.identity or spec.git counts as a Zentrale as well."""
     out, spec = [], doc.get("spec", {})
-    # spec.identity or spec.git means a Zentrale too: infra/datenbank and infra/zentrale/wurzel read their sections.
-    if zentrale or "identity" in spec or "git" in spec:
-        out += [f"{name}: spec.{'.'.join(k)} is required with a Zentrale (spec.identity, spec.git or infra/zentrale/eingabe/{name})"
+    # spec.identity, spec.git or spec.core means a Zentrale too: infra/datenbank and infra/zentrale/wurzel read their sections.
+    if zentrale or "identity" in spec or "git" in spec or "core" in spec:
+        out += [f"{name}: spec.{'.'.join(k)} is required with a Zentrale (spec.identity, spec.git, spec.core or infra/zentrale/eingabe/{name})"
                 for k in ZENTRALE_PFLICHT if dig(spec, *k) is None]
-    if "git" in spec:
-        out += [f"{name}: spec.{'.'.join(k)} is required with spec.git (for infra/installation)"
+    if "git" in spec or "core" in spec:
+        out += [f"{name}: spec.{'.'.join(k)} is required with spec.git or spec.core (for infra/installation)"
                 for k in WORKSPACES_PFLICHT if dig(spec, *k) is None]
     disposable = "wiederaufbauVon" in spec
+    if disposable and "core" in spec:
+        out.append(f"{name}: a disposable Cell (wiederaufbauVon) has no spec.core")
     if disposable and spec.get("betrieb") not in (None, "wach"):
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) stays wach, as infra/cell/identity.tf requires")
     if disposable and ("namen" in spec or "registry" in spec):
@@ -501,6 +516,106 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
             for req in (("workspaces", "installationChart"), ("workspaces", "controller", "image"), ("git", "declarationRepo")):
                 if dig(spec, *req) is None:
                     out.append(f"{name}: spec.{'.'.join(req)} is required when spec.workspaces.installationReady is true")
+    core = spec.get("core")
+    if isinstance(core, dict):
+        k_path = core.get("kernelPath")
+        c_path = core.get("controllerPath")
+        for field_name, sp_path in (("kernelPath", k_path), ("controllerPath", c_path)):
+            if isinstance(sp_path, str):
+                if sp_path == "stream" or sp_path.startswith("stream/"):
+                    out.append(f"{name}: spec.core.{field_name} {sp_path!r} must not use reserved stream/ SPIFFE path")
+                if ".." in sp_path.split("/"):
+                    out.append(f"{name}: spec.core.{field_name} {sp_path!r} must not contain '..' segments")
+        if isinstance(k_path, str) and isinstance(c_path, str) and k_path == c_path:
+            out.append(f"{name}: spec.core.kernelPath and spec.core.controllerPath must be distinct ({k_path!r})")
+        uk = core.get("usageKinds")
+        if isinstance(uk, dict):
+            seen_uk = {}
+            for kind_key in ("cpu", "memory", "storage", "ownNode"):
+                entry = uk.get(kind_key)
+                if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                    u_name = entry["name"]
+                    if u_name in ("wasm-fuel", "wasm-pages"):
+                        out.append(f"{name}: spec.core.usageKinds.{kind_key}.name must not use reserved {u_name!r}")
+                    if u_name in seen_uk:
+                        out.append(f"{name}: spec.core.usageKinds names must be distinct ({u_name!r} used by {seen_uk[u_name]} and {kind_key})")
+                    seen_uk[u_name] = kind_key
+        signer = core.get("signer")
+        key_list_doc = dig(core, "keyList", "list")
+        key_list_digest = dig(core, "keyList", "digest")
+        if isinstance(key_list_doc, dict) and isinstance(key_list_doc.get("keys"), list):
+            if isinstance(key_list_digest, str):
+                canonical = json.dumps(key_list_doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                expected_digest = "sha256:" + hashlib.sha256(canonical).hexdigest()
+                if key_list_digest != expected_digest:
+                    out.append(f"{name}: spec.core.keyList.digest ({key_list_digest}) does not match canonical JSON sha256 of spec.core.keyList.list ({expected_digest})")
+            keys_by_id = {}
+            for idx, k in enumerate(key_list_doc["keys"]):
+                if not isinstance(k, dict):
+                    continue
+                kid = k.get("id")
+                if isinstance(kid, str):
+                    if kid in keys_by_id:
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].id {kid!r} is duplicated")
+                    else:
+                        keys_by_id[kid] = k
+                t_from = None
+                if isinstance(k.get("from"), str):
+                    try:
+                        t_from = _parse_rfc3339_z(k["from"])
+                    except ValueError:
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].from ({k['from']}) is not a valid calendar RFC 3339 timestamp")
+                t_until = None
+                if isinstance(k.get("until"), str):
+                    try:
+                        t_until = _parse_rfc3339_z(k["until"])
+                    except ValueError:
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].until ({k['until']}) is not a valid calendar RFC 3339 timestamp")
+                if t_from is not None and t_until is not None and t_until <= t_from:
+                    out.append(f"{name}: spec.core.keyList.list.keys[{idx}].until ({k['until']}) must be after from ({k['from']})")
+            if isinstance(signer, dict) and isinstance(signer.get("key"), str):
+                s_key = signer["key"]
+                if s_key not in keys_by_id:
+                    out.append(f"{name}: spec.core.signer.key {s_key!r} is not present in spec.core.keyList.list.keys")
+                else:
+                    s_kinds = keys_by_id[s_key].get("kinds")
+                    if not isinstance(s_kinds, list) or "gate" not in s_kinds:
+                        out.append(f"{name}: spec.core.signer.key {s_key!r} must include kind 'gate' in spec.core.keyList.list.keys")
+        publish = core.get("publish")
+        if isinstance(publish, dict):
+            if publish.get("chain") == "installation":
+                out.append(f"{name}: spec.core.publish.chain must not be reserved 'installation'")
+            td = spec.get("trustDomain")
+            ctrl_spiffe = f"spiffe://{td}/{c_path}" if isinstance(td, str) and isinstance(c_path, str) else None
+            stream_prefix = f"spiffe://{td}/stream/" if isinstance(td, str) else None
+            for idx, subj in enumerate(publish.get("subjects") or []):
+                if not isinstance(subj, str):
+                    continue
+                if ctrl_spiffe is not None and subj == ctrl_spiffe:
+                    out.append(f"{name}: spec.core.publish.subjects[{idx}] must not be the controller SPIFFE ID {ctrl_spiffe!r}")
+                if "{stream}" in subj or (stream_prefix is not None and subj.startswith(stream_prefix)):
+                    out.append(f"{name}: spec.core.publish.subjects[{idx}] {subj!r} must not bind a Stream")
+                elif "{" in subj or "}" in subj:
+                    out.append(f"{name}: spec.core.publish.subjects[{idx}] {subj!r} must not contain '{{' or '}}' placeholders")
+        if core.get("kernelReady") is True and not isinstance(signer, dict):
+            out.append(f"{name}: spec.core.signer is required when spec.core.kernelReady is true")
+        if isinstance(signer, dict) and isinstance(signer.get("endpoint"), str):
+            s_host = signer["endpoint"].rsplit(":", 1)[0]
+            if s_host.endswith(".svc") or s_host.endswith(".svc.cluster.local"):
+                s_parts = s_host.split(".")
+                if not ((len(s_parts) == 3 and s_parts[2] == "svc") or (len(s_parts) == 5 and s_parts[2:] == ["svc", "cluster", "local"])):
+                    out.append(f"{name}: spec.core.signer.endpoint {signer['endpoint']!r} must target <service>.<namespace>.svc[.cluster.local]")
+        models = core.get("models")
+        if isinstance(models, dict):
+            for m_key in ("hosted", "selfHosted"):
+                m_host = dig(models, m_key, "host")
+                if isinstance(m_host, str) and (m_host.endswith(".svc") or m_host.endswith(".svc.cluster.local")):
+                    m_parts = m_host.split(".")
+                    if not ((len(m_parts) == 3 and m_parts[2] == "svc") or (len(m_parts) == 5 and m_parts[2:] == ["svc", "cluster", "local"])):
+                        out.append(f"{name}: spec.core.models.{m_key}.host {m_host!r} must target <service>.<namespace>.svc[.cluster.local]")
+        ctrl_ns = dig(spec, "workspaces", "controller", "namespace")
+        if ctrl_ns in ("core", "core-gateway"):
+            out.append(f"{name}: spec.workspaces.controller.namespace {ctrl_ns!r} collides with reserved core namespaces")
     return out
 
 

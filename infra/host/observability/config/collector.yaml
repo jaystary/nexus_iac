@@ -13,6 +13,19 @@ receivers:
           client_ca_file: /run/observability-tls/ca.crt
           min_version: "1.3"
           reload_interval: 1h
+{{- if .Values.coreEnabled }}
+  # Cluster-internal OTLP/HTTP receiver for core components and Stream workloads (SPEC 6.10, Issue #13):
+  # workspace-controller and nexus-kernel export plain HTTP OTLP; Cilium NetworkPolicy restricts TCP 4320 to
+  # kernel, controller, and Stream workload pods, and k8sattributes attributes Streams by pod IP only.
+  otlp/core:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4320
+        include_metadata: false
+        max_request_body_size: 1048576
+        read_timeout: 3s
+        write_timeout: 3s
+{{- end }}
   prometheus:
     config:
       scrape_configs:
@@ -204,6 +217,52 @@ processors:
           - 'metric.type != METRIC_DATA_TYPE_SUMMARY'
         statements:
           - 'set(exemplars, nil)'
+{{- if .Values.coreEnabled }}
+{{- $labelPrefix := required "labelPrefix is required when coreEnabled is true" .Values.labelPrefix }}
+  # Strip any client-supplied routing/attribution keys from both resource and datapoint attributes before k8sattributes runs
+  # so callers cannot spoof Stream, factory, cell, or namespace attribution on metrics pushed to port 4320.
+  transform/strip-client-stream:
+    error_mode: propagate
+    metric_statements:
+      - context: resource
+        statements:
+          - 'delete_key(attributes, "stream")'
+          - 'delete_key(attributes, "factory")'
+          - 'delete_key(attributes, "cell")'
+          - 'delete_key(attributes, "k8s.namespace.name")'
+      - context: datapoint
+        statements:
+          - 'delete_key(attributes, "stream")'
+          - 'delete_key(attributes, "factory")'
+          - 'delete_key(attributes, "cell")'
+          - 'delete_key(attributes, "k8s.namespace.name")'
+          - 'delete_matching_keys(attributes, "^k8s[^A-Za-z0-9]namespace[^A-Za-z0-9]name$")'
+  # Pod-IP-only Stream enrichment (SPEC 6.10, W20): associates exclusively from the TCP peer IP (never client headers or attributes).
+  k8sattributes/stream:
+    auth_type: serviceAccount
+    passthrough: false
+    pod_association:
+      - sources:
+          - from: connection
+    extract:
+      metadata:
+        - k8s.namespace.name
+      labels:
+        - tag_name: stream
+          key: {{ printf "%s/stream" $labelPrefix | quote }}
+          from: namespace
+  resource/core:
+    attributes:
+      - {key: factory, value: {{ .Values.factory | quote }}, action: upsert}
+      - {key: cell, value: {{ .Values.installation | required "installation is the name of the installation" | quote }}, action: upsert}
+  # Bound resource attributes before resource_to_telemetry_conversion so callers cannot inject arbitrary high-cardinality labels into Mimir.
+  transform/bound-core-attrs:
+    error_mode: propagate
+    metric_statements:
+      - context: resource
+        statements:
+          - 'keep_keys(attributes, ["factory", "cell", "stream", "k8s.namespace.name"])'
+{{- end }}
 exporters:
   prometheus_remote_write/mimir:
     http:
@@ -219,6 +278,21 @@ exporters:
     # while keeping _total on counters that already carry it and _bucket/_sum/_count on histograms.
     translation_strategy: UnderscoreEscapingWithoutSuffixes
     max_batch_request_parallelism: 1
+{{- if .Values.coreEnabled }}
+  prometheus_remote_write/mimir_core:
+    http:
+      endpoint: https://mimir.observability.svc.cluster.local:9009/api/v1/push
+      tls: {ca_file: /run/observability-tls/ca.crt, min_version: "1.3"}
+      timeout: 5s
+    timeout: 5s
+    retry_on_failure: {enabled: false}
+    remote_write_queue: {enabled: false}
+    # Promote server-derived resource attributes (factory, cell, stream, k8s.namespace.name) to Prometheus labels in Mimir.
+    resource_to_telemetry_conversion: {enabled: true, exclude_service_attributes: true}
+    target_info: {enabled: false}
+    translation_strategy: UnderscoreEscapingWithoutSuffixes
+    max_batch_request_parallelism: 1
+{{- end }}
 service:
   telemetry:
     logs: {level: error, encoding: json}
@@ -232,3 +306,9 @@ service:
       receivers: [otlp, prometheus]
       processors: [memory_limiter, resource/operations, filter/metrics, transform/metrics]
       exporters: [prometheus_remote_write/mimir]
+{{- if .Values.coreEnabled }}
+    metrics/core:
+      receivers: [otlp/core]
+      processors: [memory_limiter, transform/strip-client-stream, k8sattributes/stream, resource/core, transform/bound-core-attrs]
+      exporters: [prometheus_remote_write/mimir_core]
+{{- end }}

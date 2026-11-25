@@ -1,0 +1,275 @@
+{{- /* Argo CD Application for the kernel (nexus_v2 kernel/deploy @ aa6c67a; SPEC 4.11, 6.11, Issue #13).
+     Rendered only when spec.core is declared and all core runtime outputs (RDS, S3 blob bucket, Zentrale CA) are
+     present. Uses EKS Pod Identity via serviceAccount=nexus-kernel-node with secrets.objectStore="" (zero static S3
+     keys), separate migration/runtime RDS roles, and SPIRE spiffe-helper by digest. Signing stays off on the probe
+     (RFC 2606 .invalid endpoint + fail-closed zero-match egress rule; no signer stand-in deployed) until the owner
+     decides the production signer path. */ -}}
+{{- if .Values.spec.core }}
+{{- $core := .Values.spec.core }}
+{{- $ctrlNs := dig "workspaces" "controller" "namespace" "workspace-controller" .Values.spec }}
+{{- $realm := dig "identity" "realm" "" .Values.spec }}
+{{- $declRepo := dig "git" "declarationRepo" "" .Values.spec }}
+{{- $issuer := printf "https://keycloak.zentrale.svc.cluster.local:8443/realms/%s" $realm }}
+{{- $signer := $core.signer | default dict }}
+{{- $signerEndpoint := $signer.endpoint | default "<<rueck:signerEndpoint>>" }}
+{{- $signerKey := $signer.key | default "<<rueck:signerKey>>" }}
+{{- $rdsHost := .Values.rueck.rdsHost | default "<<rueck:rdsHost>>" }}
+{{- $blobsBucket := .Values.rueck.kernBlobsBucket | default "<<rueck:kernBlobsBucket>>" }}
+{{- $blobsEndpoint := .Values.rueck.kernBlobsEndpoint | default "<<rueck:kernBlobsEndpoint>>" }}
+{{- $blobsRegion := .Values.rueck.kernBlobsRegion | default "<<rueck:kernBlobsRegion>>" }}
+{{- $caGuard := .Values.rueck.zentraleCa | default "<<rueck:zentraleCa>>" }}
+# core-guards: rds={{ $rdsHost }} ca={{ if contains "<<rueck:" $caGuard }}{{ $caGuard }}{{ else }}ready{{ end }} signer={{ if contains "<<rueck:" $signerEndpoint }}{{ $signerEndpoint }}{{ else }}ready{{ end }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kernel
+  namespace: argocd
+{{- if .Values.installation.wegwerf }}
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+{{- end }}
+spec:
+  project: default
+  source:
+    repoURL: oci://{{ .Values.installation.registry }}/spiegel/nexus-v2/charts/nexus-kernel
+    targetRevision: {{ $core.kernelChart.digest }}
+    path: .
+    helm:
+      releaseName: nexus-kernel
+      valuesObject:
+        image: {{ printf "%s/spiegel/nexus-v2/kernel-node@%s" .Values.installation.registry $core.kernelImage.digest | quote }}
+        replicas: 2
+        port: 8443
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+        # EKS Pod Identity ServiceAccount (nexus_v2@aa6c67a, #198): zero static S3 keys.
+        serviceAccount: nexus-kernel-node
+        migration:
+          role: kern_node
+          deadlineSeconds: 300
+        secrets:
+          database: kern-node-db
+          migration: kern-migration-db
+          svid: ""
+          databaseCa: kern-db-ca
+          objectStore: ""
+          forgeToken: forge-token
+        spire:
+          helper: {{ printf "%s/spiegel/ghcr.io/spiffe/spiffe-helper@sha256:58f28329f6be32ab5a80248931845157d858f0aebdf7e462217a43f019e3452f" .Values.installation.registry | quote }}
+          driver: csi.spiffe.io
+          socket: spire-agent.sock
+        objectStore:
+          bucket: {{ $blobsBucket | quote }}
+          endpoint: {{ $blobsEndpoint | quote }}
+          region: {{ $blobsRegion | quote }}
+          roots: kern-s3-roots
+        installation:
+          trustDomain: {{ .Values.installation.trustDomain | quote }}
+          factory: {{ .Values.installation.factory | quote }}
+          controller: {{ $core.controllerPath | quote }}
+          kernel: {{ $core.kernelPath | quote }}
+          issuer: {{ $issuer | quote }}
+          audience: {{ $core.kernelAudience | quote }}
+          usageKinds:
+            {{ $core.usageKinds.cpu.name | quote }}: {{ $core.usageKinds.cpu.unit | quote }}
+            {{ $core.usageKinds.memory.name | quote }}: {{ $core.usageKinds.memory.unit | quote }}
+            {{ $core.usageKinds.storage.name | quote }}: {{ $core.usageKinds.storage.unit | quote }}
+            {{ $core.usageKinds.ownNode.name | quote }}: {{ $core.usageKinds.ownNode.unit | quote }}
+        edgeKeys:
+          url: {{ printf "%s/protocol/openid-connect/certs" $issuer | quote }}
+          roots: kern-identity-roots
+          everyMs: 60000
+        forge:
+          endpoint: forgejo.zentrale.svc.cluster.local:8444
+          name: forgejo.zentrale.svc.cluster.local
+          repositories:
+            - {{ $declRepo | quote }}
+          roots: kern-forge-roots
+        telemetry:
+          endpoint: http://otel-collector.observability.svc.cluster.local:4320
+        # Signing stays off on the probe (RFC 2606 .invalid endpoint; every Gate passage stays closed) until the owner
+        # decides the production signer path (SPEC 6.11). No signer stand-in is deployed.
+        signer:
+          endpoint: {{ $signerEndpoint | quote }}
+          key: {{ $signerKey | quote }}
+        declarations:
+          keys:
+            digest: {{ $core.keyList.digest | quote }}
+            list:
+{{- toYaml $core.keyList.list | nindent 14 }}
+{{- with $core.publish }}
+          publish:
+            chain: {{ .chain | quote }}
+            task: {{ .task | quote }}
+            max: {{ int .max }}
+          calls:
+{{- range .subjects }}
+            - subject: {{ . | quote }}
+              call: publish
+              capability: ""
+              object_type: ""
+{{- end }}
+{{- end }}
+        callers:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: {{ $ctrlNs | quote }}
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: workspace-controller
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: core-gateway
+            podSelector:
+              matchLabels:
+                gateway.networking.k8s.io/gateway-name: model-gateway
+          - namespaceSelector:
+              matchLabels:
+                {{ printf "%s/uses-kernel" .Values.installation.labelPrefix | quote }}: "true"
+            podSelector:
+              matchExpressions:
+                - key: vcluster.loft.sh/managed-by
+                  operator: Exists
+        egress:
+          database:
+            - to:
+                - ipBlock:
+                    cidr: {{ .Values.installation.vpcCidr | quote }}
+              ports:
+                - protocol: TCP
+                  port: 5432
+          dns:
+            - to:
+                - ipBlock:
+                    cidr: {{ printf "%s/32" .Values.installation.kubeDns | quote }}
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: kube-system
+                  podSelector:
+                    matchLabels:
+                      k8s-app: kube-dns
+              ports:
+                - protocol: UDP
+                  port: 53
+                - protocol: TCP
+                  port: 53
+          forge:
+            - to:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: zentrale
+                  podSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: forgejo
+              ports:
+                - protocol: TCP
+                  port: 8444
+          issuer:
+            - to:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: zentrale
+                  podSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: keycloak
+              ports:
+                - protocol: TCP
+                  port: 8443
+          collector:
+            - to:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: observability
+                  podSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: otel-collector
+              ports:
+                - protocol: TCP
+                  port: 4320
+          objectStore:
+            # AWS S3 HTTPS endpoint (https://s3.<region>.amazonaws.com); excludes link-local/IMDS, VPC, and Service CIDRs.
+            - to:
+                - ipBlock:
+                    cidr: 0.0.0.0/0
+                    except:
+                      - 169.254.0.0/16
+                      - {{ .Values.installation.vpcCidr | quote }}
+                      - {{ .Values.installation.serviceCidr | quote }}
+              ports:
+                - protocol: TCP
+                  port: 443
+          keyService:
+            {{- if not (contains "<<rueck:" $signerEndpoint) }}
+            {{- $sParts := splitList ":" $signerEndpoint }}
+            {{- $sHost := index $sParts 0 }}
+            {{- $sPort := int (index $sParts 1) }}
+            {{- if hasSuffix ".invalid" $sHost }}
+            # Signing off (RFC 2606 .invalid): fail-closed zero-match peer satisfies kernel/deploy egress.keyService
+            # minItems: 1 without opening egress to any pod, namespace, or external CIDR.
+            - to:
+                - podSelector:
+                    matchLabels:
+                      fabrik.example.org/signer: unconfigured
+              ports:
+                - protocol: TCP
+                  port: {{ $sPort }}
+            {{- else if or (hasSuffix ".svc" $sHost) (hasSuffix ".svc.cluster.local" $sHost) }}
+            # Unproven until the owner decides the production signer path (SPEC 6.11); no stand-in signer is deployed.
+            {{- $sLabels := splitList "." $sHost }}
+            {{- $sSvc := index $sLabels 0 }}
+            {{- $sNs := index $sLabels 1 }}
+            - to:
+                {{- if eq $sNs "core" }}
+                - podSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: {{ $sSvc | quote }}
+                {{- else }}
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: {{ $sNs | quote }}
+                {{- end }}
+              ports:
+                - protocol: TCP
+                  port: {{ $sPort }}
+            {{- else }}
+            # Unproven until the owner decides the production signer path (SPEC 6.11).
+            - to:
+                - ipBlock:
+                    cidr: 0.0.0.0/0
+                    except:
+                      - 169.254.0.0/16
+                      - {{ .Values.installation.vpcCidr | quote }}
+                      - {{ .Values.installation.serviceCidr | quote }}
+              ports:
+                - protocol: TCP
+                  port: {{ $sPort }}
+            {{- end }}
+            {{- end }}
+          adapters:
+            - to:
+                - namespaceSelector:
+                    matchLabels:
+                      kubernetes.io/metadata.name: core-gateway
+                  podSelector:
+                    matchLabels:
+                      gateway.networking.k8s.io/gateway-name: model-gateway-internal
+              ports:
+                - protocol: TCP
+                  port: 9443
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: core
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff: { duration: 30s, factor: 2, maxDuration: 10m }
+{{- end }}

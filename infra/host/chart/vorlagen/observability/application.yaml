@@ -37,6 +37,10 @@ spec:
 {{- if not (kindIs "invalid" $alertTargetPort) }}
         alertReceiverTargetPort: {{ int $alertTargetPort }}
 {{- end }}
+{{- if .Values.spec.core }}
+        coreEnabled: true
+        coreNamespace: core
+{{- end }}
 {{- if .Values.installation.wegwerf }}
         # The claim goes with the Application.
         wegwerf: true

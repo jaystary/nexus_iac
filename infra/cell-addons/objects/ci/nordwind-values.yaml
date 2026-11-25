@@ -10,7 +10,7 @@ objects:
       project: default
       source:
         repoURL: oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/paket/host-chart
-        targetRevision: 0.1.14
+        targetRevision: 0.1.15
         path: .
       destination:
         server: https://kubernetes.default.svc
