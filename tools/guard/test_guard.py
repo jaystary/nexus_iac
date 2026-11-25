@@ -147,6 +147,21 @@ class GuardTest(unittest.TestCase):
         self.assertIn("no parseable jobs", out)
         self.assertIn("`infra/a_test.py` is not in `pre-ci` recipe", out)
 
+    def test_testing_doc_fails_when_an_aws_row_cites_no_probe_record(self):
+        doc = (
+            "| Method | Claim | Where | Command | CI job |\n|---|---|---|---|---|\n"
+            "| Guard | Tested: names | `tools/guard/` | `make pre-ci` | `pre-ci` |\n"
+            "| Probe | Tested on AWS: bring-up ([record](probe-runs.md)) | `docs/SPEC.md` | `make ausrollen` | none |\n"
+        )
+        wf = "name: pre-ci\njobs:\n  pre-ci:\n    runs-on: nexus-build\n"
+        mk = "pre-ci:\n\tpython3 tools/guard/guard.py\nausrollen:\n\tterragrunt run --all -- apply\n"
+        files = {"docs/testing.md": doc, ".github/workflows/pre-ci.yml": wf, "Makefile": mk}
+        self.assertEqual(Tree(self, files, {}).run(), (0, ""))
+        files["docs/testing.md"] = doc.replace(" ([record](probe-runs.md))", "")
+        code, out = Tree(self, files, {}).run()
+        self.assertEqual(code, 1)
+        self.assertIn("row `Probe` claims a test on AWS and does not cite `docs/probe-runs.md`", out)
+
 
 if __name__ == "__main__":
     unittest.main()

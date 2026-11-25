@@ -74,6 +74,8 @@ def scan(root):
 
 
 TESTING_DOC = "docs/testing.md"
+# The record every method table row that claims a test on AWS cites (issue #74).
+PROBE_RECORD = "probe-runs.md"
 # Non-checking targets of Makefile (toolchain fetch, registry mirror, golden rewriter).
 EXCLUDED_MAKE_TARGETS = frozenset({"toolchain", "spiegel", "host-golden"})
 
@@ -112,7 +114,8 @@ def _pre_ci_recipes(mk_text):
 
 
 def check_testing_doc(root):
-    """Ensure docs/testing.md covers every CI job, Makefile target, .tftest.hcl, and pre-ci test file."""
+    """Ensure docs/testing.md covers every CI job, Makefile target, .tftest.hcl, and pre-ci test file, and that every
+    row claiming a test on AWS cites the probe record."""
     wf_dir = root / ".github/workflows"
     makefile = root / "Makefile"
     doc_path = root / TESTING_DOC
@@ -122,8 +125,9 @@ def check_testing_doc(root):
         return [f"{TESTING_DOC}:0: testing-doc: missing testing documentation"]
 
     in_table = False
-    where_col = cmd_col = job_col = None
+    where_col = cmd_col = job_col = claim_col = None
     where_paths, job_tokens, make_refs = set(), set(), set()
+    uncited = []
     for line in doc_path.read_text(encoding="utf-8").splitlines():
         stripped = line.strip()
         if not stripped.startswith("|"):
@@ -137,9 +141,13 @@ def check_testing_doc(root):
                 where_col = cols.index("Where") if "Where" in cols else None
                 cmd_col = cols.index("Command")
                 job_col = cols.index("CI job")
+                claim_col = cols.index("Claim") if "Claim" in cols else None
             continue
         if all(c and set(c) <= {"-", ":"} for c in cols):
             continue
+        if claim_col is not None and claim_col < len(cols) and cols[claim_col].startswith("Tested on AWS") \
+                and PROBE_RECORD not in stripped:
+            uncited.append(cols[0])
         if where_col is not None and where_col < len(cols):
             for span in re.findall(r"`([^`]+)`", cols[where_col]):
                 norm = span.strip().rstrip("/")
@@ -157,7 +165,7 @@ def check_testing_doc(root):
     if not in_table:
         return [f"{TESTING_DOC}:0: testing-doc: no method table with Command and CI job columns"]
 
-    errors = []
+    errors = [f"{TESTING_DOC}:0: testing-doc: row `{m}` claims a test on AWS and does not cite `docs/{PROBE_RECORD}`" for m in uncited]
     if wf_dir.is_dir():
         for wf in sorted(wf_dir.iterdir()):
             if wf.is_file() and wf.suffix in {".yml", ".yaml"}:
