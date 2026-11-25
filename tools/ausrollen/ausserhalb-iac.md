@@ -2819,6 +2819,7 @@ PY
     fi
     kubectl --context "$I" -n core delete pod b6-archive-probe b6-restore-probe b6-restore-verify --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
     kubectl --context "$I" -n core delete cm b6-archive-probe-helper --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+    kubectl --context "$I" -n core delete networkpolicy b6-archive-probe-egress b6-archive-probe-ingress --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
     kubectl --context "$I" -n core delete secret b6-restore-db --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
     kubectl --context "$I" delete clusterspiffeid b6-archive-probe --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
     kubectl --context "$I" -n zentrale delete pod b6-restore-db-admin --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
@@ -2861,6 +2862,32 @@ data:
     svid_file_name = "svid.pem"
     svid_key_file_name = "svid_key.pem"
     svid_bundle_file_name = "svid_bundle.pem"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: b6-archive-probe-egress
+  namespace: core
+spec:
+  podSelector: {matchLabels: {app: b6-archive-probe}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app.kubernetes.io/name: nexus-kernel, app.kubernetes.io/component: node}}}]
+      ports: [{protocol: TCP, port: 8443}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: b6-archive-probe-ingress
+  namespace: core
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: nexus-kernel, app.kubernetes.io/component: node}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: b6-archive-probe}}}]
+      ports: [{protocol: TCP, port: 8443}]
 ---
 apiVersion: v1
 kind: Pod
