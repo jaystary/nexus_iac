@@ -61,6 +61,19 @@
       }
     },
     {
+      "name": "jv",
+      "version": "6.0.3",
+      "released": "2026-08-06",
+      "source": "https://github.com/santhosh-tekuri/jsonschema/releases/tag/v6.0.3",
+      "checksums": "https://api.github.com/repos/santhosh-tekuri/jsonschema/releases/tags/v6.0.3",
+      "platforms": {
+        "linux_amd64": {"url": "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-amd64.tar.gz", "member": "jv", "sha256": "36e9ab8481cc8e2cb27c8336decc9abdcbd606b05792ca88d6188e01ec28766b"},
+        "linux_arm64": {"url": "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-arm64.tar.gz", "member": "jv", "sha256": "a9b06c4d73bf3cbe9b3224aacef5329d96267c27febac1152db1ff1659550122"},
+        "darwin_amd64": {"url": "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-darwin-amd64.tar.gz", "member": "jv", "sha256": "f41e3541d0ba2b5f628d1a04701db3acefcf6aa1feb5c28e10f446dfc584952d"},
+        "darwin_arm64": {"url": "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-darwin-arm64.tar.gz", "member": "jv", "sha256": "d5962c5a7abe0c82be6b69bbed6bd5c9883462f13e0353ddca9878c46ec6ed6f"}
+      }
+    },
+    {
       "name": "pyyaml",
       "version": "6.0.3",
       "released": "2025-09-25",

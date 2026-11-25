@@ -17,10 +17,22 @@ HERE = Path(__file__).resolve().parent
 GOLDEN = HERE.parent / "host" / "chart" / "ci" / "nordwind-golden.yaml"
 
 # The kinds the workspace layer applies through Argo CD and prunes when a Stream goes (docs/SPEC.md 4.6; the layer's own
-# list is the ClusterRole in its deploy/throwaway-host/templates/argocd.yaml): (group, resource, kind, cluster-scoped).
+# list is the ClusterRole in its deploy/throwaway-host/templates/argocd.yaml, charts/installation/templates/host-appproject.yaml,
+# and charts/boundary/templates/delivery.yaml for Application stream-<name>-root pruned on sleeping/detached):
+# (group, resource, kind, cluster-scoped).
 LAYER = [
+    ("", "limitranges", "LimitRange", False),
+    ("", "resourcequotas", "ResourceQuota", False),
     ("", "secrets", "Secret", False),
+    ("", "serviceaccounts", "ServiceAccount", False),
     ("", "pods", "Pod", False),
+    ("batch", "cronjobs", "CronJob", False),
+    ("batch", "jobs", "Job", False),
+    ("networking.k8s.io", "networkpolicies", "NetworkPolicy", False),
+    ("rbac.authorization.k8s.io", "clusterroles", "ClusterRole", True),
+    ("rbac.authorization.k8s.io", "clusterrolebindings", "ClusterRoleBinding", True),
+    ("rbac.authorization.k8s.io", "roles", "Role", False),
+    ("rbac.authorization.k8s.io", "rolebindings", "RoleBinding", False),
     ("scheduling.k8s.io", "priorityclasses", "PriorityClass", True),
     ("flowcontrol.apiserver.k8s.io", "flowschemas", "FlowSchema", True),
     ("flowcontrol.apiserver.k8s.io", "prioritylevelconfigurations", "PriorityLevelConfiguration", True),
@@ -31,6 +43,7 @@ LAYER = [
     ("gateway.networking.k8s.io", "tlsroutes", "TLSRoute", False),
     ("snapshot.storage.k8s.io", "volumesnapshots", "VolumeSnapshot", False),
     ("cilium.io", "ciliumnetworkpolicies", "CiliumNetworkPolicy", False),
+    ("argoproj.io", "applications", "Application", False),
     ("argoproj.io", "appprojects", "AppProject", False),
     ("argoproj.io", "applicationsets", "ApplicationSet", False),
     ("monitoring.coreos.com", "prometheusrules", "PrometheusRule", False),

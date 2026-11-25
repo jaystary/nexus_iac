@@ -43,10 +43,58 @@ spec:
         - m7i
   workspaces:
     labelPrefix: ws.nordwind.example.org
+    installationReady: false
+    installationChart:
+      commit: dbed72ebd1ebc11760e4fcac89f266f6d09f29c0
+      version: 0.1.0
+      digest: sha256:3333333333333333333333333333333333333333333333333333333333333333
     controller:
       namespace: ws-ctrl
       serviceAccount: workspace-controller-sa
       webhookSecretName: git-webhook-hmac
+      image:
+        tag: 0.1.0
+        digest: sha256:4444444444444444444444444444444444444444444444444444444444444444
+    catalogSources: []
+    modelTokensPerDay: 10000000
+    capacity:
+      cpu: "16"
+      memory: 64Gi
+    sizes:
+      small:
+        controlPlane:
+          cpu: 500m
+          memory: 1Gi
+          storage: 5Gi
+          ephemeralStorage: 2Gi
+        workloads:
+          cpu: "2"
+          memory: 4Gi
+          storage: 20Gi
+          ephemeralStorage: 10Gi
+          pods: 30
+          claims: 10
+          objects: 50
+    rings:
+      "0":
+        vclusterVersion: 0.38.0
+        boundaryChart:
+          version: 0.1.0
+          digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+        kubernetesVersion: 1.36.6
+        corednsVersion: 1.15.0
+        snapshotVersion: 3.14.10-alpine3.24
+    dataClasses:
+      - public
+      - normal
+      - confidential
+    hostedModelClearance: normal
+    snapshots:
+      everyHours: 24
+      keep: 7
+    runtimesAllowed:
+      - runc
+      - kata-clh-runtime-rs
   grundlageVorForgejo: true
   account: "999988887777"
   region: eu-central-1
@@ -73,7 +121,7 @@ spec:
   factory: werk
   host:
     chart:
-      version: 0.1.11
+      version: 0.1.12
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     observability:
       version: 0.1.1

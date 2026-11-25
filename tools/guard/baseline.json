@@ -2,7 +2,7 @@
  "account": {
   "docs/origin.md": 1,
   "infra/konto/README.md": 2,
-  "infra/spiegel/chart-oci.sh": 2,
+  "infra/spiegel/chart-oci.sh": 1,
   "infra/spiegel/images.txt": 1,
   "infra/zentrale/values.yaml": 1
  },

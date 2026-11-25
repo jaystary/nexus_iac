@@ -32,10 +32,10 @@ case $2 in
     ;;
   vcluster)
     source=charts.loft.sh/vcluster
-    version=0.37.3
-    url=https://charts.loft.sh/charts/vcluster-0.37.3.tgz
-    sha256=96ac5c5fb841c8708991b04382b81971405788378f7dbc413ec2fdb67f1d95dc
-    mtime=202610051851.02
+    version=0.38.0
+    url=https://charts.loft.sh/charts/vcluster-0.38.0.tgz
+    sha256=01bb304b1aa201971a53c117d78ba709811e7388d2dca2b87a2d24f131045bc7
+    mtime=2611171455.13 # two-digit year: 2026
     ;;
   spire)
     source=spiffe.github.io/helm-charts-hardened/spire

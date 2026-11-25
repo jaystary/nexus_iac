@@ -1,4 +1,4 @@
-"""Input lint of the keys the host roots and the Zentrale read (docs/SPEC.md 4.12): each refusal names its key."""
+"""Input lint of the keys the host roots, Zentrale, and infra/installation read (docs/SPEC.md 4.12): each refusal names its key."""
 
 import copy
 import json
@@ -15,7 +15,7 @@ ADMIN = "arn:aws:iam::999988887777:user/fabrik-admin"
 def findings(change, konto=None):
     doc = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
     change(doc["spec"])
-    return check.validate(copy.deepcopy(doc), SCHEMA) + check.manifest_findings_of(doc, "nordwind.yaml", konto)
+    return check.validate_schema(copy.deepcopy(doc)) + check.manifest_findings_of(doc, "nordwind.yaml", konto)
 
 
 def one(testcase, change, text):
@@ -32,8 +32,8 @@ class HostKeys(unittest.TestCase):
         one(self, lambda spec: spec["kubernetes"].update(minor="1.37", nodeRelease="1.37.0-20261012"), "$.spec.kubernetes.minor")
 
     def test_every_version_is_pinned(self):
-        one(self, lambda spec: spec["kubernetes"].pop("nodeRelease"), "$.spec.kubernetes: nodeRelease missing")
-        one(self, lambda spec: spec["kubernetes"]["addons"].pop("ebsCsi"), "$.spec.kubernetes.addons: ebsCsi missing")
+        one(self, lambda spec: spec["kubernetes"].pop("nodeRelease"), "missing property 'nodeRelease'")
+        one(self, lambda spec: spec["kubernetes"]["addons"].pop("ebsCsi"), "missing property 'ebsCsi'")
 
     def test_a_pid_limit_above_the_layers_bound(self):
         one(self, lambda spec: spec["knoten"].update(podPidsLimit=5000), "$.spec.knoten.podPidsLimit")
@@ -85,11 +85,11 @@ class HostKeys(unittest.TestCase):
         one(self, lambda spec: spec["knoten"].update(sandboxed={"instanceFamilies": []}), "$.spec.knoten.sandboxed.instanceFamilies")
         one(self, lambda spec: spec["knoten"].update(sandboxed={"instanceFamilies": ["m7i", "m7i"]}), "$.spec.knoten.sandboxed.instanceFamilies")
         one(self, lambda spec: spec["knoten"].update(sandboxed={"instanceFamilies": ["M7I"]}), "$.spec.knoten.sandboxed.instanceFamilies[0]")
-        one(self, lambda spec: spec["knoten"].update(sandboxed={"unknown": True}), "$.spec.knoten.sandboxed: unknown field unknown")
+        one(self, lambda spec: spec["knoten"].update(sandboxed={"unknown": True}), "additional properties 'unknown' not allowed")
 
     def test_keys_of_the_factory_model_are_gone(self):
-        one(self, lambda spec: spec.update(factoryKnoten=1), "unknown field factoryKnoten")
-        one(self, lambda spec: spec["registry"].update(bauRepositories=["werkbank"]), "unknown field bauRepositories")
+        one(self, lambda spec: spec.update(factoryKnoten=1), "additional properties 'factoryKnoten' not allowed")
+        one(self, lambda spec: spec["registry"].update(bauRepositories=["werkbank"]), "additional properties 'bauRepositories' not allowed")
 
     def test_observability_alert_receiver_target_port(self):
         self.assertEqual(findings(lambda spec: spec.update(observability={"alertReceiver": "https://am.example.org/alerts"})), [])
@@ -125,7 +125,7 @@ class Zentrale(unittest.TestCase):
         for keys in [("datenbank",), ("eintritt",), ("identity",), ("git",), ("workspaces", "controller")]:
             doc = copy.deepcopy(example)
             del check.dig(doc["spec"], *keys[:-1])[keys[-1]]
-            self.assertEqual(check.validate(copy.deepcopy(doc), SCHEMA), [], keys)  # optional for the schema
+            self.assertEqual(check.validate_schema(copy.deepcopy(doc)), [], keys)  # optional for the schema
             found = check.manifest_findings_of(doc, "nordwind.yaml", zentrale=True)
             self.assertTrue(found, keys)
             self.assertTrue(all(f.startswith(f"nordwind.yaml: spec.{'.'.join(keys)}") and "required with a Zentrale" in f
@@ -168,8 +168,67 @@ class Zentrale(unittest.TestCase):
 
     def test_every_required_field_names_a_key_of_the_example(self):
         example = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
-        for keys in check.ZENTRALE_PFLICHT:
+        for keys in check.ZENTRALE_PFLICHT + check.WORKSPACES_PFLICHT:
             self.assertIsNotNone(check.dig(example["spec"], *keys), keys)
+
+
+class WorkspacesKeys(unittest.TestCase):
+    def test_controller_namespace_cannot_start_with_stream_prefix(self):
+        one(self, lambda spec: spec["workspaces"]["controller"].update(namespace="stream-ctrl"), "$.spec.workspaces.controller.namespace")
+
+    def test_git_token_secret_name_is_reserved(self):
+        one(self, lambda spec: spec["workspaces"]["controller"].update(webhookSecretName="git-token"), "git-token")
+
+    def test_hosted_model_clearance_must_be_in_data_classes(self):
+        one(self, lambda spec: spec["workspaces"].update(hostedModelClearance="restricted"), "hostedModelClearance")
+
+    def test_installation_chart_commit_must_match_layer_pin(self):
+        one(
+            self,
+            lambda spec: spec["workspaces"]["installationChart"].update(commit="0" * 40),
+            "spec.workspaces.installationChart.commit",
+        )
+        one(
+            self,
+            lambda spec: spec["workspaces"]["installationChart"].pop("commit"),
+            "missing property 'commit'",
+        )
+
+    def test_workspaces_keys_are_required_when_spec_git_is_set(self):
+        for keys in check.WORKSPACES_PFLICHT:
+            def drop(spec, k=keys):
+                del check.dig(spec, *k[:-1])[k[-1]]
+            one(self, drop, f"spec.{'.'.join(keys)} is required with spec.git")
+
+    def test_installation_ready_requires_chart_image_and_repo(self):
+        def enable_without_chart(spec):
+            spec["workspaces"]["installationReady"] = True
+            spec["workspaces"].pop("installationChart")
+        one(self, enable_without_chart, "spec.workspaces.installationChart")
+
+        def enable_without_image(spec):
+            spec["workspaces"]["installationReady"] = True
+            spec["workspaces"]["controller"].pop("image")
+        one(self, enable_without_image, "spec.workspaces.controller.image")
+
+        def enable_without_git(spec):
+            spec["workspaces"]["installationReady"] = True
+            spec.pop("git")
+            spec.pop("identity")
+        one(self, enable_without_git, "spec.git.declarationRepo")
+
+    def test_webhook_secret_name_must_be_dns_label(self):
+        one(self, lambda spec: spec["workspaces"]["controller"].update(webhookSecretName="git.webhook.hmac"), "$.spec.workspaces.controller.webhookSecretName")
+
+    def test_ring_key_must_be_non_negative_integer(self):
+        def bad_ring(spec):
+            spec["workspaces"]["rings"] = {"canary": spec["workspaces"]["rings"]["0"]}
+        one(self, bad_ring, "invalid propertyName 'canary'")
+
+    def test_empty_rings_or_sizes_refused_by_jv(self):
+        one(self, lambda spec: spec["workspaces"].update(rings={}), "minProperties")
+        one(self, lambda spec: spec["workspaces"].update(sizes={}), "minProperties")
+
 
 if __name__ == "__main__":
     unittest.main()

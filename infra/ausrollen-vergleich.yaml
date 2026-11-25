@@ -87,9 +87,14 @@ pruefungen:
     befehl: [tofu, -chdir=infra/zentrale/keycloak, state, list]
     beziehung: gleich-nach-namen
     weglassen: []
-  - id: bootstrap-quelle
-    schritt: forgejo-main
-    befehl: [kubectl, --context, <installation>, get, applications.argoproj.io, bootstrap, -n, argocd, -o, 'jsonpath={.spec.source.repoURL} {.spec.source.path} {.spec.source.targetRevision}']
+  - id: host-application
+    schritt: cell-addons
+    befehl: [kubectl, --context, <installation>, get, applications.argoproj.io, host, -n, argocd, -o, 'jsonpath={.spec.source.repoURL} {.spec.source.path} {.spec.source.targetRevision} {.status.sync.status} {.status.health.status}']
+    beziehung: gleich-nach-namen
+    weglassen: []
+  - id: installation-application
+    schritt: installation-ready
+    befehl: [kubectl, --context, <installation>, get, applications.argoproj.io, installation, -n, argocd, -o, 'jsonpath={.spec.sources[*].repoURL} {.spec.sources[*].targetRevision} {.status.sync.status} {.status.health.status}']
     beziehung: gleich-nach-namen
     weglassen: []
   - id: zustand-forgejo-sicherung
@@ -142,9 +147,19 @@ pruefungen:
     befehl: [kubectl, --context, <installation>, get, storageclasses, -o, 'jsonpath={range .items[*]}{.metadata.name}={.parameters.kmsKeyId}{.parameters.fileSystemId}{"\n"}{end}']
     beziehung: erwartet-verschieden
     weglassen: ['^[^=]*=']
+  - id: volumesnapshotclasses
+    schritt: bootstrap-sync
+    befehl: [kubectl, --context, <installation>, get, volumesnapshotclasses, -o, 'jsonpath={range .items[*]}{.metadata.name} {.driver} {.deletionPolicy}{"\n"}{end}']
+    beziehung: gleich
+    weglassen: []
+  - id: entry-gateway
+    schritt: bootstrap-sync
+    befehl: [kubectl, --context, <installation>, get, gateways.gateway.networking.k8s.io, entry, -n, agentgateway-system, -o, 'jsonpath={.spec.gatewayClassName} {.spec.listeners[*].port} {.status.conditions[?(@.type=="Programmed")].status}']
+    beziehung: gleich
+    weglassen: []
   - id: applications
     schritt: bootstrap-sync
-    befehl: [kubectl, --context, <installation>, get, applications.argoproj.io, -n, argocd, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.project} {.spec.source.repoURL} {.spec.source.path} {.spec.source.targetRevision} {.spec.destination.server} {.spec.destination.namespace} {.status.sync.status} {.status.health.status}{"\n"}{end}']
+    befehl: [kubectl, --context, <installation>, get, applications.argoproj.io, -n, argocd, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.project} {.spec.source.repoURL} {.spec.source.path} {.spec.source.targetRevision} {.spec.sources[*].repoURL} {.spec.sources[*].targetRevision} {.spec.destination.server} {.spec.destination.namespace} {.status.sync.status} {.status.health.status}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
     erklaert:
@@ -212,6 +227,11 @@ pruefungen:
     befehl: [kubectl, --context, <installation>, get, networkpolicies, -A, -o, 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.podSelector.matchLabels} {.spec.policyTypes[*]}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
+  - id: cilium-netzregeln
+    schritt: installation-ready
+    befehl: [kubectl, --context, <installation>, get, ciliumnetworkpolicies, -A, -o, 'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.endpointSelector.matchLabels}{"\n"}{end}']
+    beziehung: gleich-nach-namen
+    weglassen: []
   # Names, role references and each subject as kind:namespace/name; the rules themselves are not read. EKS manages the
   # eks:* roles and bindings and changes them with the platform version, which eks-cluster compares. No label or annotation
   # that marks an object as EKS-managed is read by a declared path (none is known and checked on a cluster), so only an
@@ -242,31 +262,15 @@ pruefungen:
     befehl: [kubectl, --context, <installation>, get, 'validatingadmissionpolicies,validatingadmissionpolicybindings', -o, 'jsonpath={range .items[*]}{.kind} {.metadata.name} {.spec.policyName} {.spec.failurePolicy} {.spec.validationActions[*]}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
-  - id: factory
-    schritt: factory-ready
-    befehl: [kubectl, --context, <installation>, get, factories.fabrik.example.org, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.mode} {.spec.runtime} {.spec.datenklasse} {.spec.streams[*].name}{"\n"}{end}{range .items[*].status.conditions[*]}{.type}={.status}{"\n"}{end}']
+  - id: applicationsets
+    schritt: installation-ready
+    befehl: [kubectl, --context, <installation>, get, applicationsets.argoproj.io, -n, argocd, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.template.spec.project}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
-  # Quota and limit ranges of bau and bau-jobs (infra/basis) and of each Stream namespace (Factory Operator).
+  # Quota and limit ranges written per Stream by the workspace layer's boundary chart.
   - id: kontingente
-    schritt: factory-ready
+    schritt: installation-ready
     befehl: [kubectl, --context, <installation>, get, 'resourcequotas,limitranges', -A, -o, 'jsonpath={range .items[*]}{.kind} {.metadata.namespace}/{.metadata.name} {.spec.hard} {.spec.limits}{"\n"}{end}']
-    beziehung: gleich-nach-namen
-    weglassen: []
-  - id: charter-unternehmen
-    schritt: charters
-    befehl: [kubectl, --context, <installation>, get, applications.argoproj.io, 'fab-<factory>-charter-unternehmen', -n, argocd, -o, 'jsonpath={.spec.source.path} {.spec.source.directory.include} {.status.sync.status} {.status.health.status}']
-    beziehung: gleich-nach-namen
-    weglassen: []
-  - id: capabilities-application
-    schritt: capabilities
-    befehl: [kubectl, --context, <installation>, get, applications.argoproj.io, 'fab-<factory>-kontext-unternehmen', -n, argocd, -o, 'jsonpath={.spec.source.repoURL} {.spec.source.path} {.status.sync.status} {.status.health.status}']
-    beziehung: gleich-nach-namen
-    weglassen: []
-  # The capability containers live in the Factory's vCluster; the host sees their synced Pods with the operator's labels.
-  - id: capability-container
-    schritt: capabilities
-    befehl: [kubectl, --context, <installation>, get, pods, -n, 'fab-<factory>', -l, fabrik.example.org/capability, -o, 'jsonpath={range .items[*]}{.metadata.labels.fabrik\.example\.org/capability} {.metadata.labels.fabrik\.example\.org/capability-version} {.spec.containers[*].image}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
 ausnahmen:
@@ -326,3 +330,11 @@ ausnahmen:
     grund: "Reads files of the repository, nothing in the Cell."
   - schritt: cell-verzeichnis-2-gepusht
     grund: "Commit and push by the coordinator; its trace in the Cell is what the Factory Operator makes of the pushed files, compared by the rows of factory-ready."
+  - schritt: installation
+    grund: "Output-only root infra/installation holds zero managed resources (empty tofu state list); its output reaches the declaration repository and shows in installation-application, applicationsets and cilium-netzregeln."
+  - schritt: installation-diff
+    grund: "Read-only diff between infra/installation output and origin/main:installation.yaml of the declaration repository; writes nothing."
+  - schritt: preflight
+    grund: "Read-only account and quota preflight check; writes nothing."
+  - schritt: identity-discovery
+    grund: "Read-only OIDC discovery check against Keycloak; the realm state is compared by zustand-zentrale-realm."

@@ -49,7 +49,39 @@ data "terraform_remote_state" "cell" {
 }
 
 locals {
-  cell_out = one(data.terraform_remote_state.cell[*].outputs)
+  # Certificate: the public CA certificate of Forgejo's current CertificateRequest revision (never reads a Secret).
+  zertifikate = { for k, v in {
+    zentraleCa = { namespace = "zentrale", name = "forgejo-tls", feld = "ca" }
+  } : k => v if local.standalone }
+}
+
+data "kubernetes_resources" "zertifikat" {
+  for_each       = local.zertifikate
+  api_version    = "cert-manager.io/v1"
+  kind           = "Certificate"
+  namespace      = each.value.namespace
+  field_selector = "metadata.name=${each.value.name}"
+}
+
+data "kubernetes_resources" "anfragen" {
+  for_each    = local.zertifikate
+  api_version = "cert-manager.io/v1"
+  kind        = "CertificateRequest"
+  namespace   = each.value.namespace
+}
+
+locals {
+  zertifikat = { for k, v in local.zertifikate : k => try(one(data.kubernetes_resources.zertifikat[k].objects), null) }
+  # one() refuses two different certificates for one key.
+  ca = { for k, v in local.zertifikate : k => one(distinct([for r in try(concat(data.kubernetes_resources.anfragen[k].objects), []) : trimspace(base64decode(r.status[v.feld]))
+    if try(r.status[v.feld], null) != null && try(local.zertifikat[k].metadata.uid, null) != null
+    && anytrue([for o in try(r.metadata.ownerReferences, []) : o.uid == local.zertifikat[k].metadata.uid])
+  && try(r.metadata.annotations["cert-manager.io/certificate-revision"], "") == tostring(try(local.zertifikat[k].status.revision, ""))])) }
+
+  cell_out   = one(data.terraform_remote_state.cell[*].outputs)
+  forgejo_ca = try(local.ca["zentraleCa"], null)
+  # Single local matching infra/zentrale/wurzel output declaration_repo_url; shared by AppProject sourceRepos and Application installation.
+  declaration_repo_url = try(local.spec.git.declarationRepo, null) != null ? "https://forgejo.zentrale.svc.cluster.local:8444/${local.spec.git.declarationRepo}.git" : null
   # Each value of the chart's .Values.rueck: the id part of an ARN the installation's names give (regex refuses another
   # account or region), or an output of infra/cell; while one does not exist yet, the marker the chart's template
   # host.yaml leaves its file out for.
@@ -58,6 +90,7 @@ locals {
     ebsSchluessel              = regex(local.kms, local.cell_out.ebs_key_arn)[0]
     karpenterSicherheitsgruppe = local.cell_out.cluster.security_group_id
     karpenterSubnetz           = local.cell_out.karpenter_subnet_id
+    zentraleCa                 = local.forgejo_ca
   } : {} : k => coalesce(v, "<<rueck:${k}>>") }
 
   # Argo CD's access to the registry without a static key: a 12 h token for the role of this namespace
@@ -151,8 +184,16 @@ resource "helm_release" "project" {
     kind       = "AppProject"
     metadata   = { name = "default", namespace = "argocd", labels = local.labels }
     spec = {
-      # This repository's two charts, and the charts the host chart's Applications pull by digest from the mirror; this cluster only.
-      sourceRepos                = concat([for name, _ in local.pakete : "oci://${local.paket}/${name}"], [for chart in local.rights.ociCharts : "oci://${local.registry}/${chart}"])
+      # This repository's two charts, the charts the host chart's Applications pull by digest from the mirror, and (for an
+      # installation with spec.git) the workspace layer's installation chart and declaration repository; this cluster only.
+      sourceRepos = concat(
+        [for name, _ in local.pakete : "oci://${local.paket}/${name}"],
+        [for chart in local.rights.ociCharts : "oci://${local.registry}/${chart}"],
+        local.declaration_repo_url != null ? [
+          "oci://${local.registry}/nexus-workspaces/charts/installation",
+          local.declaration_repo_url,
+        ] : [],
+      )
       destinations               = [{ server = local.in_cluster, namespace = "*" }]
       clusterResourceWhitelist   = local.rights.clusterResourceWhitelist
       namespaceResourceWhitelist = local.rights.namespaceResourceWhitelist

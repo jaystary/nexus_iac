@@ -1,0 +1,131 @@
+{{- /* Controller namespace and Secrets Manager access for workspace-controller (docs/SPEC.md 4.8, U24 Option B).
+     The host chart is the single writer of the namespace and its ExternalSecrets; infra/external-secrets declares the
+     IRSA role <installation>-eso-<namespace> and both Secrets Manager containers (<webhookSecretName> and git-token). */ -}}
+{{- with (.Values.spec.workspaces.controller | default dict) }}
+{{- if .namespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .namespace }}
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v{{ $.Values.spec.kubernetes.minor }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-secrets
+  namespace: {{ .namespace }}
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::{{ $.Values.installation.konto }}:role/{{ $.Values.installation.name }}-eso-{{ .namespace }}
+automountServiceAccountToken: false
+---
+# The operator may request a token for this one ServiceAccount (rbac.serviceAccountTokenCreate is off in its chart).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: external-secrets-token
+  namespace: {{ .namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [external-secrets]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: external-secrets-token
+  namespace: {{ .namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: external-secrets-token
+subjects:
+  - kind: ServiceAccount
+    name: external-secrets
+    namespace: external-secrets
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: secrets-manager
+  namespace: {{ .namespace }}
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+      region: {{ $.Values.installation.region }}
+      auth:
+        jwt:
+          serviceAccountRef:
+            name: external-secrets
+---
+# HMAC secret of the declaration repository webhook (key current; decision 17: single key replaced on rotation + controller restart).
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ .webhookSecretName }}
+  namespace: {{ .namespace }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1114-workspaces
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: {{ .webhookSecretName }}
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ $.Values.installation.factory }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1114-workspaces
+  dataFrom:
+    - extract:
+        key: {{ $.Values.installation.secretPraefix }}/{{ .namespace }}/{{ .webhookSecretName }}
+---
+# Scoped Forgejo API token of workspace-controller-git (U24 Option B), filled by infra/forgejo-bau (schicht).
+# Rotation: replace the value in Secrets Manager and restart the controller deployment.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: git-token
+  namespace: {{ .namespace }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1114-workspaces
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: git-token
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ $.Values.installation.factory }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1114-workspaces
+  data:
+    - secretKey: token
+      remoteRef:
+        key: {{ $.Values.installation.secretPraefix }}/{{ .namespace }}/git-token
+{{- end }}
+{{- end }}

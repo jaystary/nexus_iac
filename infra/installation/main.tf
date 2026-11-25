@@ -1,0 +1,156 @@
+# Output-only root computing the workspace layer's installation.yaml (SPEC.md section 5).
+# Writes zero resources and never commits to Git; its output reaches the declaration repository via a pull request.
+
+terraform {
+  required_version = ">= 1.11.0"
+  backend "s3" {
+    key                  = "installation.tfstate"
+    workspace_key_prefix = "installations"
+    region               = "eu-central-1"
+    encrypt              = true
+    use_lockfile         = true
+  }
+}
+
+locals {
+  images_txt_file = var.images_txt_path != null ? var.images_txt_path : "${path.module}/../spiegel/images.txt"
+
+  mirror_lines = [
+    for raw in split("\n", file(local.images_txt_file)) : trimspace(raw)
+    if trimspace(raw) != "" && !startswith(trimspace(raw), "#")
+  ]
+
+  # Fail closed on unpinned lines or duplicate "<repo>:<tag>" entries in the mirror catalog.
+  mirror_by_tag = {
+    for line in local.mirror_lines :
+    "${regex("^([^@]+):([^:/@]+)@(sha256:[0-9a-f]{64})$", line)[0]}:${regex("^([^@]+):([^:/@]+)@(sha256:[0-9a-f]{64})$", line)[1]}" => line
+  }
+
+  spiegel_base = "${var.registry}/spiegel"
+
+  rings = {
+    for ring_id, ring in var.workspaces.rings : ring_id => {
+      vclusterChart     = "oci://${local.spiegel_base}/${local.mirror_by_tag["charts.loft.sh/vcluster:${ring.vclusterVersion}"]}"
+      boundaryChart     = "oci://${local.spiegel_base}/nexus-workspaces/charts/boundary:${ring.boundaryChart.version}@${ring.boundaryChart.digest}"
+      kubernetesVersion = ring.kubernetesVersion
+      images = merge(
+        {
+          vcluster   = "${local.spiegel_base}/${local.mirror_by_tag["ghcr.io/loft-sh/vcluster-oss:${ring.vclusterVersion}"]}"
+          kubernetes = "${local.spiegel_base}/${local.mirror_by_tag["ghcr.io/loft-sh/kubernetes:v${ring.kubernetesVersion}"]}"
+          coredns    = "${local.spiegel_base}/${local.mirror_by_tag["docker.io/coredns/coredns:${ring.corednsVersion}"]}"
+        },
+        ring.rewriteHostsVersion != null ? {
+          rewriteHosts = "${local.spiegel_base}/${local.mirror_by_tag["mirror.gcr.io/library/alpine:${ring.rewriteHostsVersion}"]}"
+        } : {},
+        ring.snapshotVersion != null ? {
+          snapshot = "${local.spiegel_base}/${local.mirror_by_tag["docker.io/library/python:${ring.snapshotVersion}"]}"
+        } : {},
+      )
+    }
+  }
+
+  identity = merge(
+    {
+      issuer      = var.identity_issuer
+      service     = "zentrale/keycloak"
+      port        = 8443
+      podSelector = { "app.kubernetes.io/name" = "keycloak" }
+      adminUrl    = var.identity_admin_url
+      # (proposal) SPEC.md section 5 fallback required by the layer schema also in standalone mode.
+      tokenProxyPath = "/identity/token"
+      groupClaim     = var.identity.groupClaim
+      groupScheme    = var.identity.groupScheme
+    },
+    var.issuer_ca_pem != null && trimspace(var.issuer_ca_pem) != "" ? {
+      certificateAuthority = "${trimspace(var.issuer_ca_pem)}\n"
+    } : {},
+  )
+
+  installation_base = {
+    name              = var.installation
+    factory           = var.factory
+    modelTokensPerDay = var.workspaces.modelTokensPerDay
+    capacity = {
+      cpu    = var.workspaces.capacity.cpu
+      memory = var.workspaces.capacity.memory
+    }
+    identity = local.identity
+    git = {
+      declarationRepo = var.git_declaration_repo_url
+      apiUrl          = var.git_api_url
+      provider        = "forgejo"
+      statusContext   = var.git_status_context
+    }
+    delivery = {
+      namespace      = "argocd"
+      podSelector    = { "app.kubernetes.io/name" = "argocd-application-controller" }
+      catalogSources = var.workspaces.catalogSources
+    }
+    controller = {
+      namespace         = var.workspaces.controller.namespace
+      podSelector       = { "app.kubernetes.io/name" = "workspace-controller" }
+      serviceAccount    = var.workspaces.controller.serviceAccount
+      identityClientId  = var.identity.controllerClientId
+      webhookSecretName = var.workspaces.controller.webhookSecretName
+    }
+    registry = {
+      url = "oci://${local.spiegel_base}"
+    }
+    entry = {
+      gateway            = "agentgateway-system/entry"
+      dataPlaneNamespace = "agentgateway-system"
+      podSelector        = { "gateway.networking.k8s.io/gateway-name" = "entry" }
+      domain             = var.entry_domain
+    }
+    host = {
+      apiServerEgress = "cniEntity"
+      cniPolicyKind   = "CiliumNetworkPolicy"
+      dns = {
+        namespace   = "kube-system"
+        podSelector = { "k8s-app" = "kube-dns" }
+        port        = 53
+      }
+    }
+    storage = {
+      controlPlaneClass   = "gp3-retain"
+      volumeSnapshotClass = "ebs-delete"
+    }
+    rings = local.rings
+    sizes = var.workspaces.sizes
+    pools = {
+      controlPlane = {
+        nodeSelector = var.steuerung_selector
+      }
+      shared = {
+        nodeSelector = {
+          "${var.workspaces.labelPrefix}/pool" = "shared"
+        }
+      }
+      own = {
+        provisioner        = "karpenter"
+        nodeClass          = "default"
+        sandboxedNodeClass = "sandboxed"
+      }
+    }
+    runtimes = {
+      allowed   = var.workspaces.runtimesAllowed
+      sandboxed = "kata-clh-runtime-rs"
+    }
+    dataClasses          = var.workspaces.dataClasses
+    hostedModelClearance = var.workspaces.hostedModelClearance
+    snapshots = {
+      everyHours = var.workspaces.snapshots.everyHours
+      keep       = var.workspaces.snapshots.keep
+    }
+    labelPrefix = var.workspaces.labelPrefix
+  }
+
+  installation_declassifications = var.workspaces.declassifications == null ? {} : {
+    declassifications = var.workspaces.declassifications
+  }
+
+  installation_doc = {
+    schema       = "workspaces/v1"
+    installation = merge(local.installation_base, local.installation_declassifications)
+  }
+}

@@ -12,6 +12,7 @@ spec:
     labelPrefix: ws.suedwind.example.org
     controller:
       namespace: suedwind-controller
+      webhookSecretName: hook-secret-sued
   observability:
     alertReceiver: https://alertmanager.suedwind.example.org/alertmanager
   namen:
