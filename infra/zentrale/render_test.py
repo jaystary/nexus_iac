@@ -4,7 +4,7 @@ passes (what the root reads back from AWS is invented here), and checks what iss
 
     python3 infra/zentrale/render_test.py
 
-Needs helm on PATH (make pre-ci puts the pinned one there). Standard library only.
+Needs helm on PATH and PyYAML (make pre-ci puts the pinned ones there).
 """
 import importlib.util
 import json
@@ -14,8 +14,11 @@ import subprocess
 import tempfile
 import unittest
 
+import yaml
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CHART = ROOT / "infra" / "zentrale"
+HOST_GOLDEN = ROOT / "infra" / "host" / "chart" / "ci" / "nordwind-golden.yaml"
 
 
 def _check():
@@ -39,6 +42,7 @@ def values(name):
         "forgejoWebhookHosts": [f"workspace-controller.{spec['workspaces']['controller']['namespace']}.svc.cluster.local"],
         "controllerNamespace": spec["workspaces"]["controller"]["namespace"],
         "labelPrefix": spec["workspaces"]["labelPrefix"],
+        "rotation": eingabe.get("rotation", 0),
         "deklaration": {
             "organisation": spec["git"]["declarationRepo"].split("/")[0],
             "url": f"https://forgejo.zentrale.svc.cluster.local:8444/{spec['git']['declarationRepo']}.git",
@@ -85,6 +89,18 @@ def kind_name(doc):
     return (kind.group(1) if kind else "", name.group(1) if name else "")
 
 
+
+def secret_writing_hooks(objs, namespace):
+    """Hook Jobs whose ServiceAccount a Role or ClusterRole lets create, update or patch Secrets; namespace is the release's."""
+    schreibende = {r["metadata"]["name"] for r in objs if r["kind"] in ("Role", "ClusterRole") and any(
+        {"secrets", "*"} & set(x.get("resources") or []) and {"create", "update", "patch", "*"} & set(x.get("verbs") or [])
+        for x in r.get("rules") or [])}
+    konten = {(s.get("namespace") or b["metadata"].get("namespace") or namespace, s["name"]) for b in objs
+              if b["kind"] in ("RoleBinding", "ClusterRoleBinding") and b["roleRef"]["name"] in schreibende
+              for s in b.get("subjects") or [] if s["kind"] == "ServiceAccount"}
+    return {j["metadata"]["name"] for j in objs if j["kind"] == "Job" and "helm.sh/hook" in (j["metadata"].get("annotations") or {})
+            and (j["metadata"].get("namespace") or namespace, j["spec"]["template"]["spec"].get("serviceAccountName", "default")) in konten}
+
 class Render(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -115,6 +131,27 @@ class Render(unittest.TestCase):
             tragen = [kind_name(d) for d in pods
                       if not re.search(r"(?m)^\s*automountServiceAccountToken: false$", d) or "serviceAccountToken:" in d]
             self.assertEqual(sorted(set(tragen) - erlaubt), [], name)
+
+    def test_no_secret_value_is_rendered(self):
+        # Issue #10: every Secret comes from External Secrets. No Secret with data or stringData in the release or in the host
+        # chart's committed render, and no hook Job whose account may write a Secret, but forgejo-admin: only Forgejo mints
+        # its token (docs/SPEC.md 6.8).
+        host = [d for d in re.split(r"(?m)^---\s*$", HOST_GOLDEN.read_text(encoding="utf-8")) if d.strip()]
+        for name, docs in dict(self.docs, host=host).items():
+            objs = [o for o in (yaml.safe_load(d) for d in docs) if o]
+            for o in objs:
+                if o["kind"] == "Secret":
+                    self.assertFalse(o.get("data") or o.get("stringData"), (name, o["metadata"]["name"]))
+            hooks = secret_writing_hooks(objs, "argocd" if name == "host" else "zentrale")
+            self.assertLessEqual(hooks, {"forgejo-admin"}, name)
+
+    def test_a_planted_secret_writing_hook_is_found(self):
+        # A wildcard resource and a binding without metadata.namespace (the form of keycloak.yaml) still count.
+        role = {"kind": "Role", "metadata": {"name": "w"}, "rules": [{"resources": ["*"], "verbs": ["create"]}]}
+        binding = {"kind": "RoleBinding", "metadata": {"name": "w"}, "roleRef": {"name": "w"}, "subjects": [{"kind": "ServiceAccount", "name": "h"}]}
+        job = {"kind": "Job", "metadata": {"name": "j", "annotations": {"helm.sh/hook": "pre-upgrade"}},
+               "spec": {"template": {"spec": {"serviceAccountName": "h"}}}}
+        self.assertEqual(secret_writing_hooks([role, binding, job], "zentrale"), {"j"})
 
     def test_the_certificate_carries_the_service_name_and_a_distinct_identity_host(self):
         service = "keycloak.zentrale.svc.cluster.local"

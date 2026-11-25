@@ -279,8 +279,6 @@ ausnahmen:
     grund: "Leaves nothing in the Cell; every kubectl check reads through the tunnel, so an unreachable API shows there as nicht-gelesen."
   - schritt: spiegel
     grund: "Copies images into spiegel/* of the registry the Cell owns; the list does not read the registry. Only the digests a Cell runs are compared (workloads, capability-container, with <registry> for the registry and its path); a mirrored image that no Pod runs is not seen."
-  - schritt: keycloak-admin
-    grund: "A person's login in the shell, nothing in the Cell; its effect is the realm compared by zustand-zentrale-realm."
   - schritt: erster-login
     grund: "The owner's first sign-in; its only trace in the Cell is a Secret, and this tool never reads a Secret, not even its name."
   - schritt: cell-factory

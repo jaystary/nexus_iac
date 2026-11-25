@@ -33,10 +33,10 @@ variable "eingabe" {
   description = "Path of this root's input file infra/zentrale/eingabe/<installation>.yaml; zentrale.schema.json next to it explains every field."
   validation {
     condition = can(yamldecode(file(var.eingabe))) && try(
-      length(setsubtract(keys(yamldecode(file(var.eingabe))), ["installation", "datenknoten", "forgejoAdmin"])) == 0 &&
+      length(setsubtract(keys(yamldecode(file(var.eingabe))), ["installation", "datenknoten", "forgejoAdmin", "rotation"])) == 0 &&
       contains(keys(yamldecode(file(var.eingabe))), "installation"),
     false)
-    error_message = "The input has exactly the fields of zentrale.schema.json: installation and optionally datenknoten, forgejoAdmin."
+    error_message = "The input has exactly the fields of zentrale.schema.json: installation and optionally datenknoten, forgejoAdmin, rotation."
   }
 }
 
@@ -66,6 +66,8 @@ locals {
       forgejoWebhookHosts = ["workspace-controller.${local.spec.workspaces.controller.namespace}.svc.cluster.local"]
       controllerNamespace = local.spec.workspaces.controller.namespace
       labelPrefix         = local.spec.workspaces.labelPrefix
+      # A new number reruns the Job datenbank-rollen and restarts Keycloak and Forgejo (SPEC 6.8).
+      rotation = try(local.eingabe.rotation, 0)
       deklaration = {
         organisation = split("/", local.spec.git.declarationRepo)[0]
         url          = "${local.forgejo_url}/${local.spec.git.declarationRepo}.git"

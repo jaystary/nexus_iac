@@ -35,6 +35,19 @@
         "aenderbar": "jederzeit",
         "text": "true: der Job läuft als Hook nach jedem Install und Update, Helm wartet auf ihn; scheitert er, scheitert dieses Apply. Zurück auf false entfernt Konto, Rolle und NetworkPolicies des Jobs; bau-admin und sein Secret bleiben."
       }
+    },
+    "rotation": {
+      "description": "Number of the last rotation of the Zentrale's Secrets (docs/SPEC.md 6.8). Raised by one in the rotation step of tools/ausrollen/ausserhalb-iac.md (issue #10), after the new values are in Secrets Manager and read back into the cluster: the next apply sets the database role passwords again and then restarts Keycloak and Forgejo.",
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "x-optional": true,
+      "x-wirkung": {
+        "kosten": "none",
+        "riskClass": 2,
+        "aenderbar": "jederzeit",
+        "text": "A raise without new values only restarts Keycloak (one pod at a time) and Forgejo (a short outage)."
+      }
     }
   }
 }

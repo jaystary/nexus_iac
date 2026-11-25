@@ -9,7 +9,7 @@ Außerhalb von IaC heißt hier: ein Schritt, den eine Person von Hand oder ein S
 | Handgriffe ohne API: Split Cost Allocation Data in der Billing-Konsole einschalten, vCPU-Quoten anheben, Zugriff auf die Abrechnung freigeben (`infra/preflight.sh` prüft nur) | by design, die Konsole bietet keine API | Admin | einmal je Konto | E23.346; ohne Abrechnung: E23.341 |
 | Erster Apply von `infra/konto` mit lokalem State außerhalb des Repositorys, dann `-migrate-state` in den eigenen Bucket; `make ausrollen` führt `infra/konto` erst aus, wenn der Bucket besteht | by design, der State-Bucket muss vor jedem State bestehen | Admin | einmal je Konto | E17.4 |
 | Secret mit der freigegebenen Empfänger-Adresse des Budgets in Secrets Manager anlegen (`spec.budgetDeckel.empfaengerSecret`); Agenten lesen und erzeugen es nie | Mensch muss handeln (Wert eines Menschen) | Admin | einmal je Konto | E17.4c |
-| Eingabedateien der neuen Cell schreiben: Manifest, Zentrale, Forgejo, `hold`, `ledger`, `fragen`, Digest und die Cell in `spec.budgetDeckel.installationen` der Kontodatei eintragen (`make ausrollen` wendet die Änderung des Budgetfilters mit `infra/konto` an; eine Cell außerhalb der Liste verweigert seit 18.11. kein Werkzeug mehr) | by design, Eingabedatei statt Schreiber | Koordinator | einmal je Cell | E23.321 |
+| Eingabedateien der neuen Cell schreiben: Manifest, Zentrale, `hold`, `ledger`, `fragen`, Digest und die Cell in `spec.budgetDeckel.installationen` der Kontodatei eintragen (`make ausrollen` wendet die Änderung des Budgetfilters mit `infra/konto` an; eine Cell außerhalb der Liste verweigert seit 18.11. kein Werkzeug mehr) | by design, Eingabedatei statt Schreiber | Koordinator | einmal je Cell | E23.321 |
 | Schlüssel des Modellanbieters als Secret der Factory in Secrets Manager anlegen, Name nach Spec 13 (OpenTofu hielte den Wert sonst im State) | Mensch muss handeln (Secret Dritter) | Inhaber | einmal je Factory | E23.347 (Spec 13) |
 | GitHub-App-Secret `werkstatt-runner/github-app`, nur wenn die Runner der Werkstatt ausgerollt werden | Mensch muss handeln (Secret Dritter) | Inhaber | einmal je Cell | E23.82c |
 | Schlüssel der Advisory-Prüfung im Schlüsselbund des Laptops (nicht in der Cell, nie im Repository) | Mensch muss handeln (Secret Dritter) | Inhaber | einmal je Laptop | E23.347 |
@@ -22,7 +22,6 @@ Außerhalb von IaC heißt hier: ein Schritt, den eine Person von Hand oder ein S
 | Stichprobe einer Capability-Freigabe: Der Lead signiert die gezogene Stichprobe, der Freigabe-PR wird gemergt (heute der synthetische Lead durch den Koordinator) | Mensch muss handeln (Signatur der Freigabe) | Signierer | je Release | E23.291 |
 | Schlaf und Aufwachen: Ein Mensch setzt die erklärte Einstellung in der Eingabe der Cell und wendet `infra/cell` an; `infra/installationen/schlaf.py` liest nur, der erste Schlaf läuft als Probe | Mensch entscheidet, der Schreiber bleibt OpenTofu | Koordinator | je Sitzung | E23.298 |
 | **B · Noch nicht deklarativ, wird ersetzt** | | | | |
-| Zugang des Keycloak-Bootstrap-Admins aus dem Secret `zentrale/keycloak-bootstrap` per `put-secret-value` nach `fabrik/<factory>/<installation>/zentrale/keycloak-bootstrap` kopieren (Wartepunkt `keycloak-admin`); den Container des Eintrags deklariert Lauf 1 der Wurzel der Zentrale (E23.350), von Hand ist nur der Wert | nicht gebaut: Die Wurzel der Zentrale soll die sechs Werte selbst erzeugen (A′) | Admin | einmal je Cell | E23.349 (Spec 51: „Folgeticket A′“) |
 | Nur Cell 01 (`spireSchluessel: seeder`): Image des Seeders `spireBootstrapAbbild` in `blaupause/cell-host/values.yaml` aus `spire-image-digest.txt` der gepinnten Image-Runde setzen (Wartepunkt `spire-abbild`); Cell 01 behält ihren von Hand gepinnten Digest in `addons/spire/server.yaml`, ein Wechsel startet `spire-server-0` neu | nicht gebaut: `pin.py` schreibt den Wert nicht; von Hand gesetzt aus `runde-20261118-1207-r53` | Koordinator | je Runde mit neuem `spire-bootstrap` | E23.348 |
 | `addons/spire/plattform.yaml` und `registrar-ausfuehrer.yaml` einer weiteren Cell: nur für Aktionsrunden (`act`), nicht Teil des Nachweises einer leeren Cell; heute von Hand gepflegt nur in Cell 01 | nicht gebaut | Koordinator | je Cell mit Aktionsrunden | E23.348 |
 | `bootstrap.sql` (Rollen und Datenbanken für Temporal und Event Log) als RDS-Master von Hand ausführen, vor dem Job `temporal-rolle` | nicht gebaut | Admin | einmal je Cell | E17.6 |
@@ -30,8 +29,6 @@ Außerhalb von IaC heißt hier: ein Schritt, den eine Person von Hand oder ein S
 | Images in die Registry der Cell kopieren: `make spiegel INSTALLATION=<installation>` (Skript, nur für eine Cell mit `registry.art: eigen`; in ein anderes Konto kopiert nichts) | nicht gebaut: kein deklarativer Katalog | Koordinator | einmal je Cell, je neuem Pin | E17.12 |
 | Image-Runde der `eigenbau/*`-Images (Lauf-Wurzel `infra/build`, `prepare.sh`) und Pin der Digests in die Dateien (`tools/stand/pin.py`, `pin_check.py`) | nicht gebaut: Pin und Runde ohne Sitzung | Koordinator | je Runde | E23.321 |
 | Keep-Tags `keep-running-*` im ECR je Pin (`tools/stand/pin.py --tag-ecr` und `tools/stand/keep.py --apply`, live in `r116b` geprüft) | teils gebaut: Pin- und Keep-Werkzeug setzen sie, automatischer Pin-Bot fehlt | Koordinator | je Runde | E13.151 |
-| Root-Push nach Forgejo `main` (`infra/forgejo-bau/root_push.sh`: Nachweis prüfen, Fast-Forward, Schutz von `main` wiederherstellen, `bau-ci-apply.sh`), danach Refresh der Application `bootstrap`; scheitert die Wiederherstellung des Schutzes, setzt ihn der Koordinator von Hand mit `bootstrap.py` zurück (so am 18.11.) | nicht gebaut: Pin-Bot und Webhook fehlen | Koordinator | je Runde | E23.321; Refresh: E13.161 |
-| `main` ins neue Forgejo bringen: der erste Push `infra/forgejo-bau/zell_push.sh <installation> <commit>` mit `HEAD` legt `main` an (Wartepunkt `forgejo-main`); kein Saat-Bundle, kein Spiegel der Zweige einer anderen Cell | teils gebaut: Skript, Aufruf von Hand | Koordinator | einmal je Cell | E14.16 |
 | Generatoren mit committeter Ausgabe (`infra/digest/plattform.py`, `infra/hold/plattform.py`, `infra/dokument-leser/plattform.py`, `infra/ledger/plattform.py`, `infra/cell-addons/kontext.py`, `infra/factory/hookd-declaration.py`): Lauf und Commit je Cell oder Factory | nicht gebaut: Das Chart soll sie rendern | Koordinator | je Änderung | E23.321 |
 | Digest einer weiteren Cell: `infra/digest/plattform.py` nimmt den Kosten-Bucket nur aus `infra/ledger/eingabe.json` und verweigert jede andere Cell, und die Token-Secrets `hold-writer-forgejo` und `gate-status-forgejo` schreibt nur der Seeder `bootstrap forgejo-kontext`, den Root mit `infra/lease/root.py` startet; der Wartepunkt `digest-plattform-da` bleibt offen und die Cell geht ohne Digest weiter | nicht gebaut | Koordinator | einmal je Cell | E23.348 |
 | CI-Plattform `infra/bau-ci/plattform`: `bau-ci-apply.sh` wendet nur einen Plan mit genau einer Release an; ein breiterer Plan wird von Hand geplant und angewendet | nicht gebaut für mehr als eine Release | Koordinator | je Runde mit breiterem Plan | E23.286; E23.324 |
@@ -73,7 +70,7 @@ Außerhalb von IaC heißt hier: ein Schritt, den eine Person von Hand oder ein S
 
 Nicht in der Tabelle, weil kein Schreiber: der SSM-Tunnel (`infra/tunnel.sh <installation>`, Wartepunkt `tunnel`) und die Port-Forwards des Laptops, die ein Mensch offen hält; sie ändern kein Objekt.
 
-**Anzahl:** A 16, B 26, C 10 (die 10 Einträge der Baseline mit 15 Treffern stehen in 9 Zeilen, dazu eine Zeile für die Schreiber, die der Lint nicht sieht), D 12; zusammen 64 Zeilen.
+**Anzahl:** A 16, B 22, C 9 (die 9 Einträge der Baseline mit 12 Treffern stehen in 8 Zeilen, dazu eine Zeile für die Schreiber, die der Lint nicht sieht), D 12; zusammen 59 Zeilen.
 
 Diese Liste hält nur die Durchsicht wahr: `make lint` meldet einen neuen Schreiber, wenn `tools/schreiber/lint.py` ein `kubectl` mit `apply`, `create`, `patch`, `replace`, `delete`, `annotate`, `label` oder `scale` oder ein `helm install` oder `upgrade` auf einer Zeile einer `.py`-, `.sh`-, `.go`-, `.tf`-, `.mk`-Datei oder des Makefiles findet, ein `metav1.*Options` in Go außerhalb von `cmd/`, `internal/` und `api/`, ein `backend "local"` oder eine State-Datei; nicht bewacht sind ein Schreibaufruf, dessen Verb auf einer anderen Zeile oder in einer Hülle steht (`M1.kube`, `L.realm`), jeder Schreibaufruf der AWS CLI (`aws ecr put-image`, `aws kms sign`, `aws secretsmanager put-secret-value`, E23.349), ein Job in einem Helm-Template (E23.330), JavaScript und Markdown, die Ausgabe der Generatoren in `make lint` (nur `make pre-ci` prüft sie) und die Wartepunkte selbst, denn kein Test vergleicht diese Datei mit den Einheiten oder `tools/schreiber/baseline.txt`.
 
@@ -89,21 +86,17 @@ Entscheidung des Inhabers 18.11.2026 (E23.321): Was keine Einheit ist, steht hie
 | 3 | `spiegel` | Koordinator | `make spiegel INSTALLATION=<installation>`, nur bei `registry.art: eigen` | die Images der Zentrale und der Add-ons |
 | 4 | `grundlage` | Koordinator | Prüfung `kubectl --context <installation> get crd certificates.cert-manager.io`; fehlt sie: `spec.grundlageVorForgejo: true` ins Manifest, Commit, `make ausrollen INSTALLATION=<installation>` | die Zentrale (cert-manager vor Forgejo, E23.342) |
 | 6 | Lauf 2 | Koordinator | Prüfung `grep -q -e '^keycloakBereit: false$' -- infra/zentrale/eingabe/<installation>.yaml` (die Eingabe einer leeren Cell beginnt mit der Zeile: der erste Lauf der Zentrale schreibt Keycloak noch nicht); `make ausrollen INSTALLATION=<installation>` | Lauf 1 der Zentrale (legt den Container `fabrik/<factory>/<installation>/zentrale/keycloak-bootstrap` an), `forgejo-sicherung` |
-| 7 | `keycloak-admin` | Admin | `kubectl --context <installation> -n zentrale get secret keycloak-bootstrap -o json \| jq -c '.data \| map_values(@base64d) \| {username, password}' \| aws secretsmanager put-secret-value --region <region> --secret-id fabrik/<factory>/<installation>/zentrale/keycloak-bootstrap --secret-string file:///dev/stdin` | den Realm der Zentrale (bis A′, E23.349) |
 | 8 | Lauf 3 | Koordinator | die Zeile `keycloakBereit: false` aus `infra/zentrale/eingabe/<installation>.yaml` entfernen, `git add -- infra/zentrale/eingabe/<installation>.yaml`, ein Commit; `make ausrollen INSTALLATION=<installation>` | Realm der Zentrale, `cell-addons` (Argo CD, Namespace `argocd`) |
 | 9 | `erster-login` | Inhaber | die Zeilen in `infra/zentrale/README.md`, „Erster Login in einer weiteren Cell“ (zwei Port-Forwards, eigenes Chrome-Profil, Realm `fabrik`, Gruppen `/engineer`, `/platform-engineer`, `/forgejo`, Anmeldung an Forgejo mit Keycloak); die ID des Nutzers geht an den Koordinator | `factory-leitung` |
 | 10 | `factory-leitung` | Koordinator | Subjekte aus Schritt 9 für `factoryLead`, `gateOwner` und jeden Stream-Lead in `blaupause/factories/<factory>.yaml`, `git add -- blaupause/factories/<factory>.yaml`, ein Commit; Prüfung `! grep -q 'oidc:\${' blaupause/factories/<factory>.yaml` | `forgejo-bootstrap` |
 | 11 | `forgejo-admin` | Admin | Prüfung `kubectl --context <installation> get secret forgejo-bau-admin -n zentrale`; ohne `forgejoAdmin: true` in `infra/zentrale/eingabe/<installation>.yaml` legt ihn eine Person an (`infra/forgejo-bau/README.md`, Start) | `forgejo-bootstrap` |
-| 12 | `forgejo-bootstrap` | Koordinator | `python3 infra/forgejo-bau/bootstrap.py <installation>` | Organisationen, Repositories, Repository-Secrets in `argocd` |
 | 13 | `digest-plattform` | Koordinator | `python3 infra/digest/plattform.py`, nur für die Cell aus `infra/ledger/eingabe.json`; jede andere geht ohne Digest weiter (E23.348) | Digest der Cell |
-| 14 | `forgejo-main` | Koordinator | `AWS_PROFILE=fabrik-admin bash infra/forgejo-bau/zell_push.sh <installation> "$(git rev-parse HEAD)"` über einen eigenen Port-Forward der Cell, nie `root_push.sh` (der erste Push legt `main` an) | den ersten Sync |
 | 15 | Lauf 3b | Koordinator | `make ausrollen INSTALLATION=<installation>` | `cell-addons` legt die Application `bootstrap` an, sobald die CRDs von Argo CD aus Lauf 3 stehen, mit den Werten des Charts `blaupause/cell-host` aus den Ausgaben der Wurzeln und der laufenden Cell (`spec.cellHost: chart`, Spec 11 „Cell als Terragrunt-Unit“); Argo CD rendert das Chart selbst und wiederholt den Sync, bis Repository und `main` im Forgejo der Cell stehen (Schritte 12 und 14). Was der Cell noch fehlt, lässt das Chart aus |
 | 17 | `bootstrap-sync` | Koordinator | Prüfung `kubectl --context <installation> wait application/bootstrap -n argocd --for=jsonpath={.status.operationState.phase}=Succeeded --timeout=0s` und `... --for=jsonpath={.status.operationState.syncResult.revision}=<commit> --timeout=0s` | den Seeder |
 | 18 | `spire-abbild` | Koordinator | nur `spireSchluessel: seeder` (Cell 01, Neuaufbau der Wurzel); Prüfung `grep -q -e '^spireBootstrapAbbild: eigenbau/spire-bootstrap@sha256:[0-9a-f]\{64\}$' -- blaupause/cell-host/values.yaml`; fehlt sie: die Zeile aus `spire-image-digest.txt` der gepinnten Image-Runde, Commit | den Seeder |
 | 19 | `spire-seed` | Admin | nur `spireSchluessel: seeder` (Cell 01, Neuaufbau der Wurzel): `(umask 077 && jq -e .ausgaben.runtime_config.value .artifacts/ausrollen/<installation>/ausgaben/spire-aws.json >.artifacts/ausrollen/<installation>/root-<installation>.json) && git bundle create .artifacts/ausrollen/<installation>/commit.bundle HEAD`; auf einer Linux-ARM64-Maschine aus `spec.zugang.admins`: `git fetch .artifacts/ausrollen/<installation>/commit.bundle HEAD && git checkout --detach <commit>`, Tunnel wie Schritt 2, dann `bash infra/spire/bootstrap/seed.sh canary <installation> "$(kubectl --context <installation> get storageclass gp3 -o 'jsonpath={.parameters.kmsKeyId}')" "<registry>/$(sed -n 's/^spireBootstrapAbbild: //p' blaupause/cell-host/values.yaml)" .artifacts/ausrollen/<installation>/root-<installation>.json`, die CloudTrail-Prüfung `python3 infra/spire/audit-canary.py` mit den vier Werten des Canary-Pods (`infra/spire/README.md`), dann dieselbe Zeile mit `initialize`; Prüfung `kubectl --context <installation> wait job/spire-root-bootstrap -n spire --for=condition=complete --timeout=0s` | den Server |
 | 20 | `spire-server` | Koordinator | `disk` (jede neue Cell): nur die Prüfung `kubectl --context <installation> wait pod/spire-server-0 -n spire --for=condition=Ready --timeout=0s` und `kubectl --context <installation> -n spire get configmap spire-jwt-bundle -o jsonpath={.data.bundle\.json}` nicht leer; `seeder` (Cell 01): `infra/spire/render.sh server` über `infra/build/ssm-render.sh` auf dem gehaltenen Verify-Worker nach `blaupause/cells/<installation>/addons/spire/server.yaml` ohne die ConfigMap `spire-aws-roots-*` (Zeilen in `infra/spire/README.md`), Commit, `zell_push.sh` wie Schritt 14; Prüfung `kubectl --context <installation> wait pod/spire-server-0 -n spire --for=condition=Ready --timeout=0s` | `cell-ruecklesung-2` |
 | 21 | Lauf 3c | Koordinator | `make ausrollen INSTALLATION=<installation>` | `cell-addons` liest `spiffeBundle`, die CA in `zentrale/postgres-ca` und die Service-Subjekte neu: Argo CD synct SPIRE-Agent und CSI-Treiber, die Application `factory-host-<factory>` entsteht |
-| 22 | `forgejo-bootstrap-2` | Koordinator | `python3 infra/forgejo-bau/bootstrap.py <installation> >.artifacts/ausrollen/<installation>/forgejo-bootstrap-2.txt`; Prüfung `! grep -q -e '^open: <factory>/[a-z0-9-]*:' -- .artifacts/ausrollen/<installation>/forgejo-bootstrap-2.txt` (kein Repository der Factory fehlt) und ein zweiter Lauf schreibt nichts. In einer Cell, die nicht die `kontoweiteInstallation` ist, bleiben offen und richtig: `bau-status`, `bau-pin-<stream>`, `ci-bridge-webhook` und `ci-bridge-webhook-<factory>-<stream>` (Namespace `bau-ci` nur dort) und `<factory>/<stream> task-bridge` (Team des Jobs `forgejo-referenz`, nur Cell 01) | die vier Tokens der Factory (`stellwerk/graph-<stream>-forgejo-token`, `stellwerk/kontext-forgejo-token`, `stellwerk/kontext-gateway-token`, `fab-<factory>/teilen-forgejo-token`) und damit die ExternalSecrets der Application `bootstrap` |
 | 24 | `bootstrap-sync-2`, `factory-ready` | Koordinator | Prüfung wie Schritt 17 und zusätzlich `--for=jsonpath={.status.health.status}=Healthy`; `kubectl --context <installation> wait factories.fabrik.example.org/<factory> --for=condition=VClusterReady --timeout=0s`, ebenso `StreamsReady` und `GitOpsSynced` | „Factory ready“ |
 | 25 | Lauf 4 | Koordinator | `make ausrollen INSTALLATION=<installation>` | die Läufe der Zentrale nach „Factory ready“ (BFF, Event Log, Systeme) |
 | 26 | `bau-ci` | Koordinator | `bash infra/build/bau-ci-apply.sh <commit>`, nur für die `kontoweiteInstallation` | CI des Repositorys |
@@ -240,7 +233,7 @@ Reading a failure, before the mode is blamed. The status of a `CiliumNetworkPoli
 
 ## Issue #6 (A5): Zentrale for the layer
 
-Steps outside OpenTofu for the database, the identity service and Git of an installation with `spec.git`. They replace the rows of the Zentrale above for such an installation (`keycloakBereit`, the runs 2 and 3 of the Zentrale, `forgejo-bootstrap` with a Factory input); the order of the whole rollout is rewritten with the rollout itself.
+Steps outside OpenTofu for the database, the identity service and Git of an installation with `spec.git`. They replace the rows of the Zentrale above for such an installation (`keycloakBereit`, the runs 2 and 3 of the Zentrale); the order of the whole rollout is rewritten with the rollout itself.
 
 | # | Step | Who | Command | Needs |
 |---|---|---|---|---|
@@ -360,3 +353,104 @@ CLAIM
 ```
 
 After a real restore (no switch back): the restored instance keeps its deletion protection and stays outside OpenTofu until its adoption is decided; the original instance and the original volume stay until the owner's go and cost as before; snapshots of the original volume leave DLM's retention when the policy moves and are deleted by hand after the owner's go.
+
+## Issue #10 (B3): rotation of the secrets
+
+The rotation of `docs/SPEC.md` 6.8, every 90 days *(proposal)*, by the Admin with `AWS_PROFILE` of an admin, `bash infra/tunnel.sh <installation>` open, and the two port-forwards and hosts lines of A5.3. Each new value goes from its maker to Secrets Manager through a pipe or a shell variable; none reaches a terminal, an argument or a file, and an empty value is never written (`put` refuses empty input). The ExternalSecrets read it back, then one apply restarts what reads it. Every step can run again after a failure and ends in the same state. The hand copy of the Keycloak admin login (step 7 of the order above) is gone: the `PushSecret` `keycloak-bootstrap` writes the entry. Run every step in one `bash` that first ran these lines:
+
+```sh
+set -o pipefail
+I=<installation>; R=<region>; P=fabrik/<factory>/<installation>; REALM=<realm>; KC=https://keycloak.zentrale.svc.cluster.local:8443
+ES="keycloak-db forgejo-db forgejo-security forgejo-oidc keycloak-bootstrap"
+k() { kubectl --context "$I" "$@"; }
+sm() { aws secretsmanager --region "$R" "$@"; }
+# A new value of 43 letters and digits, without a newline, or nothing and exit 1.
+neu() { local v; v=$(sm get-random-password --password-length 43 --exclude-punctuation --query RandomPassword --output text) && [ ${#v} -eq 43 ] && printf '%s' "$v"; }
+# The value of entry $1 in stage $2 (AWSCURRENT without it); a PushSecret writes binary, a person a string.
+wert() { sm get-secret-value --secret-id "$1" ${2:+--version-stage "$2"} --output json | jq -er '.SecretString // (.SecretBinary | @base64d)'; }
+# Writes stdin as a new version of entry $1 (further arguments go to put-secret-value) and prints its id; empty input writes nothing.
+put() { local d; d=$(cat) && [ -n "$d" ] && printf '%s' "$d" | sm put-secret-value --secret-id "$1" --secret-string file:///dev/stdin "${@:2}" --query VersionId --output text; }
+# The version id of entry $1 that holds stage $2, or nothing.
+stufe() { sm describe-secret --secret-id "$1" --output json | jq -r --arg s "$2" '.VersionIdsToStages | to_entries[] | select(.value | index($s)) | .key'; }
+CA=$(cd infra/zentrale/keycloak && INSTALLATION=$I terragrunt output -raw issuer_ca_pem)
+kc() { curl -sSf --cacert <(printf '%s\n' "$CA") "$@"; }
+# An admin token of the bootstrap login in stage $1 (AWSCURRENT without it), or nothing and a non-zero exit.
+token() { wert "$P/zentrale/keycloak-bootstrap" $1 | jq -r '"grant_type=password&client_id=admin-cli&username=\(.username|@uri)&password=\(.password|@uri)"' | kc -d @- "$KC/realms/master/protocol/openid-connect/token" | jq -er '.access_token // empty'; }
+auth() { printf 'Authorization: Bearer %s\n' "$T"; }
+hashes() { local s; for s in $ES; do k -n zentrale get secret "$s" -o jsonpath='{.metadata.annotations.reconcile\.external-secrets\.io/data-hash}{"\n"}' || return 1; done; }
+# B3.4: a pending value of an earlier run stays, since Keycloak may hold it already; the run that set it is not repeated.
+b34() {
+  local S=$P/zentrale/keycloak-bootstrap alt neuv uid
+  alt=$(stufe "$S" AWSCURRENT) && [ -n "$alt" ] || return 1
+  neuv=$(stufe "$S" AWSPENDING) || return 1
+  if [ "$neuv" = "$alt" ]; then  # an earlier run stopped after the move: only the label is left
+    sm update-secret-version-stage --secret-id "$S" --version-stage AWSPENDING --remove-from-version-id "$neuv" >/dev/null && T=$(token) && echo 'login ok'
+    return
+  fi
+  if [ -z "$neuv" ]; then
+    neuv=$(neu | jq -Rc '{username: "bootstrap", password: .}' | put "$S" --version-stages AWSPENDING) && [ -n "$neuv" ] || return 1
+  fi
+  if ! T=$(token AWSPENDING); then  # Keycloak does not hold the pending value yet: the current login sets it
+    T=$(token) && uid=$(kc -H @<(auth) "$KC/admin/realms/master/users?username=bootstrap&exact=true" | jq -er '.[0].id') \
+      && wert "$S" AWSPENDING | jq -ce 'select((.password | length) == 43) | {type: "password", temporary: false, value: .password}' \
+      | kc -X PUT -H @<(auth) -H 'Content-Type: application/json' --data-binary @- "$KC/admin/realms/master/users/$uid/reset-password" \
+      && T=$(token AWSPENDING) || return 1
+  fi
+  sm update-secret-version-stage --secret-id "$S" --version-stage AWSCURRENT --move-to-version-id "$neuv" --remove-from-version-id "$alt" >/dev/null \
+    && sm update-secret-version-stage --secret-id "$S" --version-stage AWSPENDING --remove-from-version-id "$neuv" >/dev/null \
+    && T=$(token) && echo 'login ok'
+}
+# B3.5: waits up to 5 minutes until each of the five Secrets carries a new hash; a failed read counts as unchanged.
+warten() {
+  local i n=0
+  [ "$(printf '%s\n' "$vorher" | grep -c .)" -eq 5 ] || { echo 'B3.1 read no five hashes'; return 1; }
+  for i in $(seq 60); do
+    n=$(paste <(printf '%s\n' "$vorher") <(hashes) | awk -F'\t' 'NF == 2 && $2 != "" && $1 != $2' | wc -l | tr -d ' ')
+    [ "$n" -eq 5 ] && echo 'all five changed' && return 0
+    sleep 5
+  done
+  echo "only $n changed"; return 1
+}
+```
+
+| # | Step | Who | Command | Expected |
+|---|---|---|---|---|
+| B3.1 | hashes before | Admin | `vorher=$(hashes); printf '%s\n' "$vorher" \| grep -c .` | `5` |
+| B3.2 | database roles and Forgejo keys: new values | Admin | `for u in keycloak forgejo; do neu \| jq -Rc --arg u "$u" '{username: $u, password: .}' \| put "$P/zentrale/$u-db" \|\| break; done; wert "$P/zentrale/forgejo-security" \| jq -ce --rawfile a <(neu) --rawfile b <(neu) 'select(($a \| length) == 43 and ($b \| length) == 43) \| .["internal-token"] = $a \| .["jwt-secret"] = $b' \| put "$P/zentrale/forgejo-security"` (`secret-key` stays: 6.2) | three version ids; fewer: run the line again |
+| B3.3 | Forgejo's client secret: Keycloak makes it | Admin | `T=$(token) && id=$(kc -H @<(auth) "$KC/admin/realms/$REALM/clients?clientId=forgejo" \| jq -er '.[0].id') && kc -X POST -H @<(auth) "$KC/admin/realms/$REALM/clients/$id/client-secret" \| jq -ce 'select((.value \| length) > 0) \| {"client-secret": .value}' \| put "$P/zentrale/forgejo-oidc"`. From here until B3.6 a login to Forgejo fails | a version id; none: run the line again, Keycloak makes another |
+| B3.4 | Keycloak's bootstrap admin: staged, set, then current | Admin | `b34` | `login ok`; after any failure run `b34` again: it finishes the pending value of the earlier run and never locks the login out |
+| B3.5 | read back | Admin | `for s in $ES; do k -n zentrale annotate externalsecret "$s" external-secrets.io/force-sync="$(date +%s)" --overwrite >/dev/null \|\| break; done; warten` | `all five changed`. Go on at once: a pod that restarts now takes a database password the database does not hold yet |
+| B3.6 | apply: roles first, then the restarts | Admin | `rotation: <n + 1>` in `infra/zentrale/eingabe/<installation>.yaml` (absent means 0), commit; `TG_FILTER=./infra/zentrale/wurzel make ausrollen INSTALLATION=$I`; then `k -n zentrale rollout status deploy/keycloak --timeout=600s && k -n zentrale rollout status deploy/forgejo --timeout=600s` | the plan changes only `helm_release.zentrale` (in place); the Job `datenbank-rollen-<new hash>` succeeds before the pods roll; both rollouts end with `successfully rolled out`. From the Job until both rollouts end, Keycloak and Forgejo can refuse logins for minutes: an old pod that opens a new database connection fails with the replaced password, and Forgejo's init container restarts until Keycloak is ready (`docs/SPEC.md` 6.8). The rollouts end both port-forwards of A5.3: start them again, then a person's Forgejo login through Keycloak works |
+| B3.7 | Argo CD's token, the controller's token (issue #7) and the webhook key | Coordinator | `version: <n + 1>` (absent means 1) under `erzeugen.<controller namespace>.<webhookSecretName>` in `infra/external-secrets/eingabe/<installation>.yaml`, commit; `TG_FILTER=./infra/external-secrets make ausrollen INSTALLATION=$I`; `python3 infra/forgejo-bau/bootstrap.py --rotate $I`; `k -n argocd annotate externalsecret deklaration-repo external-secrets.io/force-sync="$(date +%s)" --overwrite`; with issue #7: the same for the ExternalSecrets of `<controller namespace>`, then `k -n <controller namespace> rollout restart deployment` (every Deployment of that namespace) | the plan changes one `aws_secretsmanager_secret_version.erzeugen` in place; the bootstrap prints `issued: token argocd-deklaration-…` and `done`; Argo CD's Applications stay `Synced`. A failed bootstrap run: run `python3 infra/forgejo-bau/bootstrap.py $I` again, it replaces a stored token that no longer signs in |
+| B3.8 | the RDS master | nobody | RDS rotates it every 7 days; check `sm describe-secret --secret-id "$(aws rds describe-db-instances --region $R --db-instance-identifier $I-zentrale --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text)" --query '[RotationEnabled, RotationRules.AutomaticallyAfterDays]' --output text` | `True	7` |
+
+**The drill on a probe installation** (issue #10, run by the Coordinator on the owner's yes; it adds no AWS object beyond the Secrets Manager entries of the probe):
+
+1. `k get externalsecret,pushsecret -A`: every ExternalSecret `SecretSynced` and `True`, every PushSecret `Synced`: in `zentrale` five of each, in `observability` one of each, in `argocd` `deklaration-repo` and the repository credentials of `infra/cell-addons`.
+2. The bootstrap admin from Secrets Manager logs in: `T=$(token) && echo 'login ok'` prints `login ok`.
+3. Argo CD's token works: `fca() { k -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d; }; gt() { wert "$P/argocd/argocd-deklaration" $1 | curl -s -o /dev/null -w '%{http_code}\n' --cacert <(fca) -H @<(printf 'Authorization: token %s\n' "$(cat)") https://forgejo.zentrale.svc.cluster.local:8444/api/v1/user; }; gt` prints `200`.
+4. B3.1 to B3.8 once, with their expected output. Then the RDS master once by hand; the rotation is asynchronous, so the line waits up to 10 minutes until the new version is current: `m=$(aws rds describe-db-instances --region $R --db-instance-identifier $I-zentrale --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text) && v=$(sm rotate-secret --secret-id "$m" --query VersionId --output text) && for i in $(seq 60); do [ "$(stufe "$m" AWSCURRENT)" = "$v" ] && echo 'master rotated' && break; sleep 10; done` prints `master rotated`; then B3.6 once more: the Job logs in with the rotated master.
+5. After it, with the port-forwards of A5.3 started again: point 2 prints `login ok` with the new value; `gt` prints `200`, `gt AWSPREVIOUS` prints `401` (the old token went with its account); `k -n argocd get applications -o jsonpath='{range .items[*]}{.status.sync.status}{"\n"}{end}' | sort -u` prints `Synced`. With issue #7, a test delivery of the hook (`<id>` from `GET /api/v1/repos/<declarationRepo>/hooks`): `T=$(k -n zentrale get secret forgejo-bau-admin -o jsonpath='{.data.token}' | base64 -d); curl -s -o /dev/null -w '%{http_code}\n' --cacert <(fca) -X POST -H @<(printf 'Authorization: token %s\n' "$T") https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/<declarationRepo>/hooks/<id>/tests` prints `204`, and the controller logs the delivery as accepted (its log line is the layer's; unverified). Before the controller's restart the same delivery is refused: there is one key, no overlap (`docs/SPEC.md` 2.2, decision 17).
+6. No secret value in any state. `werte` prints every value of 16 characters or more of every entry under `$P/`, of the RDS master and of `zentrale/forgejo-bau-admin`, and fails when one of them gives none; `staat` fails when that fails or when a state pull fails, and else counts the hits:
+
+   ```sh
+   werte() {
+     k -n zentrale get secret forgejo-bau-admin -o jsonpath='{.data.token}' | base64 -d | grep -E '.{16}' || return 1
+     { sm list-secrets --filters Key=name,Values=$P/ --query 'SecretList[].Name' --output text | tr '\t' '\n'
+       aws rds describe-db-instances --region $R --db-instance-identifier $I-zentrale --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text; } \
+     | while read -r s; do
+         v=$(wert "$s" | jq -Rrs '. as $r | (($r | fromjson? | objects | .[] | strings) // ($r | rtrimstr("\n"))) | select(length >= 16)') && [ -n "$v" ] || { echo "no value: $s" >&2; exit 1; }
+         printf '%s\n' "$v"
+       done
+   }
+   staat() {
+     local w z
+     w=$(werte) || { echo 'values not read'; return 1; }
+     z=$(INSTALLATION=$I terragrunt run --all --non-interactive --log-level error --tf-forward-stdout -- state pull) || { echo 'a state pull failed'; return 1; }
+     printf 'values %s, states %s, hits %s\n' "$(printf '%s\n' "$w" | grep -c .)" "$(printf '%s\n' "$z" | grep -c '"terraform_version"')" "$(printf '%s\n' "$z" | grep -c -F -f <(printf '%s\n' "$w"))"
+   }
+   staat
+   ```
+
+   prints `values <n>, states <m>, hits 0`, with `<m>` the number of units `make ausrollen-plan INSTALLATION=$I` lists. `jq -R` reads Argo CD's token, which is no JSON document, as it is; the values stay in shell variables and pipes; the length filter leaves out the user names.
+7. Teardown right after: `make abbauen INSTALLATION=$I` exits 0; `sm list-secrets --filters Key=name,Values=$P/ --query 'length(SecretList)'` prints `0`; OpenTofu state and KMS keys stay.

@@ -51,9 +51,10 @@ locals {
   # Namespace -> running Secrets its PushSecrets copy once (Spec 51 E14.14k); never also a container, see the precondition.
   uebernahme = try(local.eingabe.uebernahme, {})
   # Namespace -> name -> a Secret no running writer has in a new Cell (Spec 51): one random value per Secret for the fields
-  # under zufall, fixed fields under fest, where "{zufall}" stands for it. Written once and write-only, never in the state.
+  # under zufall, fixed fields under fest, where "{zufall}" stands for it. Written write-only, never in the state; a new
+  # version writes a new random value (the rotation of docs/SPEC.md 6.8).
   erzeugen = merge({}, [for ns, names in try(local.eingabe.erzeugen, {}) : { for n, s in names : "${ns}/${n}" => {
-    ns = ns, name = "${local.praefix[ns]}${n}", felder = merge({ for f in try(s.zufall, []) : f => "{zufall}" }, try(s.fest, {}))
+    ns = ns, name = "${local.praefix[ns]}${n}", felder = merge({ for f in try(s.zufall, []) : f => "{zufall}" }, try(s.fest, {})), version = try(s.version, 1)
   } }]...)
   # The role of zentrale reads the RDS-managed master login of the installation's database for the Job datenbank-rollen of
   # the release zentrale: the secret RDS tags with the instance <installation>-zentrale of infra/datenbank, or with an
@@ -109,6 +110,12 @@ data "aws_eks_cluster" "cell" {
       condition = alltrue(flatten([for ns, names in local.uebernahme : concat([contains(keys(local.eingabe.namensraeume), ns), length(names) > 0],
       [for n in names : can(regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", n)) && !contains(keys(local.secrets), "${ns}/${n}")])]))
       error_message = "uebernahme names only namespaces of namensraeume and secret names that are no container of this root."
+    }
+    # A version raise must still write a value: an entry without fields would write "{}" over the key (docs/SPEC.md 6.8).
+    precondition {
+      condition = alltrue([for k, s in local.erzeugen : contains(keys(local.eingabe.namensraeume), s.ns) && length(s.felder) > 0
+      && can(regex("^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", split("/", k)[1])) && floor(s.version) == s.version && s.version >= 1])
+      error_message = "erzeugen names only namespaces of namensraeume and DNS labels, each with zufall or fest and a whole version of at least 1."
     }
     precondition {
       condition     = (local.rds_master == true || local.rds_master == false) && (!local.rds_master || contains(keys(local.eingabe.namensraeume), "zentrale"))
@@ -225,7 +232,7 @@ resource "aws_secretsmanager_secret_version" "erzeugt" {
   for_each                 = local.erzeugen
   secret_id                = contains(keys(local.secrets), each.key) ? aws_secretsmanager_secret.container[each.key].id : aws_secretsmanager_secret.erzeugt[each.key].id
   secret_string_wo         = jsonencode({ for feld, wert in each.value.felder : feld => replace(wert, "{zufall}", ephemeral.aws_secretsmanager_random_password.erzeugt[each.key].random_password) })
-  secret_string_wo_version = 1
+  secret_string_wo_version = each.value.version
 }
 
 output "rollen" {

@@ -64,6 +64,18 @@
         "text": "true löscht beim Abbau das Volume von Forgejo; die Datenbank auf RDS geht mit infra/datenbank. Nur für eine Cell mit Ende."
       }
     },
+    "rotation": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "rotation of the root's input (SPEC 6.8): a new number renames the Job datenbank-rollen, so the upgrade sets the role passwords from keycloak-db and forgejo-db first, and then restarts Keycloak and Forgejo, which read their Secrets only at start.",
+      "x-wirkung": {
+        "kosten": "keine",
+        "riskClass": 2,
+        "aenderbar": "jederzeit",
+        "text": "Only after the new values are in Secrets Manager and read back into the cluster (tools/ausrollen/ausserhalb-iac.md, issue #10)."
+      }
+    },
     "grundlageNetz": {
       "type": "boolean",
       "default": false,
