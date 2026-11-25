@@ -964,7 +964,7 @@
               }
             },
             "streams": {
-              "description": "Stream names that the manifest's own checks keep apart from the connect host and the adapters' names. Not the source of any group: infra/zentrale/keycloak makes the groups of every declared Stream from the Stream namespaces (the layer's SPEC.md 5.7).",
+              "description": "Streams pre-declared for the identity unit, not the complete set: infra/zentrale/keycloak writes the groups <groupScheme> (roles admin, gitops, lead) of these and of every Stream whose namespace it reads (the layer's SPEC.md 5.7). A listed Stream keeps its groups whether or not its namespace exists, which the first apply and anything that must exist before the Stream need. Three checks read only this list, and a Stream declared only by pull request is outside them: the connect host label (check.py, infra/zentrale/keycloak), the core adapters' names (check.py, infra/installation, the host chart), and the system pool's <labelPrefix>/pool value (infra/installation).",
               "type": "array",
               "uniqueItems": true,
               "default": [],

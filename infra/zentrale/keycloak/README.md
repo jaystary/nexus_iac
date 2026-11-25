@@ -3,7 +3,7 @@
 OpenTofu root (SPEC 4.7), applied after [`../wurzel`](../wurzel/README.md). It provides what the workspace layer needs before its controller starts, and nothing wider:
 
 - the realm `spec.identity.realm`, adopted from the chart's realm import (an `import` block) with `admin_permissions_enabled = true` (Keycloak 26.8.2 fine-grained admin permissions v2);
-- the group tree of `spec.identity.groupScheme` for every declared Stream, with the roles `admin`, `gitops`, and `lead`. The Streams are read from the host cluster: the namespaces labelled `<spec.workspaces.labelPrefix>/stream` and `<spec.workspaces.labelPrefix>/installation=<installation>`, which delivery renders for each Stream file of the declaration repository and keeps in every lifecycle (the layer's `SPEC.md` 4.4, 5.7). This root is the groups' one writer; the controller writes none. A new Stream's groups appear at the next apply of this root after its namespace exists; memberships are set by a realm admin, and nobody except the installation's identity admin can create groups (comma-free group paths invariant for `oauth2-proxy`);
+- the group tree of `spec.identity.groupScheme` with the roles `admin`, `gitops`, and `lead` for the union of two sets of Streams ([`streams/`](streams/main.tf), checked offline by `streams/streams.tftest.hcl`): the Streams listed in `spec.identity.streams`, and the Streams declared by pull request, read from the host cluster as the namespaces `stream-<name>` labelled `<spec.workspaces.labelPrefix>/stream=<name>` and `<spec.workspaces.labelPrefix>/installation=<installation>`, which delivery renders for each Stream file of the declaration repository and keeps in every lifecycle (the layer's `SPEC.md` 4.4, 5.7). A listed Stream keeps its groups whatever the read returns, so a fresh installation before its first Stream and a read that returns too little plan no destroy. This root is the groups' one writer; the controller writes none. A Stream declared only by pull request gets its groups at the next apply of this root after its namespace exists; memberships are set by a realm admin, and nobody except the installation's identity admin can create groups (comma-free group paths invariant for `oauth2-proxy`);
 - per-Stream read-only FGAP v2 permissions for each Stream's `lead` group: `realm-management` `query-groups` only (never `view-users`, `query-users`, or `manage-*`), `["view", "view-members"]` strictly on that Stream's own group (`ebene2`) and leaf groups (`admin`, `gitops`, `lead`), and `["view"]` only (never `view-members`) on the shared factory parent (`ebene1`) so a Stream lead navigates only to their own Stream in Keycloak's Groups console and gets 403 on sibling Streams and `/users`;
 - the realm attribute `allowedProtocolMapperTypesForClientAdministrators` = `oidc-audience-mapper,oidc-group-membership-mapper,oidc-hardcoded-claim-mapper`: the controller holds `manage-clients` and no `manage-realm`, and Keycloak 26.8.2 lets such an administrator write only the mapper types listed there (`ProtocolMappersResource.requireManageProtocolMappers`);
 - the identity provider `host-kubernetes` (type `kubernetes`, issuer = the cluster's service account issuer, read from the EKS API);
@@ -40,15 +40,22 @@ No secret value. Every `keycloak_openid_client` (`controller`, optional `connect
 
 For an installation without an end the unit generates `prevent_destroy` on every Keycloak object and Secrets Manager secret container (`aws_secretsmanager_secret`) of this root: a plan that would remove one stops. `aws_secretsmanager_secret_version` is excluded from `prevent_destroy` so bumping `spec.workspaces.connect.secretVersion` rotates the secret version cleanly while keeping the container protected.
 
-## Moving an installation from `spec.identity.streams`
+## What a plan shows on an existing installation
 
-The groups were made for the Streams listed in `spec.identity.streams`; they are now made for the Streams whose namespaces exist. The resource addresses stay the same (`keycloak_group.blatt["<factory>/<stream>/<role>"]` and so on), so no object moves and no `import`, `moved` or `removed` block is needed. A plan of this root on an existing installation shows:
+The first apply of this root after the read of Stream namespaces was added keeps every resource address (`keycloak_group.blatt["<factory>/<stream>/<role>"]` and so on), so no object moves and no `import`, `moved` or `removed` block is needed. Since the read only adds to `spec.identity.streams`, the plan shows:
 
-- no change for a listed Stream whose namespace exists;
-- for a declared Stream that was not listed: its group `<factory>/<stream>`, its three groups, `keycloak_group_roles.stream_lead`, `keycloak_openid_client_group_policy.stream_lead` and `keycloak_group_admin_permissions.stream_lead` to add, and `keycloak_openid_client_group_policy.factory_leads` updated in place with its lead group;
-- for a listed Stream without a namespace: the same objects to destroy, with their memberships, and `factory_leads` updated in place (destroyed with `factory_view` and the Factory's group when no Stream is left). In an installation without an end `prevent_destroy` stops that plan; declare the Stream first, or remove its groups only with the owner's go.
+- no change for a listed Stream, whether or not its namespace exists;
+- for a Stream with a namespace that is not listed: its group `<factory>/<stream>`, its three groups, `keycloak_group_roles.stream_lead`, `keycloak_openid_client_group_policy.stream_lead` and `keycloak_group_admin_permissions.stream_lead` to add, and `keycloak_openid_client_group_policy.factory_leads` updated in place with its lead group (with no listed Stream: also the Factory's group, `factory_view` and `factory_leads` to add);
+- nothing to destroy.
 
-Check before the first apply: `kubectl --context <installation> get namespaces -l '<labelPrefix>/installation=<installation>,<labelPrefix>/stream' -L '<labelPrefix>/stream'` lists every Stream of `spec.identity.streams`.
+Read the plan before the apply: `make ausrollen-plan INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<port>` and look at this unit's `to destroy` count, which is `0`.
+
+## Removing a Stream's groups
+
+A Stream's groups go, with their members, only once both hold: its name is off `spec.identity.streams` and its namespace `stream-<name>` is gone (the layer's `SPEC.md` 4.6, the Stream's deletion). The next plan then destroys `keycloak_group.ebene2["<factory>/<stream>"]`, its three `keycloak_group.blatt`, and `stream_lead` of `keycloak_group_roles`, `keycloak_openid_client_group_policy` and `keycloak_group_admin_permissions`, and updates `factory_leads` in place (with the last Stream also the Factory's group, `factory_view` and `factory_leads`).
+
+- In an installation with an end that plan applies.
+- In an installation without an end `prevent_destroy` refuses it, and every later plan of this root stops until the objects are gone. The way out is the hand step A6.8 of `tools/ausrollen/ausserhalb-iac.md`: a realm admin deletes them in Keycloak, and the next plan's refresh drops them from state. No `state rm`.
 
 ## Open on EKS
 
