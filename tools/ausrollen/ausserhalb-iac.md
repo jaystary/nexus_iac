@@ -2968,7 +2968,8 @@ YAML
 
   # 5. Create empty scratch database owned by kern_owner (master login stays strictly in namespace zentrale)
   umask 077
-  kubectl --context "$I" -n core get secret kern-db-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > "$WORK/rds-ca.crt"
+  kubectl --context "$I" -n core get secret kern-db-ca -o jsonpath='{.data.ca\.pem}' | base64 -d > "$WORK/rds-ca.crt"
+  grep -q 'BEGIN CERTIFICATE' "$WORK/rds-ca.crt"
   kubectl --context "$I" -n zentrale create configmap b6-restore-rds-ca --from-file=ca.crt="$WORK/rds-ca.crt" --dry-run=client -o yaml | kubectl --context "$I" apply -f - >/dev/null
   MASTER_JSON=$(aws secretsmanager get-secret-value --region "$R" --secret-id "$MASTER_ARN" --query SecretString --output text)
   printf '%s' "$MASTER_JSON" | jq -jr '.username' > "$WORK/m-user"
