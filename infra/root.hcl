@@ -13,14 +13,20 @@ locals {
   # Who owns the account-wide objects (konto.schema.json kontoObjekte): with vorhanden another repository does, and the units
   # konto and ledger/aws run for no installation of the account.
   # The key is required: an account file without it stops every run here, it is never taken for eigen.
-  konto_eigen = local.konto.spec.kontoObjekte == "eigen"
+  konto_eigen          = local.konto.spec.kontoObjekte == "eigen"
+  konto_eigner         = local.konto_eigen ? local.konto.spec.kontoweiteInstallation : null
+  konto_eigner_gueltig = local.konto_eigen && can(regex("^[a-z][a-z0-9-]{0,19}[a-z0-9]$", local.konto_eigner)) && try(local.konto_eigner == tostring(local.konto_eigner), false)
   # Owner of the account-wide objects (konto.schema.json kontoweiteInstallation): only it runs the roots once per account. In an
   # account of ours a file without the owner stops the run, so a missing name never makes the owner a throw-away installation.
-  kontoweit = local.konto_eigen ? local.konto.spec.kontoweiteInstallation == local.installation : false
+  kontoweit = local.konto_eigner_gueltig ? local.konto_eigner == local.installation : false
   # A throw-away installation, the decision of infra/installationen/check.py (ende_grund): an end date, no wiederaufbauVon,
-  # not the account's kontoweiteInstallation. Roots whose own protection would stop the teardown read it as variable endet.
-  endet = (can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", local.manifest.spec.lebensdauer)) && !can(local.manifest.spec.wiederaufbauVon)
-  && !local.kontoweit)
+  # not the account's kontoweiteInstallation; unknown kontoObjekte, malformed owner, or impossible calendar date fail closed.
+  endet = (
+    (local.konto.spec.kontoObjekte == "vorhanden" || (local.konto_eigner_gueltig && !local.kontoweit))
+    && can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", try(local.manifest.spec.lebensdauer, "")))
+    && can(formatdate("YYYY-MM-DD", "${try(local.manifest.spec.lebensdauer, "")}T00:00:00Z"))
+    && !contains(keys(local.manifest.spec), "wiederaufbauVon")
+  )
 
   # This run tears down: destroy, or the plan of it (make abbauen-plan).
   zerstoeren = get_terraform_command() == "destroy" || contains(get_terraform_cli_args(), "-destroy")

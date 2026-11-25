@@ -75,6 +75,9 @@ class Fetch(unittest.TestCase):
     def test_committed_versions_json_pins_jv_and_passes_checks(self):
         doc = json.loads(self.fetch.VERSIONS.read_text(encoding="utf-8"))
         names = {t["name"]: t for t in self.fetch.tools(doc)}
+        self.assertIn("tofu", names)
+        self.assertEqual(names["tofu"]["version"], "1.12.12")
+        self.assertEqual(set(names["tofu"]["platforms"]), {"linux_amd64", "linux_arm64", "darwin_arm64"})
         self.assertIn("jv", names)
         self.assertEqual(names["jv"]["version"], "6.0.3")
         self.assertTrue({"linux_amd64", "linux_arm64", "darwin_arm64"} <= set(names["jv"]["platforms"]))

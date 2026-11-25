@@ -54,7 +54,7 @@ terraform {
     arguments = get_terraform_command() == "destroy" || contains(get_terraform_cli_args(), "-destroy") ? [for k in local.schluessel : "-exclude=${k}"] : []
   }
 
-  # The S3 backend of OpenTofu 1.11 has no expected_bucket_owner; this read binds the state bucket to the Cell's account first.
+  # Binds the state bucket to the Cell's account before init.
   before_hook "state_bucket_owner" {
     commands = ["init"]
     execute  = ["aws", "--region", local.region, "--no-cli-pager", "s3api", "head-bucket", "--bucket", local.bucket, "--expected-bucket-owner", include.root.locals.account]

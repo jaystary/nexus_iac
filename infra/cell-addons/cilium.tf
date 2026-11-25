@@ -83,8 +83,8 @@ resource "helm_release" "cilium" {
   timeout = 600
 
   lifecycle {
-    # Without the enforcer every policy of the host is void. A teardown excludes the release (terragrunt.hcl): it stays
-    # until the cluster goes.
+    # Without the enforcer every policy of the host is void. A throw-away teardown sets destroy = false in abbau_override.tf
+    # (terragrunt.hcl): OpenTofu forgets the release from state while Cilium stays running until the cluster goes.
     prevent_destroy = true
     precondition {
       condition     = contains(keys(local.cilium_modes), local.cilium_mode)
@@ -95,4 +95,24 @@ resource "helm_release" "cilium" {
       error_message = "Every Cilium container runs a pinned digest of infra/spiegel/images.txt from the installation's mirror, no Service reaches outside the cluster, and the release writes no network policy."
     }
   }
+}
+
+# A Cilium release left behind by a partial or failed teardown (destroy = false in abbau_override.tf) is adopted back on
+# the next apply on both standalone and wiederaufbauVon installations; checks its public ServiceAccount (never a Secret).
+data "kubernetes_resources" "cilium_release" {
+  api_version    = "v1"
+  kind           = "ServiceAccount"
+  namespace      = "kube-system"
+  field_selector = "metadata.name=cilium"
+  label_selector = "app.kubernetes.io/managed-by=Helm"
+}
+
+import {
+  for_each = length([
+    for o in coalesce(data.kubernetes_resources.cilium_release.objects, []) : o
+    if try(o.metadata.annotations["meta.helm.sh/release-name"], "") == "cilium"
+    && try(o.metadata.annotations["meta.helm.sh/release-namespace"], "") == "kube-system"
+  ]) == 1 ? toset(["kube-system/cilium"]) : toset([])
+  to = helm_release.cilium
+  id = each.value
 }

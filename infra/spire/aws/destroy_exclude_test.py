@@ -89,7 +89,7 @@ class SpireDestroyExclude(unittest.TestCase):
         cls.addClassCleanup(shutil.rmtree, cls.tmp, True)
         cls.stub = cls.tmp / "tofu-stub"
         cls.stub.write_text(
-            '#!/bin/sh\nif [ "$1" = "-version" ]; then echo "OpenTofu v1.11.7"; exit 0; fi\nprintf "%s\\n" "$@"\n',
+            '#!/bin/sh\nif [ "$1" = "-version" ]; then echo "OpenTofu v1.12.12"; exit 0; fi\nprintf "%s\\n" "$@"\n',
             encoding="utf-8",
         )
         cls.stub.chmod(0o755)

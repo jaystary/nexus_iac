@@ -128,7 +128,7 @@ class DatenbankDestroyGuard(unittest.TestCase):
         cls.stub = cls.tmp / "tofu-stub"
         cls.stub.write_text(
             '#!/bin/sh\n'
-            'if [ "$1" = "-version" ]; then echo "OpenTofu v1.11.7"; exit 0; fi\n'
+            'if [ "$1" = "-version" ]; then echo "OpenTofu v1.12.12"; exit 0; fi\n'
             'if [ -n "$ARGV_LOG" ]; then printf "%s\\n" "$@" > "$ARGV_LOG"; fi\n'
             'if [ -f abbau_override.tf ]; then cat abbau_override.tf; fi\n',
             encoding="utf-8",
