@@ -51,3 +51,9 @@ spec:
       schluessel: fabrik.example.org/agent
     eksCluster:
       schluessel: aws:eks:cluster-name
+    eksNamespace:
+      schluessel: aws:eks:namespace
+    karpenterNodepool:
+      schluessel: karpenter.sh/nodepool
+    installationPvc:
+      schluessel: fabrik.example.org/installation-pvc

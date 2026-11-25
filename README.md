@@ -105,11 +105,11 @@ The keys of `spec` in the account file:
 
 | Key | What it sets |
 |---|---|
-| `kontoObjekte`\* | who owns the account-wide objects: `eigen` (this repository's `infra/konto` and `ledger/aws`) or `vorhanden` (another repository; both units are left out) |
+| `kontoObjekte`\* | who owns the account-wide objects: `eigen` (this repository's `infra/konto`) or `vorhanden` (another repository; `infra/konto` writes there only the cost tag keys of `costAllocationTags`, for `costAllocationTagsInstallation`) |
 | `region`\*, `stateBucket`\* | the home region and the state bucket of every unit |
 | `kapazitaet`\* | the cap on compute one installation may create, enforced by `infra/cell/kapazitaet` |
 | `kontoweiteInstallation` | the one permanent installation that owns the account-wide objects |
-| `quote`, `budgetDeckel`, `costAllocationTags`, `scad` | the vCPU quotas expected; the monthly budget alarm; the six cost allocation tags; split cost allocation for EKS |
+| `quote`, `budgetDeckel`, `costAllocationTags`, `scad` | the vCPU quotas expected; the monthly budget alarm; the nine cost allocation tags; split cost allocation for EKS |
 | `loeschschutzAufgehoben` | permanent installations whose deletion guard is lifted, only on the owner's go |
 
 ## Cost

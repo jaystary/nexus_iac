@@ -1,4 +1,4 @@
-# Deletion protection by AWS itself for every permanent Cell of the account (owner order 18.11.2026): an explicit
+# Only in an account of ours (local.eigen). Deletion protection by AWS itself for every permanent Cell of the account (owner order 18.11.2026): an explicit
 # deny on destructive actions against the objects of such a Cell, attached to the admin identities of the Cell manifests.
 # prevent_destroy guards one root's plan only; this deny holds against every root, wrapper, script and console call of those
 # identities. Lifting it for one Cell is spec.loeschschutzAufgehoben in the account file and a deliberate apply (README).
@@ -63,6 +63,7 @@ resource "aws_iam_policy" "loeschschutz" {
     }])
   })
   lifecycle {
+    enabled         = local.eigen
     prevent_destroy = true
     precondition {
       condition     = alltrue([for name in local.aufgehoben : contains(local.dauerhaft, name)])
@@ -73,7 +74,7 @@ resource "aws_iam_policy" "loeschschutz" {
 
 # Never the root user: it is no admin of a manifest (installation.schema.json) and an identity policy does not bind it.
 resource "aws_iam_user_policy_attachment" "loeschschutz" {
-  for_each   = local.admin_user
+  for_each   = local.eigen ? local.admin_user : toset([])
   user       = each.key
   policy_arn = aws_iam_policy.loeschschutz.arn
   lifecycle {
@@ -82,7 +83,7 @@ resource "aws_iam_user_policy_attachment" "loeschschutz" {
 }
 
 resource "aws_iam_role_policy_attachment" "loeschschutz" {
-  for_each   = local.admin_rolle
+  for_each   = local.eigen ? local.admin_rolle : toset([])
   role       = each.key
   policy_arn = aws_iam_policy.loeschschutz.arn
   lifecycle {

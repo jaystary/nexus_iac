@@ -145,7 +145,7 @@ def check_views(glue):
     # Daily replacement archives one Glue version per view; unlike the one-off job the publisher accepts that history.
     for name in sorted(ledger.VIEWS):
         try:
-            table = glue.get_table(CatalogId=ledger.ACCOUNT, DatabaseName="fabrik_ledger", Name=name)["Table"]
+            table = glue.get_table(CatalogId=ledger.ACCOUNT, DatabaseName=ledger.SCHEMA, Name=name)["Table"]
         except Exception as error:
             if getattr(error, "response", {}).get("Error", {}).get("Code") == "EntityNotFoundException":
                 continue
@@ -175,7 +175,7 @@ def query_rows(athena, journal, sql, columns):
     journal.requests = sum(json.loads(line).get("state") == "SUBMITTING" for line in journal.path.read_text().splitlines())
     # The same SQL guard and journal as the dbt child, called directly: the client stays free to settle the child's queries.
     params, context = {"QueryString": sql, "WorkGroup": ledger.WORKGROUP,
-                       "QueryExecutionContext": {"Catalog": "AwsDataCatalog", "Database": "fabrik_ledger"},
+                       "QueryExecutionContext": {"Catalog": "AwsDataCatalog", "Database": ledger.SCHEMA},
                        "ResultConfiguration": {"OutputLocation": ledger.RESULTS}}, {}
     journal.before_start(params, context=context)
     started = athena.start_query_execution(**params)
@@ -386,6 +386,26 @@ def clone(url, destination, secrets):
                    capture_output=True, timeout=300)
 
 
+class Interrupted(RuntimeError):
+    """SIGTERM: the run stops at once, no further month starts."""
+
+
+def each_month(items, run):
+    """Runs every (month, provisional) and keeps going past a failed one: a month that fails writes nothing, so the other
+    months still get their files. Returns the evidence of each month and the failed months."""
+    evidence, failed = [], []
+    for month, provisional in items:
+        try:
+            evidence.append(run(month, provisional))
+        except Interrupted:
+            raise
+        except Exception as error:
+            detail = f": {error}" if isinstance(error, ValueError) else ""
+            evidence.append({"month": month, "provisional": provisional, "status": "failed", "error": f"{type(error).__name__}{detail}"})
+            failed.append(month)
+    return evidence, failed
+
+
 def main():
     if len(sys.argv) != 3:
         raise ValueError("usage: publish.py INPUT_JSON WORK_DIRECTORY")
@@ -393,7 +413,7 @@ def main():
     exclusions = ledger.configure(value)
 
     def interrupted(signum, _frame):
-        raise RuntimeError(f"cost publisher interrupted by signal {signum}")
+        raise Interrupted(f"cost publisher interrupted by signal {signum}")
 
     signal.signal(signal.SIGTERM, interrupted)
     import boto3
@@ -416,15 +436,18 @@ def main():
     references = bezug.stream_bezug(work / "deklaration")
     today = now.date()
     evidence = {"task": ledger.TASK, "run_id": run_id, "cur_exclusions_count": len(exclusions), "months": []}
+    def run(month, provisional):
+        month_work = work / month
+        month_work.mkdir(parents=True)
+        (month_work / "eingabe.json").write_text(json.dumps(value) + "\n")
+        return run_month(clients, month_work, f"{run_id}-{month}", month, provisional, references, today.isoformat(), exclusions)
+
     try:
-        for month, provisional in months(today):
-            month_work = work / month
-            month_work.mkdir(parents=True)
-            (month_work / "eingabe.json").write_text(json.dumps(value) + "\n")
-            evidence["months"].append(run_month(clients, month_work, f"{run_id}-{month}", month, provisional, references,
-                                                today.isoformat(), exclusions))
+        evidence["months"], failed = each_month(months(today), run)
     finally:
         print(json.dumps(evidence, sort_keys=True), flush=True)
+    if failed:
+        raise ValueError(f"month {', '.join(failed)} failed; every other month is written")
 
 
 if __name__ == "__main__":

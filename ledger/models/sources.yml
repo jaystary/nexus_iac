@@ -2,7 +2,7 @@ version: 2
 sources:
   - name: cur
     database: "{{ target.database }}"
-    schema: "{{ target.schema if target.name == 'test' else var('cur_schema', 'fabrik_cur') }}"
+    schema: "{{ target.schema if target.name == 'test' else var('cur_schema') }}"
     tables:
       - name: rows
         identifier: cur_rows

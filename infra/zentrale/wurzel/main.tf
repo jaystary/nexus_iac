@@ -98,6 +98,8 @@ locals {
     var.endet ? [yamlencode({ wegwerf = true })] : [],
     # The release's policies are the first in such an installation that select kube-dns, Keycloak and Forgejo (templates/grundlage-netz.yaml).
     local.grundlage_vor_forgejo ? [yamlencode({ grundlageNetz = true })] : [],
+    # The cost ledger's publisher reads the declaration repository (templates/grundlage-netz.yaml, docs/SPEC.md 6.12).
+    try(local.spec.kosten, null) != null ? [yamlencode({ kostenEnabled = true })] : [],
     # When spec.core is declared, open Keycloak 8443 to model-gateway and nexus-kernel, open Forgejo 8444 to nexus-kernel,
     # and bootstrap database kern + roles kern_owner/kern_node inside zentrale's existing datenbank-rollen Job.
     local.has_core ? [yamlencode({

@@ -20,16 +20,27 @@ variable "installation" {
   type = string
   validation {
     condition     = can(regex("^[a-z0-9-]+$", var.installation))
-    error_message = "cell must be a repository Cell manifest name."
+    error_message = "installation must be the name of a manifest in infra/installationen."
   }
+}
+
+variable "endet" {
+  type        = bool
+  nullable    = false
+  description = "A throw-away installation (root.hcl, endet): its workgroup goes with the teardown, query history included."
 }
 
 locals {
   manifest = yamldecode(file("${path.module}/../../infra/installationen/${var.installation}.yaml"))
   spec     = local.manifest.spec
-  konto    = yamldecode(file("${path.module}/../../infra/konten/${local.spec.account}.yaml"))
-  bucket   = "${var.installation}-${local.spec.account}-kosten"
-  results  = "s3://${local.bucket}/athena-results/"
+  # The ledger of this installation exists exactly when its manifest sets spec.kosten (docs/SPEC.md 6.12), in any account.
+  an = try(local.spec.kosten, null) != null
+  # Names of this installation only: the same rule as ledger/cloud_run.py configure().
+  workgroup   = "${var.installation}-kosten"
+  raw_schema  = "${replace(var.installation, "-", "_")}_kosten_roh"
+  view_schema = "${replace(var.installation, "-", "_")}_kosten"
+  bucket      = "${var.installation}-${local.spec.account}-kosten"
+  results     = "s3://${local.bucket}/athena-results/"
   raw_tables = {
     cur_rows = {
       location = "s3://${local.bucket}/cur/${var.installation}-kosten/data/"
@@ -130,10 +141,10 @@ provider "aws" {
 }
 
 resource "aws_athena_workgroup" "ledger" {
-  name          = "fabrik-ledger"
-  description   = "Manifest-scoped Cost Ledger queries (spec 25)"
+  name          = local.workgroup
+  description   = "Manifest-scoped cost ledger queries of ${var.installation}"
   state         = "ENABLED"
-  force_destroy = false
+  force_destroy = var.endet
   configuration {
     enforce_workgroup_configuration    = true
     bytes_scanned_cutoff_per_query     = 100000000
@@ -151,29 +162,25 @@ resource "aws_athena_workgroup" "ledger" {
     }
   }
   lifecycle {
+    enabled = local.an
     precondition {
-      # Review 17.11.: a hand run in another Cell's workspace would plan against that Cell's state.
+      # A hand run in another installation's workspace would plan against that installation's state.
       condition     = terraform.workspace == var.installation
       error_message = "The workspace is the installation itself."
-    }
-    precondition {
-      # The account-wide names fabrik-ledger, fabrik_cur and fabrik_ledger, also outside run --all, where the unit's exclude does not hold.
-      condition     = try(local.konto.spec.kontoObjekte == "eigen" && local.konto.spec.kontoweiteInstallation == var.installation, false)
-      error_message = "Only the kontoweiteInstallation of an account file with spec.kontoObjekte: eigen writes the account's Cost Ledger; with vorhanden (or without the key) another repository owns it."
     }
   }
 }
 
 resource "aws_glue_catalog_database" "ledger" {
-  for_each   = toset(["fabrik_cur", "fabrik_ledger"])
+  for_each   = local.an ? toset([local.raw_schema, local.view_schema]) : toset([])
   name       = each.value
   catalog_id = local.spec.account
 }
 
 resource "aws_glue_catalog_table" "raw" {
-  for_each      = local.raw_tables
+  for_each      = local.an ? local.raw_tables : {}
   name          = each.key
-  database_name = aws_glue_catalog_database.ledger["fabrik_cur"].name
+  database_name = aws_glue_catalog_database.ledger[local.raw_schema].name
   catalog_id    = local.spec.account
   table_type    = "EXTERNAL_TABLE"
   parameters = {
@@ -210,14 +217,12 @@ resource "aws_glue_catalog_table" "raw" {
 # export and the model usage, runs the views in the workgroup, writes the daily files and statements under kosten/<factory>/,
 # and reads the declaration repository's read token. Nothing else; the boundary is the same policy.
 locals {
-  # Only an installation whose manifest runs the publisher (spec.kosten) gets its identity.
-  publisher_an = try(local.spec.kosten, null) != null
-  arn_bucket   = "arn:aws:s3:::${local.bucket}"
-  export       = "cur/${var.installation}-kosten"
-  glue         = "arn:aws:glue:${local.spec.region}:${local.spec.account}"
-  views        = ["cur_zeilen", "scad_parent", "model_aufrufe", "model_zuordnung", "kosten_ereignis", "kosten_task_tag", "kosten_stream_tag", "abgleich_tag", "stream_bezug", "kosten_bezug_tag"]
-  view_glue    = concat(["${local.glue}:catalog", "${local.glue}:database/fabrik_ledger"], [for v in local.views : "${local.glue}:table/fabrik_ledger/${v}"])
-  raw_glue     = ["${local.glue}:catalog", "${local.glue}:database/fabrik_cur", "${local.glue}:table/fabrik_cur/cur_rows", "${local.glue}:table/fabrik_cur/model_usage"]
+  arn_bucket = "arn:aws:s3:::${local.bucket}"
+  export     = "cur/${var.installation}-kosten"
+  glue       = "arn:aws:glue:${local.spec.region}:${local.spec.account}"
+  views      = ["cur_zeilen", "scad_parent", "model_aufrufe", "model_zuordnung", "kosten_ereignis", "kosten_task_tag", "kosten_stream_tag", "abgleich_tag", "stream_bezug", "kosten_bezug_tag"]
+  view_glue  = concat(["${local.glue}:catalog", "${local.glue}:database/${local.view_schema}"], [for v in local.views : "${local.glue}:table/${local.view_schema}/${v}"])
+  raw_glue   = ["${local.glue}:catalog", "${local.glue}:database/${local.raw_schema}", "${local.glue}:table/${local.raw_schema}/cur_rows", "${local.glue}:table/${local.raw_schema}/model_usage"]
   publisher = {
     Version = "2012-10-17"
     Statement = [
@@ -226,19 +231,19 @@ locals {
       { Sid = "Abfrageergebnisse", Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"], Resource = ["${local.arn_bucket}/athena-results/*"] },
       { Sid = "Region", Effect = "Allow", Action = ["s3:GetBucketLocation"], Resource = [local.arn_bucket] },
       { Sid = "Tagesdateien", Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject"], Resource = ["${local.arn_bucket}/kosten/${local.spec.factory}/*"] },
-      { Sid = "Athena", Effect = "Allow", Action = ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:StopQueryExecution", "athena:GetWorkGroup"], Resource = [aws_athena_workgroup.ledger.arn] },
+      { Sid = "Athena", Effect = "Allow", Action = ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:StopQueryExecution", "athena:GetWorkGroup"], Resource = ["arn:aws:athena:${local.spec.region}:${local.spec.account}:workgroup/${local.workgroup}"] },
       { Sid = "GlueLesen", Effect = "Allow", Action = ["glue:GetDatabase", "glue:GetDatabases", "glue:GetTable", "glue:GetTables"], Resource = distinct(concat(local.raw_glue, local.view_glue)) },
       # GetTableVersions: dbt-athena 1.11.1 lists a view's versions after each replacement and fails the model without it.
       { Sid = "Views", Effect = "Allow", Action = ["glue:CreateTable", "glue:UpdateTable", "glue:GetTableVersions"], Resource = local.view_glue },
       # Argo CD's read-only token of the declaration repository (infra/forgejo-bau), under the AWS managed key of Secrets Manager.
-      { Sid = "Deklaration", Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = ["arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${var.installation}/argocd/argocd-deklaration-*"] },
+      { Sid = "Deklaration", Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = ["arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${var.installation}/argocd/argocd-deklaration-??????"] },
     ]
   }
 }
 
 resource "aws_iam_policy" "publisher" {
   lifecycle {
-    enabled = local.publisher_an
+    enabled = local.an
   }
   name   = "${var.installation}-kosten-publisher"
   policy = jsonencode(local.publisher)
@@ -246,7 +251,7 @@ resource "aws_iam_policy" "publisher" {
 
 resource "aws_iam_role" "publisher" {
   lifecycle {
-    enabled = local.publisher_an
+    enabled = local.an
   }
   name = "${var.installation}-kosten-publisher"
   assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
@@ -262,7 +267,7 @@ resource "aws_iam_role" "publisher" {
 
 resource "aws_iam_role_policy_attachment" "publisher" {
   lifecycle {
-    enabled = local.publisher_an
+    enabled = local.an
   }
   role       = aws_iam_role.publisher.name
   policy_arn = aws_iam_policy.publisher.arn
@@ -270,7 +275,7 @@ resource "aws_iam_role_policy_attachment" "publisher" {
 
 resource "aws_eks_pod_identity_association" "publisher" {
   lifecycle {
-    enabled = local.publisher_an
+    enabled = local.an
   }
   cluster_name    = var.installation
   namespace       = "kosten"
@@ -279,13 +284,13 @@ resource "aws_eks_pod_identity_association" "publisher" {
 }
 
 output "ledger" {
-  value = {
+  value = local.an ? {
     workgroup               = aws_athena_workgroup.ledger.name
     region                  = local.spec.region
     results                 = local.results
     expected_bucket_owner   = local.spec.account
     bytes_scanned_per_query = 100000000
-    raw_schema              = aws_glue_catalog_database.ledger["fabrik_cur"].name
-    view_schema             = aws_glue_catalog_database.ledger["fabrik_ledger"].name
-  }
+    raw_schema              = aws_glue_catalog_database.ledger[local.raw_schema].name
+    view_schema             = aws_glue_catalog_database.ledger[local.view_schema].name
+  } : null
 }

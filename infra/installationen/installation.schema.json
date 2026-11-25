@@ -1023,7 +1023,7 @@
           }
         },
         "kosten": {
-          "description": "The cost ledger's daily run (docs/SPEC.md 6.12, ledger/README.md): the host chart's CronJob kosten/kosten-publisher with the Pod Identity of ledger/aws. Only on the account's kontoweiteInstallation, which owns the ledger; absent, no publisher runs.",
+          "description": "The cost ledger's daily run (docs/SPEC.md 6.12, ledger/README.md): the host chart's CronJob kosten/kosten-publisher with the Pod Identity of ledger/aws. Set, this installation gets its own export and bucket, image repository, Athena workgroup, Glue databases and publisher identity (infra/cell, ledger/aws), in any account; absent, none of them exists.",
           "type": "object",
           "additionalProperties": false,
           "required": ["abbild", "zeitplan"],

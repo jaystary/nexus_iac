@@ -2,9 +2,23 @@
 
 ## Purpose
 
-The installation's cost per UTC day, per Stream and board item, and its overhead lines, from the account's hourly CUR 2.0
-export with split cost data; the lines of a day sum to the bill (`docs/SPEC.md` 6.12, the workspace layer's SPEC.md
-section 9). dbt models on Athena (`ledger/aws` owns the workgroup and the Glue tables), run once a day by `publish.py`.
+The installation's cost per UTC day, per Stream and board item, and its overhead lines, from the installation's own hourly
+CUR 2.0 export with split cost data; the lines of a day sum to the bill (`docs/SPEC.md` 6.12, the workspace layer's SPEC.md
+section 9). "The bill" is this installation's tagged lines of the export (`fabrik.example.org/installation` or
+`aws:eks:cluster-name` equal to the installation); tax, support and the untagged lines of the account are outside it. dbt
+models on Athena (`ledger/aws` owns the workgroup and the Glue tables), run once a day by `publish.py`.
+
+Every object of the ledger is the installation's own and exists exactly when its manifest sets `spec.kosten`, in an account
+of ours and in one of another owner alike: export and bucket `<installation>-<account>-kosten` and the image repository
+`spiegel/nexus-iac/kosten-publisher` (`infra/cell`), workgroup `<installation>-kosten`, Glue databases
+`<installation>_kosten_roh` and `<installation>_kosten` (`-` becomes `_`), and the publisher's role, boundary and Pod
+Identity (`ledger/aws`). `cloud_run.configure` derives the same names from `eingabe.json`.
+
+Teardown: a throw-away installation's `make abbauen` destroys `ledger/aws` (the workgroup with its query history, both Glue
+databases with every table and view in them, the role and the Pod Identity) and then `infra/cell`'s export and bucket
+(`force_destroy`: delivered bills, day files and statements go with it). Nothing of it needs a hand step or a state step.
+A permanent installation is never torn down (`infra/root.hcl` `prevent_destroy`). The cost tag keys belong to
+`infra/konto`, which no teardown runs; they stay, like state and keys.
 
 Taken over from the older platform's ledger: the dbt project (`models/`, `macros/`, `tests/`, `fixtures/`), `publish.py`
 and `cloud_run.py` (now per installation, from `eingabe.json`), the manifest preparation of `cmd/cur-manifest` (now
@@ -28,7 +42,7 @@ of the old ledger; this repository proves AWS glue by plan and apply). New: `mod
 `spec.account`, `spec.region`, `spec.natTyp`, the clone URL of `spec.git.declarationRepo`, and `spec.kosten`
 (`abbild`, `zeitplan`, optional `curAusschluesse`). At run time the publisher needs: its Pod Identity (role
 `<installation>-kosten-publisher` of `ledger/aws`), the bucket `<installation>-<account>-kosten` with the export
-`<installation>-kosten` (`infra/cell/kosten.tf`), the workgroup `fabrik-ledger`, Argo CD's read token of the declaration
+`<installation>-kosten` (`infra/cell/kosten.tf`), the workgroup `<installation>-kosten`, Argo CD's read token of the declaration
 repository in Secrets Manager (`fabrik/<factory>/<installation>/argocd/argocd-deklaration`), `git`, and the Zentrale's CA.
 
 Writes, per completed UTC day: `kosten/<factory>/<day>.json` (cost per Stream and Task) and
@@ -37,5 +51,6 @@ it rebuilds the previous month too *(proposal)*; a month is final from 14 days a
 
 ## Operation in Mode C
 
-Nothing in it calls a model: SQL, Python and git only. A failed run writes nothing and exits 1; the next day's run builds
-the month again. A statement whose lines differ from the bill is refused, never written.
+Nothing in it calls a model: SQL, Python and git only. Each month of a run is built on its own: a failed month writes
+nothing and the run goes on with the next, then exits 1; the next day's run builds the failed month again. A commit of the
+declaration repository that cannot be read is logged with its id and books its Streams as `unreferenced`. A statement whose lines differ from the bill is refused, never written.

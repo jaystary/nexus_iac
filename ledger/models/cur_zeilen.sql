@@ -24,7 +24,9 @@ select
     nullif(regexp_extract(karpenter_nodepool, '^workspace-own-([a-z][a-z0-9-]*)$', 1), '') as eigener_pool,
     nullif(regexp_extract(installation_pvc, '^[a-z0-9-]+/stream-([a-z][a-z0-9-]*)/', 1), '') as volume_stream,
     -- NAT and transfer are overhead before any Stream key; the NAT is an instance of spec.natTyp (SPEC.md 2.0, O6).
+    -- Inter-region transfer bills as <from>-<to>-AWS-Out-Bytes / -AWS-In-Bytes under AmazonEC2.
     case when line_item_usage_type like '%DataTransfer%' or line_item_usage_type like '%NatGateway%'
+        or line_item_usage_type like '%-AWS-Out-Bytes' or line_item_usage_type like '%-AWS-In-Bytes'
         or line_item_product_code = 'AWSDataTransfer'
         or (line_item_line_item_type = 'Usage' and line_item_product_code = 'AmazonEC2'
             and line_item_usage_type like {{ literal('%Usage:' ~ var('nat_typ')) }})

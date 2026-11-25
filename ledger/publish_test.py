@@ -23,8 +23,9 @@ class Publisher(unittest.TestCase):
         ledger.configure(INPUT)
 
     def test_input(self):
-        self.assertEqual((ledger.BUCKET, ledger.EXPORT, ledger.RESULTS),
-                         ("nordwind-999988887777-kosten", "nordwind-kosten", "s3://nordwind-999988887777-kosten/athena-results/"))
+        self.assertEqual((ledger.BUCKET, ledger.EXPORT, ledger.RESULTS, ledger.WORKGROUP, ledger.RAW_SCHEMA, ledger.SCHEMA),
+                         ("nordwind-999988887777-kosten", "nordwind-kosten", "s3://nordwind-999988887777-kosten/athena-results/",
+                          "nordwind-kosten", "nordwind_kosten_roh", "nordwind_kosten"))
         for bad in ({**INPUT, "account": "12"}, {**INPUT, "installation": "Nord"}, {**INPUT, "extra": 1},
                     {k: v for k, v in INPUT.items() if k != "natTyp"}, {**INPUT, "natTyp": "t4g nano"}):
             with self.assertRaises(ValueError):
@@ -56,6 +57,23 @@ class Publisher(unittest.TestCase):
                 ledger.prepare_manifest(json.dumps(value).encode(), "2026-10-31T06:00:00Z")
         with self.assertRaises(ValueError):
             ledger.prepare_manifest(b" " * (ledger.MAX_MANIFEST + 1), "2026-10-31T06:00:00Z")
+
+    def test_a_failed_month_does_not_stop_the_next(self):
+        def run(month, provisional):
+            if month == "2026-10":
+                raise ValueError("statement differs from the bill")
+            return {"month": month, "provisional": provisional, "status": "succeeded"}
+
+        evidence, failed = publish.each_month([("2026-10", True), ("2026-11", True)], run)
+        self.assertEqual(failed, ["2026-10"])
+        self.assertEqual([e["status"] for e in evidence], ["failed", "succeeded"])
+        self.assertEqual(evidence[0]["error"], "ValueError: statement differs from the bill")
+
+        def stop(month, provisional):
+            raise publish.Interrupted("signal 15")
+
+        with self.assertRaises(publish.Interrupted):
+            publish.each_month([("2026-10", True), ("2026-11", True)], stop)
 
     def test_months(self):
         # W54: in the restatement window the previous month is rebuilt; it is final from 14 days after its end.

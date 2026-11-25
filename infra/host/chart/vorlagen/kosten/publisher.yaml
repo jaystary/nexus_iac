@@ -1,6 +1,6 @@
 {{- /* The cost ledger's daily run (docs/SPEC.md 6.12, ledger/README.md): CronJob kosten/kosten-publisher with the Pod Identity
      of ledger/aws, its input eingabe.json (ledger/eingabe.schema.json) from the manifest, and the Zentrale's CA for its
-     read-only clone of the declaration repository. Only where spec.kosten is set, the account's kontoweiteInstallation. */ -}}
+     read-only clone of the declaration repository. Exactly where the manifest sets spec.kosten. */ -}}
 {{- with .Values.spec.kosten }}
 {{- $labels := dict "fabrik.example.org/agent" "kosten-publisher" "fabrik.example.org/factory" $.Values.installation.factory "fabrik.example.org/installation" $.Values.installation.name "fabrik.example.org/stream" "plattform" "fabrik.example.org/task" "t-1125-kosten" }}
 {{- $eingabe := dict "installation" $.Values.installation.name "factory" $.Values.installation.factory "account" ($.Values.installation.konto | toString) "region" $.Values.installation.region "natTyp" ($.Values.spec.natTyp | default "t4g.nano") "deklaration" (printf "https://forgejo.zentrale.svc.cluster.local:8444/%s.git" $.Values.spec.git.declarationRepo) "zeitplan" .zeitplan }}
@@ -23,8 +23,8 @@ spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
 ---
-# DNS, EKS Pod Identity (169.254.170.23:80, entity host in Cilium's chained mode), the Zentrale's Forgejo, and the AWS APIs
-# (S3, Athena, Glue, STS, Secrets Manager) over HTTPS through the NAT instance.
+# DNS, EKS Pod Identity (169.254.170.23:80, entity host in Cilium's chained mode), the Zentrale's Forgejo pods, and the AWS
+# APIs (S3, Athena, Glue, STS, Secrets Manager) over HTTPS through the NAT instance.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -54,12 +54,18 @@ spec:
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: zentrale
+            app.kubernetes.io/name: forgejo
       toPorts:
         - ports:
             - port: "8444"
               protocol: TCP
-    - toEntities:
-        - world
+    # The same bound as the kernel's object store rule (core/application.yaml): no link-local, VPC or Service address.
+    - toCIDRSet:
+        - cidr: 0.0.0.0/0
+          except:
+            - 169.254.0.0/16
+            - {{ $.Values.installation.vpcCidr | quote }}
+            - {{ $.Values.installation.serviceCidr | quote }}
       toPorts:
         - ports:
             - port: "443"
@@ -126,6 +132,9 @@ spec:
                 - name: GIT_SSL_CAINFO
                   value: /etc/kosten/ca.crt
                 - name: HOME
+                  value: /arbeit
+                # The root file system is read-only; tempfile, dbt and git write their temporary files here.
+                - name: TMPDIR
                   value: /arbeit
               resources:
                 requests: {cpu: 250m, memory: 512Mi}

@@ -244,6 +244,11 @@
       "maxLength": 253,
       "description": "spec.workspaces.labelPrefix: the layer labels each Stream namespace <labelPrefix>/stream; the vCluster pods there reach Keycloak on 8443."
     },
+    "kostenEnabled": {
+      "type": "boolean",
+      "default": false,
+      "description": "true when spec.kosten is set: admits the cost ledger's publisher (namespace kosten, app.kubernetes.io/name kosten-publisher) to Forgejo 8444 with grundlageNetz (docs/SPEC.md 6.12)."
+    },
     "coreEnabled": {
       "type": "boolean",
       "default": false,

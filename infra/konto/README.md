@@ -1,6 +1,6 @@
 # infra/konto: Account-Ebene
 
-OpenTofu-Wurzel der Account-Ebene. Sie schreibt den State-Bucket, den bestehenden Monatsalarm, die sechs Cost Allocation Tags und den Löschschutz der dauerhaften Cells. Der State-Bucket bleibt versioniert, privat, Bucket-owner-enforced, SSE-S3, nur TLS und gegen Löschen geschützt. Budget und Tags liegen ebenfalls unter `prevent_destroy`; eine Cell-Löschung betrifft sie nicht. Der Saat-Bucket gehört weiterhin zu [`infra/saat`](../saat/README.md).
+OpenTofu-Wurzel der Account-Ebene. Sie schreibt den State-Bucket, den bestehenden Monatsalarm, die neun Cost Allocation Tags und den Löschschutz der dauerhaften Cells; in einem Account eines anderen Eigentümers nur die Cost Allocation Tags, die die Account-Datei nennt (unten). Der State-Bucket bleibt versioniert, privat, Bucket-owner-enforced, SSE-S3, nur TLS und gegen Löschen geschützt. Budget und Tags liegen ebenfalls unter `prevent_destroy`; kein Abbau läuft diese Unit (`exclude` auf `zerstoeren`), ein Tag-Key bleibt also wie State und Schlüssel. Der Saat-Bucket gehört weiterhin zu [`infra/saat`](../saat/README.md).
 
 ## Eingabe
 
@@ -25,7 +25,8 @@ Einzige Eingabe ist die Account-Datei [`infra/konten/<account>.yaml`](../konten/
 | `spec.budgetDeckel.empfaengerSecret` | Secrets-Manager-Name, `x-secret-ref`; reine Adresse in SecretString | Name, keine Adresse/kein ARN | jederzeit | `fabrik/werk/budget-empfaenger` (the example account file) *(Vorschlag)*; Admin muss Secret erst anlegen |
 | `spec.budgetDeckel.installationen` | erfasste Cell- und EKS-Cluster-Tags, Tax ausgeschlossen | nichtleere eindeutige Liste von Cell-Namen | jederzeit | je erfasster Cell `<installation>` |
 | `spec.budgetDeckel.uebernehmen` | vorhandenes Monatsbudget importieren | `true`, `false` (Default) | jederzeit | `true` |
-| `spec.costAllocationTags.{factory,installation,stream,task,agent,eksCluster}.schluessel` | exakt sechs bekannte Kostentags | `fabrik.example.org/{factory,installation,stream,task,agent}`, `aws:eks:cluster-name` | jederzeit | bisherige Aktivierungsliste |
+| `spec.costAllocationTags.{factory,installation,stream,task,agent,eksCluster,eksNamespace,karpenterNodepool,installationPvc}.schluessel` | die neun Kostentags; mit `eigen` alle neun, mit `vorhanden` eine beliebige Teilmenge | `fabrik.example.org/{factory,installation,stream,task,agent,installation-pvc}`, `aws:eks:cluster-name`, `aws:eks:namespace`, `karpenter.sh/nodepool` | jederzeit | bisherige Aktivierungsliste und die drei Schlüssel des Cost Ledgers (`docs/SPEC.md` 6.12) |
+| `spec.costAllocationTagsInstallation` | nur mit `vorhanden`: die Installation dieses Accounts, deren Läufe die Tags schreiben | Name aus `infra/installationen` | jederzeit | fehlt im Beispiel-Account (`eigen`) |
 | `spec.costAllocationTags.<eintrag>.uebernehmen` | genau diesen Tag importieren | `true`, `false` (Default) | jederzeit | je Eintrag `true` |
 | `spec.loeschschutzAufgehoben` | dauerhafte Cells ohne Löschschutz durch AWS | Liste dauerhafter Cells des Accounts, Default leer | nur mit Go des Inhabers | fehlt: jede dauerhafte Cell geschützt |
 
@@ -35,7 +36,11 @@ SCAD und Quoten bleiben Handgriffe in der Billing-Konsole bzw. in Service Quotas
 
 ### An account whose objects another repository owns
 
-`spec.kontoObjekte: vorhanden` *(proposal)* in the account file says that the state bucket, the budget, the cost allocation tags and the cost report of the account were written elsewhere. Then this unit and `ledger/aws` are excluded from every run of every installation of the account (`exclude` on `konto_eigen` and `kontoweit` of [`infra/root.hcl`](../root.hcl)), and the account file carries `region` and `stateBucket` (the backend of every other root) and none of `kontoweiteInstallation`, `scad`, `budgetDeckel`, `costAllocationTags` and `loeschschutzAufgehoben`; [`infra/konten/check.py`](../konten/check.py) refuses them. `python3 infra/konten/vorhanden_test.py` asks Terragrunt for the units of the example installation in such an account and finds neither. The key is required and has no default: an account file without it stops every run in `infra/root.hcl`, and `infra/konto` (validation of `konto_datei`) and `ledger/aws` (precondition) refuse every account that does not say `eigen` themselves, also when they are run outside `run --all`.
+`spec.kontoObjekte: vorhanden` *(proposal)* in the account file says that the state bucket, the budget, the deletion protection and the existing cost allocation tags of the account were written elsewhere. The account file carries `region` and `stateBucket` (the backend of every other root) and none of `kontoweiteInstallation`, `scad`, `budgetDeckel` and `loeschschutzAufgehoben`; [`infra/konten/check.py`](../konten/check.py) refuses them.
+
+It may name in `costAllocationTags` the cost tag keys this repository adds to that account (any subset of the nine, only keys no other repository writes: one writer per key) and in `costAllocationTagsInstallation` the installation whose runs apply them; `check.py` wants both or neither. This unit then runs for that installation only (`konto_tags` of [`infra/root.hcl`](../root.hcl)) and writes nothing but one `aws_ce_cost_allocation_tag` per listed key: every other resource carries `enabled = local.eigen` (the budget's secret is not read either), and its state lies in that installation's workspace of the account's state bucket, beside nothing of the other owner. A key AWS already shows active is taken over with `uebernehmen: true`. Without the two fields the unit is excluded from every run of every installation of the account, and its validation of `konto_datei` refuses such an account outside `run --all` too.
+
+No teardown destroys a tag key: the unit is excluded from every `destroy` and every tag object carries `prevent_destroy`. `python3 infra/konten/vorhanden_test.py` asks Terragrunt and OpenTofu for both cases. The key `kontoObjekte` is required and has no default: an account file without it stops every run in `infra/root.hcl`.
 
 ## Start
 

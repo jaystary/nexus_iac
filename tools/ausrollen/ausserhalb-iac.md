@@ -49,7 +49,7 @@ What a person does by hand around `infra/cell`, in this order, before the first 
 | 2 | Node image release | Coordinator | `aws ssm get-parameter --region <region> --name /aws/service/eks/optimized-ami/<minor>/amazon-linux-2023/arm64/standard/recommended/release_version --query Parameter.Value --output text` *(proposal: the parameter path is not yet read against AWS)*; a release younger than 7 days is replaced by the newest older one from the release notes of awslabs/amazon-eks-ami | `spec.kubernetes.nodeRelease` (required) |
 | 3 | Spot role of the account | Coordinator | `aws iam get-role --role-name AWSServiceRoleForEC2Spot --query Role.Arn --output text`; `infra/cell` grants this role the use of the volume key, and the apply fails without it. A missing role is created by an admin, once per account: `aws iam create-service-linked-role --aws-service-name spot.amazonaws.com` | nothing; a precondition |
 | 4 | Break-glass role | Admin | only with `spec.zugang.breakGlassRole`: `aws iam get-role --role-name <role> --query Role.Arn --output text`; the role exists before the apply, `infra/cell` only gives it the access entry | `spec.zugang.breakGlassRole` |
-| 5 | Account file of an account with objects of another owner | Coordinator | `infra/konten/<account>.yaml` with `spec.kontoObjekte: vorhanden`, `spec.region`, `spec.stateBucket.name` (the existing bucket) and `spec.kapazitaet` (the capacity limit `infra/cell` checks), optionally `spec.quote`, nothing else; `python3 infra/konten/check.py infra/konten/<account>.yaml` | the backend of every root; `infra/konto` and `ledger/aws` then run for no installation of the account |
+| 5 | Account file of an account with objects of another owner | Coordinator | `infra/konten/<account>.yaml` with `spec.kontoObjekte: vorhanden`, `spec.region`, `spec.stateBucket.name` (the existing bucket) and `spec.kapazitaet` (the capacity limit `infra/cell` checks), optionally `spec.quote`, nothing else; `python3 infra/konten/check.py infra/konten/<account>.yaml` | the backend of every root; `infra/konto` then runs for no installation of the account, unless the file also names `costAllocationTags` and `costAllocationTagsInstallation` (Issue #86) |
 | 6 | Free registry path | Coordinator | only with `spec.registry.art: eigen`: ``aws ecr describe-repositories --region <region> --query 'length(repositories[?starts_with(repositoryName, `<pfad>`)])' --output text`` prints `0`; `<pfad>` is `spec.registry.pfad` | nothing; a precondition (another installation's repositories under the same path would stop the apply) |
 | 7 | After the teardown of an installation with an end | Coordinator | the same command prints `0`: the teardown deleted the installation's repositories with their images | nothing; a check |
 | 8 | A permanent installation retires a line of `infra/spiegel/images.txt` | Admin | only without an end (an installation with an end deletes the repository with its images in the apply, `force_delete`). AWS refuses to delete a repository that still holds images, so the admin removes each retired repository with its images, indexes included, by the one command AWS has for it, after checking that no workload still pulls them: `TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION=<installation> >plan.txt`, then `for k in $(sed -n 's/.*aws_ecr_repository\.spiegel\["\([^"]*\)"\].*will be.*destroyed.*/\1/p' plan.txt); do aws ecr delete-repository --region <region> --repository-name "<pfad>$k" --force; done` (`<pfad>` is `spec.registry.pfad`), then `TG_FILTER=./infra/cell make ausrollen INSTALLATION=<installation>`. Its refresh drops each vanished repository and its lifecycle policy from the state (provider `hashicorp/aws` 6.69.1: both reads take `RepositoryNotFoundException` as gone, and the policy's delete ignores it), so the apply destroys nothing of them | nothing; the plan before shows the destroy, the apply after shows none |
@@ -3343,40 +3343,76 @@ sys.stdout.write("schema: workspaces/v1\ntombstones:\n" + "".join(f"  - {x}\n" f
 
 ## Issue #86: cost ledger (`docs/SPEC.md` 6.12)
 
-Only on the account's `kontoweiteInstallation`, which applies `ledger/aws`. In this order:
+For one installation, in an account of ours or of another owner; everything below exists exactly while its manifest sets `spec.kosten`. `<installation>`, `<account>`, `<region>` and `<factory>` are its manifest's; `<inst_>` is `<installation>` with `-` replaced by `_`. Every step runs from the repository root of `main`. In this order:
 
-1. **Export columns and identity.** `TG_FILTER=./infra/cell make ausrollen INSTALLATION=<installation>` (two new columns in the CUR 2.0 query and the ECR repository `spiegel/nexus-iac/kosten-publisher` beside the cost export), then `TG_FILTER=./ledger/aws make ausrollen INSTALLATION=<installation>` (raw columns `karpenter_nodepool`, `installation_pvc`; the role, policy and Pod Identity `kosten/kosten-publisher` follow with `spec.kosten` in step 5). Plan first: `TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION=<installation>`, the same with `./ledger/aws` and `./infra/konto`.
-2. **Storage classes.** The host chart's sync replaces `gp3`, `gp3-wegwerf` and `ebs-delete` (`Force=true,Replace=true`); bound volumes keep their tags, so only volumes made after the sync carry `fabrik.example.org/installation-pvc` (an existing Stream volume stays `fixed` until it is recreated). With `spec.grundlageVorForgejo`, the Zentrale's release writes `gp3` and Helm cannot change its immutable parameters: `kubectl --context <installation> delete storageclass gp3`, then at once `TG_FILTER=./infra/zentrale/wurzel make ausrollen INSTALLATION=<installation>`, which creates it again with the tag *(unverified that Helm 3 recreates an object deleted beside it)*.
-3. **Board read and merge styles.** `python3 infra/forgejo-bau/bootstrap.py <installation>` sets merge commits and squash merges only on the declaration repository; `python3 infra/forgejo-bau/bootstrap.py <installation> --rotate` gives `workspace-controller-git` a token with `read:issue` (an existing token keeps its old scopes).
-4. **Cost allocation tags.** After the first daily delivery of the export that carries `karpenter.sh/nodepool` and `fabrik.example.org/installation-pvc` (and `aws:eks:namespace`), add the keys to `spec.costAllocationTags` of the account file and raise that schema's limit from six to nine (`infra/konten/`, owned by whoever may change account files), then `TG_FILTER=./infra/konto make ausrollen INSTALLATION=<installation>`. AWS refuses a key it has not seen in a bill, and attributes only from activation on *(unverified)*.
-5. **Image.** Build and push the publisher (`linux/arm64`), then set `spec.kosten: {abbild: <digest>, zeitplan: "15 6 * * *"}` in `infra/installationen/<installation>.yaml` and run `make ausrollen INSTALLATION=<installation>`:
+1. **Cost tag keys.** The keys that decide this installation's lines must be active in the account before its export starts: `fabrik.example.org/installation` (the export's filter), `aws:eks:namespace`, `karpenter.sh/nodepool`, `fabrik.example.org/installation-pvc` (the Stream keys), and `aws:eks:cluster-name`. In an account of ours they are in `spec.costAllocationTags` of the account file already. In an account of another owner (`kontoObjekte: vorhanden`) the account file lists, under `spec.costAllocationTags`, only the keys no other repository writes there, each with `uebernehmen: true` if AWS already shows it active, and `spec.costAllocationTagsInstallation: <installation>`; `python3 infra/konten/check.py infra/konten/<account>.yaml` exits 0. Then `TG_FILTER=./infra/konto make ausrollen-plan INSTALLATION=<installation>`: it shows only `aws_ce_cost_allocation_tag.account["<key>"]`, one per listed key (created, or imported with `uebernehmen`), and no bucket, budget, policy or attachment; then `TG_FILTER=./infra/konto make ausrollen INSTALLATION=<installation>`. The one hand step that stays: a key AWS has not yet seen in a bill cannot be activated *(unverified)*; it is applied once the first delivered export carries it, by the same two commands.
+2. **Base image.** The publisher's image builds on `docker.io/library/python` of the installation's mirror (`infra/spiegel/images.txt`). `TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION=<installation>` shows `aws_ecr_repository.spiegel["spiegel/docker.io/library/python"]` to add and no cost object yet; then `TG_FILTER=./infra/cell make ausrollen INSTALLATION=<installation>` and `make spiegel INSTALLATION=<installation>`.
+3. **Image and manifest.** The image repository appears only with `spec.kosten`, so the image is built first and its digest is read from the local layout; the push in step 5 keeps it and checks that:
 
 ```sh
 (
   set -euo pipefail
-  I=<installation>; R=<region>
   TOOLCHAIN=$(python3 tools/toolchain/fetch.py --dir); export PATH="$TOOLCHAIN/bin:$PATH"
-  REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
-  WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT; mkdir -p "$WORK/docker" "$WORK/oci"
-  TAG=$(git rev-parse --short=12 HEAD)
-  export DOCKER_CONFIG="$WORK/docker"
-  aws ecr get-login-password --region "$R" | crane auth login "${REGISTRY%%/*}" -u AWS --password-stdin
+  REGISTRY=$(cd infra/cell && INSTALLATION=<installation> terragrunt output -raw registry)
+  WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT; mkdir -p "$WORK/oci"
   docker buildx build --platform linux/arm64 --provenance=false --sbom=false --build-arg "REGISTRY=$REGISTRY" \
     --output "type=oci,dest=$WORK/publisher.oci.tar" ledger
   tar -xf "$WORK/publisher.oci.tar" -C "$WORK/oci"
-  crane push "$WORK/oci" "$REGISTRY/spiegel/nexus-iac/kosten-publisher:$TAG"
-  crane digest "$REGISTRY/spiegel/nexus-iac/kosten-publisher:$TAG"
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["manifests"][0]["digest"])' "$WORK/oci/index.json"
+  command cp -f "$WORK/publisher.oci.tar" "${TMPDIR:-/tmp}/kosten-publisher.oci.tar"
 )
 ```
 
-6. **Proof.** One run without waiting for the schedule: `kubectl --context <installation> -n kosten create job --from=cronjob/kosten-publisher kosten-probe && kubectl --context <installation> -n kosten wait job/kosten-probe --for=condition=Complete --timeout=90m && kubectl --context <installation> -n kosten logs job/kosten-probe`; its last line is the JSON evidence with `"status": "succeeded"` per month. The statement of a day, in the Athena console or `aws athena start-query-execution --work-group fabrik-ledger --query-execution-context Database=fabrik_ledger --query-string "<query>"`:
+   Set `spec.kosten: {abbild: <digest>, zeitplan: "15 6 * * *"}` in `infra/installationen/<installation>.yaml` on `main`.
+4. **Export, bucket and repository.** `TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION=<installation>`: it creates `aws_s3_bucket.kosten` and its versioning, public access block, ownership controls, encryption and policy, `aws_bcmdataexports_export.kosten` and `aws_ecr_repository.spiegel["spiegel/nexus-iac/kosten-publisher"]`, and changes nothing else. Then `TG_FILTER=./infra/cell make ausrollen INSTALLATION=<installation>`. AWS delivers the first export within 24 hours *(unverified)*; the ledger has nothing to build until then and reports the month `ausstehend`.
+5. **Push.** With the digest of step 3 as `<digest>`:
+
+```sh
+(
+  set -euo pipefail
+  TOOLCHAIN=$(python3 tools/toolchain/fetch.py --dir); export PATH="$TOOLCHAIN/bin:$PATH"
+  REGISTRY=$(cd infra/cell && INSTALLATION=<installation> terragrunt output -raw registry)
+  WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT; mkdir -p "$WORK/docker" "$WORK/oci"
+  export DOCKER_CONFIG="$WORK/docker"
+  aws ecr get-login-password --region <region> | crane auth login "${REGISTRY%%/*}" -u AWS --password-stdin
+  tar -xf "${TMPDIR:-/tmp}/kosten-publisher.oci.tar" -C "$WORK/oci"
+  crane push "$WORK/oci" "$REGISTRY/spiegel/nexus-iac/kosten-publisher:$(git rev-parse --short=12 HEAD)"
+  test "$(crane digest "$REGISTRY/spiegel/nexus-iac/kosten-publisher:$(git rev-parse --short=12 HEAD)")" = "<digest>"
+  command rm -f "${TMPDIR:-/tmp}/kosten-publisher.oci.tar"
+)
+```
+
+6. **Ledger objects.** `TG_FILTER=./ledger/aws make ausrollen-plan INSTALLATION=<installation>`: nine to add, nothing else: `aws_athena_workgroup.ledger` (`<installation>-kosten`), `aws_glue_catalog_database.ledger["<inst_>_kosten_roh"]` and `["<inst_>_kosten"]`, `aws_glue_catalog_table.raw["cur_rows"]` and `["model_usage"]`, `aws_iam_policy.publisher`, `aws_iam_role.publisher`, `aws_iam_role_policy_attachment.publisher`, `aws_eks_pod_identity_association.publisher`. Then `TG_FILTER=./ledger/aws make ausrollen INSTALLATION=<installation>`.
+7. **Storage class of the Zentrale.** Only with `spec.grundlageVorForgejo`, and before any run that applies `infra/zentrale/wurzel`: its release writes `gp3` with the new tag parameter, and Helm cannot change a StorageClass's immutable parameters, so the upgrade would fail. `TG_FILTER=./infra/zentrale/wurzel make ausrollen-plan INSTALLATION=<installation>` shows the release changed in place (`gp3` with `tagSpecification_1`, and `kostenEnabled`, which admits the publisher to Forgejo); then `kubectl --context <installation> delete storageclass gp3` and at once `TG_FILTER=./infra/zentrale/wurzel make ausrollen INSTALLATION=<installation>`; Helm 3 creates an object of the release that is missing from the cluster. Without `spec.grundlageVorForgejo` the host chart's sync replaces `gp3`, `gp3-wegwerf` and `ebs-delete` itself (`Force=true,Replace=true`). Bound volumes keep their tags: only volumes made afterwards carry `fabrik.example.org/installation-pvc`, and an existing Stream volume stays `fixed` until it is recreated.
+8. **Board read and merge styles.** `python3 infra/forgejo-bau/bootstrap.py <installation>` sets merge commits and squash merges only on the declaration repository. The controller's token with `read:issue` needs a token rotation: run B3.7 (1) to (5) of Issue #10 (B3) above, with its force-syncs and the controller's restart, at a time when no merge is expected; a bare `--rotate` would leave Argo CD, the controller and the kernel on stale tokens until their ExternalSecrets refresh. The ledger reads the new token at its next run.
+9. **Roll out.** `make ausrollen-plan INSTALLATION=<installation>` shows no change in the units applied above, and in the host chart only the new objects in `kosten` (Namespace, NetworkPolicy, CiliumNetworkPolicy, ServiceAccount, ConfigMap, CronJob) and the storage classes; then `make ausrollen INSTALLATION=<installation>`.
+10. **Proof.** One run without waiting for the schedule, bounded at 90 minutes and ended by success or failure, whichever comes first:
+
+```sh
+(
+  set -euo pipefail
+  k() { kubectl --context <installation> -n kosten "$@"; }
+  k create job --from=cronjob/kosten-publisher kosten-probe
+  s=; i=0
+  while [ -z "$s" ] && [ "$i" -lt 180 ]; do
+    s=$(k get job kosten-probe -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}{" "}{end}' | grep -Eo 'Complete|Failed' || true)
+    [ -n "$s" ] || { sleep 30; i=$((i + 1)); }
+  done
+  k logs job/kosten-probe
+  test "$s" = Complete
+)
+```
+
+   The last log line is the JSON evidence with `"status": "succeeded"` (or `ausstehend` before the first delivery) per month. The statement of a day, in the Athena console or `aws athena start-query-execution --work-group <installation>-kosten --query-execution-context Database=<inst_>_kosten --query-string "<query>"`; the views hold the month built last in the run (the current one), so a day of the previous month needs a run that ended with it:
 
 ```sql
 SELECT linie, stream, board_repo, board_item, waehrung, sum(betrag) AS betrag
-FROM fabrik_ledger.kosten_bezug_tag
+FROM kosten_bezug_tag
 WHERE tag = DATE '<YYYY-MM-DD>'
 GROUP BY 1, 2, 3, 4, 5
 ORDER BY 1, 2, 4
 ```
 
-One row per Stream and board item (`board-item`), per Stream without a reference (`unreferenced`), and one row per overhead line; per currency their sum equals `betrag_cur` of `fabrik_ledger.abgleich_tag` for that day.
+One row per Stream and board item (`board-item`), per Stream without a reference (`unreferenced`), and one row per overhead line; per currency their sum equals `betrag_cur` of `abgleich_tag` for that day.
+
+**Teardown.** A throw-away installation's `make abbauen` (Teardown of an installation) destroys `ledger/aws` (the workgroup with `force_destroy`, both Glue databases with every table and view in them, the role, boundary and Pod Identity) and `infra/cell`'s export, bucket (`force_destroy`: delivered bills, day files and statements) and image repository; step 6 of that table finds none of them left. `infra/konto` is in no teardown: the tag keys stay, like state and KMS keys. Nothing here needs `state rm` or a deletion by hand. A permanent installation is never torn down.

@@ -25,6 +25,11 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: core}}
           podSelector: {matchLabels: {app.kubernetes.io/name: nexus-kernel, app.kubernetes.io/component: node}}
         {{- end }}
+        {{- if .Values.kostenEnabled }}
+        # The cost ledger's publisher clones the declaration repository read-only (docs/SPEC.md 6.12).
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kosten}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: kosten-publisher}}
+        {{- end }}
       ports: [{protocol: TCP, port: 8444}]
 {{- end }}
 {{- /* Keycloak in every installation, whatever grundlageNetz says: 8443 only from the namespaces that use the identity

@@ -7,6 +7,8 @@ fixture (October, files 00001 and 00002) is the taken-over one; the layer fixtur
 built here carry the workspace layer's cases W49 to W53 and W55 (its SPEC.md section 12).
 """
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -169,15 +171,23 @@ def history(repo):
     git("add", "-A")
     commit("zeta created", "2026-11-20T13:20:00Z", "commit")
     commit("merge side", "2026-11-20T13:40:00Z", "merge", "--no-ff", "--no-edit", "side", "-X", "theirs")
+    # A commit that cannot be read makes its Streams unreferenced from its hour on; the next good commit names them again.
+    (repo / "streams" / "gamma.yaml").write_text("schema: workspaces/v1\nstream:\n  name: gamma\n  pool: shared\n  boardItem: x\n")
+    commit("gamma with an invalid item", "2026-11-21T08:10:00Z", "commit", "-a")
+    stream("gamma", 40)
+    commit("gamma fixed", "2026-11-21T10:30:00Z", "commit", "-a")
 
 
 REFERENCES = [
     {"stream": "alpha", "board_repo": "acme/declarations", "board_item": 17, "valid_from": "2026-11-19 09:00:00", "valid_to": "2026-11-20 11:00:00"},
-    {"stream": "gamma", "board_repo": "acme/declarations", "board_item": 40, "valid_from": "2026-11-19 09:00:00", "valid_to": None},
+    {"stream": "gamma", "board_repo": "acme/declarations", "board_item": 40, "valid_from": "2026-11-19 09:00:00", "valid_to": "2026-11-21 09:00:00"},
     {"stream": "delta", "board_repo": "acme/declarations", "board_item": 52, "valid_from": "2026-11-19 09:00:00", "valid_to": "2026-11-20 13:00:00"},
     {"stream": "alpha", "board_repo": "acme/declarations", "board_item": 23, "valid_from": "2026-11-20 11:00:00", "valid_to": "2026-11-20 14:00:00"},
-    {"stream": "zeta", "board_repo": "acme/declarations", "board_item": 60, "valid_from": "2026-11-20 14:00:00", "valid_to": None},
-    {"stream": "alpha", "board_repo": "acme/declarations", "board_item": 99, "valid_from": "2026-11-20 14:00:00", "valid_to": None},
+    {"stream": "zeta", "board_repo": "acme/declarations", "board_item": 60, "valid_from": "2026-11-20 14:00:00", "valid_to": "2026-11-21 09:00:00"},
+    {"stream": "alpha", "board_repo": "acme/declarations", "board_item": 99, "valid_from": "2026-11-20 14:00:00", "valid_to": "2026-11-21 09:00:00"},
+    {"stream": "alpha", "board_repo": "acme/declarations", "board_item": 99, "valid_from": "2026-11-21 11:00:00", "valid_to": None},
+    {"stream": "gamma", "board_repo": "acme/declarations", "board_item": 40, "valid_from": "2026-11-21 11:00:00", "valid_to": None},
+    {"stream": "zeta", "board_repo": "acme/declarations", "board_item": 60, "valid_from": "2026-11-21 11:00:00", "valid_to": None},
 ]
 
 # W51: every part of the installation statement of 2026-11-20 with its amount; the parts sum to the bill, 5.3942 USD.
@@ -402,7 +412,11 @@ union all select 'own null-tagged row dropped' where not exists (select 1 from l
         directory.mkdir()
         repo = directory / "deklaration"
         history(repo)
-        references = bezug.stream_bezug(repo)
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            references = bezug.stream_bezug(repo)
+        bad = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD~1"], check=True, capture_output=True, text=True).stdout.strip()
+        self.assertIn(f"commit {bad} unreadable", log.getvalue())
         # W52: the hour after the one containing the commit, the last change of an hour, first parents only.
         self.assertEqual(sorted(references, key=lambda r: (r["valid_from"], r["stream"], r["board_item"])),
                          sorted(REFERENCES, key=lambda r: (r["valid_from"], r["stream"], r["board_item"])))
@@ -413,6 +427,9 @@ union all select 'own null-tagged row dropped' where not exists (select 1 from l
             case("W49 W50 W55: the class of each line", "policy", "select 1", True, LINES),
             case("W51 W52: every part of the statement", "policy", "select 1", True, STATEMENT),
             case("W53: privacy covers the new tables", "privacy", "select 1", True, COVERED),
+            case("inter-region transfer on an own-pool instance is network", "policy",
+                 "update ledger.cur_rows set line_item_usage_type = 'EUC1-USE1-AWS-Out-Bytes' where identity_line_item_id = 'l-own-transfer-10'",
+                 True, LINES),
             case("W53: a statement that differs from the bill is refused", "policy",
                  "update ledger.cur_rows set line_item_unblended_cost = 0.06 where identity_line_item_id = 'l-vol-epsilon-10';"
                  "create table ledger.fixture_events as select * from ledger.kosten_ereignis;"

@@ -4,12 +4,15 @@ The workspace layer's SPEC.md 9.3: the first-parent commits of the default branc
 installation.yaml decide; a commit counts from the hour after the one containing its committer time, so the last such
 commit before an hour boundary decides that hour. The board repository is installation.board.repo of installation.yaml at
 the same commit, else the owner/name of its git.declarationRepo. A Stream file without boardItem, or a removed one, names
-no item: its Stream-keyed lines are unreferenced in kosten_bezug_tag. Reads a local clone only; needs git and PyYAML.
+no item: its Stream-keyed lines are unreferenced in kosten_bezug_tag. A commit that cannot be read (an invalid boardItem,
+a missing or broken installation.yaml) names no item for any Stream and is logged with its id: history is immutable, so
+raising would stop every later run. Reads a local clone only; needs git and PyYAML.
 """
 
 from datetime import datetime, timezone
 import re
 import subprocess
+import sys
 
 import yaml
 
@@ -58,7 +61,12 @@ def stream_bezug(repo, ref="HEAD"):
     for line in commits.splitlines():
         commit, seconds = line.split()
         # The hour after the one containing the commit; a later commit in the same hour replaces an earlier one.
-        by_hour[hour((int(seconds) // 3600 + 1) * 3600)] = state(repo, commit)
+        try:
+            streams = state(repo, commit)
+        except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError, subprocess.CalledProcessError) as err:
+            print(f"stream_bezug: commit {commit} unreadable, its Streams are unreferenced: {err}", file=sys.stderr)
+            streams = {}
+        by_hour[hour((int(seconds) // 3600 + 1) * 3600)] = streams
     rows, current = [], {}
     for at, streams in sorted(by_hour.items()):
         for name in sorted(set(current) | set(streams)):

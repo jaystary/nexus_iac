@@ -67584,6 +67584,8 @@ spec:
               value: /etc/kosten/ca.crt
             - name: HOME
               value: /arbeit
+            - name: TMPDIR
+              value: /arbeit
             image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-iac/kosten-publisher@sha256:5555555555555555555555555555555555555555555555555555555555555555
             name: publisher
             resources:
@@ -67944,13 +67946,18 @@ spec:
         protocol: TCP
   - toEndpoints:
     - matchLabels:
+        app.kubernetes.io/name: forgejo
         k8s:io.kubernetes.pod.namespace: zentrale
     toPorts:
     - ports:
       - port: "8444"
         protocol: TCP
-  - toEntities:
-    - world
+  - toCIDRSet:
+    - cidr: 0.0.0.0/0
+      except:
+      - 169.254.0.0/16
+      - 10.61.0.0/16
+      - 172.20.0.0/16
     toPorts:
     - ports:
       - port: "443"

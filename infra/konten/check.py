@@ -30,20 +30,29 @@ installationen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(installationen)
 
 
-# What infra/konto and ledger/aws write from; an account whose objects another repository owns (kontoObjekte: vorhanden)
-# names none of them, so nothing here can plan a change to them.
+# What infra/konto writes from. An account whose objects another repository owns (kontoObjekte: vorhanden) names none of
+# FREMD; it may name cost allocation tags only this repository adds there, with the installation that applies them.
 EIGEN = ("kontoweiteInstallation", "quote", "scad", "budgetDeckel", "costAllocationTags")
-FREMD = ("kontoweiteInstallation", "scad", "budgetDeckel", "costAllocationTags", "loeschschutzAufgehoben")
+FREMD = ("kontoweiteInstallation", "scad", "budgetDeckel", "loeschschutzAufgehoben")
+TAGS = ("factory", "installation", "stream", "task", "agent", "eksCluster", "eksNamespace", "karpenterNodepool", "installationPvc")
 
 
 def validate(doc, schema):
     """Account-only date and notification-count checks supplement the shared schema subset."""
     findings = installationen.validate(doc, schema)
     spec = doc.get("spec") if isinstance(doc.get("spec"), dict) else {}
+    tags = spec.get("costAllocationTags") if isinstance(spec.get("costAllocationTags"), dict) else {}
     if spec.get("kontoObjekte") == "vorhanden":
         findings += [f"$.spec: {k} is not named with kontoObjekte vorhanden" for k in FREMD if k in spec]
+        if ("costAllocationTags" in spec) != ("costAllocationTagsInstallation" in spec):
+            findings.append("$.spec: costAllocationTags and costAllocationTagsInstallation go together with kontoObjekte vorhanden")
+        elif "costAllocationTags" in spec and not tags:
+            findings.append("$.spec.costAllocationTags: empty; leave both keys out instead")
     elif spec.get("kontoObjekte") == "eigen":
         findings += [f"$.spec: {k} missing" for k in EIGEN if k not in spec]
+        findings += [f"$.spec.costAllocationTags: {k} missing" for k in TAGS if "costAllocationTags" in spec and k not in tags]
+        if "costAllocationTagsInstallation" in spec:
+            findings.append("$.spec: costAllocationTagsInstallation is named only with kontoObjekte vorhanden; kontoweiteInstallation applies the tags")
     for key in ("kursdatum", "periodeAb"):
         value = installationen.dig(doc, "spec", "budgetDeckel", key)
         if isinstance(value, str):

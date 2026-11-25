@@ -40,7 +40,7 @@
       "x-wirkung": {"kosten": "siehe die Felder", "riskClass": null, "aenderbar": "jederzeit"},
       "properties": {
         "kontoObjekte": {
-          "description": "Who owns the account-wide objects (state bucket, budget, cost allocation tags, cost report). eigen: this repository; the units infra/konto and ledger/aws write them, and the file names kontoweiteInstallation, quote, scad, budgetDeckel and costAllocationTags. vorhanden: another repository wrote them; both units are excluded from every run, and the file carries the state bucket, the region and kapazitaet but none of kontoweiteInstallation, scad, budgetDeckel, costAllocationTags and loeschschutzAufgehoben (infra/konten/check.py). Required, without default: infra/root.hcl, infra/cell, infra/konto and ledger/aws read it and refuse an account file without it. The value is a proposal.",
+          "description": "Who owns the account-wide objects (state bucket, budget, deletion protection, cost allocation tags). eigen: this repository; infra/konto writes them, and the file names kontoweiteInstallation, quote, scad, budgetDeckel and all nine costAllocationTags. vorhanden: another repository wrote them; the file carries the state bucket, the region and kapazitaet but none of kontoweiteInstallation, scad, budgetDeckel and loeschschutzAufgehoben, and infra/konto runs only to activate the costAllocationTags the file names, for costAllocationTagsInstallation (infra/konten/check.py). A cost ledger is per installation in either case (spec.kosten of the manifest). Required, without default: infra/root.hcl, infra/cell and infra/konto read it and refuse an account file without it. The value is a proposal.",
           "enum": ["eigen", "vorhanden"],
           "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "nie", "text": "A change from vorhanden to eigen would let infra/konto plan objects that another repository owns."}
         },
@@ -51,7 +51,7 @@
           "x-wirkung": {"kosten": "keine; Datenhaltung folgt der Region (EU-Verarbeitung)", "riskClass": null, "aenderbar": "nie"}
         },
         "kontoweiteInstallation": {
-          "description": "Die eine dauerhafte Cell dieses Accounts, die die kontoweiten Objekte besitzt: nur für sie laufen die Einheiten, deren exclude auf kontoweit von infra/root.hcl prüft (Athena-Arbeitsgruppe fabrik-ledger, Glue-Datenbanken fabrik_cur und fabrik_ledger, npm-Spiegel, Bau-CI, Kontoweite Namen). Unabhängig von registry.art: eine zweite Cell mit eigener Registry unter anderem pfad besitzt sie nicht. Ein Feld, also genau ein Eigentümer; infra/konten/check.py verlangt eine dauerhafte Cell aus infra/installationen in diesem Account.",
+          "description": "Die eine dauerhafte Cell dieses Accounts, die die kontoweiten Objekte besitzt: nur für sie laufen die Einheiten, deren exclude auf kontoweit von infra/root.hcl prüft (npm-Spiegel, Bau-CI, Kontoweite Namen). Unabhängig von registry.art: eine zweite Cell mit eigener Registry unter anderem pfad besitzt sie nicht. Ein Feld, also genau ein Eigentümer; infra/konten/check.py verlangt eine dauerhafte Cell aus infra/installationen in diesem Account.",
           "x-optional": true,
           "type": "string",
           "pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$",
@@ -193,16 +193,16 @@
           "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
         },
         "costAllocationTags": {
-          "description": "Sechs accountweite Cost Allocation Tags. Je Key ein Objekt in infra/konto mit Status Active und prevent_destroy; fremde Tags bleiben unberührt.",
+          "description": "Account-wide cost allocation tags this repository activates: one object per key in infra/konto, status Active, prevent_destroy, never destroyed by a teardown. With kontoObjekte eigen all nine are required (infra/konten/check.py); with vorhanden any subset, only keys no other repository writes, applied by costAllocationTagsInstallation. AWS activates a key only once a bill has carried it (unverified), so a key is added after its first delivery (tools/ausrollen/ausserhalb-iac.md, Issue #86).",
           "x-optional": true,
           "type": "object",
           "additionalProperties": false,
-          "required": ["factory", "installation", "stream", "task", "agent", "eksCluster"],
           "properties": {
             "factory": {
               "description": "Kostenzuordnung über factory.",
               "type": "object",
               "additionalProperties": false,
+              "x-optional": true,
               "required": ["schluessel"],
               "properties": {
                 "schluessel": {
@@ -224,6 +224,7 @@
               "description": "Kostenzuordnung über cell.",
               "type": "object",
               "additionalProperties": false,
+              "x-optional": true,
               "required": ["schluessel"],
               "properties": {
                 "schluessel": {
@@ -245,6 +246,7 @@
               "description": "Kostenzuordnung über stream.",
               "type": "object",
               "additionalProperties": false,
+              "x-optional": true,
               "required": ["schluessel"],
               "properties": {
                 "schluessel": {
@@ -266,6 +268,7 @@
               "description": "Kostenzuordnung über task.",
               "type": "object",
               "additionalProperties": false,
+              "x-optional": true,
               "required": ["schluessel"],
               "properties": {
                 "schluessel": {
@@ -287,6 +290,7 @@
               "description": "Kostenzuordnung über agent.",
               "type": "object",
               "additionalProperties": false,
+              "x-optional": true,
               "required": ["schluessel"],
               "properties": {
                 "schluessel": {
@@ -304,10 +308,77 @@
               },
               "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
             },
+            "eksNamespace": {
+              "description": "Cost by Kubernetes namespace of a pod line (EKS split cost data): the Stream of the cost ledger.",
+              "type": "object",
+              "additionalProperties": false,
+              "x-optional": true,
+              "required": ["schluessel"],
+              "properties": {
+                "schluessel": {
+                  "description": "Exact tag key.",
+                  "type": "string",
+                  "const": "aws:eks:namespace",
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                },
+                "uebernehmen": {
+                  "description": "true imports the key's existing activation; false activates it. AWS must have seen the key.",
+                  "type": "boolean",
+                  "default": false,
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                }
+              },
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "karpenterNodepool": {
+              "description": "Cost by Karpenter node pool: an own pool's instances are its Stream's.",
+              "type": "object",
+              "additionalProperties": false,
+              "x-optional": true,
+              "required": ["schluessel"],
+              "properties": {
+                "schluessel": {
+                  "description": "Exact tag key.",
+                  "type": "string",
+                  "const": "karpenter.sh/nodepool",
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                },
+                "uebernehmen": {
+                  "description": "true imports the key's existing activation; false activates it. AWS must have seen the key.",
+                  "type": "boolean",
+                  "default": false,
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                }
+              },
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
+            "installationPvc": {
+              "description": "Cost by volume claim, written by every storage and snapshot class: a Stream's volumes and snapshots.",
+              "type": "object",
+              "additionalProperties": false,
+              "x-optional": true,
+              "required": ["schluessel"],
+              "properties": {
+                "schluessel": {
+                  "description": "Exact tag key.",
+                  "type": "string",
+                  "const": "fabrik.example.org/installation-pvc",
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                },
+                "uebernehmen": {
+                  "description": "true imports the key's existing activation; false activates it. AWS must have seen the key.",
+                  "type": "boolean",
+                  "default": false,
+                  "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+                }
+              },
+              "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+            },
             "eksCluster": {
               "description": "Kostenzuordnung über eksCluster.",
               "type": "object",
               "additionalProperties": false,
+              "x-optional": true,
               "required": ["schluessel"],
               "properties": {
                 "schluessel": {
@@ -327,6 +398,13 @@
             }
           },
           "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
+        },
+        "costAllocationTagsInstallation": {
+          "description": "With kontoObjekte vorhanden only: the installation of this account (infra/installationen) whose runs apply infra/konto, which then writes exactly the keys of costAllocationTags and nothing else. Required with costAllocationTags in such an account, forbidden with eigen (infra/konten/check.py).",
+          "x-optional": true,
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$",
+          "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "jederzeit"}
         },
         "scad": {
           "description": "Sollwert von Split Cost Allocation Data für EKS (Kosten je Pod im CUR). Der Schalter selbst steht nur in der Billing-Konsole des Payers und hat keine API; infra/preflight.sh prüft bei resource-requests, dass ein CUR-2.0-Export die SCAD-Spalten enthält (angelegt von infra/cell), und meldet sonst WARN.",

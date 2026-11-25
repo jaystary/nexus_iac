@@ -62,9 +62,10 @@ TOMBSTONES = b"schema: workspaces/v1\ntombstones: []\n"
 SCHICHT_TEAM = "deklaration"
 SCHICHT_LESER = "argocd-deklaration"
 SCHICHT_CONTROLLER = "workspace-controller-git"
-# Repository settings of the declaration repository besides private (Forgejo EditRepoOption fields; unverified for 15.0.11).
+# Repository settings of the declaration repository besides private: Forgejo's EditRepoOption fields, each also returned by
+# GET /repos (modules/structs/repo.go of the forgejo branch; not tried against 15.0.11), so a run after the first writes none.
 MERGE = {"allow_merge_commits": True, "allow_squash_merge": True, "allow_rebase": False, "allow_rebase_explicit": False,
-         "allow_fast_forward_only_merge": False}
+         "allow_fast_forward_only_merge": False, "default_merge_style": "merge"}
 SCHICHT_KERN = "nexus-kernel-git"
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,38}$")
 TASK, AGENT = "t-1107-forgejo-bau", "forgejo-bau"

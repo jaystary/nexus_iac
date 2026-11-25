@@ -1,17 +1,17 @@
-fabrik_ledger:
+kosten:
   target: test
   outputs:
     test:
       type: duckdb
-      path: "{{ env_var('LEDGER_TEST_DATABASE', 'fabrik-ledger-test.duckdb') }}"
+      path: "{{ env_var('LEDGER_TEST_DATABASE', 'kosten-test.duckdb') }}"
       schema: ledger
       threads: 1
     aws:
       type: athena
       region_name: "{{ env_var('LEDGER_REGION') }}"
       database: AwsDataCatalog
-      schema: "{{ env_var('LEDGER_SCHEMA', 'fabrik_ledger') }}"
-      work_group: "{{ env_var('LEDGER_ATHENA_WORKGROUP', 'fabrik-ledger') }}"
+      schema: "{{ env_var('LEDGER_SCHEMA') }}"
+      work_group: "{{ env_var('LEDGER_ATHENA_WORKGROUP') }}"
       s3_staging_dir: "{{ env_var('LEDGER_ATHENA_RESULTS', '') }}"
       threads: 1
       num_retries: 0

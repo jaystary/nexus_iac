@@ -5,9 +5,11 @@ include "root" {
   expose = true
 }
 
-# Never in an account whose account-wide objects another repository owns (kontoObjekte: vorhanden).
+# Never torn down: the state bucket, the budget and every cost tag key stay, like state and keys. In an account whose
+# account-wide objects another repository owns (kontoObjekte: vorhanden) only for costAllocationTagsInstallation, and then it
+# writes nothing but the cost tags the account file names.
 exclude {
-  if      = include.root.locals.zerstoeren || !include.root.locals.konto_eigen
+  if      = include.root.locals.zerstoeren || !(include.root.locals.konto_eigen || include.root.locals.konto_tags)
   actions = ["all"]
   no_run  = true
 }

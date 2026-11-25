@@ -12,8 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 # Set by configure() from the publisher's input (eingabe.schema.json); the run names no installation of its own.
-ACCOUNT = REGION = CELL = FACTORY = BUCKET = EXPORT = RESULTS = TASK = NAT_TYP = None
-WORKGROUP = "fabrik-ledger"
+ACCOUNT = REGION = CELL = FACTORY = BUCKET = EXPORT = RESULTS = TASK = NAT_TYP = WORKGROUP = RAW_SCHEMA = SCHEMA = None
 INPUT_FIELDS = frozenset(("installation", "factory", "account", "region", "natTyp", "deklaration", "zeitplan"))
 NAME = re.compile(r"[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
 VIEWS = frozenset(("cur_zeilen", "scad_parent", "model_aufrufe", "model_zuordnung", "kosten_ereignis",
@@ -36,8 +35,9 @@ def timestamp(value):
 
 
 def configure(value):
-    """Binds the run to the installation of the input: its export, bucket, account and region (ledger/aws, infra/cell)."""
-    global ACCOUNT, REGION, CELL, FACTORY, BUCKET, EXPORT, RESULTS, TASK, NAT_TYP
+    """Binds the run to the installation of the input: its export, bucket, workgroup, Glue databases, account and region.
+    Every name is the installation's own, by the same rule as ledger/aws and infra/cell/kosten.tf."""
+    global ACCOUNT, REGION, CELL, FACTORY, BUCKET, EXPORT, RESULTS, TASK, NAT_TYP, WORKGROUP, RAW_SCHEMA, SCHEMA
     if not isinstance(value, dict) or not INPUT_FIELDS <= set(value) <= INPUT_FIELDS | {"cur_exclusions"}:
         raise ValueError("input fields differ from ledger/eingabe.schema.json")
     installation, factory, account = value["installation"], value["factory"], value["account"]
@@ -47,7 +47,8 @@ def configure(value):
             or not isinstance(value["natTyp"], str) or not re.fullmatch(r"[a-z0-9]+\.[a-z0-9]+", value["natTyp"])):
         raise ValueError("input names an invalid installation, Factory, account, region or NAT type")
     ACCOUNT, REGION, CELL, FACTORY, NAT_TYP = account, value["region"], installation, factory, value["natTyp"]
-    BUCKET, EXPORT = f"{CELL}-{ACCOUNT}-kosten", f"{CELL}-kosten"
+    BUCKET, EXPORT, WORKGROUP = f"{CELL}-{ACCOUNT}-kosten", f"{CELL}-kosten", f"{CELL}-kosten"
+    RAW_SCHEMA, SCHEMA = f"{CELL.replace('-', '_')}_kosten_roh", f"{CELL.replace('-', '_')}_kosten"
     RESULTS = f"s3://{BUCKET}/athena-results/"
     TASK = f"kosten/{CELL}"
     return validate_exclusions(value.get("cur_exclusions", []), CELL)
@@ -91,7 +92,7 @@ def prepare_manifest(data, modified):
         raise ValueError("manifest has no Parquet data files")
     if len(months) != 1:
         raise ValueError("manifest mixes billing months")
-    return {"cost_bucket": BUCKET, "factory": FACTORY, "cell": CELL, "nat_typ": NAT_TYP,
+    return {"cost_bucket": BUCKET, "cur_schema": RAW_SCHEMA, "factory": FACTORY, "cell": CELL, "nat_typ": NAT_TYP,
             "snapshot_id": hashlib.sha256(data).hexdigest(),
             "source_stand": datetime.fromisoformat(timestamp(modified)).strftime("%Y-%m-%d %H:%M:%S"),
             "billing_month": months.pop(), "cur_files": sorted(f"s3://{BUCKET}/{key}" for key in files)}
@@ -201,12 +202,12 @@ def check_dbt_manifest(manifest):
             raise ValueError("dbt node contains an unapproved hook")
         if kind == "model":
             models.add(node["name"])
-            if (config.get("materialized") != "view" or node["schema"] != "fabrik_ledger"
+            if (config.get("materialized") != "view" or node["schema"] != SCHEMA
                     or node["database"] != "AwsDataCatalog" or node.get("alias") != node["name"]):
                 raise ValueError("dbt plan contains an unexpected target")
         elif kind == "operation":
-            if (node.get("package_name") != "fabrik_ledger"
-                    or node.get("name") != "fabrik_ledger-on-run-start-0" or node.get("tags") != ["on-run-start"]
+            if (node.get("package_name") != "kosten"
+                    or node.get("name") != "kosten-on-run-start-0" or node.get("tags") != ["on-run-start"]
                     or node.get("raw_code", "").strip() != "{{ validate_aws_target() }}"):
                 raise ValueError("dbt plan contains an unapproved operation")
             guards += 1
@@ -216,8 +217,7 @@ def check_dbt_manifest(manifest):
         raise ValueError("dbt plan does not contain exactly the ledger views and target guard")
     sources = {(node["database"], node["schema"], node["identifier"])
                for node in manifest["sources"].values()}
-    if sources != {("AwsDataCatalog", "fabrik_cur", "cur_rows"),
-                   ("AwsDataCatalog", "fabrik_cur", "model_usage")}:
+    if sources != {("AwsDataCatalog", RAW_SCHEMA, "cur_rows"), ("AwsDataCatalog", RAW_SCHEMA, "model_usage")}:
         raise ValueError("dbt source scope changed")
 
 
@@ -236,7 +236,7 @@ class QueryJournal:
     def before_start(self, params, context=None, **_):
         query_context = params.get("QueryExecutionContext", {})
         if (params.get("WorkGroup") != WORKGROUP or query_context.get("Catalog") != "AwsDataCatalog"
-                or query_context.get("Database") != "fabrik_ledger"
+                or query_context.get("Database") != SCHEMA
                 or params.get("ResultConfiguration", {}).get("OutputLocation") != RESULTS):
             raise ValueError("query escaped its Ledger workgroup or schema")
         sql = re.sub(r"\A(?:\s|/\*.*?\*/|--[^\r\n]*(?:\r\n|\r|\n|\Z))*", "", params["QueryString"], flags=re.S)
@@ -244,7 +244,7 @@ class QueryJournal:
             match = re.match(r'(?is)^CREATE\s+OR\s+REPLACE\s+VIEW\s+([\w".]+)\s+AS\b', sql)
             target = match[1].replace('"', '').split('.') if match else []
             if (not target or target[-1] not in VIEWS
-                    or target[:-1] not in ([], ["fabrik_ledger"], ["AwsDataCatalog", "fabrik_ledger"])):
+                    or target[:-1] not in ([], [SCHEMA], ["AwsDataCatalog", SCHEMA])):
                 raise ValueError("query is not a Ledger read or approved view replacement")
         with self.lock:
             if self.requests >= MAX_QUERIES:
@@ -381,7 +381,7 @@ def privacy_result(path):
     try:
         report = json.loads(path.read_text())
         results = [result for result in report["results"]
-                   if result["unique_id"] == f"test.fabrik_ledger.{PRIVACY_TEST}"]
+                   if result["unique_id"] == f"test.kosten.{PRIVACY_TEST}"]
         if len(results) == 1:
             return {"status": results[0]["status"], "invocation_id": report["metadata"]["invocation_id"]}
     except (OSError, ValueError, KeyError, TypeError):
@@ -392,7 +392,7 @@ def dbt_child(work, run_id):
     from dbt.cli.main import dbtRunner
 
     journal = QueryJournal(work / "ledger-queries.jsonl", run_id)
-    os.environ.update(LEDGER_SCHEMA="fabrik_ledger", LEDGER_ATHENA_WORKGROUP=WORKGROUP, LEDGER_REGION=REGION,
+    os.environ.update(LEDGER_SCHEMA=SCHEMA, LEDGER_ATHENA_WORKGROUP=WORKGROUP, LEDGER_REGION=REGION,
                       LEDGER_ATHENA_RESULTS=RESULTS, DBT_SEND_ANONYMOUS_USAGE_STATS="false")
     project = str(Path(__file__).resolve().parent)
     common = ["--project-dir", project, "--profiles-dir", project, "--target", "aws",
