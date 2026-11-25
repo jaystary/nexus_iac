@@ -1414,7 +1414,7 @@ kubectl --context "<installation>" -n core wait deploy/nexus-kernel-node --for=c
 kubectl --context "<installation>" -n core wait pod -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node --for=condition=Ready --timeout=300s
 ```
 
-4a. Verify the rendered node input with `kernel-node check` (N59b; prints `{"loaded":"/etc/nexus/input/input.json","skipped":["database","listen"]}` using `NEXUS_NODE_INPUT` from the pod environment, and can also be run offline against any rendered input via `NEXUS_NODE_INPUT=<input.json> kernel-node check`), the EKS Pod Identity association and Cilium rule, Mimir TLS trust from `ConfigMap/metrics-ca` and `ConfigMap/nexus-cell-key-list` in `<controllerNs>`, and a `usesKernel: true` Stream pod calling both `core-gateway/model-gateway` (`stream-mtls`) and `core/nexus-kernel-node` over SPIFFE mTLS:
+4a. Verify the rendered node input with `kernel-node check` (N59b; prints `{"loaded":"/etc/nexus/input/input.json","skipped":["database","listen"]}` using `NEXUS_NODE_INPUT` from the pod environment, and can also be run offline against any rendered input via `NEXUS_NODE_INPUT=<input.json> kernel-node check`), the EKS Pod Identity association and Cilium rule, and Mimir TLS trust (`ConfigMap/metrics-ca`) + `ConfigMap/nexus-cell-key-list` in `<controllerNs>`:
 
 ```sh
 kubectl --context "<installation>" -n core get ciliumnetworkpolicy nexus-kernel-pod-identity
@@ -1423,6 +1423,312 @@ kubectl --context "<installation>" -n core exec deploy/nexus-kernel-node -c node
 aws eks list-pod-identity-associations --region "<region>" --cluster-name "<installation>" \
   --query "associations[?namespace=='core' && serviceAccount=='nexus-kernel-node'].[namespace,serviceAccount]" --output text
 ```
+
+Then run the **live Stream SPIFFE mTLS positive and negative proof (`#13`)** against two active Streams on the installation — `<usesKernel-true-stream>` (`usesKernel: true`, e.g. `pool: shared`, `runtime: default`, `size: small`) and `<usesKernel-false-stream>` (`usesKernel: false`, such as `probe` from A6.6). The subshell opens ephemeral local port-forwards to `service/vc-<stream>` using temporary `0600` kubeconfigs in a `0700` temp directory (unlinked on `EXIT`), schedules a `restricted` virtual workload pod (`b6-mtls-probe` with read-only `csi.spiffe.io` + mirrored `spiffe-helper` and `python` digests) in each Stream's virtual `default` namespace so vCluster's real syncer and host `A1`–`A8` admission policies sync it to `stream-<stream>`, and verifies:
+- **Positive (`usesKernel: true`):** the synced pod holds X.509-SVID `spiffe://<trustDomain>/stream/<usesKernel-true-stream>`, reaches `core-gateway/model-gateway` (`stream-mtls` at `https://gateway.workspace.svc:8443<tokenProxyPath>`) with verified response header `x-agw-verified-stream: <usesKernel-true-stream>`, reaches `core/nexus-kernel-node` (`GET https://kernel.workspace.svc:8443/readyz` -> `200 {}`), proves unauthenticated `POST /v1/publish` without a client SVID returns `401`, and proves authenticated `POST /v1/publish` with the Stream SVID passes `node.verify()` to authorization (`403` `publish-denied`).
+- **Negative (`usesKernel: false`):** the sibling synced pod holds its own healthy SVID `spiffe://<trustDomain>/stream/<usesKernel-false-stream>` (verified against `core-gateway/model-gateway`), fails to resolve `kernel.workspace.svc` (`workspace/kernel` is not replicated), and is refused by NetworkPolicy when connecting directly to `core/nexus-kernel-node`'s ClusterIP on TCP `8443` (bounded 5 s timeout).
+
+```sh
+(
+  set -euo pipefail
+  I="<installation>"
+  STREAM_KERN="<usesKernel-true-stream>"
+  STREAM_NO_KERN="<usesKernel-false-stream>"
+  test "$STREAM_KERN" != "$STREAM_NO_KERN"
+
+  REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
+  HELPER_IMG=$(kubectl --context "$I" -n core get deploy nexus-kernel-node -o jsonpath='{.spec.template.spec.initContainers[?(@.name=="svid-first")].image}')
+  test -n "$HELPER_IMG"
+  PY_IMG="$REGISTRY/spiegel/docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67"
+
+  TRUST_DOMAIN=$(kubectl --context "$I" -n core get cm nexus-kernel-input -o jsonpath='{.data.input\.json}' | jq -er '.workloads.trust_domain')
+  LABEL_PREFIX=$(kubectl --context "$I" get ns "stream-$STREAM_KERN" -o json \
+    | jq -er '[.metadata.labels | keys[] | select(endswith("/uses-kernel")) | sub("/uses-kernel$"; "")] | first')
+  KERN_FLAG=$(kubectl --context "$I" get ns "stream-$STREAM_KERN" -o json | jq -er --arg k "$LABEL_PREFIX/uses-kernel" '.metadata.labels[$k]')
+  NO_KERN_FLAG=$(kubectl --context "$I" get ns "stream-$STREAM_NO_KERN" -o json | jq -er --arg k "$LABEL_PREFIX/uses-kernel" '.metadata.labels[$k]')
+  test "$KERN_FLAG" = "true"
+  test "$NO_KERN_FLAG" = "false"
+  kubectl --context "$I" get clusterspiffeid "workspace-stream-$STREAM_KERN" "workspace-stream-$STREAM_NO_KERN" >/dev/null
+  KERNEL_IP=$(kubectl --context "$I" -n core get svc nexus-kernel-node -o jsonpath='{.spec.clusterIP}')
+  TOKEN_PROXY_PATH=$(kubectl --context "$I" -n core-gateway get httproute workspace-identity-token-proxy -o jsonpath='{.spec.rules[0].matches[0].path.value}')
+  test -n "$KERNEL_IP" && test -n "$TOKEN_PROXY_PATH"
+
+  WORK=$(mktemp -d)
+  chmod 700 "$WORK"
+  KC_KERN="$WORK/kc-$STREAM_KERN.yaml"
+  KC_NO_KERN="$WORK/kc-$STREAM_NO_KERN.yaml"
+  PF_KERN_PID=""
+  PF_NO_KERN_PID=""
+  cleanup() {
+    rc=$?
+    if [ -s "$KC_KERN" ]; then
+      kubectl --kubeconfig="$KC_KERN" -n default delete pod b6-mtls-probe --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+      kubectl --kubeconfig="$KC_KERN" -n default delete configmap b6-mtls-helper --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+    fi
+    if [ -s "$KC_NO_KERN" ]; then
+      kubectl --kubeconfig="$KC_NO_KERN" -n default delete pod b6-mtls-probe --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+      kubectl --kubeconfig="$KC_NO_KERN" -n default delete configmap b6-mtls-helper --ignore-not-found --request-timeout=15s >/dev/null 2>&1 || true
+    fi
+    [ -n "$PF_KERN_PID" ] && kill "$PF_KERN_PID" 2>/dev/null || true
+    [ -n "$PF_NO_KERN_PID" ] && kill "$PF_NO_KERN_PID" 2>/dev/null || true
+    rm -rf "$WORK"
+    exit "$rc"
+  }
+  trap cleanup EXIT
+
+  open_vc() {
+    local stream="$1" out_kc="$2" pid_var="$3" port pid cname
+    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+    kubectl --context "$I" -n "stream-$stream" port-forward --address 127.0.0.1 "service/vc-$stream" "$port:443" >"$WORK/pf-$stream.log" 2>&1 &
+    pid=$!
+    eval "$pid_var=$pid"
+    python3 - "$port" <<'PY' || { cat "$WORK/pf-$stream.log" >&2; return 1; }
+import socket, sys, time
+port = int(sys.argv[1])
+end = time.time() + 20
+while time.time() < end:
+    try:
+        with socket.create_connection(("127.0.0.1", port), 0.25):
+            sys.exit(0)
+    except OSError:
+        time.sleep(0.2)
+sys.exit(1)
+PY
+    (
+      umask 077
+      kubectl --context "$I" -n "stream-$stream" get secret "vc-$stream-access" -o jsonpath='{.data.config}' | base64 -d > "$out_kc"
+    )
+    cname=$(kubectl --kubeconfig="$out_kc" config view -o jsonpath='{.clusters[0].name}')
+    kubectl --kubeconfig="$out_kc" config set-cluster "$cname" --server="https://127.0.0.1:$port" --tls-server-name="vc-$stream.stream-$stream.svc" >/dev/null
+  }
+
+  run_stream_probe() {
+    local kc="$1" stream="$2" expect_kernel="$3" phase="" i=0
+    kubectl --kubeconfig="$kc" -n default delete pod b6-mtls-probe --ignore-not-found >/dev/null
+    cat <<'YAML' | sed \
+      "s#__HELPER_IMG__#$HELPER_IMG#g; s#__PY_IMG__#$PY_IMG#g; s#__LABEL_PREFIX__#$LABEL_PREFIX#g; s#__STREAM__#$stream#g; s#__TRUST_DOMAIN__#$TRUST_DOMAIN#g; s#__KERNEL_IP__#$KERNEL_IP#g; s#__TOKEN_PROXY_PATH__#$TOKEN_PROXY_PATH#g; s#__EXPECT_KERNEL__#$expect_kernel#g" \
+      | kubectl --kubeconfig="$kc" -n default apply -f - >/dev/null
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: b6-mtls-helper
+  namespace: default
+data:
+  helper.conf: |
+    agent_address = "/spiffe-workload-api/spire-agent.sock"
+    cert_dir = "/var/run/svid"
+    svid_file_name = "svid.pem"
+    svid_key_file_name = "svid_key.pem"
+    svid_bundle_file_name = "svid_bundle.pem"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: b6-mtls-probe
+  namespace: default
+  labels:
+    __LABEL_PREFIX__/task: b6-mtls-probe
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 10
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: svid-first
+      image: __HELPER_IMG__
+      command: ["/spiffe-helper", "-config", "/etc/spiffe-helper/helper.conf", "-daemon-mode=false"]
+      resources:
+        requests: {cpu: 20m, memory: 32Mi, ephemeral-storage: 32Mi}
+        limits: {cpu: 100m, memory: 64Mi, ephemeral-storage: 64Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        runAsNonRoot: true
+        runAsUser: 65532
+        capabilities: {drop: [ALL]}
+        seccompProfile: {type: RuntimeDefault}
+      volumeMounts:
+        - {name: workload-api, mountPath: /spiffe-workload-api, readOnly: true}
+        - {name: helper-cfg, mountPath: /etc/spiffe-helper, readOnly: true}
+        - {name: svid, mountPath: /var/run/svid}
+  containers:
+    - name: probe
+      image: __PY_IMG__
+      env:
+        - {name: STREAM_NAME, value: "__STREAM__"}
+        - {name: TRUST_DOMAIN, value: "__TRUST_DOMAIN__"}
+        - {name: KERNEL_IP, value: "__KERNEL_IP__"}
+        - {name: TOKEN_PROXY_PATH, value: "__TOKEN_PROXY_PATH__"}
+        - {name: EXPECT_KERNEL, value: "__EXPECT_KERNEL__"}
+      command:
+        - python3
+        - -B
+        - -c
+        - |
+          import json, os, socket, ssl, urllib.error, urllib.request
+
+          stream = os.environ["STREAM_NAME"]
+          td = os.environ["TRUST_DOMAIN"]
+          kernel_ip = os.environ["KERNEL_IP"]
+          token_path = os.environ["TOKEN_PROXY_PATH"]
+          expect_kernel = os.environ["EXPECT_KERNEL"] == "true"
+          want_svid = f"spiffe://{td}/stream/{stream}"
+
+          def read_tlv(buf, pos):
+              tag = buf[pos]; pos += 1
+              length = buf[pos]; pos += 1
+              if length & 0x80:
+                  n = length & 0x7F
+                  length = int.from_bytes(buf[pos:pos + n], "big"); pos += n
+              return tag, buf[pos:pos + length], pos + length
+
+          raw_pem = open("/var/run/svid/svid.pem", encoding="ascii").read()
+          begin = raw_pem.index("-----BEGIN CERTIFICATE-----")
+          end_marker = "-----END CERTIFICATE-----"
+          leaf_pem = raw_pem[begin:raw_pem.index(end_marker, begin) + len(end_marker)]
+          der = ssl.PEM_cert_to_DER_cert(leaf_pem)
+          oid = b"\x06\x03\x55\x1d\x11"
+          idx = der.find(oid)
+          assert idx >= 0, "X.509-SVID missing subjectAltName extension"
+          pos = idx + len(oid)
+          tag, val, pos = read_tlv(der, pos)
+          if tag == 0x01:
+              tag, val, pos = read_tlv(der, pos)
+          assert tag == 0x04
+          gtag, gval, _ = read_tlv(val, 0)
+          assert gtag == 0x30
+          uris, p2 = [], 0
+          while p2 < len(gval):
+              et, ev, p2 = read_tlv(gval, p2)
+              if et == 0x86:
+                  uris.append(ev.decode("ascii"))
+          assert uris == [want_svid], f"unexpected SVID SAN URIs {uris!r}, want [{want_svid!r}]"
+
+          mtls = ssl.create_default_context(cafile="/var/run/svid/svid_bundle.pem")
+          mtls.minimum_version = ssl.TLSVersion.TLSv1_3
+          mtls.load_cert_chain("/var/run/svid/svid.pem", "/var/run/svid/svid_key.pem")
+
+          no_client = ssl.create_default_context(cafile="/var/run/svid/svid_bundle.pem")
+          no_client.minimum_version = ssl.TLSVersion.TLSv1_3
+
+          gw_req = urllib.request.Request(
+              f"https://gateway.workspace.svc:8443{token_path}",
+              data=b"grant_type=client_credentials",
+              headers={"Content-Type": "application/x-www-form-urlencoded"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(gw_req, context=mtls, timeout=10) as r:
+                  gw_status, gw_hdr = r.status, r.headers.get("x-agw-verified-stream", "")
+          except urllib.error.HTTPError as e:
+              gw_status, gw_hdr = e.code, e.headers.get("x-agw-verified-stream", "")
+          assert gw_status == 400 and gw_hdr == stream, f"gateway stream-mtls mismatch: status={gw_status} x-agw-verified-stream={gw_hdr!r}"
+
+          if expect_kernel:
+              with urllib.request.urlopen("https://kernel.workspace.svc:8443/readyz", context=mtls, timeout=10) as r:
+                  readyz_status = r.status
+                  readyz_body = json.loads(r.read().decode("utf-8"))
+              assert readyz_status == 200 and readyz_body == {}, (readyz_status, readyz_body)
+
+              unauth_req = urllib.request.Request(
+                  "https://kernel.workspace.svc:8443/v1/publish",
+                  data=b"{}",
+                  headers={"Content-Type": "application/json"},
+                  method="POST",
+              )
+              try:
+                  urllib.request.urlopen(unauth_req, context=no_client, timeout=10)
+                  raise AssertionError("unauthenticated POST /v1/publish unexpectedly succeeded")
+              except urllib.error.HTTPError as e:
+                  unauth_status = e.code
+              assert unauth_status == 401, f"expected 401 without client SVID, got {unauth_status}"
+
+              auth_req = urllib.request.Request(
+                  "https://kernel.workspace.svc:8443/v1/publish",
+                  data=b"{}",
+                  headers={"Content-Type": "application/json"},
+                  method="POST",
+              )
+              try:
+                  urllib.request.urlopen(auth_req, context=mtls, timeout=10)
+                  raise AssertionError("Stream POST /v1/publish unexpectedly returned 200")
+              except urllib.error.HTTPError as e:
+                  auth_status = e.code
+                  auth_refused = json.loads(e.read().decode("utf-8")).get("refused", "")
+              assert auth_status == 403 and auth_refused in ("publish-denied", "stream-denied"), (auth_status, auth_refused)
+              print(f"svid={want_svid} readyz={readyz_status} unauth_post={unauth_status} auth_post={auth_status}({auth_refused}) gateway_verified_stream={gw_hdr}")
+          else:
+              try:
+                  addrs = socket.getaddrinfo("kernel.workspace.svc", 8443)
+                  raise AssertionError(f"usesKernel=false Stream unexpectedly resolved kernel.workspace.svc: {addrs}")
+              except socket.gaierror:
+                  pass
+              try:
+                  with socket.create_connection((kernel_ip, 8443), timeout=5) as raw_sock:
+                      with mtls.wrap_socket(raw_sock, server_hostname="nexus-kernel-node.core.svc.cluster.local") as tls_sock:
+                          tls_sock.settimeout(5)
+                          tls_sock.sendall(b"GET /readyz HTTP/1.1\r\nHost: nexus-kernel-node.core.svc.cluster.local:8443\r\nConnection: close\r\n\r\n")
+                          reply = tls_sock.recv(128)
+                  raise AssertionError(f"usesKernel=false Stream unexpectedly reached kernel IP {kernel_ip}:8443: {reply!r}")
+              except (OSError, ssl.SSLError):
+                  pass
+              print(f"non_kern_svid={want_svid} non_kern_gateway={gw_hdr} non_kern_dns=refused non_kern_tcp=refused")
+      resources:
+        requests: {cpu: 20m, memory: 64Mi, ephemeral-storage: 32Mi}
+        limits: {cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        runAsNonRoot: true
+        runAsUser: 65532
+        capabilities: {drop: [ALL]}
+        seccompProfile: {type: RuntimeDefault}
+      volumeMounts:
+        - {name: svid, mountPath: /var/run/svid, readOnly: true}
+  volumes:
+    - {name: workload-api, csi: {driver: csi.spiffe.io, readOnly: true}}
+    - {name: helper-cfg, configMap: {name: b6-mtls-helper}}
+    - {name: svid, emptyDir: {medium: Memory, sizeLimit: 1Mi}}
+YAML
+    while [ "$i" -lt 90 ]; do
+      phase=$(kubectl --kubeconfig="$kc" -n default get pod b6-mtls-probe -o jsonpath='{.status.phase}' 2>/dev/null || true)
+      case "$phase" in
+        Succeeded) return 0 ;;
+        Failed) break ;;
+      esac
+      sleep 2
+      i=$((i + 1))
+    done
+    printf 'b6-mtls-probe in stream-%s ended with phase=%s\n' "$stream" "${phase:-unknown}" >&2
+    kubectl --context "$I" -n "stream-$stream" get pod -l "vcluster.loft.sh/managed-by=vc-$stream" -o wide >&2 || true
+    kubectl --kubeconfig="$kc" -n default describe pod b6-mtls-probe >&2 || true
+    kubectl --kubeconfig="$kc" -n default logs b6-mtls-probe -c svid-first --tail=50 >&2 || true
+    kubectl --kubeconfig="$kc" -n default logs b6-mtls-probe -c probe --tail=50 >&2 || true
+    return 1
+  }
+
+  open_vc "$STREAM_KERN" "$KC_KERN" PF_KERN_PID
+  open_vc "$STREAM_NO_KERN" "$KC_NO_KERN" PF_NO_KERN_PID
+
+  run_stream_probe "$KC_KERN" "$STREAM_KERN" "true"
+  POS_OUT=$(kubectl --kubeconfig="$KC_KERN" -n default logs b6-mtls-probe -c probe | tr -d '\r\n')
+  test -n "$POS_OUT"
+
+  run_stream_probe "$KC_NO_KERN" "$STREAM_NO_KERN" "false"
+  NEG_OUT=$(kubectl --kubeconfig="$KC_NO_KERN" -n default logs b6-mtls-probe -c probe | tr -d '\r\n')
+  test -n "$NEG_OUT"
+
+  printf 'stream_mtls_ok kern_stream=%s %s non_kern_stream=%s %s\n' "$STREAM_KERN" "$POS_OUT" "$STREAM_NO_KERN" "$NEG_OUT"
+)
+```
+
+Expected output (the single summary line is the success signal): `stream_mtls_ok kern_stream=<usesKernel-true-stream> svid=spiffe://<trustDomain>/stream/<usesKernel-true-stream> readyz=200 unauth_post=401 auth_post=403(publish-denied) gateway_verified_stream=<usesKernel-true-stream> non_kern_stream=<usesKernel-false-stream> non_kern_svid=spiffe://<trustDomain>/stream/<usesKernel-false-stream> non_kern_gateway=<usesKernel-false-stream> non_kern_dns=refused non_kern_tcp=refused`.
 
 4b. **Live S3 blob write and read-back proof (`POST /v1/publish`, N58a):** because `/readyz` reads only the PostgreSQL journal, prove EKS Pod Identity (`169.254.170.23:80` under Cilium `toEntities: [host]` TCP `80`), S3 Amazon Root CA TLS verification (`ConfigMap/kern-s3-roots`), `s3:PutObject` + KMS `GenerateDataKey*`, and `s3:GetObject` + KMS `Decrypt` by sending two identical `POST /v1/publish` calls from a temporary `restricted` probe pod (`b6-publish-probe` in `core`, holding `spiffe://<trustDomain>/core/b6-publish-probe` declared in `spec.core.publish.subjects`). The first call executes `S3Blobs::put` (`PUT` with `If-None-Match: *` -> `200`) and appends a `blob.veroeffentlicht` journal entry; the second call with identical bytes receives S3 `412 Precondition Failed` and forces `S3Blobs::put` to execute `S3Blobs::get` (`GET` + KMS `Decrypt` + SHA-256 verification of the read-back bytes inside `kernel-node`). The subshell `EXIT` trap removes all temporary probe objects (never widening the chart's standing policies):
 
@@ -1676,5 +1982,155 @@ PY
   kubectl --context "$I" -n core rollout status deploy/nexus-kernel-node --timeout=300s
 )
 ```
+
+4e. **Live `core-*` preflight proof (`#13`):** `<layerDir>/harness/preflight.py` today executes `--dry-run`, `--check-k8s-version`, and `--check-gateway-api-crds` live (exiting `2` for `--profile` without `--dry-run`). Run those three checks plus all eight read-only `core-*` catalog checks from `<layerDir>/harness/preflight-checks.yaml` directly against the live AWS installation (`core-spire-server-and-agent`, `core-spire-csi-driver`, `core-spire-controller-manager-crd`, `core-gateway-service`, `core-otel-collector-service`, `core-host-ceiling-alerts`, `core-kernel-node-deployment`, and `core-kernel-node-readyz`; for `core-host-ceiling-alerts`, the block port-forwards `observability/service/mimir` locally using public `ConfigMap/<controllerNs>/metrics-ca` and queries `/prometheus/api/v1/rules`, stripping `/api/v1/query` from `installation.core.metricsQuery`; for `core-kernel-node-readyz`, kubelet's HTTPS `/readyz` probe is verified here via Deployment probe spec + every pod `Ready=True`, paired with the direct SPIFFE mTLS `GET https://kernel.workspace.svc:8443/readyz` -> `200` call in step 4a):
+
+```sh
+(
+  set -euo pipefail
+  I="<installation>"; CTRL_NS="<controllerNs>"; LAYER_DIR="<layerDir>"
+  WORK=$(mktemp -d)
+  chmod 700 "$WORK"
+  PF_MIMIR_PID=""
+  cleanup() {
+    rc=$?
+    [ -n "$PF_MIMIR_PID" ] && kill "$PF_MIMIR_PID" 2>/dev/null || true
+    rm -rf "$WORK"
+    exit "$rc"
+  }
+  trap cleanup EXIT
+
+  python3 "$LAYER_DIR/harness/preflight.py" --dry-run --profile throwaway-probe-host
+  (
+    umask 077
+    kubectl config view --raw --minify --context="$I" > "$WORK/kubeconfig"
+  )
+  KUBECONFIG="$WORK/kubeconfig" python3 "$LAYER_DIR/harness/preflight.py" --check-k8s-version --check-gateway-api-crds
+
+  # 1. core-spire-server-and-agent
+  kubectl --context "$I" -n spire get sts spire-server -o json \
+    | jq -e '(.spec.replicas // 0) >= 1 and (.status.readyReplicas // 0) == .spec.replicas' >/dev/null
+  kubectl --context "$I" -n spire get ds spire-agent -o json \
+    | jq -e '(.status.desiredNumberScheduled // 0) >= 1 and (.status.numberReady // 0) == .status.desiredNumberScheduled' >/dev/null
+  kubectl --context "$I" -n spire get cm spire-bundle -o json \
+    | jq -e '(.data["bundle.crt"] // "") | contains("BEGIN CERTIFICATE")' >/dev/null
+  echo "PASS core-spire-server-and-agent"
+
+  # 2. core-spire-csi-driver
+  kubectl --context "$I" get csidriver csi.spiffe.io -o json \
+    | jq -e '((.spec.volumeLifecycleModes // []) | index("Ephemeral") != null) and .spec.podInfoOnMount == true' >/dev/null
+  kubectl --context "$I" -n spire get ds spire-spiffe-csi-driver -o json \
+    | jq -e '(.status.desiredNumberScheduled // 0) >= 1 and (.status.numberReady // 0) == .status.desiredNumberScheduled' >/dev/null
+  echo "PASS core-spire-csi-driver"
+
+  # 3. core-spire-controller-manager-crd
+  kubectl --context "$I" get crd clusterspiffeids.spire.spiffe.io -o json \
+    | jq -e 'any(.status.conditions[]?; .type == "Established" and .status == "True")' >/dev/null
+  kubectl --context "$I" -n spire get pod spire-server-0 -o json \
+    | jq -e 'any(.status.containerStatuses[]?; .name == "spire-controller-manager" and .ready == true)' >/dev/null
+  echo "PASS core-spire-controller-manager-crd"
+
+  # 4. core-gateway-service
+  kubectl --context "$I" -n core-gateway get svc model-gateway -o json \
+    | jq -e '((.spec.clusterIP // "") | length > 0 and . != "None") and any(.spec.ports[]?; .port == 8443)' >/dev/null
+  kubectl --context "$I" -n core-gateway get endpointslices -l kubernetes.io/service-name=model-gateway -o json \
+    | jq -e 'any(.items[]?.endpoints[]?; (.conditions.ready // false) == true)' >/dev/null
+  for gw in model-gateway model-gateway-internal; do
+    kubectl --context "$I" -n core-gateway get gateway "$gw" -o json \
+      | jq -e 'any(.status.conditions[]?; .type == "Programmed" and .status == "True")' >/dev/null
+  done
+  for dep in gateway-ratelimit gateway-valkey; do
+    kubectl --context "$I" -n core-gateway get deploy "$dep" -o json \
+      | jq -e 'any(.status.conditions[]?; .type == "Available" and .status == "True")' >/dev/null
+  done
+  echo "PASS core-gateway-service"
+
+  # 5. core-otel-collector-service
+  kubectl --context "$I" -n observability get svc otel-collector -o json \
+    | jq -e '((.spec.clusterIP // "") | length > 0 and . != "None") and any(.spec.ports[]?; .port == 4320)' >/dev/null
+  kubectl --context "$I" -n observability get endpointslices -l kubernetes.io/service-name=otel-collector -o json \
+    | jq -e 'any(.items[]?.endpoints[]?; (.conditions.ready // false) == true)' >/dev/null
+  kubectl --context "$I" -n observability get deploy otel-collector -o json \
+    | jq -e 'any(.status.conditions[]?; .type == "Available" and .status == "True")' >/dev/null
+  kubectl --context "$I" -n observability get svc mimir -o json \
+    | jq -e 'any(.spec.ports[]?; .port == 9009)' >/dev/null
+  kubectl --context "$I" -n observability get deploy mimir -o json \
+    | jq -e 'any(.status.conditions[]?; .type == "Available" and .status == "True")' >/dev/null
+  echo "PASS core-otel-collector-service"
+
+  # 6. core-host-ceiling-alerts
+  kubectl --context "$I" -n observability get prometheusrule workspace-host-ceiling-alerts >/dev/null
+  kubectl --context "$I" -n "$CTRL_NS" get cm metrics-ca -o jsonpath='{.data.ca\.crt}' > "$WORK/metrics-ca.pem"
+  test -s "$WORK/metrics-ca.pem"
+  MIMIR_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+  kubectl --context "$I" -n observability port-forward --address 127.0.0.1 service/mimir "$MIMIR_PORT:9009" >"$WORK/pf-mimir.log" 2>&1 &
+  PF_MIMIR_PID=$!
+  python3 - "$MIMIR_PORT" <<'PY' || { cat "$WORK/pf-mimir.log" >&2; exit 1; }
+import socket, sys, time
+port = int(sys.argv[1])
+end = time.time() + 20
+while time.time() < end:
+    try:
+        with socket.create_connection(("127.0.0.1", port), 0.25):
+            sys.exit(0)
+    except OSError:
+        time.sleep(0.2)
+sys.exit(1)
+PY
+  RULES_OK=0
+  i=0
+  while [ "$i" -lt 12 ]; do
+    RULES_JSON=$(curl -fsS --max-time 10 --cacert "$WORK/metrics-ca.pem" \
+      --resolve "mimir.observability.svc.cluster.local:$MIMIR_PORT:127.0.0.1" \
+      "https://mimir.observability.svc.cluster.local:$MIMIR_PORT/prometheus/api/v1/rules" || true)
+    if printf '%s' "$RULES_JSON" | jq -e '
+      .status == "success"
+      and ([.data.groups[]? | select(.name == "workspace.host.ceilings") | .rules[]] as $r
+        | ($r | length) == 10
+        and (all($r[]; (.health // "") != "err" and ((.lastError // "") == "")))
+        and (["ceiling-1-delivery-controller","ceiling-2-host-apiserver-watch-latency","ceiling-3-control-plane-capacity-share","ceiling-4-host-node-pod-ips","ceiling-5-own-node-pools","ceiling-6-active-streams"]
+          | all(. as $cid | any($r[]; .labels.ceiling_id == $cid))))' >/dev/null 2>&1; then
+      RULES_OK=1
+      break
+    fi
+    sleep 5
+    i=$((i + 1))
+  done
+  if [ "$RULES_OK" -ne 1 ]; then
+    printf 'core-host-ceiling-alerts failed; last /prometheus/api/v1/rules payload:\n%s\n' "${RULES_JSON:-<empty>}" >&2
+    exit 1
+  fi
+  echo "PASS core-host-ceiling-alerts"
+
+  # 7. core-kernel-node-deployment
+  KDEP_JSON=$(kubectl --context "$I" -n core get deploy nexus-kernel-node -o json)
+  printf '%s' "$KDEP_JSON" | jq -e '
+    any(.status.conditions[]?; .type == "Available" and .status == "True")
+    and (.spec.replicas // 0) >= 1
+    and (.status.readyReplicas // 0) == .spec.replicas
+    and ([.spec.template.spec.containers[] | select(.name == "node")] | length == 1)
+    and ([.spec.template.spec.containers[] | select(.name == "node")][0] as $c
+      | ($c.image | test("@sha256:[0-9a-f]{64}$"))
+      and any($c.env[]?; .name == "NEXUS_NODE_DATABASE_CA" and ((.value // "") | length > 0))
+      and any($c.env[]?; .name == "NEXUS_OTEL_EXPORTER_OTLP_ENDPOINT" and ((.value // "") | length > 0)))
+    and any(.spec.template.spec.volumes[]?; (.csi.driver // "") == "csi.spiffe.io" and .csi.readOnly == true)' >/dev/null
+  echo "PASS core-kernel-node-deployment"
+
+  # 8. core-kernel-node-readyz
+  WANT_REPLICAS=$(printf '%s' "$KDEP_JSON" | jq -er '.spec.replicas')
+  printf '%s' "$KDEP_JSON" | jq -e '
+    [.spec.template.spec.containers[] | select(.name == "node")][0].readinessProbe.httpGet
+    | .path == "/readyz" and .scheme == "HTTPS"' >/dev/null
+  kubectl --context "$I" -n core get pods -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node -o json \
+    | jq -e --argjson want "$WANT_REPLICAS" '
+      (.items | length) == $want
+      and all(.items[]; any(.status.conditions[]?; .type == "Ready" and .status == "True"))' >/dev/null
+  echo "PASS core-kernel-node-readyz"
+
+  echo "core_preflight_ok passed=8/8"
+)
+```
+
+Expected output: `preflight --dry-run: OK profile=throwaway-probe-host …`, `[PASS]` lines for host Kubernetes version and Gateway API CRDs, eight `PASS core-*` lines (`core-spire-server-and-agent`, `core-spire-csi-driver`, `core-spire-controller-manager-crd`, `core-gateway-service`, `core-otel-collector-service`, `core-host-ceiling-alerts`, `core-kernel-node-deployment`, `core-kernel-node-readyz`), and `core_preflight_ok passed=8/8`.
 
 5. For throw-away teardown, detach and remove all Streams (A6.6 step 7), then run `make abbauen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>`: `infra/datenbank` lifts `prevent_destroy` on `aws_db_instance.zentrale` and `aws_s3_bucket.kern_blobs` (`force_destroy = true`), preserves both `aws_kms_key.kern_signer` and `aws_kms_key_policy.kern_signer` in state via `-exclude` (so the kept signing key retains both Deny statements until manual deletion; for an installation last applied before this fix, run `TG_FILTER=./infra/datenbank make ausrollen INSTALLATION=<installation>` once before `make abbauen` so state drops the old policy-to-role dependency edge), and confirms 0 leftover buckets (`aws s3api head-bucket --bucket <installation>-<account>-kern-blobs` returns 404). Schedule deletion of the retained KMS keys (including `aws_kms_key.kern_signer`) via `Abbau einer Cell` step 5. Permanent installations keep `prevent_destroy = true` on `aws_s3_bucket.kern_blobs`, `aws_kms_key.kern_signer`, and `aws_kms_key_policy.kern_signer`.
