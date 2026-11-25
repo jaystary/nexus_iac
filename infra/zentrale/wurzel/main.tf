@@ -190,10 +190,26 @@ data "terraform_remote_state" "cell" {
   }
 }
 
+locals {
+  # Shared between helm_release.zentrale and terraform_data.kern_db_secrets.triggers_replace so changing a release-only
+  # setting also reruns the core DB secret readiness wait before Helm upgrades.
+  zentrale_release = {
+    wait_for_jobs = true
+    # A first install that failed late leaves a failed record the state does not know: the next create installs over it. Helm
+    # replaces only a failed or uninstalled last record, never a deployed release.
+    replace = true
+    # Each release record holds the whole rendered chart; many of them made the provider's read fail through the tunnel.
+    max_history = 3
+    # shortcut: one install brought the database roles, Keycloak and Forgejo up in 20 min on one small node; raise if a probe waits longer.
+    timeout = 1200
+  }
+}
+
 # When spec.core is declared, datenbank-rollen's pre-install/pre-upgrade ExternalSecrets read core/kern-migration-db and
 # core/kern-node-db, which Application/host's core PushSecrets write asynchronously after infra/cell-addons applies.
 # Wait for active AWSCURRENT versions (metadata-only via describe-secret; never reads secret values) on first core-enabled
-# install and on every Zentrale chart, values, or rotation upgrade before Helm runs the hook. Zero resources on standalone
+# install and on every Zentrale chart, values, rotation, or release-setting upgrade before Helm runs the hook (a retry of
+# an otherwise unchanged failed release uses -replace='terraform_data.kern_db_secrets[0]'). Zero resources on standalone
 # installations (count = 0) and zero diff on a no-op plan.
 resource "terraform_data" "kern_db_secrets" {
   count = local.has_core ? 1 : 0
@@ -201,8 +217,11 @@ resource "terraform_data" "kern_db_secrets" {
   triggers_replace = [
     local.chart_sha256,
     try(local.eingabe.rotation, 0),
-    local.has_core,
     sha256(jsonencode(local.zentrale_values)),
+    local.zentrale_release.timeout,
+    local.zentrale_release.max_history,
+    local.zentrale_release.replace,
+    local.zentrale_release.wait_for_jobs,
   ]
 
   input = {
@@ -276,7 +295,22 @@ resource "terraform_data" "kern_db_secrets" {
               pending="$${pending:+$pending, }$id (not found)"
               continue
             fi
-            if grep -Fq '(ThrottlingException)' "$err_file" || grep -Fq '(InternalServiceError)' "$err_file"; then
+            if grep -Fq \
+              -e '(ThrottlingException)' \
+              -e '(InternalServiceError)' \
+              -e 'ServiceUnavailable' \
+              -e 'Service Unavailable' "$err_file" || {
+                [ "$rc" -eq 255 ] && grep -Fq \
+                  -e 'Could not connect to the endpoint URL' \
+                  -e 'Connect timeout' \
+                  -e 'Read timeout' \
+                  -e 'Read timed out' \
+                  -e 'ConnectTimeoutError' \
+                  -e 'ReadTimeoutError' \
+                  -e 'Connection was closed before we received a valid response' \
+                  -e 'EndpointConnectionError' \
+                  -e 'ConnectionClosedError' "$err_file"
+              }; then
               err_msg=$(LC_ALL=C tr '\n' ' ' <"$err_file")
               pending="$${pending:+$pending, }$id (transient AWS error: $err_msg)"
               continue
@@ -302,6 +336,10 @@ resource "terraform_data" "kern_db_secrets" {
       want_prefix = f"arn:aws:secretsmanager:{region}:{account}:secret:{secret_id}-"
       if not isinstance(arn, str) or not arn.startswith(want_prefix):
           print(f"invalid_response:unexpected ARN {arn!r}")
+          sys.exit(2)
+      name = doc.get("Name")
+      if name != secret_id:
+          print(f"invalid_response:unexpected Name {name!r}")
           sys.exit(2)
       deleted = doc.get("DeletedDate")
       if deleted is not None and deleted != "":
@@ -369,15 +407,11 @@ resource "helm_release" "zentrale" {
   chart            = local.chart
   values           = local.zentrale_values
   description      = "chart ${local.chart_sha256}"
-  wait_for_jobs    = true
-  # A first install that failed late leaves a failed record the state does not know: the next create installs over it. Helm
-  # replaces only a failed or uninstalled last record, never a deployed release.
-  replace = true
-  # Each release record holds the whole rendered chart; many of them made the provider's read fail through the tunnel.
-  max_history = 3
-  # shortcut: one install brought the database roles, Keycloak and Forgejo up in 20 min on one small node; raise if a probe waits longer.
-  timeout    = 1200
-  depends_on = [terraform_data.kern_db_secrets]
+  wait_for_jobs    = local.zentrale_release.wait_for_jobs
+  replace          = local.zentrale_release.replace
+  max_history      = local.zentrale_release.max_history
+  timeout          = local.zentrale_release.timeout
+  depends_on       = [terraform_data.kern_db_secrets]
   lifecycle {
     precondition {
       condition     = local.gelesen_vollstaendig
