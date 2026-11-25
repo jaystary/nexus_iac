@@ -25,6 +25,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SCHEMA = HERE / "installation.schema.json"
 NAMEN = HERE / "namen.json"
 LAYER_PIN = HERE.parent / "installation" / "schema" / "PIN.json"
+KERNEL_PIN = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "PIN.json"
 AENDERBAR = ("jederzeit", "mit-neuaufbau", "nie")
 # shortcut: a throw-away Cell is rolled out at most 14 days before its end (Vorschlag), until the owner sets the longest proof run.
 ENDE_TAGE = 14
@@ -67,9 +68,16 @@ def scalar(text, n):
         if not m:
             raise YamlError(f"line {n}: bad quoted string")
         return json.loads(m.group(1))
+    if text.startswith("'"):
+        m = re.fullmatch(r"'((?:[^']|'')*)'\s*(#.*)?", text)
+        if not m:
+            raise YamlError(f"line {n}: bad single-quoted string")
+        return m.group(1).replace("''", "'")
     text = re.split(r"\s#", text, maxsplit=1)[0].strip()
     if text == "[]":
         return []
+    if text == "{}":
+        return {}
     if text[:1] in "{[|>&*!'%@`" or not text or re.search(r":\s", text):
         raise YamlError(f"line {n}: unsupported value {text!r}")
     if text in ("true", "false"):
@@ -102,7 +110,7 @@ def parse_yaml(text):
             out = []
             while i < len(rows) and rows[i][1] == indent and rows[i][2].startswith("- "):
                 n, _, body = rows[i]
-                if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*:(\s.*)?", body[2:]):
+                if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*:(\s.*)?", body[2:]):
                     # A map as list item: its first key sits after the dash, the others two columns further in.
                     rows[i] = (n, indent + 2, body[2:])
                     item, i = block(i, indent + 2)
@@ -114,11 +122,13 @@ def parse_yaml(text):
         out = {}
         while i < len(rows) and rows[i][1] == indent:
             n, _, body = rows[i]
-            # A key may hold dots and hyphens (instance types such as t4g.large), or be double-quoted (numeric ring ids such as "0").
-            m = re.fullmatch(r'(?:"([A-Za-z0-9._/-]+)"|([A-Za-z][A-Za-z0-9.-]*)):(?:\s+(.*))?', body)
+            # A key may hold dots, underscores, and hyphens (instance types, CEL names like evidenz.code.pull_request),
+            # or be double-quoted JSON (numeric ring ids such as "0", Gate paths/checks such as "enterprise/*").
+            m = re.fullmatch(r'(?:("(?:[^"\\]|\\.)*")|([A-Za-z][A-Za-z0-9._-]*)):(?:\s+(.*))?', body)
             if not m or body.startswith("- "):
                 raise YamlError(f"line {n}: not 'key: value'")
-            key, rest = (m[1] if m[1] is not None else m[2]), m[3]
+            key = json.loads(m[1]) if m[1] is not None else m[2]
+            rest = m[3]
             if key in out:
                 raise YamlError(f"line {n}: key {key} twice")
             i += 1
@@ -347,6 +357,104 @@ def _duration_seconds(value):
     return None
 
 
+def _canonical_json_bytes(value):
+    """RFC 8785 canonical JSON for Gate bundles and key lists (UTF-16 code unit key order, zero whitespace, no HTML escaping)."""
+    if isinstance(value, dict):
+        items = sorted(value.items(), key=lambda kv: kv[0].encode("utf-16-be"))
+        inner = ",".join(f"{json.dumps(k, ensure_ascii=False)}:{_canonical_json_bytes(v).decode('utf-8')}" for k, v in items)
+        return ("{" + inner + "}").encode("utf-8")
+    if isinstance(value, list):
+        return ("[" + ",".join(_canonical_json_bytes(v).decode("utf-8") for v in value) + "]").encode("utf-8")
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+OPERATOR_CELL_CALLS = frozenset({"archive", "checkpoint", "checkpoint-proof", "publish"})
+OPERATOR_FACTORY_CALLS = frozenset({
+    "flows", "holds", "lease-check", "lease-release", "lease-renew", "lease-take",
+    "mode", "set-mode", "signals", "stream-open", "stream-quiesce", "stream-resume",
+})
+OPERATOR_FACTORY_TASK_CALLS = frozenset({"budget", "budgets", "usage-append"})
+OPERATOR_CAP_CALLS = frozenset({"link", "withdraw"})
+OPERATOR_CAP_XOR_FACTORY_CALLS = frozenset({"lift", "stop"})
+OPERATOR_DECISION_OBJ_CALLS = frozenset({"decision-ask", "decision-calibrate", "decision-label"})
+OPERATOR_GATE_KINDS = frozenset({"code", "pointer", "authority", "pin"})
+
+
+OPERATOR_STREAM_ADMITTED_CALLS = frozenset({
+    "budget", "budgets", "flows", "lift", "replay-export", "signals", "stop",
+    "stream-open", "stream-quiesce", "stream-resume", "usage-append",
+})
+
+
+def _validate_operator_call(name, idx, entry, ctrl_spiffe, stream_prefix, stream_pattern, factory):
+    """Enforce nexus_v2@5ae84e0 _input.tpl, kernel-node config.rs, and lib.rs beyond() guards on one spec.core.operatorCalls entry."""
+    out = []
+    if not isinstance(entry, dict):
+        return out
+    subj = entry.get("subject")
+    call = entry.get("call")
+    cap = entry.get("capability", "")
+    obj = entry.get("objectType", "")
+    tasks = entry.get("tasks")
+    prefix = f"{name}: spec.core.operatorCalls[{idx}]"
+    if isinstance(subj, str):
+        if ctrl_spiffe is not None and subj == ctrl_spiffe:
+            out.append(f"{prefix}.subject must not be the controller SPIFFE ID {ctrl_spiffe!r}")
+        elif "{stream}" in subj:
+            if stream_pattern is not None and subj != stream_pattern:
+                out.append(f"{prefix}.subject {subj!r} must not bind {{stream}} outside {stream_pattern!r}")
+            elif isinstance(call, str) and call not in OPERATOR_STREAM_ADMITTED_CALLS:
+                out.append(f"{prefix}.subject {subj!r} binds a Stream for Cell/Factory-wide call {call!r} (refused by kernel beyond())")
+        elif stream_prefix is not None and subj.startswith(stream_prefix) and isinstance(call, str) and call not in OPERATOR_STREAM_ADMITTED_CALLS:
+            out.append(f"{prefix}.subject {subj!r} must not grant Cell/Factory-wide call {call!r} to a Stream identity")
+        elif any(ch in subj for ch in ("{", "}", "*")):
+            out.append(f"{prefix}.subject {subj!r} must not contain '{{', '}}' or '*' placeholders")
+    if not isinstance(call, str) or not isinstance(cap, str) or not isinstance(obj, str):
+        return out
+    asks = call in OPERATOR_FACTORY_TASK_CALLS or call in OPERATOR_DECISION_OBJ_CALLS or call == "decision-cut"
+    if call in OPERATOR_CELL_CALLS:
+        if cap or obj:
+            out.append(f"{prefix} ({call}) requires empty capability and objectType")
+    elif call in OPERATOR_FACTORY_CALLS or call in OPERATOR_FACTORY_TASK_CALLS:
+        if cap or not obj:
+            out.append(f"{prefix} ({call}) requires empty capability and non-empty objectType")
+        elif isinstance(factory, str) and obj != factory:
+            out.append(f"{prefix} ({call}).objectType {obj!r} must equal spec.factory {factory!r}")
+    elif call == "gate":
+        if cap or obj not in OPERATOR_GATE_KINDS:
+            out.append(f"{prefix} (gate) requires empty capability and objectType in {sorted(OPERATOR_GATE_KINDS)}")
+    elif call in OPERATOR_CAP_CALLS or call == "decision-cut":
+        if not cap or obj:
+            out.append(f"{prefix} ({call}) requires non-empty capability and empty objectType")
+    elif call in OPERATOR_CAP_XOR_FACTORY_CALLS:
+        if bool(cap) == bool(obj):
+            out.append(f"{prefix} ({call}) requires exactly one of capability or objectType")
+        elif obj and isinstance(factory, str) and obj != factory:
+            out.append(f"{prefix} ({call}).objectType {obj!r} must equal spec.factory {factory!r}")
+    elif call == "replay-export":
+        if not cap or not obj:
+            out.append(f"{prefix} (replay-export) requires non-empty capability and objectType")
+        elif isinstance(factory, str) and obj != factory:
+            out.append(f"{prefix} (replay-export).objectType {obj!r} must equal spec.factory {factory!r}")
+    elif call in OPERATOR_DECISION_OBJ_CALLS:
+        if cap or not obj:
+            out.append(f"{prefix} ({call}) requires empty capability and non-empty objectType")
+    if asks:
+        if not isinstance(tasks, list) or not tasks:
+            out.append(f"{prefix} ({call}) requires non-empty tasks")
+        else:
+            streamed = call in OPERATOR_FACTORY_TASK_CALLS
+            for t_idx, task in enumerate(tasks):
+                if not isinstance(task, str):
+                    continue
+                rest = task.replace("{stream}", "", 1) if streamed else task
+                if not task or "{" in rest or "}" in rest:
+                    out.append(f"{prefix}.tasks[{t_idx}] {task!r} has invalid placeholder for {call}")
+    elif tasks is not None:
+        out.append(f"{prefix} ({call}) must not set tasks")
+    return out
+
+
 def _parse_rfc3339_z(value):
     """Parse a strict UTC RFC 3339 calendar timestamp into integer milliseconds since epoch (matching kernel-core instant), or raise ValueError."""
     if not isinstance(value, str):
@@ -386,6 +494,10 @@ def sandboxed_family_check(prefix, sandboxed, strict_types=False):
 
 def layer_pin_commit():
     return json.loads(LAYER_PIN.read_text(encoding="utf-8"))["commit"]
+
+
+def kernel_pin_commit():
+    return json.loads(KERNEL_PIN.read_text(encoding="utf-8"))["commit"]
 
 
 # What the roots of the Zentrale (infra/datenbank, infra/zentrale/wurzel, infra/zentrale/keycloak) read from the manifest
@@ -521,6 +633,12 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(f"{name}: spec.{'.'.join(req)} is required when spec.workspaces.installationReady is true")
     core = spec.get("core")
     if isinstance(core, dict):
+        k_chart_commit = dig(core, "kernelChart", "commit")
+        if isinstance(k_chart_commit, str) and re.fullmatch(r"[0-9a-f]{40}", k_chart_commit):
+            pin_commit = kernel_pin_commit()
+            if k_chart_commit != pin_commit:
+                out.append(f"{name}: spec.core.kernelChart.commit {k_chart_commit} does not match "
+                           f"infra/host/chart/ci/kernel-contract/PIN.json ({pin_commit})")
         k_path = core.get("kernelPath")
         c_path = core.get("controllerPath")
         for field_name, sp_path in (("kernelPath", k_path), ("controllerPath", c_path)):
@@ -624,12 +742,14 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                             f"in spec.core.keyList.list.keys (missing: {', '.join(missing_kinds)})"
                         )
         publish = core.get("publish")
+        td = spec.get("trustDomain")
+        ctrl_spiffe = f"spiffe://{td}/{c_path}" if isinstance(td, str) and isinstance(c_path, str) else None
+        stream_prefix = f"spiffe://{td}/stream/" if isinstance(td, str) else None
+        stream_pattern = f"spiffe://{td}/stream/{{stream}}" if isinstance(td, str) else None
+        seen_inst_calls = set()
         if isinstance(publish, dict):
             if publish.get("chain") == "installation":
                 out.append(f"{name}: spec.core.publish.chain must not be reserved 'installation'")
-            td = spec.get("trustDomain")
-            ctrl_spiffe = f"spiffe://{td}/{c_path}" if isinstance(td, str) and isinstance(c_path, str) else None
-            stream_prefix = f"spiffe://{td}/stream/" if isinstance(td, str) else None
             for idx, subj in enumerate(publish.get("subjects") or []):
                 if not isinstance(subj, str):
                     continue
@@ -639,6 +759,62 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(f"{name}: spec.core.publish.subjects[{idx}] {subj!r} must not bind a Stream")
                 elif "{" in subj or "}" in subj:
                     out.append(f"{name}: spec.core.publish.subjects[{idx}] {subj!r} must not contain '{{' or '}}' placeholders")
+                elif "*" in subj:
+                    out.append(f"{name}: spec.core.publish.subjects[{idx}] {subj!r} must not contain '*' wildcards")
+                seen_inst_calls.add((subj, "publish", "", "", ()))
+        op_calls = core.get("operatorCalls")
+        if isinstance(op_calls, list):
+            for idx, entry in enumerate(op_calls):
+                out += _validate_operator_call(name, idx, entry, ctrl_spiffe, stream_prefix, stream_pattern, spec.get("factory"))
+                if isinstance(entry, dict) and isinstance(entry.get("subject"), str) and isinstance(entry.get("call"), str):
+                    norm_key = (
+                        entry["subject"],
+                        entry["call"],
+                        entry.get("capability", ""),
+                        entry.get("objectType", ""),
+                        tuple(entry["tasks"]) if isinstance(entry.get("tasks"), list) else (),
+                    )
+                    if norm_key in seen_inst_calls:
+                        out.append(f"{name}: spec.core.operatorCalls[{idx}] duplicates an existing installationCalls entry ({entry['subject']!r}, {entry['call']!r})")
+                    seen_inst_calls.add(norm_key)
+        gate = core.get("gate")
+        if isinstance(gate, dict):
+            gate_rules = gate.get("rules")
+            gate_digest = gate.get("digest")
+            if isinstance(gate_rules, dict):
+                if isinstance(gate_digest, str):
+                    expected_gate_digest = "sha256:" + hashlib.sha256(_canonical_json_bytes(gate_rules)).hexdigest()
+                    if gate_digest != expected_gate_digest:
+                        out.append(
+                            f"{name}: spec.core.gate.digest ({gate_digest}) does not match canonical JSON sha256 "
+                            f"of spec.core.gate.rules ({expected_gate_digest})"
+                        )
+                seen_rules = set()
+                for idx, rule in enumerate(gate_rules.get("rules") or []):
+                    if not isinstance(rule, dict):
+                        continue
+                    r_name = rule.get("name")
+                    if isinstance(r_name, str):
+                        if len(r_name.encode("utf-8")) > 200:
+                            out.append(f"{name}: spec.core.gate.rules.rules[{idx}].name exceeds 200 UTF-8 bytes")
+                        if r_name in seen_rules:
+                            out.append(f"{name}: spec.core.gate.rules.rules[{idx}].name {r_name!r} is duplicated")
+                        seen_rules.add(r_name)
+                    for cel_field in ("gilt", "regel"):
+                        cel_val = rule.get(cel_field)
+                        if isinstance(cel_val, str) and len(cel_val.encode("utf-8")) > 2048:
+                            out.append(f"{name}: spec.core.gate.rules.rules[{idx}].{cel_field} exceeds 2048 UTF-8 bytes")
+                req_map = gate_rules.get("required")
+                if isinstance(req_map, dict):
+                    for kind_name, r_names in req_map.items():
+                        for idx, r_name in enumerate(r_names or []):
+                            if isinstance(r_name, str) and len(r_name.encode("utf-8")) > 200:
+                                out.append(f"{name}: spec.core.gate.rules.required.{kind_name}[{idx}] exceeds 200 UTF-8 bytes")
+                cls_map = gate_rules.get("classes")
+                if isinstance(cls_map, dict):
+                    for cls_key in cls_map:
+                        if isinstance(cls_key, str) and any(ord(ch) >= 0xE000 for ch in cls_key):
+                            out.append(f"{name}: spec.core.gate.rules.classes key {cls_key!r} contains a code point >= U+E000 (incompatible with UTF-8/UTF-16 canonical key ordering)")
         if core.get("kernelReady") is True and not isinstance(signer, dict):
             out.append(f"{name}: spec.core.signer is required when spec.core.kernelReady is true")
         if dig(spec, "workspaces", "installationReady") is True:

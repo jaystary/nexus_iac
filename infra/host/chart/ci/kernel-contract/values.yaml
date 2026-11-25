@@ -1,0 +1,178 @@
+# Feature: N56c. The values of one installation (kernel/README.md, "Installing the core"). The
+# names are empty: an installation names them in a values file of its own, as
+# examples/harbor.yaml and examples/orchard.yaml do, and the chart renders the node input from
+# them (templates/_input.tpl). Feature: N56b. values.schema.json holds every value to its form.
+
+# The names of the installation with the workspace layer.
+installation:
+  # The SPIFFE trust domain of its workloads.
+  trustDomain: ""
+  # Its one Factory.
+  factory: ""
+  # The paths under the trust domain of the layer's controller and of the node itself (the
+  # `spiffe_id` of the input, which its SVID carries): segments, neither under `stream/`, and not
+  # the same path.
+  controller: ""
+  kernel: ""
+  # The identity service of the edge token of persons: its issuer, and the node's audience.
+  issuer: ""
+  audience: nexus-kernel
+  # The usage kinds of the host and their units, which the controller books under the standing
+  # Task `betrieb/<stream>` of a Stream: the installation gives the layer's names and units
+  # (`core.usageKinds`) as they are; a kind the input does not name is refused.
+  usageKinds: {}
+
+# The forge the Gate reads the facts of a change of kind `code` and, N13i, `authority` from:
+# `host:port`, the name its certificate carries, and the exact names of the repositories it
+# reads. Without an endpoint such a change closes. N13i: `declarations`, the one of them whose
+# pull requests change the authority declarations; empty, every change of kind `authority`
+# closes.
+forge:
+  endpoint: ""
+  name: ""
+  repositories: []
+  declarations: ""
+  # N56b: the ConfigMap of its roots (key `ca.pem`), needed with an endpoint.
+  roots: ""
+
+# What a workload of a Stream reads with `project`, `fold` and `records`: the runs of these
+# capabilities, in its own Stream only.
+streams:
+  reads: []
+
+# The key service the node signs through and the id of its key, a key of `declarations.keys`:
+# the stand-in of tools/key-stand-in at `endpoint` (`host:port`), or (N60) the key management
+# service itself in `region`, with the key as it names it in `serviceKey` (key id, key ARN, alias
+# name or alias ARN), never both. The node signs there under the pod's identity of
+# `serviceAccount`, over TLS against the CA bundle of the image; `egress.keyService` admits the
+# service's endpoint, and the chart the endpoint of the pod's identity. No Secret holds a key.
+signer:
+  endpoint: ""
+  key: ""
+  region: ""
+  serviceKey: ""
+
+# The declarations of the Factory, which the installation brings: each member stands in the node
+# input in place of the chart's, and `calls` is added to the chart's rights. `keys`, the key list
+# of the Cell with its digest, has no default. Feature: N58a. The input has a member `publish`
+# only when these name `declarations.publish` (`chain`, `task`, `max`), which a right of
+# `publish` needs; none by default. Feature: N13i. The controller holds one, so the chart renders
+# no input without it.
+declarations:
+  authority:
+    capabilities: []
+    rows: []
+  gate:
+    digest: sha256:da506c8a9c8a9f31aa00eaeef23d49764b9ace97158a1a0a7aa628e6d446b0fb
+    rules:
+      rules: []
+  calls: []
+
+# Feature: N13i. The rights of the calls the installation itself grants, in the form of
+# `declarations.calls` and under its rules; added after them, so the generated values file and the
+# installation each write their own list and neither replaces the other.
+installationCalls: []
+
+# Feature: N56b. The deployment unit.
+
+# The image of `make image` (node and worker), by digest only: `<repository>@sha256:<hex>`.
+image: ""
+imagePullPolicy: IfNotPresent
+
+# The node input as a file, in place of the one the chart renders (`--set-file input=<path>`):
+# `installation`, `signer` and `declarations` are then not read. It reads its files where the
+# chart mounts them (kernel/README.md, "Installing the core").
+input: ""
+
+# Two replicas over one PostgreSQL, on two hosts where the cluster can, the port of their one
+# listener, and their resources.
+replicas: 2
+port: 8443
+resources: {}
+
+# A node that stops waits `preStopSeconds` while its endpoints leave the Service, then drains for
+# at most `drainMs` (`NEXUS_NODE_SHUTDOWN_MS`) *(Vorschlag)*.
+shutdown:
+  preStopSeconds: 5
+  drainMs: 20000
+
+# The migration Job: the role the nodes run as (the user of `secrets.database`), which it grants
+# the rights of `roles.sql`, and the longest it may run, in seconds *(Vorschlag)*.
+migration:
+  role: ""
+  deadlineSeconds: 300
+
+# The Secrets the chart mounts, by name only; it holds none of their content.
+secrets:
+  # Key `url`: PostgreSQL as the role of `migration.role` (the nodes).
+  database: ""
+  # Key `url`: PostgreSQL as the owner of the schema `kern` (the migration Job); another Secret
+  # than `database`.
+  migration: ""
+  # Keys `svid.pem`, `svid_key.pem` and `svid_bundle.pem`: the X.509-SVID of the node and the
+  # trust bundle of the trust domain. Or `spire.helper`, not both.
+  svid: ""
+  # Optional, key `ca.pem`: the CA bundle of the database server, for TLS to it (N52a).
+  databaseCa: ""
+  # Optional, keys `access`, `secret` and `token`: the keys of the object store. Empty with
+  # `objectStore.bucket`, the keys are those of the pod's identity under `serviceAccount`.
+  objectStore: ""
+  # Optional, key `token`: the access token of the forge.
+  forgeToken: ""
+
+# The SVID from SPIRE in place of `secrets.svid`: spiffe-helper (spiffe/spiffe-helper) by
+# digest, which writes the three files of the SVID from the Workload API socket `socket` of the
+# CSI volume of `driver`, once before the node starts and then beside it.
+spire:
+  helper: ""
+  driver: csi.spiffe.io
+  socket: spire-agent.sock
+
+# Optional: the bucket of the blobs in an S3-compatible object store (N52d), its endpoint
+# (`https://host[:port]`, or `http://` on the loopback), and the ConfigMap of its roots (key
+# `ca.pem`), needed with `https`.
+objectStore:
+  bucket: ""
+  endpoint: ""
+  region: ""
+  roots: ""
+
+# Optional: the ServiceAccount the nodes run under, which the installation makes and associates
+# a role with (EKS Pod Identity: namespace and ServiceAccount). With `objectStore.bucket` and no
+# `secrets.objectStore` it is needed: the node takes the keys of the object store from the
+# container credentials endpoint the cluster puts into the pod, and the NetworkPolicy of the
+# nodes admits that endpoint by address. With `objectStore.bucket` and `secrets.objectStore`
+# both, it is refused. Feature: N60: with `signer.region` it is needed too, the node signing with
+# the same keys of the pod's identity; the object store then takes those as well. The pod still
+# mounts no token of the Kubernetes API.
+serviceAccount: ""
+
+# The key set of the identity service: its URL (`https`, on the origin of
+# `installation.issuer` unless `otherOrigin`), the ConfigMap of the roots it is verified against
+# (key `ca.pem`, the CA of the identity service alone), and how often it is read again, in
+# milliseconds *(Vorschlag)*.
+edgeKeys:
+  url: ""
+  otherOrigin: false
+  roots: ""
+  everyMs: 60000
+
+# Optional: the OTLP/HTTP collector of the spans (N52b), `http://host:port`.
+telemetry:
+  endpoint: ""
+
+# The callers the NetworkPolicy admits to the node's port, as NetworkPolicy peers
+# (`podSelector`, `namespaceSelector`, `ipBlock`); none admits none.
+callers: []
+
+# Where the pods may connect, each a list of NetworkPolicy egress rules (`to`: peers, `ports`):
+# nothing else. The migration Job reaches `database` and `dns` only.
+egress:
+  database: []
+  dns: []
+  forge: []
+  issuer: []
+  keyService: []
+  objectStore: []
+  collector: []
+  adapters: []

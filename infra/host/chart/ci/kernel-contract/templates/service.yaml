@@ -1,0 +1,64 @@
+{{- /*
+Feature: N56b. The Service of the nodes, their disruption budget, and the NetworkPolicy that
+admits to their port only the callers the values name (`callers`), none admits none, and lets
+them connect only where `egress` says: the database, DNS, the forge, the identity service, the
+key service, the object store, the collector and the adapters. The probes of the kubelet come
+from the node of each pod, which a NetworkPolicy does not hold back. With the keys of the
+object store or (N60) for the key service itself from the pod's identity, the chart adds one rule
+of its own: the endpoint of the agent of EKS Pod Identity on the pod's host, its two link-local
+addresses on port 80, an `ipBlock` since it is no pod. The key service's own endpoint is the
+installation's `egress.keyService`, as every other. Where Cilium enforces policy that rule does not admit it: the
+installation adds a rule of its own (kernel/README.md, "The deployment").
+*/ -}}
+{{- $identity := list -}}
+{{- if include "nexus-kernel.pod-identity" . -}}
+{{- $agent := list (dict "ipBlock" (dict "cidr" "169.254.170.23/32")) (dict "ipBlock" (dict "cidr" "fd00:ec2::23/128")) -}}
+{{- $identity = list (dict "to" $agent "ports" (list (dict "port" 80 "protocol" "TCP"))) -}}
+{{- end -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-node
+  labels:
+    {{- include "nexus-kernel.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "nexus-kernel.selector" . | nindent 4 }}
+  ports:
+    - {name: api, port: {{ .Values.port }}, targetPort: api}
+---
+# One replica stays while the cluster drains a node *(Vorschlag)*.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Release.Name }}-node
+  labels:
+    {{- include "nexus-kernel.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "nexus-kernel.selector" . | nindent 6 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-node
+  labels:
+    {{- include "nexus-kernel.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "nexus-kernel.selector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- with .Values.callers }}
+  ingress:
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - {port: api, protocol: TCP}
+  {{- else }}
+  ingress: []
+  {{- end }}
+  {{- include "nexus-kernel.egress" (dict "root" . "names" (list "database" "dns" "forge" "issuer" "keyService" "objectStore" "collector" "adapters") "more" $identity) | nindent 2 }}

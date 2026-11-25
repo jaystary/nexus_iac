@@ -1,0 +1,79 @@
+{{- /*
+Feature: N56b. The migration (kernel/README.md, "Database roles"): `kernel-node migrate` as the
+owner of the schema `kern`, the DDL of the journal and the rights of the role the nodes run as
+(`migration.role`, `roles.sql`), as a Job before each install and upgrade, so no node starts on a
+schema that is not there yet, within `migration.deadlineSeconds`. It stays after it ran, until the
+next one replaces it, and so does its NetworkPolicy: nothing reaches it, and it reaches its
+database and DNS only.
+*/ -}}
+{{- if eq .Values.secrets.database .Values.secrets.migration -}}
+{{- fail "secrets.migration is secrets.database: the nodes would run as the owner of the schema" -}}
+{{- end -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-migrate
+  labels:
+    {{- include "nexus-kernel.labels" . | nindent 4 }}
+  annotations:
+    # Before the Job, so it holds from the Job's first start.
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-1"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: nexus-kernel
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: migrate
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  {{- include "nexus-kernel.egress" (dict "root" . "names" (list "database" "dns")) | nindent 2 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-migrate
+  labels:
+    {{- include "nexus-kernel.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: {{ .Values.migration.deadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "nexus-kernel.labels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: {{ .Values.image }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [/usr/local/bin/kernel-node, migrate]
+          env:
+            {{- include "nexus-kernel.database" (dict "root" . "secret" .Values.secrets.migration) | nindent 12 }}
+            - {name: NEXUS_NODE_ROLE, value: {{ .Values.migration.role | quote }}}
+          securityContext:
+            {{- include "nexus-kernel.restricted" . | nindent 12 }}
+          {{- if .Values.secrets.databaseCa }}
+          volumeMounts:
+            - {name: database-ca, mountPath: /etc/nexus/database, readOnly: true}
+          {{- end }}
+      {{- if .Values.secrets.databaseCa }}
+      volumes:
+        - name: database-ca
+          secret: {secretName: {{ .Values.secrets.databaseCa | quote }}, defaultMode: 0440}
+      {{- end }}

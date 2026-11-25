@@ -1,0 +1,7 @@
+# Feature: N56c. The chart of the core of one installation (kernel/README.md, "Installing the
+# core"): the node input of an installation with the workspace layer, from the names of its values.
+apiVersion: v2
+name: nexus-kernel
+description: The kernel of one installation with the workspace layer, for one Factory.
+type: application
+version: 0.1.0

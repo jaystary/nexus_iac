@@ -1,0 +1,118 @@
+{{- /* Feature: N56b. The labels of the chart's objects, and the selector of the node's pods. */ -}}
+{{- define "nexus-kernel.selector" -}}
+app.kubernetes.io/name: nexus-kernel
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: node
+{{- end -}}
+
+{{- define "nexus-kernel.labels" -}}
+app.kubernetes.io/name: nexus-kernel
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end -}}
+
+{{- /* The node input the ConfigMap holds: the file of the values, or the rendered one.
+Feature: N59a. Neither signs with, nor trusts, an example key of key-stand-in: anyone can derive
+it from its id. */ -}}
+{{- define "nexus-kernel.input-file" -}}
+{{- /* Not `default`: it would render the input of the values, and require them, beside a file. */ -}}
+{{- $file := .Values.input -}}
+{{- if not $file -}}
+{{- $file = include "nexus-kernel.input" . -}}
+{{- end -}}
+{{- $in := fromJson $file -}}
+{{- $ids := list (dig "key_service" "key" "" $in) -}}
+{{- range (dig "keys" "list" "keys" list $in) -}}
+{{- $ids = append $ids (dig "id" "" .) -}}
+{{- end -}}
+{{- range $ids -}}
+{{- if hasPrefix "example-" (toString .) -}}
+{{- fail (printf "the key %s is an example key, which anyone can derive from its id: never a key of an installation" .) -}}
+{{- end -}}
+{{- end -}}
+{{- /* Feature: N60. Found in review: the schema holds only the values, so a file is held here to
+the same two forms; the endpoint beside `region` is only for an input a test writes. */ -}}
+{{- $ks := dig "key_service" dict $in -}}
+{{- if hasKey $ks "region" -}}
+{{- if or (hasKey $ks "endpoint") (not (dig "service_key" "" $ks)) (not (dig "roots" "" $ks)) -}}
+{{- fail "key_service of the input: the key management service names region, service_key and roots, and no endpoint" -}}
+{{- end -}}
+{{- else if or (hasKey $ks "service_key") (hasKey $ks "roots") -}}
+{{- fail "key_service of the input: the stand-in names endpoint and key only" -}}
+{{- end -}}
+{{- $file -}}
+{{- end -}}
+
+{{- /* Feature: N60. Whether the node signs through the key management service itself, under the
+pod's identity: `signer.region`, or `key_service.region` of the input the values give. */ -}}
+{{- define "nexus-kernel.signs-with-service" -}}
+{{- if .Values.input -}}
+{{- if dig "key_service" "region" "" (fromJson .Values.input) -}}true{{- end -}}
+{{- else if .Values.signer.region -}}true{{- end -}}
+{{- end -}}
+
+{{- /* The pod takes keys of its identity: for the key service itself, or for the object store
+without the Secret of its keys. */ -}}
+{{- define "nexus-kernel.pod-identity" -}}
+{{- if or (include "nexus-kernel.signs-with-service" .) (and .Values.objectStore.bucket (not .Values.secrets.objectStore)) -}}true{{- end -}}
+{{- end -}}
+
+{{- /* The flags of Pod Security `restricted` for each container (REPORT.md section 8.1). */ -}}
+{{- define "nexus-kernel.restricted" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+runAsNonRoot: true
+runAsUser: 65532
+runAsGroup: 65532
+capabilities:
+  drop: [ALL]
+seccompProfile:
+  type: RuntimeDefault
+{{- end -}}
+
+{{- /* The database of a container: its URL from the Secret `secret`, and the CA of TLS to it. */ -}}
+{{- define "nexus-kernel.database" -}}
+- name: NEXUS_NODE_DATABASE
+  valueFrom:
+    secretKeyRef:
+      name: {{ .secret | quote }}
+      key: url
+{{- if .root.Values.secrets.databaseCa }}
+- name: NEXUS_NODE_DATABASE_CA
+  value: /etc/nexus/database/ca.pem
+{{- end }}
+{{- if .root.Values.objectStore.bucket }}
+- name: NEXUS_NODE_BLOBS_S3_BUCKET
+  value: {{ .root.Values.objectStore.bucket | quote }}
+{{- end }}
+{{- end -}}
+
+{{- /* Found in review: the key set comes from the origin of the issuer, `https://host[:port]`,
+unless `edgeKeys.otherOrigin` says it may come from another; the issuer is the input's where the
+values give the input. */ -}}
+{{- define "nexus-kernel.edge-origin" -}}
+{{- $issuer := .Values.installation.issuer -}}
+{{- if .Values.input -}}
+{{- $issuer = dig "edge" "issuer" "" (fromJson .Values.input) -}}
+{{- end -}}
+{{- $origin := regexFind "^https://[^/]+" $issuer -}}
+{{- if and (not .Values.edgeKeys.otherOrigin) (ne (regexFind "^https://[^/]+" .Values.edgeKeys.url) $origin) -}}
+{{- fail (printf "edgeKeys.url is not on the origin %q of the issuer: edgeKeys.otherOrigin allows another" $origin) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* Found in review: the egress rules of `egress` for the members `names`, in their order, and
+then the rules `more` of the chart's own. */ -}}
+{{- define "nexus-kernel.egress" -}}
+{{- $rules := list -}}
+{{- range $name := .names -}}
+{{- $rules = concat $rules (index $.root.Values.egress $name | default list) -}}
+{{- end -}}
+{{- $rules = concat $rules (.more | default list) -}}
+{{- if $rules -}}
+egress:
+  {{- toYaml $rules | nindent 2 }}
+{{- else -}}
+egress: []
+{{- end -}}
+{{- end -}}

@@ -1,0 +1,165 @@
+{{- /*
+Feature: N56c. The node input of an installation with the workspace layer (kernel/README.md,
+"Installing the core"; crates/kernel-node/src/config.rs), as JSON text, from the names of the
+values and the declarations of the Factory:
+
+- the controller of the layer, one fixed SPIFFE id, holds exactly seven rights: `gate` for the
+  kinds `code` and `authority` (N13i), `usage-append` for the standing Task `betrieb/{stream}` of
+  each Stream, `stream-open`, `stream-quiesce` and `stream-resume`, each for the Factory, and
+  `publish` for the Cell (N13i: the declarations after a change of kind `authority`), so the
+  input needs `declarations.publish`;
+- the rights of the calls are the controller's, then the pattern's reads below, then
+  `declarations.calls` (the generated values file's), then `installationCalls` (the
+  installation's own, N13i), in that order, so neither replaces the other; no right of either is the controller's, and none binds `{stream}` but by
+  the pattern below;
+- a workload of a Stream is `spiffe://<trust domain>/stream/<stream>` and reads the runs of the
+  capabilities of `streams.reads` in its own Stream;
+- the node's own SPIFFE id is `spiffe_id` (N55a), from `installation.kernel`; it and the
+  controller's are paths of segments, neither under `stream/`, and not the same;
+- every member it renders, and `forge`, is the chart's: `declarations` brings none of them;
+- the chains are the layer's scheme, with `{factory}` and `{stream}`;
+- the files it reads stand where the Deployment mounts them: the SVID of the node, the key set of
+  the identity service that the key-set job writes, the roots of the forge;
+- Feature: N60. the key service is the stand-in at `signer.endpoint`, or with `signer.region`
+  the key management service of that region itself, the key as it names it `signer.serviceKey`,
+  its certificate verified against the CA bundle of the image.
+*/ -}}
+{{- define "nexus-kernel.svid" -}}/var/run/nexus/svid{{- end -}}
+{{- define "nexus-kernel.edge" -}}/var/run/nexus/edge{{- end -}}
+{{- define "nexus-kernel.forge" -}}/etc/nexus/forge{{- end -}}
+
+{{- /* The path `.path` of the value `installation.<.name>` under the trust domain: segments of
+letters, digits, `.`, `-` and `_`, none empty, `.` or `..` (the SPIFFE ID specification, section
+2), and not under `stream/`, where the workloads of the Streams are. */ -}}
+{{- define "nexus-kernel.path" -}}
+{{- $path := required (printf "installation.%s names a path under the trust domain" .name) .path -}}
+{{- if hasPrefix "stream/" $path -}}
+{{- fail (printf "installation.%s: %s is under stream/, the path of the workloads of the Streams" .name $path) -}}
+{{- end -}}
+{{- range $segment := splitList "/" $path -}}
+{{- if or (has $segment (list "" "." "..")) (not (regexMatch "^[A-Za-z0-9._-]+$" $segment)) -}}
+{{- fail (printf "installation.%s: %s has a segment that is empty, . or .. or of other characters" $.name $path) -}}
+{{- end -}}
+{{- end -}}
+{{- $path -}}
+{{- end -}}
+
+{{- define "nexus-kernel.key-service" -}}
+{{- $signer := dict "key" (required "signer.key" .Values.signer.key) -}}
+{{- if .Values.signer.region -}}
+{{- $_ := set $signer "region" .Values.signer.region -}}
+{{- $_ := set $signer "service_key" .Values.signer.serviceKey -}}
+{{- $_ := set $signer "roots" "/etc/ssl/certs/ca-certificates.crt" -}}
+{{- else -}}
+{{- $_ := set $signer "endpoint" (required "signer.endpoint names the key service" .Values.signer.endpoint) -}}
+{{- end -}}
+{{- toJson $signer -}}
+{{- end -}}
+
+{{- define "nexus-kernel.input" -}}
+{{- $i := .Values.installation -}}
+{{- $td := required "installation.trustDomain names the trust domain" $i.trustDomain -}}
+{{- $factory := required "installation.factory names the Factory" $i.factory -}}
+{{- $controller := printf "spiffe://%s/%s" $td (include "nexus-kernel.path" (dict "name" "controller" "path" $i.controller)) -}}
+{{- $kernel := printf "spiffe://%s/%s" $td (include "nexus-kernel.path" (dict "name" "kernel" "path" $i.kernel)) -}}
+{{- if eq $kernel $controller -}}
+{{- fail "installation.kernel is the controller's path: the node and the controller are two" -}}
+{{- end -}}
+{{- $stream := printf "spiffe://%s/stream/{stream}" $td -}}
+{{- range $kind := list "wasm-fuel" "wasm-pages" -}}
+{{- if hasKey ($i.usageKinds | default dict) $kind -}}
+{{- fail (printf "installation.usageKinds: %s is the worker's usage kind" $kind) -}}
+{{- end -}}
+{{- end -}}
+{{- $calls := list (dict "subject" $controller "call" "gate" "capability" "" "object_type" "code") -}}
+{{- $calls = append $calls (dict "subject" $controller "call" "gate" "capability" "" "object_type" "authority") -}}
+{{- $calls = append $calls (dict "subject" $controller "call" "publish" "capability" "" "object_type" "") -}}
+{{- $calls = append $calls (dict "subject" $controller "call" "usage-append" "capability" "" "object_type" $factory "tasks" (list "betrieb/{stream}")) -}}
+{{- range $call := list "stream-open" "stream-quiesce" "stream-resume" -}}
+{{- $calls = append $calls (dict "subject" $controller "call" $call "capability" "" "object_type" $factory) -}}
+{{- end -}}
+{{- range $capability := .Values.streams.reads -}}
+{{- range $call := list "project" "fold" "records" -}}
+{{- $calls = append $calls (dict "subject" $stream "call" $call "capability" $capability "object_type" "") -}}
+{{- end -}}
+{{- end -}}
+{{- $svid := include "nexus-kernel.svid" . -}}
+{{- $edge := include "nexus-kernel.edge" . -}}
+{{- $input := dict
+  "chains" (dict
+    "budget" "budget/{task}"
+    "evidence" "evidenz/{factory}"
+    "hold" "hold/{factory}/{id}"
+    "install" "installation"
+    "lease" "lease/{factory}/{id}"
+    "mode" "modus/{factory}"
+    "pointer" "zeiger/{factory}/{stream}/{capability}/{major}"
+    "reservation" "reservierung/{factory}/{task}"
+    "run" "ausfuehrung/{factory}/{stream}/{capability}/{run}"
+    "scope" "bereich/{factory}"
+    "stream" "stream/{factory}/{stream}"
+    "task" "c-{capability}"
+    "usage" "verbrauch/{factory}/{task}")
+  "usage_kinds" (merge (dict "wasm-fuel" "fuel" "wasm-pages" "page") ($i.usageKinds | default dict))
+  "worker" (dict
+    "program" "/usr/local/bin/kernel-worker"
+    "restarts" (dict "max" 3 "window" 60000)
+    "usage" (dict "fuel" "wasm-fuel" "memory_pages" "wasm-pages"))
+  "edge" (dict
+    "issuer" (required "installation.issuer names the identity service" $i.issuer)
+    "audience" (required "installation.audience" $i.audience)
+    "keys_file" (printf "%s/keys.json" $edge)
+    "digest_file" (printf "%s/digest" $edge))
+  "workloads" (dict
+    "trust_domain" $td
+    "bundle" (printf "%s/svid_bundle.pem" $svid)
+    "certificate" (printf "%s/svid.pem" $svid)
+    "key" (printf "%s/svid_key.pem" $svid))
+  "key_service" (include "nexus-kernel.key-service" . | fromJson)
+  "latch" (dict "failures" 3 "window" 90000)
+  "watch" (dict "runs" 3 "baseline" 500)
+  "reservation_deadline" 60000
+  "origin" (printf "%s/%s/journal" $td $factory)
+  "spiffe_id" $kernel
+-}}
+{{- with .Values.forge -}}
+{{- if .endpoint -}}
+{{- $forge := dict "endpoint" .endpoint "name" (required "forge.name" .name) "repositories" .repositories "bundle" (printf "%s/ca.pem" (include "nexus-kernel.forge" $)) -}}
+{{- if $.Values.secrets.forgeToken -}}
+{{- $_ := set $forge "token" "/var/run/nexus/forge-token/token" -}}
+{{- end -}}
+{{- $_ := set $input "forge" $forge -}}
+{{- end -}}
+{{- /* Feature: N13i. The one repository a change of kind `authority` names: rendered always, so
+the declarations never bring it, and empty none, so every such change closes. */ -}}
+{{- if and .declarations (not (has .declarations (.repositories | default list))) -}}
+{{- fail (printf "forge.declarations: %s is no repository of forge.repositories" .declarations) -}}
+{{- end -}}
+{{- $_ := set $input "authority_repository" (.declarations | default "") -}}
+{{- end -}}
+{{- $_ := required "declarations.keys is the key list of the Cell" .Values.declarations.keys -}}
+{{- range $member, $value := omit .Values.declarations "calls" -}}
+{{- if or (hasKey $input $member) (eq $member "forge") -}}
+{{- fail (printf "declarations.%s is the chart's: it comes from the values of the installation" $member) -}}
+{{- end -}}
+{{- $_ := set $input $member $value -}}
+{{- end -}}
+{{- /* Feature: N58a. The node loads a right of `publish` only with the member `publish`; N13i:
+the controller holds one, so `values.schema.json` requires it. */ -}}
+{{- $given := list (list "declarations.calls" (.Values.declarations.calls | default list)) (list "installationCalls" (.Values.installationCalls | default list)) -}}
+{{- range $source := $given -}}
+{{- $name := index $source 0 -}}
+{{- range $call := index $source 1 -}}
+{{- $subject := toString $call.subject -}}
+{{- if eq $subject $controller -}}
+{{- fail (printf "%s: a right of the controller %s, which holds its seven rights only" $name $controller) -}}
+{{- end -}}
+{{- if and (contains "{stream}" $subject) (ne $subject $stream) -}}
+{{- fail (printf "%s: %s binds {stream} outside %s" $name $subject $stream) -}}
+{{- end -}}
+{{- end -}}
+{{- $calls = concat $calls (index $source 1) -}}
+{{- end -}}
+{{- $_ := set $input "calls" $calls -}}
+{{- toJson $input -}}
+{{- end -}}

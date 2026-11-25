@@ -1,0 +1,240 @@
+{{- /*
+Feature: N56b. The node as a Deployment (REPORT.md section 8.1, "Installing the core"): replicas
+over one PostgreSQL, on two hosts where the cluster can, each with its probes (N52a), the drain of
+a stop after its endpoints left the Service, the worker the node starts from the image, and the
+key set of the identity service written beside it: tried once before the node starts, then again
+every `edgeKeys.everyMs` by a sidecar (`kernel-node edge-keys`); a node starts without it, and
+refuses edge tokens until it is there (Mode C). The SVID is a Secret's, or SPIRE's through
+spiffe-helper, written once before the node starts and then beside it. A rollout takes no
+replica away before its successor is ready. Every container runs under the flags of Pod Security
+`restricted`; none holds a token of the Kubernetes API. The keys of the object store are a
+Secret's, or those of the pod's identity under `serviceAccount`, which the cluster puts into the
+pod with a projected token of its own audience (EKS Pod Identity: kernel/README.md, "The
+deployment").
+*/ -}}
+{{- include "nexus-kernel.edge-origin" . -}}
+{{- $edgeKeys := list "/usr/local/bin/kernel-node" "edge-keys" .Values.edgeKeys.url "/etc/nexus/edge-roots/ca.pem" (include "nexus-kernel.edge" .) -}}
+{{- $helper := list "/spiffe-helper" "-config" "/etc/spiffe-helper/helper.conf" -}}
+{{- /* The drain bound rounded up to whole seconds. */ -}}
+{{- $grace := add (int64 .Values.shutdown.preStopSeconds) (div (add (int64 .Values.shutdown.drainMs) 999) 1000) 5 -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-node
+  labels:
+    {{- include "nexus-kernel.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "nexus-kernel.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nexus-kernel.selector" . | nindent 8 }}
+      annotations:
+        # A changed input is a new rollout.
+        checksum/input: {{ include "nexus-kernel.input-file" . | sha256sum }}
+    spec:
+      {{- with .Values.serviceAccount }}
+      {{- /* The account a role of the pod's identity is associated with; still no API token. */}}
+      serviceAccountName: {{ . | quote }}
+      {{- end }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The wait before the drain, the drain bound, and a margin *(Vorschlag: 5 s)*.
+      terminationGracePeriodSeconds: {{ $grace }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      # Found in review: the replicas on two hosts where the cluster has them.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "nexus-kernel.selector" . | nindent 20 }}
+      initContainers:
+        {{- if .Values.spire.helper }}
+        # The SVID from the Workload API: written once, so the node starts with it, then kept.
+        - name: svid-first
+          image: {{ .Values.spire.helper }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: {{ append $helper "-daemon-mode=false" | toJson }}
+          securityContext:
+            {{- include "nexus-kernel.restricted" . | nindent 12 }}
+          volumeMounts:
+            - {name: workload-api, mountPath: /spiffe-workload-api, readOnly: true}
+            - {name: svid-helper, mountPath: /etc/spiffe-helper, readOnly: true}
+            - {name: svid, mountPath: {{ include "nexus-kernel.svid" . }}}
+        - name: svid
+          image: {{ .Values.spire.helper }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          restartPolicy: Always
+          command: {{ $helper | toJson }}
+          securityContext:
+            {{- include "nexus-kernel.restricted" . | nindent 12 }}
+          volumeMounts:
+            - {name: workload-api, mountPath: /spiffe-workload-api, readOnly: true}
+            - {name: svid-helper, mountPath: /etc/spiffe-helper, readOnly: true}
+            - {name: svid, mountPath: {{ include "nexus-kernel.svid" . }}}
+        {{- end }}
+        - name: edge-keys-first
+          image: {{ .Values.image }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: {{ append $edgeKeys "0" | toJson }}
+          securityContext:
+            {{- include "nexus-kernel.restricted" . | nindent 12 }}
+          volumeMounts:
+            - {name: edge, mountPath: {{ include "nexus-kernel.edge" . }}}
+            - {name: edge-roots, mountPath: /etc/nexus/edge-roots, readOnly: true}
+        - name: edge-keys
+          image: {{ .Values.image }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          # A sidecar: it runs beside the node for the life of the pod.
+          restartPolicy: Always
+          command: {{ append $edgeKeys (printf "%d" (int64 .Values.edgeKeys.everyMs)) | toJson }}
+          securityContext:
+            {{- include "nexus-kernel.restricted" . | nindent 12 }}
+          volumeMounts:
+            - {name: edge, mountPath: {{ include "nexus-kernel.edge" . }}}
+            - {name: edge-roots, mountPath: /etc/nexus/edge-roots, readOnly: true}
+      containers:
+        - name: node
+          image: {{ .Values.image }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [/usr/local/bin/kernel-node]
+          ports:
+            - {name: api, containerPort: {{ .Values.port }}}
+          env:
+            - {name: NEXUS_NODE_INPUT, value: /etc/nexus/input/input.json}
+            - {name: NEXUS_NODE_LISTEN, value: "0.0.0.0:{{ .Values.port }}"}
+            - {name: NEXUS_NODE_SHUTDOWN_MS, value: {{ printf "%d" (int64 .Values.shutdown.drainMs) | quote }}}
+            {{- include "nexus-kernel.database" (dict "root" . "secret" .Values.secrets.database) | nindent 12 }}
+            {{- with .Values.objectStore }}
+            {{- if .bucket }}
+            - {name: NEXUS_NODE_BLOBS_S3_ENDPOINT, value: {{ required "objectStore.endpoint" .endpoint | quote }}}
+            - {name: NEXUS_NODE_BLOBS_S3_REGION, value: {{ required "objectStore.region" .region | quote }}}
+            {{- if hasPrefix "https://" .endpoint }}
+            {{- $_ := required "objectStore.roots names the ConfigMap of the roots of an https endpoint" .roots }}
+            - {name: NEXUS_NODE_BLOBS_S3_BUNDLE, value: /etc/nexus/object-store/ca.pem}
+            {{- end }}
+            {{- with $secret := $.Values.secrets.objectStore }}
+            {{- if $.Values.serviceAccount }}
+            {{- /* The node takes the keys of the pod's identity where the cluster gives them, before those of the Secret. */}}
+            {{- fail "objectStore.bucket takes its keys from secrets.objectStore or from the pod identity of serviceAccount, not both" }}
+            {{- end }}
+            - {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: access}}}
+            - {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: secret}}}
+            - {name: AWS_SESSION_TOKEN, valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: token, optional: true}}}
+            {{- else }}
+            {{- $_ := required "objectStore.bucket takes its keys from secrets.objectStore or from the pod identity of serviceAccount" $.Values.serviceAccount }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- if include "nexus-kernel.signs-with-service" . }}
+            {{- /* Feature: N60. The keys of the pod's identity sign the requests to the service. */}}
+            {{- $_ := required "signer.region signs under the pod identity of serviceAccount" .Values.serviceAccount }}
+            {{- end }}
+            {{- if .Values.telemetry.endpoint }}
+            - {name: NEXUS_OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ .Values.telemetry.endpoint | quote }}}
+            {{- end }}
+          startupProbe:
+            httpGet: {path: /healthz, port: api, scheme: HTTPS}
+            periodSeconds: 1
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /healthz, port: api, scheme: HTTPS}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /readyz, port: api, scheme: HTTPS}
+            periodSeconds: 2
+          lifecycle:
+            # While the endpoints of a stopping replica leave the Service, it still serves.
+            preStop:
+              sleep:
+                seconds: {{ .Values.shutdown.preStopSeconds }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "nexus-kernel.restricted" . | nindent 12 }}
+          volumeMounts:
+            - {name: input, mountPath: /etc/nexus/input, readOnly: true}
+            - {name: svid, mountPath: {{ include "nexus-kernel.svid" . }}, readOnly: true}
+            - {name: edge, mountPath: {{ include "nexus-kernel.edge" . }}, readOnly: true}
+            {{- if .Values.forge.endpoint }}
+            - {name: forge-roots, mountPath: {{ include "nexus-kernel.forge" . }}, readOnly: true}
+            {{- end }}
+            {{- if .Values.secrets.forgeToken }}
+            - {name: forge-token, mountPath: /var/run/nexus/forge-token, readOnly: true}
+            {{- end }}
+            {{- if .Values.secrets.databaseCa }}
+            - {name: database-ca, mountPath: /etc/nexus/database, readOnly: true}
+            {{- end }}
+            {{- if .Values.objectStore.roots }}
+            - {name: object-store-roots, mountPath: /etc/nexus/object-store, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: input
+          configMap: {name: {{ printf "%s-input" .Release.Name | quote }}}
+        {{- if .Values.spire.helper }}
+        - name: svid
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: workload-api
+          csi: {driver: {{ .Values.spire.driver | quote }}, readOnly: true}
+        - name: svid-helper
+          configMap: {name: {{ printf "%s-svid-helper" .Release.Name | quote }}}
+        {{- else }}
+        - name: svid
+          secret: {secretName: {{ .Values.secrets.svid | quote }}, defaultMode: 0440}
+        {{- end }}
+        - name: edge
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: edge-roots
+          configMap: {name: {{ .Values.edgeKeys.roots | quote }}}
+        {{- if .Values.forge.endpoint }}
+        - name: forge-roots
+          configMap: {name: {{ required "forge.roots names the ConfigMap of the forge's roots" .Values.forge.roots | quote }}}
+        {{- end }}
+        {{- if .Values.secrets.forgeToken }}
+        - name: forge-token
+          secret: {secretName: {{ .Values.secrets.forgeToken | quote }}, defaultMode: 0440}
+        {{- end }}
+        {{- if .Values.secrets.databaseCa }}
+        - name: database-ca
+          secret: {secretName: {{ .Values.secrets.databaseCa | quote }}, defaultMode: 0440}
+        {{- end }}
+        {{- if .Values.objectStore.roots }}
+        - name: object-store-roots
+          configMap: {name: {{ .Values.objectStore.roots | quote }}}
+        {{- end }}
+{{- if .Values.spire.helper }}
+---
+# The configuration of spiffe-helper (spiffe/spiffe-helper): the socket of the Workload API, and
+# the three files of the SVID where the node reads them.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-svid-helper
+  labels:
+    {{- include "nexus-kernel.labels" . | nindent 4 }}
+data:
+  helper.conf: |
+    agent_address = {{ printf "/spiffe-workload-api/%s" .Values.spire.socket | quote }}
+    cert_dir = {{ include "nexus-kernel.svid" . | quote }}
+    svid_file_name = "svid.pem"
+    svid_key_file_name = "svid_key.pem"
+    svid_bundle_file_name = "svid_bundle.pem"
+{{- end }}
