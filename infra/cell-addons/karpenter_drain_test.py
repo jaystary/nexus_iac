@@ -440,6 +440,8 @@ class KarpenterDrainGuards(unittest.TestCase):
             'wait_app_op "$child_app"',
             'k delete pushsecrets.external-secrets.io -A --all',
             'k -n argocd delete application.argoproj.io kernel --ignore-not-found --wait=true --timeout=300s',
+            'adapter-*) k -n argocd delete application.argoproj.io "$child_app" --ignore-not-found --wait=true --timeout=300s ;;',
+            'adapter-*) k -n "$ns" delete deployments.apps --all --ignore-not-found --wait=true --timeout=300s ;;',
             'k delete gateways.gateway.networking.k8s.io -A --all --ignore-not-found --wait=true --timeout=300s',
             'spiffe_pods=$(k get pods -A -o',
             'clear_workload_pdbs all',

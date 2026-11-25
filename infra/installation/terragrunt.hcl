@@ -79,13 +79,14 @@ dependency "cell_addons" {
   mock_outputs_allowed_terraform_commands = ["init", "validate", "plan", "output", "show", "destroy"]
 }
 
-# Pass spec.identity, spec.workspaces, optional spec.knoten.sandboxed, and optional spec.core through; infra/installationen/check.py validates required keys.
+# Pass spec.identity, spec.workspaces, spec.kubernetes.minor, optional spec.knoten.sandboxed, and optional spec.core through; infra/installationen/check.py validates required keys.
 inputs = {
   installation       = local.installation
   factory            = local.spec.factory
   entry_domain       = try(local.spec.eintritt.domain, null)
   identity           = try(local.spec.identity, null)
   git_status_context = try(local.spec.git.statusContext, null)
+  kubernetes_minor   = local.spec.kubernetes.minor
   workspaces         = try(local.spec.workspaces, null)
   sandboxed          = try(local.spec.knoten.sandboxed, null)
   core               = try(local.spec.core, null) != null ? {
@@ -94,6 +95,8 @@ inputs = {
     controllerPath = local.spec.core.controllerPath
     tokenProxyPath = local.spec.core.tokenProxyPath
     usageKinds     = local.spec.core.usageKinds
+    adapterChart   = try(local.spec.core.adapterChart, null)
+    adapters       = coalesce(try(local.spec.core.adapters, null), [])
   } : null
   registry                 = dependency.cell.outputs.registry
   steuerung_selector       = dependency.cell.outputs.steuerung_selector

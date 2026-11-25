@@ -25,6 +25,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SCHEMA = HERE / "installation.schema.json"
 NAMEN = HERE / "namen.json"
 LAYER_PIN = HERE.parent / "installation" / "schema" / "PIN.json"
+LAYER_SCHEMA = HERE.parent / "installation" / "schema" / "installation.schema.json"
 KERNEL_PIN = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "PIN.json"
 AENDERBAR = ("jederzeit", "mit-neuaufbau", "nie")
 # shortcut: a throw-away Cell is rolled out at most 14 days before its end (Vorschlag), until the owner sets the longest proof run.
@@ -384,6 +385,35 @@ OPERATOR_STREAM_ADMITTED_CALLS = frozenset({
     "budget", "budgets", "flows", "lift", "replay-export", "signals", "stop",
     "stream-open", "stream-quiesce", "stream-resume", "usage-append",
 })
+# Reserved host and Kubernetes namespaces that W1 binding adapter names must never collide with (SPEC 4.11, Issue #49).
+RESERVED_HOST_NAMESPACES = frozenset({
+    "agentgateway-system",
+    "argocd",
+    "cert-manager",
+    "core",
+    "core-gateway",
+    "default",
+    "external-secrets",
+    "karpenter",
+    "kata-system",
+    "kube-node-lease",
+    "kube-public",
+    "kube-system",
+    "observability",
+    "spire",
+    "zentrale",
+})
+D21_W2_GATE_CLASS_FLOORS = (
+    ("installation.yaml", 3),
+    ("tombstones.yaml", 3),
+    ("enterprise/*", 3),
+    ("kernel/enterprise.generated.yaml", 2),
+)
+W1_ADAPTER_GATE_CLASS_FLOORS = (
+    ("adapters/*/adapter.yaml", 3),
+    ("adapters/*/binding.json", 2),
+    ("adapters/*/keys.json", 2),
+)
 
 
 def _validate_operator_call(name, idx, entry, ctrl_spiffe, stream_prefix, stream_pattern, factory):
@@ -494,6 +524,12 @@ def sandboxed_family_check(prefix, sandboxed, strict_types=False):
 
 def layer_pin_commit():
     return json.loads(LAYER_PIN.read_text(encoding="utf-8"))["commit"]
+
+
+def layer_schema_supports_core_adapters(schema_path=None):
+    path = LAYER_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    return isinstance(dig(schema, "properties", "installation", "properties", "core", "properties", "adapters"), dict)
 
 
 def kernel_pin_commit():
@@ -645,6 +681,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
             if isinstance(sp_path, str):
                 if sp_path == "stream" or sp_path.startswith("stream/"):
                     out.append(f"{name}: spec.core.{field_name} {sp_path!r} must not use reserved stream/ SPIFFE path")
+                if sp_path == "adapter" or sp_path.startswith("adapter/"):
+                    out.append(f"{name}: spec.core.{field_name} {sp_path!r} must not use reserved adapter/ SPIFFE path")
                 if ".." in sp_path.split("/"):
                     out.append(f"{name}: spec.core.{field_name} {sp_path!r} must not contain '..' segments")
         if isinstance(k_path, str) and isinstance(c_path, str) and k_path == c_path:
@@ -790,7 +828,10 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                             f"of spec.core.gate.rules ({expected_gate_digest})"
                         )
                 seen_rules = set()
-                for idx, rule in enumerate(gate_rules.get("rules") or []):
+                rule_list = gate_rules.get("rules")
+                if isinstance(rule_list, list) and not rule_list:
+                    out.append(f"{name}: spec.core.gate.rules.rules must be non-empty (empty rules fail open in kernel-core)")
+                for idx, rule in enumerate(rule_list or []):
                     if not isinstance(rule, dict):
                         continue
                     r_name = rule.get("name")
@@ -805,16 +846,30 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                         if isinstance(cel_val, str) and len(cel_val.encode("utf-8")) > 2048:
                             out.append(f"{name}: spec.core.gate.rules.rules[{idx}].{cel_field} exceeds 2048 UTF-8 bytes")
                 req_map = gate_rules.get("required")
-                if isinstance(req_map, dict):
+                if not isinstance(req_map, dict):
+                    out.append(f"{name}: spec.core.gate.rules.required must require non-empty 'code' and 'authority' rules")
+                else:
+                    for req_kind in ("code", "authority"):
+                        if not isinstance(req_map.get(req_kind), list) or not req_map.get(req_kind):
+                            out.append(f"{name}: spec.core.gate.rules.required.{req_kind} must be non-empty")
                     for kind_name, r_names in req_map.items():
                         for idx, r_name in enumerate(r_names or []):
-                            if isinstance(r_name, str) and len(r_name.encode("utf-8")) > 200:
-                                out.append(f"{name}: spec.core.gate.rules.required.{kind_name}[{idx}] exceeds 200 UTF-8 bytes")
+                            if isinstance(r_name, str):
+                                if len(r_name.encode("utf-8")) > 200:
+                                    out.append(f"{name}: spec.core.gate.rules.required.{kind_name}[{idx}] exceeds 200 UTF-8 bytes")
+                                elif r_name not in seen_rules:
+                                    out.append(f"{name}: spec.core.gate.rules.required.{kind_name}[{idx}] references unknown rule {r_name!r}")
                 cls_map = gate_rules.get("classes")
                 if isinstance(cls_map, dict):
                     for cls_key in cls_map:
                         if isinstance(cls_key, str) and any(ord(ch) >= 0xE000 for ch in cls_key):
                             out.append(f"{name}: spec.core.gate.rules.classes key {cls_key!r} contains a code point >= U+E000 (incompatible with UTF-8/UTF-16 canonical key ordering)")
+                for cls_key, min_cls in D21_W2_GATE_CLASS_FLOORS:
+                    got_cls = cls_map.get(cls_key) if isinstance(cls_map, dict) else None
+                    if not isinstance(got_cls, int) or isinstance(got_cls, bool) or got_cls < min_cls:
+                        out.append(
+                            f"{name}: spec.core.gate.rules.classes[{cls_key!r}] must be >= {min_cls} (D21/W2 class floor)"
+                        )
         if core.get("kernelReady") is True and not isinstance(signer, dict):
             out.append(f"{name}: spec.core.signer is required when spec.core.kernelReady is true")
         if dig(spec, "workspaces", "installationReady") is True:
@@ -846,6 +901,48 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
         ctrl_ns = dig(spec, "workspaces", "controller", "namespace")
         if ctrl_ns in ("core", "core-gateway"):
             out.append(f"{name}: spec.workspaces.controller.namespace {ctrl_ns!r} collides with reserved core namespaces")
+        adapters = core.get("adapters")
+        adapter_chart = core.get("adapterChart")
+        has_adapters_slot = isinstance(adapter_chart, dict) or (isinstance(adapters, list) and len(adapters) > 0)
+        if not layer_schema_supports_core_adapters():
+            pin_commit = layer_pin_commit()
+            if adapter_chart is not None:
+                out.append(
+                    f"{name}: spec.core.adapterChart is refused until the pinned layer schema "
+                    f"(infra/installation/schema/installation.schema.json, commit {pin_commit}) defines installation.core.adapters"
+                )
+            if isinstance(adapters, list) and len(adapters) > 0:
+                out.append(
+                    f"{name}: spec.core.adapters is refused until the pinned layer schema "
+                    f"(infra/installation/schema/installation.schema.json, commit {pin_commit}) defines installation.core.adapters"
+                )
+        if isinstance(adapters, list):
+            if adapters and not isinstance(adapter_chart, dict):
+                out.append(f"{name}: spec.core.adapterChart is required when spec.core.adapters is non-empty")
+            declared_streams = set(s for s in (dig(spec, "identity", "streams") or []) if isinstance(s, str))
+            seen_adapter_names = set()
+            for idx, entry in enumerate(adapters):
+                if not isinstance(entry, dict):
+                    continue
+                a_name = entry.get("name")
+                if not isinstance(a_name, str):
+                    continue
+                if a_name in seen_adapter_names:
+                    out.append(f"{name}: spec.core.adapters[{idx}].name {a_name!r} is duplicated")
+                seen_adapter_names.add(a_name)
+                if a_name in RESERVED_HOST_NAMESPACES or (isinstance(ctrl_ns, str) and a_name == ctrl_ns):
+                    out.append(f"{name}: spec.core.adapters[{idx}].name {a_name!r} collides with a reserved host namespace")
+                if a_name in declared_streams:
+                    out.append(f"{name}: spec.core.adapters[{idx}].name {a_name!r} collides with Stream {a_name!r} in spec.identity.streams")
+        if has_adapters_slot and isinstance(gate, dict) and isinstance(gate.get("rules"), dict):
+            cls_map = gate["rules"].get("classes")
+            for cls_key, min_cls in W1_ADAPTER_GATE_CLASS_FLOORS:
+                got_cls = cls_map.get(cls_key) if isinstance(cls_map, dict) else None
+                if not isinstance(got_cls, int) or isinstance(got_cls, bool) or got_cls < min_cls:
+                    out.append(
+                        f"{name}: spec.core.gate.rules.classes[{cls_key!r}] must be >= {min_cls} "
+                        "when W1 binding adapters (spec.core.adapters / spec.core.adapterChart) are enabled"
+                    )
     return out
 
 

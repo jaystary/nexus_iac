@@ -557,11 +557,12 @@ resource "terraform_data" "karpenter_drain" {
         fi
       fi
 
-      # Remove SPIFFE-CSI consumers (Application/kernel and Gateways such as core-gateway/model-gateway*) while
-      # spiffe-csi-driver (Application/spire) and agentgateway still run, wait until zero active or terminating pods
-      # anywhere mount csi.spiffe.io, and delete every PodDisruptionBudget outside protected control-plane namespaces
-      # before deleting Karpenter NodePools so degraded workloads (such as nexus-kernel-node after RDS teardown) or any
-      # other zero-disruption PDB on a Karpenter node cannot block eviction and kubelet never hangs unmounting SPIFFE.
+      # Remove SPIFFE-CSI consumers (Application/kernel, W1 binding adapters Application/adapter-* plus their non-cascaded
+      # adapter-* Deployments, and Gateways such as core-gateway/model-gateway*) while spiffe-csi-driver
+      # (Application/spire) and agentgateway still run, wait until zero active or terminating pods anywhere mount
+      # csi.spiffe.io, and delete every PodDisruptionBudget outside protected control-plane namespaces before deleting
+      # Karpenter NodePools so degraded workloads (such as nexus-kernel-node after RDS teardown) or any other
+      # zero-disruption PDB on a Karpenter node cannot block eviction and kubelet never hangs unmounting SPIFFE.
       if [ -n "$app_crd" ]; then
         kernel_app=$(k -n argocd get application.argoproj.io kernel --ignore-not-found -o name)
         if [ -n "$kernel_app" ]; then
@@ -572,7 +573,19 @@ resource "terraform_data" "karpenter_drain" {
             exit 1
           fi
         fi
+        while IFS= read -r child_app || [ -n "$child_app" ]; do
+          case "$child_app" in
+            adapter-*) k -n argocd delete application.argoproj.io "$child_app" --ignore-not-found --wait=true --timeout=300s ;;
+          esac
+        done <"$tmp/child_apps"
       fi
+      # Application/adapter-* carries zero cascading finalizers (SPEC.md 8.5, U17), so remove adapter-* Deployments explicitly.
+      k get namespaces -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' >"$tmp/namespaces"
+      while IFS= read -r ns || [ -n "$ns" ]; do
+        case "$ns" in
+          adapter-*) k -n "$ns" delete deployments.apps --all --ignore-not-found --wait=true --timeout=300s ;;
+        esac
+      done <"$tmp/namespaces"
       gw_crd=$(k get crd gateways.gateway.networking.k8s.io --ignore-not-found -o name)
       if [ -n "$gw_crd" ]; then
         k delete gateways.gateway.networking.k8s.io -A --all --ignore-not-found --wait=true --timeout=300s

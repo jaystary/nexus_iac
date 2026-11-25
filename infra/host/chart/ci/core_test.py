@@ -47,7 +47,40 @@ CORE_VALUES = HERE / "core-values.yaml"
 STANDALONE_GOLDEN = HERE / "nordwind-golden.yaml"
 CORE_GOLDEN = HERE / "core-golden.yaml"
 KERNEL_CONTRACT_DIR = HERE / "kernel-contract"
-DEFAULT_EMPTY_GATE_DIGEST = "sha256:da506c8a9c8a9f31aa00eaeef23d49764b9ace97158a1a0a7aa628e6d446b0fb"
+DEFAULT_GATE_RULES = {
+    "classes": {
+        "adapters/*/adapter.yaml": 3,
+        "adapters/*/binding.json": 2,
+        "adapters/*/keys.json": 2,
+        "enterprise/*": 3,
+        "installation.yaml": 3,
+        "kernel/enterprise.generated.yaml": 2,
+        "tombstones.yaml": 3,
+    },
+    "names": {
+        "evidenz.befugnis.grant": "int",
+        "evidenz.code.approved": "int",
+    },
+    "required": {
+        "authority": ["authority-no-grant"],
+        "code": ["code-peer-approvals"],
+    },
+    "rules": [
+        {
+            "name": "code-peer-approvals",
+            "gilt": 'art == "code"',
+            "regel": "evidenz.code.approved >= 1 && (klasse < 3 || evidenz.code.approved >= 2)",
+            "meldung": "class 3 changes require at least two non-author approvals; class 0-2 changes require at least one",
+        },
+        {
+            "name": "authority-no-grant",
+            "gilt": 'art == "authority"',
+            "regel": "evidenz.befugnis.grant == 0",
+            "meldung": "authority grant count must be zero",
+        },
+    ],
+}
+DEFAULT_GATE_DIGEST = "sha256:3c18b899f8685d9ad47fa24aef77d8eb94fd25c82925cf38dd850cc729afeb19"
 # Enterprise-owned kernel chart members (nexus-workspaces SPEC.md §8.4): sole writer is kernel/enterprise.generated.yaml.
 ENTERPRISE_OWNED_KERNEL_PATHS = frozenset({
     ("streams", "reads"),
@@ -536,9 +569,19 @@ class CoreHostChartTest(unittest.TestCase):
             {"chain": "authority/blobs", "task": "betrieb/authority", "max": 786423},
         )
         self.assertEqual(
-            vals["declarations"]["gate"],
-            {"digest": DEFAULT_EMPTY_GATE_DIGEST, "rules": {"rules": []}},
+            "sha256:" + hashlib.sha256(canonical_json_bytes(DEFAULT_GATE_RULES)).hexdigest(),
+            DEFAULT_GATE_DIGEST,
         )
+        self.assertEqual(
+            vals["declarations"]["gate"],
+            {"digest": DEFAULT_GATE_DIGEST, "rules": DEFAULT_GATE_RULES},
+        )
+        self.assertEqual(len(vals["egress"]["adapters"]), 1)
+        self.assertEqual(
+            vals["egress"]["adapters"][0]["to"][0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"],
+            "core-gateway",
+        )
+        self.assertEqual(vals["egress"]["adapters"][0]["ports"], [{"protocol": "TCP", "port": 9443}])
         # Zero declarations.calls in valuesObject (sole writer: kernel/enterprise.generated.yaml); installationCalls pinned.
         self.assertNotIn("calls", vals["declarations"])
         self.assertEqual(vals["installationCalls"], [])
@@ -683,7 +726,7 @@ class CoreHostChartTest(unittest.TestCase):
             boot_input = json.loads(boot_input_raw)
             self.assertEqual(boot_input["authority_repository"], "nordwind/declarations")
             self.assertEqual(boot_input["publish"], {"chain": "authority/blobs", "task": "betrieb/authority", "max": 786423})
-            self.assertEqual(boot_input["gate"], {"digest": DEFAULT_EMPTY_GATE_DIGEST, "rules": {"rules": []}})
+            self.assertEqual(boot_input["gate"], {"digest": DEFAULT_GATE_DIGEST, "rules": DEFAULT_GATE_RULES})
             self.assertEqual(boot_input["authority"], {"capabilities": [], "rows": []})
             ctrl_spiffe = "spiffe://nordwind.example.org/core/workspace-controller"
             ctrl_calls = [(c["call"], c["object_type"]) for c in boot_input["calls"] if c["subject"] == ctrl_spiffe]
@@ -909,21 +952,26 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertEqual(defended_docs[("NetworkPolicy", None, "t-node")], merged_docs[("NetworkPolicy", None, "t-node")])
             self.assertEqual(defended_input, merged_input)
 
-            # Hostile declarations.gate injection in Layer 1 causes canonical SHA-256 mismatch against pinned gate.digest (fail-closed at kernel load).
+            # Hostile declarations.gate injection in Layer 1 causes canonical SHA-256 mismatch against pinned gate.digest (fail-closed at kernel load)
+            # for BOTH custom spec.core.gate AND the default D21+W2+W1 Gate bundle.
             hostile_gate = copy.deepcopy(ent_fixture)
             hostile_gate["declarations"]["gate"] = {
                 "digest": "sha256:" + "0" * 64,
-                "rules": {"classes": {"enterprise/*": 0, "sneaked.yaml": 0}, "rules": []},
+                "rules": {"classes": {"adapters/*/adapter.yaml": 0, "enterprise/*": 0, "sneaked.yaml": 0}, "rules": []},
             }
             hostile_gate_file = pathlib.Path(tmp) / "hostile-gate.yaml"
             hostile_gate_file.write_text(yaml.safe_dump(hostile_gate), encoding="utf-8")
-            hg_docs = by_id(render_helm(chart_dir, "core", hostile_gate_file, vals_file))
-            hg_gate = json.loads(hg_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])["gate"]
-            self.assertEqual(hg_gate["digest"], w2_gate_digest)
-            self.assertNotEqual(
-                "sha256:" + hashlib.sha256(canonical_json_bytes(hg_gate["rules"])).hexdigest(),
-                hg_gate["digest"],
-            )
+            for target_vals_file, expected_digest in ((vals_file, w2_gate_digest), (boot_file, DEFAULT_GATE_DIGEST)):
+                hg_docs = by_id(render_helm(chart_dir, "core", hostile_gate_file, target_vals_file))
+                hg_gate = json.loads(hg_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])["gate"]
+                self.assertEqual(hg_gate["digest"], expected_digest)
+                self.assertEqual(hg_gate["rules"]["classes"]["enterprise/*"], 3)
+                if target_vals_file == boot_file:
+                    self.assertEqual(hg_gate["rules"]["classes"]["adapters/*/adapter.yaml"], 3)
+                self.assertNotEqual(
+                    "sha256:" + hashlib.sha256(canonical_json_bytes(hg_gate["rules"])).hexdigest(),
+                    hg_gate["digest"],
+                )
 
     def test_pass1_kms_defaults_rotation_and_endpoint_variants(self):
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
@@ -1285,6 +1333,151 @@ class CoreHostChartTest(unittest.TestCase):
             )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("spec.git.declarationRepo is required when spec.core is declared", proc.stdout + proc.stderr)
+
+    def test_w1_binding_adapters_egress_and_guards(self):
+        """Verify spec.core.adapters[] fans out into Application/kernel egress.adapters with exact W1 selectors,
+        passes kernel-contract validation and helm template, keeps undeclared endpoints absent, never admits adapter-*
+        to core-gateway/model-gateway-internal:9443, and enforces fail-closed template/schema guards (Issue #49)."""
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        kernel_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
+        kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
+
+        with_adapters = copy.deepcopy(base_core)
+        with_adapters["spec"]["core"]["adapterChart"] = {
+            "version": "0.1.0",
+            "digest": "sha256:" + "d" * 64,
+        }
+        with_adapters["spec"]["core"]["adapters"] = [
+            {"name": "bestand-adapter", "port": 8443},
+            {"name": "rechnung-adapter", "port": 9444},
+        ]
+        with tempfile.TemporaryDirectory(prefix="nexus-w1-adapters-") as tmp:
+            overlay_file = pathlib.Path(tmp) / "w1-adapters.yaml"
+            overlay_file.write_text(yaml.safe_dump(with_adapters), encoding="utf-8")
+            docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, overlay_file))
+
+            vals = kernel_values(docs[("Application", "argocd", "kernel")])
+            self.assertEqual(audit_values_object_against_kernel_schema(vals, kernel_schema, kernel_defaults), [])
+
+            # Existing core-gateway/model-gateway-internal:9443 stays first; one explicit W1 rule per declared adapter follows.
+            egress_adapters = vals["egress"]["adapters"]
+            self.assertEqual(len(egress_adapters), 3)
+            self.assertEqual(
+                egress_adapters[0],
+                {
+                    "to": [{
+                        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "core-gateway"}},
+                        "podSelector": {"matchLabels": {"gateway.networking.k8s.io/gateway-name": "model-gateway-internal"}},
+                    }],
+                    "ports": [{"protocol": "TCP", "port": 9443}],
+                },
+            )
+            for idx, (a_name, a_port) in enumerate((("bestand-adapter", 8443), ("rechnung-adapter", 9444)), start=1):
+                self.assertEqual(
+                    egress_adapters[idx],
+                    {
+                        "to": [{
+                            "namespaceSelector": {
+                                "matchLabels": {
+                                    "kubernetes.io/metadata.name": f"adapter-{a_name}",
+                                    "ws.nordwind.example.org/installation": "nordwind",
+                                    "ws.nordwind.example.org/adapter": a_name,
+                                }
+                            },
+                            "podSelector": {
+                                "matchLabels": {
+                                    "app.kubernetes.io/name": "binding-adapter",
+                                    "app.kubernetes.io/instance": a_name,
+                                    "ws.nordwind.example.org/adapter": a_name,
+                                }
+                            },
+                        }],
+                        "ports": [{"protocol": "TCP", "port": a_port}],
+                    },
+                )
+            self.assertNotIn("undeclared-adapter", yaml.safe_dump(egress_adapters))
+
+            # NetworkPolicy/core-gateway/model-gateway-internal admits strictly core/nexus-kernel on 9443 (never adapter-* or stream-*).
+            gw_int_np = docs[("NetworkPolicy", "core-gateway", "model-gateway-internal")]
+            gw_from = gw_int_np["spec"]["ingress"][0]["from"]
+            self.assertEqual(len(gw_from), 1)
+            self.assertEqual(gw_from[0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"], "core")
+            self.assertEqual(
+                gw_from[0]["podSelector"]["matchLabels"],
+                {"app.kubernetes.io/name": "nexus-kernel", "app.kubernetes.io/component": "node"},
+            )
+            self.assertNotIn("adapter-", yaml.safe_dump(gw_from))
+            self.assertNotIn("stream-", yaml.safe_dump(gw_from))
+
+            # Cross-render against pinned nexus_v2@5ae84e0 kernel/deploy chart: NetworkPolicy/t-node and W1 Gate classes pass.
+            chart_dir, _ = materialize_pinned_kernel_chart(tmp)
+            vals_file = pathlib.Path(tmp) / "kernel-values.yaml"
+            vals_file.write_text(yaml.safe_dump(vals), encoding="utf-8")
+            subprocess.run([helm_bin(), "lint", "--quiet", "--namespace", "core", str(chart_dir), "-f", str(vals_file)], check=True)
+            k_docs = by_id(render_helm(chart_dir, "core", vals_file))
+            k_np_egress = k_docs[("NetworkPolicy", None, "t-node")]["spec"]["egress"]
+            for rule in egress_adapters:
+                self.assertIn(rule, k_np_egress)
+            k_gate = json.loads(k_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])["gate"]
+            self.assertEqual(k_gate["digest"], DEFAULT_GATE_DIGEST)
+            self.assertEqual(k_gate["rules"]["classes"]["adapters/*/adapter.yaml"], 3)
+            self.assertEqual(k_gate["rules"]["classes"]["adapters/*/binding.json"], 2)
+            self.assertEqual(k_gate["rules"]["classes"]["adapters/*/keys.json"], 2)
+
+        # Negative W1 schema & template guards.
+        def gate_with_classes(cls_map, rules=None, required=None):
+            bundle = {
+                "classes": cls_map,
+                "names": {"evidenz.befugnis.grant": "int", "evidenz.code.approved": "int"},
+                "required": required if required is not None else {"authority": ["authority-no-grant"], "code": ["code-peer-approvals"]},
+                "rules": rules if rules is not None else [
+                    {"name": "code-peer-approvals", "gilt": 'art == "code"', "regel": "evidenz.code.approved >= 1 && (klasse < 3 || evidenz.code.approved >= 2)", "meldung": "peer approvals required"},
+                    {"name": "authority-no-grant", "gilt": 'art == "authority"', "regel": "evidenz.befugnis.grant == 0", "meldung": "no grants"},
+                ],
+            }
+            return {"digest": "sha256:" + hashlib.sha256(canonical_json_bytes(bundle)).hexdigest(), "rules": bundle}
+
+        base_d21_classes = {
+            "installation.yaml": 3,
+            "tombstones.yaml": 3,
+            "enterprise/*": 3,
+            "kernel/enterprise.generated.yaml": 2,
+        }
+
+        for label, expected_parts, mutate in (
+            ("adapters-without-chart", ("spec.core.adapterChart is required",), lambda c: c["spec"]["core"].update(adapters=[{"name": "bestand-adapter", "port": 8443}])),
+            ("adapter-chart-zero-digest", ("/spec/core/adapterChart/digest", "'not' failed"), lambda c: c["spec"]["core"].update(adapterChart={"version": "0.1.0", "digest": "sha256:" + "0" * 64})),
+            ("adapter-dup-name", ("duplicates adapter name",), lambda c: c["spec"]["core"].update(adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64}, adapters=[{"name": "bestand-adapter", "port": 8443}, {"name": "bestand-adapter", "port": 9444}])),
+            ("adapter-bad-port", ("/spec/core/adapters/0/port",), lambda c: c["spec"]["core"].update(adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64}, adapters=[{"name": "bestand-adapter", "port": 443}])),
+            ("adapter-bad-name", ("/spec/core/adapters/0/name",), lambda c: c["spec"]["core"].update(adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64}, adapters=[{"name": "Bad_Name", "port": 8443}])),
+            ("adapter-reserved-ns", ("collides with a reserved host namespace",), lambda c: c["spec"]["core"].update(adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64}, adapters=[{"name": "kube-system", "port": 8443}])),
+            ("adapter-ctrl-ns", ("collides with a reserved host namespace",), lambda c: c["spec"]["core"].update(adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64}, adapters=[{"name": "ws-ctrl", "port": 8443}])),
+            ("adapter-stream-collision", ("collides with Stream",), lambda c: (c["spec"].update(identity={"streams": ["alpha"]}), c["spec"]["core"].update(adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64}, adapters=[{"name": "alpha", "port": 8443}]))),
+            ("kernel-path-adapter", ("reserved adapter/ SPIFFE path",), lambda c: c["spec"]["core"].update(kernelPath="adapter/kernel")),
+            ("ctrl-path-adapter", ("reserved adapter/ SPIFFE path",), lambda c: c["spec"]["core"].update(controllerPath="adapter/ctrl")),
+            ("ctrl-ns-adapter-prefix", ("/spec/workspaces/controller/namespace", "'not' failed"), lambda c: c["spec"].update(workspaces={"controller": {"namespace": "adapter-ctrl"}})),
+            ("gate-empty-rules", ("spec.core.gate.rules.rules must be non-empty",), lambda c: c["spec"]["core"].update(gate=gate_with_classes(base_d21_classes, rules=[], required={}))),
+            ("gate-missing-required-code", ("spec.core.gate.rules.required.code must be non-empty",), lambda c: c["spec"]["core"].update(gate=gate_with_classes(base_d21_classes, required={"authority": ["authority-no-grant"]}))),
+            ("gate-unknown-required-rule", ('references unknown rule "no-such-rule"',), lambda c: c["spec"]["core"].update(gate=gate_with_classes(base_d21_classes, required={"authority": ["authority-no-grant"], "code": ["no-such-rule"]}))),
+            ("gate-weakened-d21-installation", ('spec.core.gate.rules.classes["installation.yaml"] must be >= 3',), lambda c: c["spec"]["core"].update(gate=gate_with_classes({**base_d21_classes, "installation.yaml": 2}))),
+            ("gate-weakened-adapter-yaml", ('spec.core.gate.rules.classes["adapters/*/adapter.yaml"] must be >= 3',), lambda c: c["spec"]["core"].update(adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64}, adapters=[{"name": "bestand-adapter", "port": 8443}], gate=gate_with_classes({**base_d21_classes, "adapters/*/adapter.yaml": 2, "adapters/*/binding.json": 2, "adapters/*/keys.json": 2}))),
+            ("gate-missing-binding-json", ('spec.core.gate.rules.classes["adapters/*/binding.json"] must be >= 2',), lambda c: c["spec"]["core"].update(adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64}, gate=gate_with_classes({**base_d21_classes, "adapters/*/adapter.yaml": 3, "adapters/*/keys.json": 2}))),
+        ):
+            bad = copy.deepcopy(base_core)
+            mutate(bad)
+            with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+                yaml.safe_dump(bad, f)
+                f.flush()
+                proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", f.name],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            self.assertNotEqual(proc.returncode, 0, f"expected host chart to refuse {label}")
+            combined = proc.stdout + proc.stderr
+            for part in expected_parts:
+                self.assertIn(part, combined, f"{label}: missing {part!r} in {combined}")
 
     def test_no_secret_holds_private_or_credential_material(self):
         secrets = [d for d in self.core if d["kind"] == "Secret"]

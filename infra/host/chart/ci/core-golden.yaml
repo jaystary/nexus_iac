@@ -68469,9 +68469,35 @@ spec:
               operator: Exists
         declarations:
           gate:
-            digest: sha256:da506c8a9c8a9f31aa00eaeef23d49764b9ace97158a1a0a7aa628e6d446b0fb
+            digest: sha256:3c18b899f8685d9ad47fa24aef77d8eb94fd25c82925cf38dd850cc729afeb19
             rules:
-              rules: []
+              classes:
+                adapters/*/adapter.yaml: 3
+                adapters/*/binding.json: 2
+                adapters/*/keys.json: 2
+                enterprise/*: 3
+                installation.yaml: 3
+                kernel/enterprise.generated.yaml: 2
+                tombstones.yaml: 3
+              names:
+                evidenz.befugnis.grant: int
+                evidenz.code.approved: int
+              required:
+                authority:
+                - authority-no-grant
+                code:
+                - code-peer-approvals
+              rules:
+              - gilt: art == "code"
+                meldung: class 3 changes require at least two non-author approvals;
+                  class 0-2 changes require at least one
+                name: code-peer-approvals
+                regel: evidenz.code.approved >= 1 && (klasse < 3 || evidenz.code.approved
+                  >= 2)
+              - gilt: art == "authority"
+                meldung: authority grant count must be zero
+                name: authority-no-grant
+                regel: evidenz.befugnis.grant == 0
           keys:
             digest: sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4
             list:

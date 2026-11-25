@@ -18,8 +18,38 @@ variable "identity" {
     groupClaim         = string
     groupScheme        = string
     controllerClientId = string
+    streams            = optional(list(string), [])
   })
-  description = "Identity settings from spec.identity passed into installation.yaml."
+  description = "Identity settings from spec.identity passed into installation.yaml (streams used for W1 adapter-name collision checks)."
+}
+
+variable "kubernetes_minor" {
+  type        = string
+  default     = "1.36"
+  nullable    = false
+  description = "Host Kubernetes minor version from spec.kubernetes.minor (e.g. 1.36), rendered as core.adapters.podSecurityVersion = v<minor>."
+  validation {
+    condition     = can(regex("^1\\.(?:29|[3-9][0-9])$", var.kubernetes_minor))
+    error_message = "kubernetes_minor must match ^1\\.(?:29|[3-9][0-9])$ (>= 1.29 for Kubernetes native sidecars)."
+  }
+}
+
+variable "system_selector" {
+  type        = map(string)
+  default     = { "eks.amazonaws.com/nodegroup" = "system-ondemand" }
+  nullable    = false
+  description = "Node selector for the core/system pool where the kernel and W1 binding adapters run (must be non-empty and strictly disjoint from pools.shared, pools.controlPlane, and declared Stream own pools)."
+  validation {
+    condition = (
+      length(var.system_selector) > 0 &&
+      !alltrue([for k, v in var.system_selector : try(var.steuerung_selector[k] == v, false)]) &&
+      (length(var.steuerung_selector) == 0 || !alltrue([for k, v in var.steuerung_selector : try(var.system_selector[k] == v, false)])) &&
+      try(var.system_selector["${var.workspaces.labelPrefix}/pool"], null) != "shared" &&
+      try(var.system_selector["${var.workspaces.labelPrefix}/pool"], null) != try(var.steuerung_selector["${var.workspaces.labelPrefix}/pool"], "") &&
+      !contains(coalesce(var.identity.streams, []), try(var.system_selector["${var.workspaces.labelPrefix}/pool"], ""))
+    )
+    error_message = "system_selector must be non-empty and strictly disjoint from pools.shared.nodeSelector, pools.controlPlane.nodeSelector, and declared Stream own pools."
+  }
 }
 
 variable "git_status_context" {
@@ -161,9 +191,43 @@ variable "core" {
       storage = object({ name = string, unit = string })
       ownNode = object({ name = string, unit = string })
     })
+    adapterChart = optional(object({
+      version = string
+      digest  = string
+    }))
+    adapters = optional(list(object({
+      name = string
+      port = number
+    })), [])
   })
   default     = null
   description = "Optional spec.core settings from the installation manifest; null omits core.* from installation.yaml (standalone mode)."
+  validation {
+    condition = var.core == null ? true : (
+      (length(coalesce(var.core.adapters, [])) == 0 || var.core.adapterChart != null) &&
+      (var.core.adapterChart == null ? true : (
+        can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", var.core.adapterChart.version)) &&
+        can(regex("^sha256:[0-9a-f]{64}$", var.core.adapterChart.digest)) &&
+        var.core.adapterChart.digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      )) &&
+      length(distinct([for a in coalesce(var.core.adapters, []) : a.name])) == length(coalesce(var.core.adapters, [])) &&
+      alltrue([for a in coalesce(var.core.adapters, []) :
+        a.name != null &&
+        can(regex("^[a-z]([a-z0-9-]{0,43}[a-z0-9])?$", a.name)) &&
+        a.port != null &&
+        floor(a.port) == a.port &&
+        a.port >= 1024 && a.port <= 65535 &&
+        !contains([
+          "agentgateway-system", "argocd", "cert-manager", "core", "core-gateway", "default",
+          "external-secrets", "karpenter", "kata-system", "kube-node-lease", "kube-public",
+          "kube-system", "observability", "spire", "zentrale",
+        ], a.name) &&
+        a.name != var.workspaces.controller.namespace &&
+        !contains(coalesce(var.identity.streams, []), a.name)
+      ])
+    )
+    error_message = "core.adapters must have unique 1..=45 char RFC 1035 names (not colliding with reserved host namespaces, controller.namespace, or identity.streams), integer ports 1024..=65535, and a valid non-zero core.adapterChart {version, digest} whenever non-empty."
+  }
 }
 
 variable "trust_domain" {

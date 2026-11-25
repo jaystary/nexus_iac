@@ -8,8 +8,21 @@ locals {
   installation_chart = try(local.spec.workspaces.installationChart, null)
   controller_image   = try(local.spec.workspaces.controller.image, null)
   installation_rings = try(local.spec.workspaces.rings, {})
+  adapter_chart      = try(local.spec.core.adapterChart, null)
+  core_adapters      = coalesce(try(local.spec.core.adapters, null), [])
   layer_pin_commit   = jsondecode(file("${path.module}/../installation/schema/PIN.json")).commit
   installation_ready = local.standalone && try(local.spec.workspaces.installationReady, false)
+
+  adapter_pin_valid = (
+    length(local.core_adapters) == 0 && local.adapter_chart == null
+    ? true
+    : (
+      local.adapter_chart != null &&
+      can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", local.adapter_chart.version)) &&
+      can(regex("^sha256:[0-9a-f]{64}$", local.adapter_chart.digest)) &&
+      local.adapter_chart.digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    )
+  )
 
   installation_pin_valid = (
     can(regex("^[0-9a-f]{40}$", local.installation_chart.commit)) &&
@@ -27,6 +40,7 @@ locals {
 
   installation_chart_repo = "${local.ecr_pfad}spiegel/nexus-workspaces/charts/installation"
   boundary_chart_repo     = "${local.ecr_pfad}spiegel/nexus-workspaces/charts/boundary"
+  adapter_chart_repo      = "${local.ecr_pfad}spiegel/nexus-workspaces/charts/adapter"
   controller_image_repo   = "${local.ecr_pfad}spiegel/nexus-workspaces/workspace-controller"
   installation_ecr_check  = local.installation_ready && local.forgejo_ca != null && local.installation_pin_valid
 }
@@ -47,6 +61,12 @@ data "aws_ecr_image" "boundary_chart" {
   for_each        = local.installation_ecr_check ? local.installation_rings : {}
   repository_name = local.boundary_chart_repo
   image_tag       = each.value.boundaryChart.version
+}
+
+data "aws_ecr_image" "adapter_chart" {
+  count           = local.installation_ecr_check && local.adapter_chart != null && local.adapter_pin_valid ? 1 : 0
+  repository_name = local.adapter_chart_repo
+  image_tag       = local.adapter_chart.version
 }
 
 resource "helm_release" "installation" {
@@ -165,6 +185,14 @@ resource "helm_release" "installation" {
     precondition {
       condition     = alltrue([for id, r in local.installation_rings : try(data.aws_ecr_image.boundary_chart[id].image_digest == r.boundaryChart.digest, false)])
       error_message = "spec.workspaces.rings.<id>.boundaryChart.digest does not match the digest stored in ECR under spiegel/nexus-workspaces/charts/boundary for that version."
+    }
+    precondition {
+      condition     = local.adapter_pin_valid
+      error_message = "spec.core.adapterChart {version, non-zero digest} is required and must be well-formed whenever spec.core.adapters is non-empty or spec.core.adapterChart is set."
+    }
+    precondition {
+      condition     = local.adapter_chart == null || try(data.aws_ecr_image.adapter_chart[0].image_digest == local.adapter_chart.digest, false)
+      error_message = "spec.core.adapterChart.digest does not match the digest stored in ECR under spiegel/nexus-workspaces/charts/adapter for that version."
     }
   }
 

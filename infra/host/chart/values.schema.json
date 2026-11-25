@@ -140,7 +140,8 @@
               "properties": {
                 "namespace": {
                   "type": "string",
-                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "not": {"pattern": "^(stream|adapter)-"}
                 },
                 "webhookSecretName": {
                   "type": "string",
@@ -253,7 +254,7 @@
           }
         },
         "core": {
-          "description": "Optional core gateway and kernel settings (SPEC 4.11, Issues #13, #45); absent renders no core objects.",
+          "description": "Optional core gateway, kernel, and W1 binding-adapter settings (SPEC 4.11, Issues #13, #45, #46, #49); absent renders no core objects.",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -483,6 +484,28 @@
                       "additionalProperties": {"type": "integer", "minimum": 0, "maximum": 3}
                     }
                   }
+                }
+              }
+            },
+            "adapterChart": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["version", "digest"],
+              "properties": {
+                "version": {"type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$"},
+                "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}}
+              }
+            },
+            "adapters": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "port"],
+                "properties": {
+                  "name": {"type": "string", "minLength": 1, "maxLength": 45, "pattern": "^[a-z]([a-z0-9-]{0,43}[a-z0-9])?$"},
+                  "port": {"type": "integer", "minimum": 1024, "maximum": 65535}
                 }
               }
             },
