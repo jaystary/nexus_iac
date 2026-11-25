@@ -1,0 +1,21 @@
+{{- /* Public copy of the Zentrale Forgejo CA certificate from its current CertificateRequest, read by infra/cell-addons
+     into rueck.zentraleCa. Until Forgejo's certificate exists, templates/host.yaml leaves this file out so the rest of
+     the host chart syncs cleanly; mounted by charts/installation via controller.caBundles.gitConfigMap=git-ca. */ -}}
+{{- with (.Values.spec.workspaces.controller | default dict) }}
+{{- if .namespace }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: git-ca
+  namespace: {{ .namespace }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1114-workspaces
+data:
+  ca.crt: |
+{{ $.Values.rueck.zentraleCa | trim | indent 4 }}
+{{- end }}
+{{- end }}

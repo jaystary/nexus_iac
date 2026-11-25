@@ -91,6 +91,10 @@ _GROUPS = (
     (("secretstores",), {"spec.provider.aws.service", "spec.provider.aws.region", "spec.provider.aws.role",
                          "spec.provider.aws.auth.jwt.serviceAccountRef.name"}),
     (("networkpolicies",), {"spec.podSelector.matchLabels", "spec.policyTypes[*]"}),
+    (("ciliumnetworkpolicies",), {"spec.endpointSelector.matchLabels"}),
+    (("volumesnapshotclasses",), {"driver", "deletionPolicy"}),
+    (("gateways.gateway.networking.k8s.io",), {"spec.gatewayClassName", "spec.listeners[*].port",
+                                               'status.conditions[?(@.type=="Programmed")].status'}),
     (("resourcequotas", "limitranges"), {"spec.hard", "spec.limits"}),
     (("clusterroles", "clusterrolebindings", "roles", "rolebindings"), {"roleRef.name", "subjects[*].kind",
                                                                        "subjects[*].namespace", "subjects[*].name"}),
@@ -98,8 +102,10 @@ _GROUPS = (
                                                                            "spec.validationActions[*]"}),
     (("validatingwebhookconfigurations", "mutatingwebhookconfigurations"), {"webhooks[*].name", "webhooks[*].failurePolicy"}),
     (("applications.argoproj.io",), {"spec.project", "spec.source.repoURL", "spec.source.path", "spec.source.targetRevision",
-                                     "spec.source.directory.include", "spec.destination.server", "spec.destination.namespace",
+                                     "spec.source.directory.include", "spec.sources[*].repoURL", "spec.sources[*].targetRevision",
+                                     "spec.destination.server", "spec.destination.namespace",
                                      "status.sync.status", "status.health.status"}),
+    (("applicationsets.argoproj.io",), {"spec.template.spec.project"}),
     (("appprojects.argoproj.io",), {"spec.sourceRepos[*]", "spec.destinations[*].server", "spec.destinations[*].namespace"}),
     (("factories.fabrik.example.org",), {"spec.mode", "spec.runtime", "spec.datenklasse", "spec.streams[*].name",
                                          "status.conditions[*].type", "status.conditions[*].status"}),
@@ -108,7 +114,7 @@ _GROUPS = (
 )
 PATHS = {kind: COMMON | paths for kinds, paths in _GROUPS for kind in kinds}
 # The only filters a bracket may hold besides * and an index: they print nothing and test one declared field.
-FILTERS = {'?(@.type=="Ready")', r"?(@.metadata.annotations.eks\.amazonaws\.com/role-arn)"}
+FILTERS = {'?(@.type=="Ready")', '?(@.type=="Programmed")', r"?(@.metadata.annotations.eks\.amazonaws\.com/role-arn)"}
 _TOKEN = r"\.((?:\\\.|[A-Za-z0-9_/-])+)|\[(\*|\d+|\?\([^()\[\]]*\))\]"
 # aws: each operation with its one flag and the one --query it may print, always --output text; --region besides.
 AWS_OPS = {("eks", "describe-cluster"): ("--name", "cluster.[version,kubernetesNetworkConfig.ipFamily,accessConfig.authenticationMode]"),

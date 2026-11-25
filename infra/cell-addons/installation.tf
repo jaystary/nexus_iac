@@ -1,0 +1,150 @@
+# Argo CD Application "installation" for the workspace layer (docs/SPEC.md sections 4.6, 5).
+# Gated on spec.workspaces.installationReady = true (set only after installation.yaml is merged onto main of the
+# declaration repository). When installationReady is true, preconditions enforce Forgejo's public CA, the layer commit
+# pin against infra/installation/schema/PIN.json, and ECR digest matches for the installation chart, controller image,
+# and every ring's boundary chart.
+
+locals {
+  installation_chart = try(local.spec.workspaces.installationChart, null)
+  controller_image   = try(local.spec.workspaces.controller.image, null)
+  installation_rings = try(local.spec.workspaces.rings, {})
+  layer_pin_commit   = jsondecode(file("${path.module}/../installation/schema/PIN.json")).commit
+  installation_ready = local.standalone && try(local.spec.workspaces.installationReady, false)
+
+  installation_pin_valid = (
+    can(regex("^[0-9a-f]{40}$", local.installation_chart.commit)) &&
+    can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$", local.installation_chart.version)) &&
+    can(regex("^sha256:[0-9a-f]{64}$", local.installation_chart.digest)) &&
+    can(regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", local.controller_image.tag)) &&
+    can(regex("^sha256:[0-9a-f]{64}$", local.controller_image.digest)) &&
+    local.declaration_repo_url != null &&
+    length(local.installation_rings) > 0 &&
+    alltrue([for _, r in local.installation_rings :
+      can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", r.boundaryChart.version)) &&
+      can(regex("^sha256:[0-9a-f]{64}$", r.boundaryChart.digest))
+    ])
+  )
+
+  installation_chart_repo = "${local.ecr_pfad}spiegel/nexus-workspaces/charts/installation"
+  boundary_chart_repo     = "${local.ecr_pfad}spiegel/nexus-workspaces/charts/boundary"
+  controller_image_repo   = "${local.ecr_pfad}spiegel/nexus-workspaces/workspace-controller"
+  installation_ecr_check  = local.installation_ready && local.forgejo_ca != null && local.installation_pin_valid
+}
+
+data "aws_ecr_image" "installation_chart" {
+  count           = local.installation_ecr_check ? 1 : 0
+  repository_name = local.installation_chart_repo
+  image_tag       = local.installation_chart.version
+}
+
+data "aws_ecr_image" "workspace_controller" {
+  count           = local.installation_ecr_check ? 1 : 0
+  repository_name = local.controller_image_repo
+  image_tag       = local.controller_image.tag
+}
+
+data "aws_ecr_image" "boundary_chart" {
+  for_each        = local.installation_ecr_check ? local.installation_rings : {}
+  repository_name = local.boundary_chart_repo
+  image_tag       = each.value.boundaryChart.version
+}
+
+resource "helm_release" "installation" {
+  count     = local.installation_ready ? 1 : 0
+  name      = "installation"
+  namespace = kubernetes_namespace_v1.argocd.metadata[0].name
+  chart     = "${path.module}/objects"
+  values = [yamlencode({ objects = [{
+    apiVersion = "argoproj.io/v1alpha1"
+    kind       = "Application"
+    metadata = {
+      name       = "installation"
+      namespace  = "argocd"
+      labels     = local.labels
+      finalizers = local.wegwerf ? ["resources-finalizer.argocd.argoproj.io"] : []
+    }
+    spec = {
+      project = "default"
+      sources = [
+        {
+          repoURL        = coalesce(local.declaration_repo_url, "")
+          targetRevision = "main"
+          ref            = "values"
+        },
+        {
+          repoURL        = "oci://${local.registry}/nexus-workspaces/charts/installation"
+          targetRevision = try(local.installation_chart.digest, "")
+          path           = "."
+          helm = {
+            releaseName = "installation"
+            valueFiles  = ["$values/installation.yaml"]
+            valuesObject = {
+              controller = {
+                image = {
+                  repository = "${local.registry}/nexus-workspaces/workspace-controller"
+                  tag        = try(local.controller_image.tag, "")
+                  digest     = try(local.controller_image.digest, "")
+                }
+                caBundles = {
+                  gitConfigMap = "git-ca"
+                }
+                gitTokenSecret = {
+                  name = "git-token"
+                  key  = "token"
+                }
+                networkPolicy = {
+                  webhookIngressFrom = [{
+                    namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "zentrale" } }
+                    podSelector       = { matchLabels = { "app.kubernetes.io/name" = "forgejo" } }
+                  }]
+                  gitEgress = [{
+                    namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "zentrale" } }
+                    podSelector       = { matchLabels = { "app.kubernetes.io/name" = "forgejo" } }
+                  }]
+                }
+              }
+            }
+          }
+        },
+      ]
+      destination = {
+        server    = local.in_cluster
+        namespace = try(local.spec.workspaces.controller.namespace, "")
+      }
+      syncPolicy = local.sync
+    }
+  }] })]
+
+  wait    = true
+  timeout = 1800
+
+  lifecycle {
+    prevent_destroy = true
+    precondition {
+      condition     = local.forgejo_ca != null
+      error_message = "spec.workspaces.installationReady is true, but Forgejo's public CA (Certificate zentrale/forgejo-tls) is missing (forgejo_ca is null). Apply infra/zentrale/wurzel and wait for Certificate/forgejo-tls before enabling Application/installation."
+    }
+    precondition {
+      condition     = local.installation_pin_valid
+      error_message = "spec.workspaces.installationReady requires spec.git.declarationRepo, spec.workspaces.installationChart {commit, version, digest}, spec.workspaces.controller.image {tag, digest}, and spec.workspaces.rings.<id>.boundaryChart {version, digest}."
+    }
+    precondition {
+      condition     = try(local.installation_chart.commit == local.layer_pin_commit, false)
+      error_message = "spec.workspaces.installationChart.commit must equal infra/installation/schema/PIN.json commit so the built layer artifacts match the pinned schema."
+    }
+    precondition {
+      condition     = try(data.aws_ecr_image.installation_chart[0].image_digest == local.installation_chart.digest, false)
+      error_message = "spec.workspaces.installationChart.digest does not match the digest stored in ECR under spiegel/nexus-workspaces/charts/installation for that version."
+    }
+    precondition {
+      condition     = try(data.aws_ecr_image.workspace_controller[0].image_digest == local.controller_image.digest, false)
+      error_message = "spec.workspaces.controller.image.digest does not match the digest stored in ECR under spiegel/nexus-workspaces/workspace-controller for that version."
+    }
+    precondition {
+      condition     = alltrue([for id, r in local.installation_rings : try(data.aws_ecr_image.boundary_chart[id].image_digest == r.boundaryChart.digest, false)])
+      error_message = "spec.workspaces.rings.<id>.boundaryChart.digest does not match the digest stored in ECR under spiegel/nexus-workspaces/charts/boundary for that version."
+    }
+  }
+
+  depends_on = [helm_release.cilium, helm_release.project, helm_release.argocd_registry, helm_release.host]
+}

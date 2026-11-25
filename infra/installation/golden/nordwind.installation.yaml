@@ -1,0 +1,108 @@
+"installation":
+  "capacity":
+    "cpu": "16"
+    "memory": "64Gi"
+  "controller":
+    "identityClientId": "workspace-controller"
+    "namespace": "ws-ctrl"
+    "podSelector":
+      "app.kubernetes.io/name": "workspace-controller"
+    "serviceAccount": "workspace-controller-sa"
+    "webhookSecretName": "git-webhook-hmac"
+  "dataClasses":
+  - "public"
+  - "normal"
+  - "confidential"
+  "delivery":
+    "catalogSources": []
+    "namespace": "argocd"
+    "podSelector":
+      "app.kubernetes.io/name": "argocd-application-controller"
+  "entry":
+    "dataPlaneNamespace": "agentgateway-system"
+    "domain": "streams.nordwind.internal"
+    "gateway": "agentgateway-system/entry"
+    "podSelector":
+      "gateway.networking.k8s.io/gateway-name": "entry"
+  "factory": "werk"
+  "git":
+    "apiUrl": "https://forgejo.zentrale.svc.cluster.local:8444/api/v1"
+    "declarationRepo": "https://forgejo.zentrale.svc.cluster.local:8444/nordwind/declarations.git"
+    "provider": "forgejo"
+    "statusContext": "workspace"
+  "host":
+    "apiServerEgress": "cniEntity"
+    "cniPolicyKind": "CiliumNetworkPolicy"
+    "dns":
+      "namespace": "kube-system"
+      "podSelector":
+        "k8s-app": "kube-dns"
+      "port": 53
+  "hostedModelClearance": "normal"
+  "identity":
+    "adminUrl": "https://keycloak.zentrale.svc.cluster.local:8443/admin/realms/nordwind"
+    "certificateAuthority": |
+      -----BEGIN CERTIFICATE-----
+      ZXhhbXBsZQ==
+      -----END CERTIFICATE-----
+    "groupClaim": "groups"
+    "groupScheme": "/{factory}/{stream}/{role}"
+    "issuer": "https://keycloak.zentrale.svc.cluster.local:8443/realms/nordwind"
+    "podSelector":
+      "app.kubernetes.io/name": "keycloak"
+    "port": 8443
+    "service": "zentrale/keycloak"
+    "tokenProxyPath": "/identity/token"
+  "labelPrefix": "ws.nordwind.example.org"
+  "modelTokensPerDay": 10000000
+  "name": "nordwind"
+  "pools":
+    "controlPlane":
+      "nodeSelector":
+        "ws.nordwind.example.org/pool": "steuerung"
+    "own":
+      "nodeClass": "default"
+      "provisioner": "karpenter"
+      "sandboxedNodeClass": "sandboxed"
+    "shared":
+      "nodeSelector":
+        "ws.nordwind.example.org/pool": "shared"
+  "registry":
+    "url": "oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel"
+  "rings":
+    "0":
+      "boundaryChart": "oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-workspaces/charts/boundary:0.1.0@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      "images":
+        "coredns": "999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/docker.io/coredns/coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26"
+        "kubernetes": "999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/ghcr.io/loft-sh/kubernetes:v1.36.6@sha256:967b956bd407adcacc5e6323bb20346c58e190d8a292cc63dea7cef60b5e9cbc"
+        "snapshot": "999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67"
+        "vcluster": "999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/ghcr.io/loft-sh/vcluster-oss:0.38.0@sha256:d8214360f7c1c62eabce0f15ca39d5a701b95bfb82b4a4bc0e9233f591e7f3d4"
+      "kubernetesVersion": "1.36.6"
+      "vclusterChart": "oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/charts.loft.sh/vcluster:0.38.0@sha256:4edcf81eae4f5c47a7c6c0f2ff5ee8649fe6eeba447c602fb02fd1a4ff70ce65"
+  "runtimes":
+    "allowed":
+    - "runc"
+    - "kata-clh-runtime-rs"
+    "sandboxed": "kata-clh-runtime-rs"
+  "sizes":
+    "small":
+      "controlPlane":
+        "cpu": "500m"
+        "ephemeralStorage": "2Gi"
+        "memory": "1Gi"
+        "storage": "5Gi"
+      "workloads":
+        "claims": 10
+        "cpu": "2"
+        "ephemeralStorage": "10Gi"
+        "memory": "4Gi"
+        "objects": 50
+        "pods": 30
+        "storage": "20Gi"
+  "snapshots":
+    "everyHours": 24
+    "keep": 7
+  "storage":
+    "controlPlaneClass": "gp3-retain"
+    "volumeSnapshotClass": "ebs-delete"
+"schema": "workspaces/v1"

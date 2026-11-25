@@ -133,10 +133,18 @@
             },
             "controller": {
               "type": "object",
+              "required": [
+                "namespace",
+                "webhookSecretName"
+              ],
               "properties": {
                 "namespace": {
                   "type": "string",
-                  "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+                },
+                "webhookSecretName": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
                 }
               }
             }
@@ -277,7 +285,8 @@
       "required": [
         "ebsSchluessel",
         "karpenterSicherheitsgruppe",
-        "karpenterSubnetz"
+        "karpenterSubnetz",
+        "zentraleCa"
       ],
       "additionalProperties": false,
       "properties": {
@@ -291,6 +300,10 @@
         },
         "karpenterSubnetz": {
           "description": "Subnet Karpenter starts nodes in.",
+          "type": "string"
+        },
+        "zentraleCa": {
+          "description": "Public CA certificate of the Zentrale Forgejo certificate (or <<rueck:zentraleCa>> before Zentrale exists).",
           "type": "string"
         }
       }

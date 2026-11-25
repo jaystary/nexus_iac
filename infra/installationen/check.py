@@ -8,18 +8,22 @@
 
 Also checks the schema itself: every field carries description, an allowed-value keyword, default or required
 (or x-optional), and x-wirkung with kosten, riskClass and aenderbar. The preconditions in infra/cell/identity.tf
-stay the second lock; this is the first, before any plan. Standard library only (the build image has no
-jsonschema); check_test.py compares the verdicts with the real jsonschema where it is installed.
+stay the second lock; this is the first, before any plan. Manifest schema validation uses the toolchain-pinned
+`jv` binary (`validate_schema`); `validate` stays for account and comparison schemas that still use RE2-incompatible patterns.
 """
 import datetime
 import json
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCHEMA = HERE / "installation.schema.json"
 NAMEN = HERE / "namen.json"
+LAYER_PIN = HERE.parent / "installation" / "schema" / "PIN.json"
 AENDERBAR = ("jederzeit", "mit-neuaufbau", "nie")
 # shortcut: a throw-away Cell is rolled out at most 14 days before its end (Vorschlag), until the owner sets the longest proof run.
 ENDE_TAGE = 14
@@ -45,6 +49,8 @@ X86_METAL_FAMILIES = frozenset({
     "r5", "r5b", "r5d", "r5dn", "r5n", "r6a", "r6i", "r6id", "r6idn", "r6in", "r7a", "r7i", "r7iz", "r8a", "r8i", "r8id",
     "x2idn", "x2iedn", "x8i", "z1d",
 })
+_JV = None
+
 
 class YamlError(Exception):
     pass
@@ -58,6 +64,8 @@ def scalar(text, n):
             raise YamlError(f"line {n}: bad quoted string")
         return json.loads(m.group(1))
     text = re.split(r"\s#", text, maxsplit=1)[0].strip()
+    if text == "[]":
+        return []
     if text[:1] in "{[|>&*!'%@`" or not text or re.search(r":\s", text):
         raise YamlError(f"line {n}: unsupported value {text!r}")
     if text in ("true", "false"):
@@ -102,19 +110,20 @@ def parse_yaml(text):
         out = {}
         while i < len(rows) and rows[i][1] == indent:
             n, _, body = rows[i]
-            # A key may hold dots and hyphens: instance types such as t4g.large or m7i-flex.large name the entries of spec.kapazitaet.vcpu.
-            m = re.fullmatch(r"([A-Za-z][A-Za-z0-9.-]*):(?:\s+(.*))?", body)
+            # A key may hold dots and hyphens (instance types such as t4g.large), or be double-quoted (numeric ring ids such as "0").
+            m = re.fullmatch(r'(?:"([A-Za-z0-9._/-]+)"|([A-Za-z][A-Za-z0-9.-]*)):(?:\s+(.*))?', body)
             if not m or body.startswith("- "):
                 raise YamlError(f"line {n}: not 'key: value'")
-            if m[1] in out:
-                raise YamlError(f"line {n}: key {m[1]} twice")
+            key, rest = (m[1] if m[1] is not None else m[2]), m[3]
+            if key in out:
+                raise YamlError(f"line {n}: key {key} twice")
             i += 1
-            if m[2] and not m[2].startswith("#"):
-                out[m[1]] = scalar(m[2], n)
+            if rest and not rest.startswith("#"):
+                out[key] = scalar(rest, n)
             elif i < len(rows) and rows[i][1] > indent:
-                out[m[1]], i = block(i, rows[i][1])
+                out[key], i = block(i, rows[i][1])
             else:
-                raise YamlError(f"line {n}: {m[1]} has no value")
+                raise YamlError(f"line {n}: {key} has no value")
         if i < len(rows) and rows[i][1] > indent:
             raise YamlError(f"line {rows[i][0]}: unexpected indentation")
         return out, i
@@ -136,7 +145,7 @@ TYPES = {
 
 
 def validate(value, schema, path="$"):
-    """Violations of the JSON Schema keywords installation.schema.json uses; the path names the field."""
+    """Violations of the JSON Schema subset used by account and comparison schemas (infra/konten, tools/ausrollen)."""
     if "type" in schema and not TYPES[schema["type"]](value):
         return [f"{path}: not {schema['type']}"]
     out = []
@@ -174,6 +183,50 @@ def validate(value, schema, path="$"):
         for i, v in enumerate(value):
             out += validate(v, schema.get("items", {}), f"{path}[{i}]")
     return out
+
+
+def _jv_bin():
+    global _JV
+    if _JV is None:
+        found = shutil.which("jv")
+        if not found:
+            tc = subprocess.check_output(
+                [sys.executable, str(HERE.parents[1] / "tools" / "toolchain" / "fetch.py"), "--dir"],
+                text=True,
+            ).strip()
+            cand = pathlib.Path(tc) / "bin" / "jv"
+            if not cand.is_file():
+                raise RuntimeError("required toolchain binary jv not found; run make toolchain")
+            found = str(cand)
+        _JV = found
+    return _JV
+
+
+def validate_schema(doc, schema_path=SCHEMA):
+    """Validate doc against installation.schema.json with the toolchain-pinned Draft 2020-12 validator jv."""
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as tmp:
+        json.dump(doc, tmp)
+        tmp_path = pathlib.Path(tmp.name)
+    try:
+        proc = subprocess.run([_jv_bin(), str(schema_path), str(tmp_path)], capture_output=True, text=True, check=False)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    if proc.returncode == 0:
+        return []
+    out = []
+    for raw in (proc.stdout + "\n" + proc.stderr).splitlines():
+        if raw.startswith("- at "):
+            m = re.match(r"^- at '([^']*)':\s*(.*)$", raw)
+            if m:
+                loc = "$" + "".join(f"[{p}]" if p.isdigit() else f".{p}" for p in m.group(1).split("/") if p)
+                out.append(f"{loc}: {m.group(2)}")
+            else:
+                out.append(raw.strip())
+        elif raw.startswith("  ") and raw.strip().startswith("- at ") and out:
+            m = re.match(r"^- at '([^']*)':\s*(.*)$", raw.strip())
+            detail = m.group(2) if m else raw.strip()
+            out[-1] = f"{out[-1]} ({detail})"
+    return out or [(proc.stdout + proc.stderr).strip() or f"jv exited {proc.returncode}"]
 
 
 def schema_findings(schema, path="$"):
@@ -313,22 +366,35 @@ def sandboxed_family_check(prefix, sandboxed, strict_types=False):
     return nested, supported, findings
 
 
+def layer_pin_commit():
+    return json.loads(LAYER_PIN.read_text(encoding="utf-8"))["commit"]
+
+
 # What the roots of the Zentrale (infra/datenbank, infra/zentrale/wurzel, infra/zentrale/keycloak) read from the manifest
 # of an installation with a Zentrale (its input, spec.identity or spec.git): optional in the schema, required here, so a gap stops the lint, not the plan.
-ZENTRALE_PFLICHT = [("datenbank",), ("eintritt", "identityHost"), ("identity", "realm"), ("identity", "groupScheme"),
-                    ("identity", "controllerClientId"), ("git", "declarationRepo"), ("git", "statusContext"),
-                    ("workspaces", "labelPrefix"), ("workspaces", "controller", "namespace"),
-                    ("workspaces", "controller", "serviceAccount"), ("workspaces", "controller", "webhookSecretName")]
+ZENTRALE_PFLICHT = [("datenbank",), ("eintritt", "identityHost"), ("eintritt", "domain"), ("identity", "realm"),
+                    ("identity", "groupClaim"), ("identity", "groupScheme"), ("identity", "controllerClientId"),
+                    ("git", "declarationRepo"), ("git", "statusContext"), ("workspaces", "labelPrefix"),
+                    ("workspaces", "controller", "namespace"), ("workspaces", "controller", "serviceAccount"),
+                    ("workspaces", "controller", "webhookSecretName")]
+
+# What infra/installation reads from spec.workspaces when spec.git is set (passed through whole by infra/installation/terragrunt.hcl).
+WORKSPACES_PFLICHT = [("workspaces", "modelTokensPerDay"), ("workspaces", "capacity"), ("workspaces", "catalogSources"),
+                      ("workspaces", "sizes"), ("workspaces", "rings"), ("workspaces", "dataClasses"),
+                      ("workspaces", "hostedModelClearance"), ("workspaces", "snapshots"), ("workspaces", "runtimesAllowed")]
 
 
 def manifest_findings_of(doc, name, konto=None, zentrale=False):
-    """Rules of one manifest the schema subset cannot say; konto is its parsed account file, if there is one; zentrale: the
+    """Rules of one manifest the schema cannot express alone; konto is its parsed account file, if there is one; zentrale: the
     installation has infra/zentrale/eingabe/<name>; spec.identity or spec.git counts as a Zentrale as well."""
     out, spec = [], doc.get("spec", {})
     # spec.identity or spec.git means a Zentrale too: infra/datenbank and infra/zentrale/wurzel read their sections.
     if zentrale or "identity" in spec or "git" in spec:
         out += [f"{name}: spec.{'.'.join(k)} is required with a Zentrale (spec.identity, spec.git or infra/zentrale/eingabe/{name})"
                 for k in ZENTRALE_PFLICHT if dig(spec, *k) is None]
+    if "git" in spec:
+        out += [f"{name}: spec.{'.'.join(k)} is required with spec.git (for infra/installation)"
+                for k in WORKSPACES_PFLICHT if dig(spec, *k) is None]
     disposable = "wiederaufbauVon" in spec
     if disposable and spec.get("betrieb") not in (None, "wach"):
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) stays wach, as infra/cell/identity.tf requires")
@@ -361,9 +427,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
         if not disposable and field not in spec:
             out.append(f"{name}: a permanent Cell names spec.{field}")
     try:
-        date = datum(spec.get("lebensdauer"))
+        datum(spec.get("lebensdauer"))
     except ValueError as error:
-        date = None
         if isinstance(spec.get("lebensdauer"), str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", spec["lebensdauer"]):
             out.append(f"{name}: {error}")
     registry = spec.get("registry")
@@ -410,6 +475,24 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                            "targets an in-cluster *.svc Service")
         elif target_port is not None:
             out.append(f"{name}: spec.observability.alertReceiverTargetPort requires an in-cluster spec.observability.alertReceiver")
+    ws = spec.get("workspaces")
+    if isinstance(ws, dict):
+        # git-token is reserved for the controller's Git API token Secret in controller.namespace (SPEC 4.8, U24 Option B).
+        if dig(ws, "controller", "webhookSecretName") == "git-token":
+            out.append(f"{name}: spec.workspaces.controller.webhookSecretName must not be git-token (reserved for the controller Git token Secret)")
+        clearance, classes = ws.get("hostedModelClearance"), ws.get("dataClasses")
+        if isinstance(clearance, str) and isinstance(classes, list) and clearance not in classes:
+            out.append(f"{name}: spec.workspaces.hostedModelClearance {clearance!r} must be one of spec.workspaces.dataClasses")
+        chart_commit = dig(ws, "installationChart", "commit")
+        if isinstance(chart_commit, str) and re.fullmatch(r"[0-9a-f]{40}", chart_commit):
+            pin_commit = layer_pin_commit()
+            if chart_commit != pin_commit:
+                out.append(f"{name}: spec.workspaces.installationChart.commit {chart_commit} does not match "
+                           f"infra/installation/schema/PIN.json ({pin_commit})")
+        if ws.get("installationReady") is True:
+            for req in (("workspaces", "installationChart"), ("workspaces", "controller", "image"), ("git", "declarationRepo")):
+                if dig(spec, *req) is None:
+                    out.append(f"{name}: spec.{'.'.join(req)} is required when spec.workspaces.installationReady is true")
     return out
 
 
@@ -421,7 +504,7 @@ def manifest_findings(paths, schema):
         except (OSError, YamlError) as err:
             out.append(f"{path.name}: {err}")
             continue
-        out += [f"{path.name}: {f}" for f in validate(doc, schema)]
+        out += [f"{path.name}: {f}" for f in validate_schema(doc)]
         # One text form, so a line read by a pattern and a line read as YAML never differ (review k7).
         lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("  lebensdauer:")]
         if len(lines) != 1 or not re.fullmatch(r'  lebensdauer: ("?)(dauerhaft|[0-9]{4}-[0-9]{2}-[0-9]{2})\1', lines[0]):

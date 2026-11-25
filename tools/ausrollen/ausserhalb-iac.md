@@ -40,7 +40,7 @@ Außerhalb von IaC heißt hier: ein Schritt, den eine Person von Hand oder ein S
 | OpenShell-Gateway im Tenant einer weiteren Factory: Nur der Root-Ablauf von `pilot` legt es an (`root-pilot-gateway.sh`, `root-pilot-public.sh`, `pilot_public.py`) | nicht gebaut | Koordinator | einmal je Factory | E23.343 |
 | Lakehouse `infra/context/lakehouse`: Aufbau und Abbau nur nach `NATIVE-V3.md` von Hand, in keiner Cell ausgerollt; die Wurzel braucht Werte des Laufs (`input_path`, `cell_data_key_arn`) und hat darum keine Einheit, ihr Wrapper ging am 18.11. | by design (eigener Ablauf) | Koordinator | einmal je Cell | E23.349 |
 | Volumes ohne Claim löschen: Workspaces beendeter Sitzungen und CI-Läufe einer dauerhaften Cell (dort behält die Klasse `gp3` jedes Volume; in einer Cell mit Ende gibt sie es mit dem Claim frei) | nicht gebaut: Klasse mit `Delete` in Prüfung | Koordinator | je Lauf | E23.326 |
-| Waisen nach dem Sync (`Prune=false`): alte ConfigMaps `hold-queue-<hash>` und einen hängenden Sync von Hand entfernen | nicht gebaut | Koordinator | je Sync | E23.284; E14.111 |
+| Waisen nach einem Chart-Upgrade (`Prune=false`): `Prune=false` ist Absicht; entfernt ein Chart-Upgrade Objekte, bleiben sie als `requiresPruning` im Cluster (`OutOfSync`/`Degraded`). Für jede betroffene Application `<app>` (z. B. `host`, `observability`, `installation`) zuerst alle betroffenen Objekte mit Gruppe, Kind, Namespace und Name listen: ``kubectl --context <installation> -n argocd get application <app> -o json \| jq -r '.status.resources[]? \| select(.requiresPruning == true) \| [(.group // ""), .kind, (if (.namespace // "") == "" then "-" else .namespace end), .name] \| @tsv'``; nach Prüfung löschen (`Namespace`-Objekte zuletzt): ``kubectl --context <installation> -n argocd get application <app> -o json \| jq -r '.status.resources[]? \| select(.requiresPruning == true) \| "\(if .kind == "Namespace" then 1 else 0 end) \(if (.group // "") == "" then .kind else "\(.kind).\(.group)" end) \(if (.namespace // "") == "" then "-" else .namespace end) \(.name)"' \| sort \| while read -r _ res ns name; do if [ "$ns" = "-" ]; then kubectl --context <installation> delete "$res" "$name"; else kubectl --context <installation> -n "$ns" delete "$res" "$name"; fi; done``. Steht ein `PersistentVolumeClaim` in der Liste, trägt er Daten: sein EBS-Volume bleibt (`gp3-retain`) und wird erst mit der Abbau-Zeile (`Issue #4`) oder nach ausdrücklicher Entscheidung gelöscht | by design (`Prune=false`) | Koordinator | nach jedem Chart-Upgrade mit entfernten Objekten | #7, #11 |
 | **C · Imperative Schreiber im Übergang** (`tools/schreiber/baseline.txt`, darf nur schrumpfen, E14.18 löscht sie) | | | | |
 | `infra/ci/root.py`, 2 Treffer (S1): Argo Workflows in `pruefung` und `stream-referenz` des Pilot-vClusters per Server-Side Apply | Übergang, kein deklarativer Schreiber in den vCluster | Koordinator | je Rollout | E14.18 |
 | `infra/experiment-acceptance/operations.py`, 1 Treffer, und `root-activate.sh`, 3 Treffer (S1): Experiment `exp-m0`, heute nicht live, nicht im Ziel E-476 | Übergang | Koordinator | bei einer Abnahme des Experiments | E14.18 |
@@ -224,7 +224,7 @@ Steps outside OpenTofu for the database, the identity service and Git of an inst
 | # | Step | Who | Command | Needs |
 |---|---|---|---|---|
 | A5.1 | rollout in two steps | Admin | with `bash infra/tunnel.sh <installation>` open in its own terminal: (1) `make ausrollen INSTALLATION=<installation>`; it applies `infra/cell-addons`, `infra/datenbank` and `infra/zentrale/wurzel` in that order and leaves `infra/zentrale/keycloak` out. (2) `kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/keycloak <keycloakPort>:8443` (`spec.zugang.keycloakPort`, without the field 8443) and `python3 infra/zentrale/wurzel/keycloak_proxy.py <keycloakPort>` in two more terminals, then `make ausrollen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<port the proxy printed>`; only that unit goes through the proxy, every other one shows no change. The realm root reads the Keycloak login from `fabrik/<factory>/<installation>/zentrale/keycloak-bootstrap`, which the PushSecret `keycloak-bootstrap` of the host chart makes once from its Password generator and removes at the teardown of an installation with an end; check before (2): `aws secretsmanager describe-secret --secret-id fabrik/<factory>/<installation>/zentrale/keycloak-bootstrap --query Name`. Nobody creates it by hand | `infra/cell`, `make spiegel` |
-| A5.2 | `forgejo-bootstrap` | Coordinator | `python3 infra/forgejo-bau/bootstrap.py <installation>`; it prints `done`. It creates the organisation and the private repository of `spec.git.declarationRepo` with the first commit `tombstones.yaml`, then the rule of `main` (no push, admins included), the team `deklaration`, the account `argocd-deklaration` (read on that repository, its token into `fabrik/<factory>/<installation>/argocd/argocd-deklaration`) and the webhook to `http://workspace-controller.<spec.workspaces.controller.namespace>.svc.cluster.local:8080/webhooks/git`. A missing container or value in Secrets Manager fails it (exit 1). The first pull request of #7 (`installation.yaml`) merges by review of a member of `deklaration` while no status is required; after that merge run the same command again: it adds the required status `<spec.git.statusContext>/check` to the rule. A run after that prints no write | A5.1 (1) with `forgejoAdmin: true`, `infra/external-secrets` (the containers `<controller namespace>/<webhookSecretName>` and `argocd/argocd-deklaration`) |
+| A5.2 | `forgejo-bootstrap` | Coordinator | `python3 infra/forgejo-bau/bootstrap.py <installation>`; it prints `done`. It creates the organisation and the private repository of `spec.git.declarationRepo` with the first commit `tombstones.yaml`, the team `deklaration` (and, on a throw-away installation whose `spec.identity.probeUser` includes `/forgejo`, creates that non-admin Forgejo user and adds it to `deklaration` for headless A6.3), then the rule of `main` (no push, admins included, merge restricted to `deklaration`), the accounts `argocd-deklaration` (read on that repository, token into `fabrik/<factory>/<installation>/argocd/argocd-deklaration`) and `workspace-controller-git` (write on that repository, scope `write:repository`, token into `fabrik/<factory>/<installation>/<controllerNs>/git-token`), and the webhook to `http://workspace-controller.<controllerNs>.svc.cluster.local:8080/webhooks/git`. A missing container or value in Secrets Manager fails it (exit 1). Note: the host chart renders `ExternalSecret/git-token` in `<controllerNs>` from the first sync before A5.2 writes its Secrets Manager value, so `Application/host` stays `Degraded` on `ExternalSecret/git-token` until A5.2 writes the value plus ESO's retry backoff; force an immediate refresh right after A5.2: `kubectl --context <installation> -n <controllerNs> annotate externalsecret git-token external-secrets.io/force-sync="$(date +%s)" --overwrite && kubectl --context <installation> -n argocd annotate externalsecret deklaration-repo external-secrets.io/force-sync="$(date +%s)" --overwrite && kubectl --context <installation> -n <controllerNs> wait externalsecret/git-token --for=condition=Ready=True --timeout=120s`. The first pull request of A6.3 (`installation.yaml`) merges by a member of `deklaration` while no status is required; after that merge run `bootstrap.py` again so it adds `<spec.git.statusContext>/check` to the rule. A run after that prints no write | A5.1 (1) with `forgejoAdmin: true`, `infra/external-secrets` (the containers `<controllerNs>/<webhookSecretName>`, `<controllerNs>/git-token`, and `argocd/argocd-deklaration`) |
 | A5.3 | a person's access | Person | two port-forwards (`service/keycloak 8443:8443`, `service/forgejo 8444:8444`) and two hosts lines `127.0.0.1 keycloak.zentrale.svc.cluster.local forgejo.zentrale.svc.cluster.local` and `::1 keycloak.zentrale.svc.cluster.local forgejo.zentrale.svc.cluster.local` (both, so the `.local` lookup never leaves the machine); the browser trusts the CA of `terragrunt output -raw issuer_ca_pem` in `infra/zentrale/keycloak` | `infra/zentrale/keycloak` applied |
 | A5.4 | memberships | Realm admin | the groups of `spec.identity.streams` and `/forgejo` get their members in Keycloak's admin console; no root writes a membership but the probe user's. A member of `/forgejo` lands in the team `deklaration` at the next Forgejo login | A5.1 (2) |
 
@@ -247,6 +247,360 @@ Preconditions that this repository does not fulfil yet (issue #6 and the layer):
 | 5b User and context of a Stream | once per Stream | `kubectl config set-credentials <stream>-login --exec-api-version=client.authentication.k8s.io/v1 --exec-interactive-mode=IfAvailable --exec-command=kubectl --exec-arg=oidc-login --exec-arg=get-token --exec-arg=--oidc-issuer-url=https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm> --exec-arg=--oidc-client-id=<login client> --exec-arg=--oidc-pkce-method=S256 --exec-arg=--certificate-authority=<dir>/<installation>-ca.pem`, then `kubectl config set-context <stream> --cluster=<stream> --user=<stream>-login` |
 
 Nothing resolves `<stream>.<domain>`: the client connects to the local port and sends the name as the TLS server name.
+
+## Issue #7 (A6): `installation.yaml`, declaration repository, layer, and live proof
+
+Steps outside OpenTofu for publishing the workspace layer's OCI artifacts, delivering `installation.yaml` via a pull request to the declaration repository, enabling `Application/installation`, checking drift, and running the live proof and teardown of `docs/SPEC.md` section 9. Every command runs from the root of this repository with `bash infra/tunnel.sh <installation>` open in another terminal. Real installation manifests (`infra/installationen/<installation>.yaml`) stay outside Git (only the example `nordwind.yaml` is committed): steps below **set** values in the installation's manifest without committing them.
+
+**Placeholders and their sources:**
+
+| Placeholder | Source |
+|---|---|
+| `<installation>` | installation name, filename of `infra/installationen/<installation>.yaml` without `.yaml`, and `kubectl` context |
+| `<region>`, `<factory>`, `<realm>`, `<domain>`, `<owner>/<repository>`, `<statusContext>`, `<labelPrefix>`, `<controllerNs>`, `<probeUser>` | fields of `infra/installationen/<installation>.yaml`: `spec.region`, `spec.factory`, `spec.identity.realm`, `spec.eintritt.domain`, `spec.git.declarationRepo`, `spec.git.statusContext`, `spec.workspaces.labelPrefix`, `spec.workspaces.controller.namespace`, `spec.identity.probeUser.name` |
+| `<registry>` | `cd infra/cell && INSTALLATION=<installation> terragrunt output -raw registry` |
+| `<layerDir>` | path to a local checkout of `nexus-workspaces` |
+| `<layerCommit>` | `jq -r .commit infra/installation/schema/PIN.json` |
+| `<decl>` | local clone of the declaration repository; default `.artifacts/ausrollen/<installation>/deklaration` (matched by `make installation-diff`) |
+| `<proxyPort>` | local port printed by `python3 infra/zentrale/wurzel/keycloak_proxy.py <keycloakPort>` (A5.1) |
+| `TOOLCHAIN` | `python3 tools/toolchain/fetch.py --dir` (contains pinned `crane`, `helm`, `jv`) |
+
+### A6.1 · Build and push the workspace layer's OCI artifacts (`linux/arm64`)
+
+Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,charts/boundary,workspace-controller}` repositories exist in ECR). The layer's `deploy/throwaway-host/scripts/oci-push.py` is not reused because it only pushes unauthenticated to the local throwaway registry and does not cross-build `controller/Containerfile` for `linux/arm64` or authenticate to ECR. Host nodes are Graviton (`linux/arm64`), so `workspace-controller` is built with `docker buildx build --platform linux/arm64 --provenance=false --sbom=false` (before switching `DOCKER_CONFIG` so BuildKit keeps its configured builder), then pushed from its extracted OCI layout directory via toolchain `crane push`; both charts are packaged and pushed via toolchain `helm` with an isolated `DOCKER_CONFIG`. The subshell keeps `set -euo pipefail`, `DOCKER_CONFIG`, and the `EXIT` trap isolated from your interactive shell.
+
+```sh
+(
+  set -euo pipefail
+  I=<installation>; R=<region>; LAYER_DIR=<layerDir>
+  TOOLCHAIN=$(python3 tools/toolchain/fetch.py --dir)
+  export PATH="$TOOLCHAIN/bin:$PATH"
+  REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
+  LAYER_COMMIT=$(jq -r .commit infra/installation/schema/PIN.json)
+
+  git -C "$LAYER_DIR" checkout --detach "$LAYER_COMMIT"
+  INST_VER=$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/installation/Chart.yaml")
+  BND_VER=$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/boundary/Chart.yaml")
+  CTRL_TAG="${INST_VER}-$(printf '%s' "$LAYER_COMMIT" | cut -c1-7)"
+  SOURCE_DATE_EPOCH=$(git -C "$LAYER_DIR" show -s --format=%ct "$LAYER_COMMIT")
+
+  WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+  mkdir -p "$WORK/docker" "$WORK/charts" "$WORK/ctrl-oci"
+
+  # 1. Build workspace-controller for linux/arm64 using the host's configured buildx builder, then extract OCI layout.
+  docker buildx build --platform linux/arm64 --provenance=false --sbom=false \
+    --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
+    -f "$LAYER_DIR/controller/Containerfile" \
+    --output "type=oci,dest=$WORK/workspace-controller.oci.tar,rewrite-timestamp=true" "$LAYER_DIR/controller"
+  tar -xf "$WORK/workspace-controller.oci.tar" -C "$WORK/ctrl-oci"
+
+  # 2. Authenticate to ECR in an isolated DOCKER_CONFIG and push image + charts.
+  export DOCKER_CONFIG="$WORK/docker"
+  aws ecr get-login-password --region "$R" | crane auth login "${REGISTRY%%/*}" -u AWS --password-stdin
+  crane push "$WORK/ctrl-oci" "$REGISTRY/spiegel/nexus-workspaces/workspace-controller:$CTRL_TAG"
+
+  helm package "$LAYER_DIR/charts/installation" --destination "$WORK/charts"
+  helm package "$LAYER_DIR/charts/boundary" --destination "$WORK/charts"
+  helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/installation-$INST_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+  helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/boundary-$BND_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+
+  # 3. Read back immutable digests and confirm linux/arm64 architecture.
+  INST_DIGEST=$(crane digest "$REGISTRY/spiegel/nexus-workspaces/charts/installation:$INST_VER")
+  BND_DIGEST=$(crane digest "$REGISTRY/spiegel/nexus-workspaces/charts/boundary:$BND_VER")
+  CTRL_DIGEST=$(crane digest "$REGISTRY/spiegel/nexus-workspaces/workspace-controller:$CTRL_TAG")
+  CTRL_ARCH=$(crane config --platform linux/arm64 "$REGISTRY/spiegel/nexus-workspaces/workspace-controller@$CTRL_DIGEST" | jq -r '"\(.os)/\(.architecture)"')
+  printf 'commit: %s\ninstallationChart: %s@%s\nboundaryChart: %s@%s\ncontroller.image: %s@%s (%s)\n' \
+    "$LAYER_COMMIT" "$INST_VER" "$INST_DIGEST" "$BND_VER" "$BND_DIGEST" "$CTRL_TAG" "$CTRL_DIGEST" "$CTRL_ARCH"
+)
+```
+
+Expected output: three `sha256:<64 hex>` digests and `(linux/arm64)` for `controller.image`. **Set** these values in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest):
+- `spec.workspaces.installationChart`: `{commit: <LAYER_COMMIT>, version: <INST_VER>, digest: <INST_DIGEST>}`
+- `spec.workspaces.controller.image`: `{tag: <CTRL_TAG>, digest: <CTRL_DIGEST>}`
+- `spec.workspaces.rings."0".boundaryChart`: `{version: <BND_VER>, digest: <BND_DIGEST>}`
+
+If upgrading an existing host to host chart `0.1.12`, also run `make spiegel INSTALLATION=<installation>` and set `spec.host.chart` (`version: 0.1.12` and its printed digest) in `infra/installationen/<installation>.yaml`.
+
+### A6.2 · Generate and validate `installation.yaml`
+
+Needs: A5.1 (2) (`KEYCLOAK_PROXY` running) and A6.1 pins set in the installation's manifest.
+
+```sh
+make ausrollen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>
+(cd infra/installation && INSTALLATION=<installation> terragrunt output -raw installation_yaml) > /tmp/installation.yaml
+"$(python3 tools/toolchain/fetch.py --dir)/bin/jv" infra/installation/schema/installation.schema.json /tmp/installation.yaml
+```
+
+Expected output: `schema infra/installation/schema/installation.schema.json: ok` and `instance /tmp/installation.yaml: ok`.
+
+### A6.3 · First PR (`installation.yaml`), local clone `<decl>`, and status requirement
+
+Needs: A5.2 (`python3 infra/forgejo-bau/bootstrap.py <installation>` already ran) and A6.2. Open `kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/forgejo 8444:8444` in another terminal, then run this shared setup once in your working shell (used by both Form A and Form B as well as A6.4 and A6.6):
+
+```sh
+I=<installation>; R=<region>; F=<factory>; REPO=<owner>/<repository>
+CA=$(mktemp)
+kubectl --context "$I" -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "$CA"
+RO_TOK=$(aws secretsmanager get-secret-value --region "$R" --secret-id "fabrik/$F/$I/argocd/argocd-deklaration" --query SecretString --output text | tr -d '\r\n')
+```
+
+Branch protection on `main` applies to admins and admits only team `deklaration`, so neither `bau-admin` nor `workspace-controller-git` can merge. Choose the form matching the installation:
+
+- **Form A — Human (browser):** A member of Keycloak group `/forgejo` (mapped by Forgejo OIDC to team `deklaration` on login; A5.3/A5.4) opens `https://forgejo.zentrale.svc.cluster.local:8444/<owner>/<repository>` via the A5.3 port-forward, commits `/tmp/installation.yaml` as `installation.yaml` on a new branch, opens a pull request to `main`, and merges it.
+- **Form B — Headless probe (`spec.identity.probeUser` with `/forgejo` in `groups`):** On a throw-away installation, A5.2 (`bootstrap.py`) already created the non-admin user `<probeUser>` in Forgejo and added it to team `deklaration` without a browser login. Mint a short-lived `write:repository` token for `<probeUser>` via Forgejo's CLI inside the pod (kept in `$TOK` only, never logged or written to disk) and run the three API calls (`POST /contents`, `POST /pulls`, `POST /pulls/{n}/merge`):
+
+```sh
+PROBE=<probeUser>
+TOK=$(kubectl --context "$I" -n zentrale exec deploy/forgejo -c forgejo -- \
+  /app/gitea/forgejo-cli --config /etc/forgejo/app.ini admin user generate-access-token \
+  --username "$PROBE" --token-name "a6-init-$(date +%s)" --scopes write:repository --raw | tr -d '\r\n')
+fapi() { curl -sSf --cacert "$CA" --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 \
+  -H @<(printf 'Authorization: token %s\n' "$TOK") -H 'Content-Type: application/json' "$@"; }
+
+CONTENT=$(base64 < /tmp/installation.yaml | tr -d '\n')
+fapi -X POST -d "$(jq -nc --arg c "$CONTENT" '{branch:"main",new_branch:"a6-installation-yaml",message:"chore: add installation.yaml",content:$c}')" \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/installation.yaml" | jq -r '.commit.sha'
+PR=$(fapi -X POST -d '{"title":"Add installation.yaml","head":"a6-installation-yaml","base":"main"}' \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
+fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge"
+echo "merged PR #$PR"
+```
+
+Expected output: a 40-hex commit SHA, then `merged PR #1`.
+
+After either form merges `installation.yaml`, clone `<decl>` for `make installation-diff` (using the read-only `argocd-deklaration` token via environment variables only; nothing stored in `.git/config`) and re-run `bootstrap.py` so branch protection on `main` adds the required status `<statusContext>/check`:
+
+```sh
+DECL=".artifacts/ausrollen/$I/deklaration"
+mkdir -p "$(dirname "$DECL")"
+AUTH="Authorization: Basic $(printf 'argocd-deklaration:%s' "$RO_TOK" | base64 | tr -d '\n')"
+GIT_CONFIG_COUNT=3 \
+GIT_CONFIG_KEY_0=http.sslCAInfo GIT_CONFIG_VALUE_0="$CA" \
+GIT_CONFIG_KEY_1=http.curloptResolve GIT_CONFIG_VALUE_1="forgejo.zentrale.svc.cluster.local:8444:127.0.0.1" \
+GIT_CONFIG_KEY_2=http.extraHeader GIT_CONFIG_VALUE_2="$AUTH" \
+git clone "https://forgejo.zentrale.svc.cluster.local:8444/$REPO.git" "$DECL"
+
+python3 infra/forgejo-bau/bootstrap.py "$I"
+```
+
+Expected output: clone succeeds with `installation.yaml` and `tombstones.yaml`, and `bootstrap.py` prints `PATCH /repos/<owner>/<repository>/branch_protections/main` and `done`.
+
+### A6.4 · Enable `Application/installation`
+
+Needs: A6.3 merged. First confirm `installation.yaml` is on `main` of the declaration repository (with the port-forward to `service/forgejo 8444:8444` open, `$REPO`, `$CA`, and `$RO_TOK` from A6.3):
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' --cacert "$CA" --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 \
+  -H @<(printf 'Authorization: token %s\n' "$RO_TOK") \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/installation.yaml?ref=main"
+```
+
+Expected output: `200`. Only after `200`, **set** `spec.workspaces.installationReady: true` in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest), apply `infra/cell-addons`, and verify both Applications:
+
+```sh
+TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>
+kubectl --context <installation> -n argocd get application host installation \
+  -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status}{"\n"}{end}'
+```
+
+Expected output:
+```text
+host=Synced/Healthy
+installation=Synced/Healthy
+```
+
+(If `host` was just upgraded to `0.1.12` and `ExternalSecret/git-token` in `<controllerNs>` is still waiting on retry backoff, run the force-sync command in A5.2.)
+
+### A6.5 · Drift check
+
+Needs: A6.3 (`<decl>` cloned at `.artifacts/ausrollen/<installation>/deklaration`; pass `DECL_REPO=<path>` only to override).
+
+```sh
+make installation-diff INSTALLATION=<installation>
+```
+
+Expected output: empty output, exit `0` (compares a fresh `tofu plan`/`show` render of `infra/installation`'s inputs against `origin/main:installation.yaml`; exits `1` with unified diff on any drift). Subsequent changes to `installation.yaml` go through a pull request on the declaration repository.
+
+### A6.6 · Live proof and clean teardown (`docs/SPEC.md` section 9)
+
+Needs: A6.4 (`host` and `installation` both `Synced/Healthy`), `probe` listed in `spec.identity.streams` with the logging-in user (`probeUser` or human) a member of `/<factory>/probe/admin`, `service/forgejo 8444:8444`, `service/entry 9443:443`, and `service/keycloak 8443:8443` port-forwards plus the `/etc/hosts` lines of Issue #5 step 3a. Reuse `$I`, `$R`, `$F`, `$REPO`, `$CA`, `$TOK`, and `fapi` from A6.3.
+
+**1. Open PR adding `streams/probe.yaml`, verify `<statusContext>/check`, and merge:**
+
+```sh
+PROBE_YAML=$(cat <<'EOF'
+schema: workspaces/v1
+stream:
+  name: probe
+  lifecycle: active
+  size: small
+  pool: shared
+  runtime: default
+  access: admin
+  usesKernel: false
+  dataClass: normal
+  modelTokensPerDay: 1000000
+  offers: []
+  reaches: []
+  ring: 0
+EOF
+)
+SHA=$(fapi -X POST -d "$(jq -nc --arg c "$(printf '%s\n' "$PROBE_YAML" | base64 | tr -d '\n')" \
+  '{branch:"main",new_branch:"a6-add-probe",message:"feat: add stream probe",content:$c}')" \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml" | jq -er '.commit.sha')
+PR=$(fapi -X POST -d '{"title":"Add stream probe","head":"a6-add-probe","base":"main"}' \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
+for _ in $(seq 30); do
+  STATE=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status" \
+    | jq -r --arg ctx "<statusContext>/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+  [ "$STATE" = "success" ] && break
+  sleep 5
+done
+echo "PR #$PR status=$STATE"
+test "$STATE" = "success" && fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge"
+```
+
+Expected output: `PR #2 status=success`, then HTTP 200 merge.
+
+**2. Wait for the Stream control plane and verify Applications:**
+
+```sh
+kubectl --context "$I" -n stream-probe wait sts/vc-probe --for=jsonpath='{.status.readyReplicas}'=1 --timeout=600s
+kubectl --context "$I" -n argocd get application -l <labelPrefix>/stream=probe \
+  -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status}{"\n"}{end}'
+```
+
+Expected output: `statefulset.apps/vc-probe condition met`, and `stream-probe=Synced/Healthy` (plus `stream-probe-root=Synced/Healthy` when `stream.delivery` is declared).
+
+**3. Human login (`kubectl oidc-login`), `auth whoami`, and `get ns` through `svc/entry`:**
+
+```sh
+CA_DIR=$(mktemp -d)
+kubectl --context "$I" -n zentrale get secret zentrale-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > "$CA_DIR/inst-ca.pem"
+kubectl --context "$I" -n stream-probe get secret vc-probe -o jsonpath='{.data.certificate-authority}' | base64 -d > "$CA_DIR/probe-ca.pem"
+ID_TOK=$(kubectl oidc-login get-token \
+  --oidc-issuer-url="https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm>" \
+  --oidc-client-id=stream-probe-login --oidc-pkce-method=S256 \
+  --certificate-authority="$CA_DIR/inst-ca.pem" | jq -er '.status.token')
+vk() { kubectl --server=https://127.0.0.1:9443 --tls-server-name="probe.<domain>" \
+  --certificate-authority="$CA_DIR/probe-ca.pem" --token="$ID_TOK" "$@"; }
+vk auth whoami
+vk get ns
+```
+
+Expected output: `auth whoami` prints the user's `sub` and its `/<factory>/probe/admin` group; `get ns` lists virtual namespaces (`default`, `kube-system`, `kube-public`, `kube-node-lease`).
+
+**4. Stream workload isolation negative checks:**
+
+```sh
+REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
+ALPINE="$REGISTRY/spiegel/mirror.gcr.io/library/alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6"
+HOST_API=$(kubectl --context "$I" -n default get service kubernetes -o jsonpath='{.spec.clusterIP}')
+vk -n default run iso-check --image="$ALPINE" --restart=Never --overrides='{
+  "spec":{"automountServiceAccountToken":false,"securityContext":{"runAsNonRoot":true,"runAsUser":1000,"seccompProfile":{"type":"RuntimeDefault"}},
+  "containers":[{"name":"iso-check","image":"'"$ALPINE"'","command":["sleep","300"],
+  "securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}'
+vk -n default wait pod/iso-check --for=condition=Ready --timeout=120s
+dns_rc=0; vk -n default exec iso-check -- getent hosts keycloak.zentrale.svc.cluster.local || dns_rc=$?; echo "dns_rc=$dns_rc"
+api_rc=0; vk -n default exec iso-check -- wget -T 5 -O- --no-check-certificate "https://$HOST_API/readyz" || api_rc=$?; echo "api_rc=$api_rc"
+vk -n default delete pod iso-check --ignore-not-found
+```
+
+Expected output: `dns_rc=2` (no IP printed) and `wget: download timed out` with `api_rc=1`.
+
+**5. Snapshot and restore drill:**
+
+```sh
+vk -n default create configmap probe-restore-check --from-literal=marker=before-snapshot
+kubectl --context "$I" -n stream-probe create job --from=cronjob/vc-probe-snapshot probe-snap
+kubectl --context "$I" -n stream-probe wait job/probe-snap --for=condition=Complete --timeout=300s
+kubectl --context "$I" -n stream-probe get volumesnapshot -o jsonpath='{.items[-1].metadata.name} ready={.items[-1].status.readyToUse}{"\n"}'
+vk -n default delete configmap probe-restore-check
+# Run the layer's restore runbook: <layerDir>/docs/runbooks/restore-admin-stream.md (namespace stream-probe, vc-probe).
+vk -n default get configmap probe-restore-check -o jsonpath='{.data.marker}{"\n"}'
+```
+
+Expected output: `ready=true`, then after the restore runbook `before-snapshot`.
+
+**6. Layer preflight and drift check:**
+
+```sh
+python3 <layerDir>/harness/preflight.py --dry-run --profile throwaway-probe-host
+KCFG=$(mktemp)
+kubectl config view --raw --minify --context="$I" > "$KCFG"
+KUBECONFIG="$KCFG" python3 <layerDir>/harness/preflight.py --check-k8s-version --check-gateway-api-crds
+rm -f "$KCFG"
+make installation-diff INSTALLATION="$I"
+rm -rf "$CA_DIR"
+```
+
+Expected output: all three checks (`preflight --dry-run`, `preflight --check-k8s-version --check-gateway-api-crds`, and `make installation-diff`) exit `0`.
+
+**7. Clean teardown (throw-away installation only):**
+
+(1a) Detach `probe` via PR, wait for `<statusContext>/check`, merge, and wait for `detached` sync (scales `vc-probe` to 0 and prunes `AppProject/stream-probe`, `TLSRoute`, and syncer RBAC while the controller removes Keycloak client `stream-probe-login`):
+
+```sh
+FILE_SHA=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml?ref=main" | jq -er '.sha')
+DETACH_YAML=$(printf '%s\n' "$PROBE_YAML" | sed 's/lifecycle: active/lifecycle: detached/')
+SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$FILE_SHA" --arg c "$(printf '%s\n' "$DETACH_YAML" | base64 | tr -d '\n')" \
+  '{sha:$sha,branch:"main",new_branch:"a6-detach-probe",message:"chore: detach stream probe",content:$c}')" \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml" | jq -er '.commit.sha')
+PR=$(fapi -X POST -d '{"title":"Detach stream probe","head":"a6-detach-probe","base":"main"}' \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
+for _ in $(seq 30); do
+  STATE=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status" \
+    | jq -r --arg ctx "<statusContext>/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+  [ "$STATE" = "success" ] && break
+  sleep 5
+done
+test "$STATE" = "success" && fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge"
+kubectl --context "$I" -n argocd wait appproject/stream-probe --for=delete --timeout=300s
+kubectl --context "$I" -n stream-probe wait pod -l app=vcluster --for=delete --timeout=300s
+```
+
+(1b) Open and merge a second PR on one branch removing `streams/probe.yaml` and adding `probe` to `tombstones.yaml` so `ApplicationSet/workspace-streams` deletes `Application/stream-probe` itself (preserving cluster resources via `preserveResourcesOnDeletion: true`) and does not recreate it, then delete the Stream's snapshots and namespace:
+
+```sh
+FILE_SHA=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml?ref=main" | jq -er '.sha')
+TOMB_SHA=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/tombstones.yaml?ref=main" | jq -er '.sha')
+fapi -X DELETE -d "$(jq -nc --arg sha "$FILE_SHA" \
+  '{sha:$sha,branch:"main",new_branch:"a6-delete-probe",message:"chore: remove detached stream probe"}')" \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml" | jq -r '.commit.sha'
+TOMB_CONTENT=$(printf 'schema: workspaces/v1\ntombstones:\n  - probe\n' | base64 | tr -d '\n')
+SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$TOMB_SHA" --arg c "$TOMB_CONTENT" \
+  '{sha:$sha,branch:"a6-delete-probe",message:"chore: tombstone stream probe",content:$c}')" \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/tombstones.yaml" | jq -er '.commit.sha')
+PR=$(fapi -X POST -d '{"title":"Remove and tombstone stream probe","head":"a6-delete-probe","base":"main"}' \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls" | jq -er '.number')
+for _ in $(seq 30); do
+  STATE=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/commits/$SHA/status" \
+    | jq -r --arg ctx "<statusContext>/check" '([.statuses[]? | select(.context == $ctx) | (.status // .state)] | first) // "pending"')
+  [ "$STATE" = "success" ] && break
+  sleep 5
+done
+test "$STATE" = "success" && fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' \
+  "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/pulls/$PR/merge"
+
+kubectl --context "$I" -n argocd wait application/stream-probe --for=delete --timeout=300s
+kubectl --context "$I" -n stream-probe delete volumesnapshot --all --ignore-not-found
+kubectl --context "$I" label namespace stream-probe <labelPrefix>/deletion-approved=true --overwrite
+kubectl --context "$I" delete namespace stream-probe
+rm -f "$CA"
+```
+
+Expected output: `application.argoproj.io/stream-probe condition met`, then `namespace "stream-probe" deleted`.
+
+(2) Destroy the installation directly with `make abbauen` (do not set `installationReady: false` in a normal `make ausrollen`, where `prevent_destroy = true` holds; `make abbauen` generates `abbau_override.tf` and destroys `helm_release.installation` before `helm_release.host`):
+
+```sh
+make abbauen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>
+```
+
+(3) Delete retained `gp3-retain` EBS volumes (Issue #4 step above) and DLM snapshots (`Abbau einer Cell` step `2a`), verify `Abbau einer Cell` step `4` counts `0` for instances, volumes, snapshots, ENIs, VPCs, and Secrets Manager secrets, and schedule KMS key deletion (`Abbau einer Cell` step `5`).
 
 ## B1 (issue #8): Zentrale data, backups and restore drills
 
@@ -414,7 +768,7 @@ warten() {
 
 1. `k get externalsecret,pushsecret -A`: every ExternalSecret `SecretSynced` and `True`, every PushSecret `Synced`: in `zentrale` five of each, in `observability` one of each, in `argocd` `deklaration-repo` and the repository credentials of `infra/cell-addons`.
 2. The bootstrap admin from Secrets Manager logs in: `T=$(token) && echo 'login ok'` prints `login ok`.
-3. Argo CD's token works: `fca() { k -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d; }; gt() { wert "$P/argocd/argocd-deklaration" $1 | curl -s -o /dev/null -w '%{http_code}\n' --cacert <(fca) -H @<(printf 'Authorization: token %s\n' "$(cat)") https://forgejo.zentrale.svc.cluster.local:8444/api/v1/user; }; gt` prints `200`.
+3. Argo CD's token works: `fca() { k -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d; }; gt() { wert "$P/argocd/argocd-deklaration" $1 | curl -s -o /dev/null -w '%{http_code}\n' --cacert <(fca) -H @<(printf 'Authorization: token %s\n' "$(cat)") https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/<declarationRepo>; }; gt` prints `200`.
 4. B3.1 to B3.8 once, with their expected output. Then the RDS master once by hand; the rotation is asynchronous, so the line waits up to 10 minutes until the new version is current: `m=$(aws rds describe-db-instances --region $R --db-instance-identifier $I-zentrale --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text) && v=$(sm rotate-secret --secret-id "$m" --query VersionId --output text) && for i in $(seq 60); do [ "$(stufe "$m" AWSCURRENT)" = "$v" ] && echo 'master rotated' && break; sleep 10; done` prints `master rotated`; then B3.6 once more: the Job logs in with the rotated master.
 5. After it, with the port-forwards of A5.3 started again: point 2 prints `login ok` with the new value; `gt` prints `200`, `gt AWSPREVIOUS` prints `401` (the old token went with its account); `k -n argocd get applications -o jsonpath='{range .items[*]}{.status.sync.status}{"\n"}{end}' | sort -u` prints `Synced`. With issue #7, a test delivery of the hook (`<id>` from `GET /api/v1/repos/<declarationRepo>/hooks`): `T=$(k -n zentrale get secret forgejo-bau-admin -o jsonpath='{.data.token}' | base64 -d); curl -s -o /dev/null -w '%{http_code}\n' --cacert <(fca) -X POST -H @<(printf 'Authorization: token %s\n' "$T") https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/<declarationRepo>/hooks/<id>/tests` prints `204`, and the controller logs the delivery as accepted (its log line is the layer's; unverified). Before the controller's restart the same delivery is refused: there is one key, no overlap (`docs/SPEC.md` 2.2, decision 17).
 6. No secret value in any state. `werte` prints every value of 16 characters or more of every entry under `$P/`, of the RDS master and of `zentrale/forgejo-bau-admin`, and fails when one of them gives none; `staat` fails when that fails or when a state pull fails, and else counts the hits:

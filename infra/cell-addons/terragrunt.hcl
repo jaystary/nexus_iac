@@ -119,5 +119,10 @@ generate "abbau" {
         prevent_destroy = false
       }
     }
+    resource "helm_release" "installation" {
+      lifecycle {
+        prevent_destroy = false
+      }
+    }
   EOF
 }

@@ -22,8 +22,8 @@ CHART_RELEASES = {
         datetime.datetime(2026, 9, 12, 1, 21, 5, tzinfo=datetime.timezone.utc),
     "registry.k8s.io/kueue/charts/kueue:0.20.4@sha256:f583edffec554671dba5c0d4df0676b35984b7c678b0f722298a53db562bfd8b":
         datetime.datetime(2026, 10, 29, 13, 20, 20, tzinfo=datetime.timezone.utc),
-    "charts.loft.sh/vcluster:0.37.3@sha256:62349eb715ea7bda388ba15edb8ace880f44dad68e885ee254f50de29adfd6ad":
-        datetime.datetime(2026, 10, 5, 18, 51, 2, tzinfo=datetime.timezone.utc),
+    "charts.loft.sh/vcluster:0.38.0@sha256:4edcf81eae4f5c47a7c6c0f2ff5ee8649fe6eeba447c602fb02fd1a4ff70ce65":
+        datetime.datetime(2026, 11, 17, 14, 55, 13, tzinfo=datetime.timezone.utc),
     "ghcr.io/external-secrets/charts/external-secrets:2.15.0@sha256:839666a0c7dd395b4c6bdc616e31b3a839407afbedf33620696578ab6f2268cb":
         datetime.datetime(2026, 11, 10, 11, 18, 9, tzinfo=datetime.timezone.utc),
     "quay.io/jetstack/charts/cert-manager:v1.21.2@sha256:634dce9c13b56677a2c05e2ab76c312d0be2664022d5dd05815da67e1fd5f610":
@@ -65,6 +65,12 @@ IMAGE_RELEASES = {
     "cr.agentgateway.dev/controller:v1.7.0@sha256:87c1363bf0cbc7fdb375866e592294114c8763097d2d0c9fc45fcb1fe00a4ab8": "2026-10-27T16:37:36Z",
     "cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b": "2026-10-27T17:03:51Z",
     "docker.io/grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189": "2026-11-13T15:09:01Z",
+    "ghcr.io/loft-sh/vcluster-oss:0.38.0@sha256:d8214360f7c1c62eabce0f15ca39d5a701b95bfb82b4a4bc0e9233f591e7f3d4": "2026-11-17T14:49:32Z",
+    "ghcr.io/loft-sh/kubernetes:v1.36.6@sha256:967b956bd407adcacc5e6323bb20346c58e190d8a292cc63dea7cef60b5e9cbc": "2026-10-28T19:11:14Z",
+    "ghcr.io/loft-sh/kubernetes:v1.35.10@sha256:6113017f3f3508497063a82c3b3b553f5b9475c4383dbbe2a4d5479a47141286": "2026-10-28T19:07:57Z",
+    "docker.io/coredns/coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26": "2026-10-21T03:28:00Z",
+    "docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67": "2026-11-05T19:24:34Z",
+    "docker.io/library/python:3.15.2-slim-trixie@sha256:3053ea19f29305df68292b41291d621e0cbc9c1c826822c631713891ea0b64e9": "2026-10-28T01:59:54Z",
 }
 IMAGE_REPOSITORIES = tuple(sorted({pin.split(":", 1)[0] + ":" for pin in IMAGE_RELEASES}))
 

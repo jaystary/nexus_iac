@@ -3,15 +3,18 @@
 
     bootstrap.py [--dry-run] [--rotate] [--connect 127.0.0.1:PORT] INSTALLATION
 
-INSTALLATION is a permanent installation of infra/installationen whose manifest has spec.git. Through the Forgejo REST API
+INSTALLATION is a standalone installation of infra/installationen whose manifest has spec.git. Through the Forgejo REST API
 it writes the organisation and the private repository of spec.git.declarationRepo with the first commit tombstones.yaml,
-then the protection of main (no push; the status <spec.git.statusContext>/check once main holds installation.yaml), the team
-the Keycloak group /forgejo maps to, Argo CD's read-only account with its token in Secrets Manager, and the webhook for push,
-pull request and review to the layer's controller Service (WEBHOOK), signed with the key infra/external-secrets generated in
-Secrets Manager. A missing container or an unreadable value there fails the run; a second run changes nothing. --rotate
-(docs/SPEC.md 6.8) deletes each of these technical accounts with all its tokens, makes it again with one new token in Secrets
-Manager, and writes the webhook's key again from Secrets Manager. --dry-run reads, then prints only the writes it would make
-(method and path, never a body). It reaches the installation's Forgejo through its own
+the team the Keycloak group /forgejo maps to (and, for a throw-away probe whose spec.identity.probeUser carries /forgejo,
+creates that non-admin user in Forgejo and adds it to team deklaration so headless probes can merge pull requests), then the
+protection of main (no push; merge restricted to that team; the status <spec.git.statusContext>/check once main holds
+installation.yaml), Argo CD's read-only account and the controller's Git status account (write on this repository only, scope
+write:repository; decision 18) with their tokens in Secrets Manager, and the webhook for push, pull request and review to the
+layer's controller Service (WEBHOOK), signed with the key infra/external-secrets generated in Secrets Manager. A missing
+container or an unreadable value there fails the run; a second run changes nothing.
+--rotate (docs/SPEC.md 6.8) deletes each technical account with all its tokens, makes it again with one new token in Secrets
+Manager, and writes the webhook's key again from Secrets Manager. --dry-run reads, then prints only the writes it would
+make (method and path, never a body). It reaches the installation's Forgejo through its own
 `kubectl --context INSTALLATION -n zentrale port-forward service/forgejo :8444` on a free local port, closed at the end;
 --connect names another loopback forward.
 The admin token and the CA come from Kubernetes Secrets at run time, never from a file or an argument (Invariant 3);
@@ -46,10 +49,12 @@ WEBHOOK = "http://workspace-controller.{namespace}.svc.cluster.local:8080/webhoo
 BRANCH = "main"
 # The first commit of the declaration repository is the layer's empty tombstones.yaml (its
 # docs/guide/examples/first-stream/tombstones.yaml); the team the login maps /forgejo to; Argo CD's reading account, whose
-# name is also its container's in infra/external-secrets and the key the release zentrale reads.
+# name is also its container's in infra/external-secrets and the key the release zentrale reads; and the controller's Git
+# status account (decision 18), whose token lands in <controller.namespace>/git-token.
 TOMBSTONES = b"schema: workspaces/v1\ntombstones: []\n"
 SCHICHT_TEAM = "deklaration"
 SCHICHT_LESER = "argocd-deklaration"
+SCHICHT_CONTROLLER = "workspace-controller-git"
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,38}$")
 TASK, AGENT = "t-1107-forgejo-bau", "forgejo-bau"
 TOKEN = re.compile(r"^[0-9a-f]{40}$")
@@ -65,7 +70,7 @@ class Eingabefehler(Fehler):
 
 
 def installation(name):
-    """The spec of a permanent installation of infra/installationen, or None."""
+    """The spec of a standalone installation of infra/installationen (no wiederaufbauVon), or None."""
     pfad = HERE.parent / "installationen" / f"{name}.yaml"
     if not isinstance(name, str) or not NAME.fullmatch(name) or not pfad.is_file():
         return None
@@ -73,16 +78,36 @@ def installation(name):
     return None if "wiederaufbauVon" in spec else spec
 
 
+def gleich(cur, want):
+    """The rule holds every declared field; a list counts as a set of names and null as empty."""
+    return all(sorted(cur.get(k) or []) == sorted(v) if isinstance(v, list) else cur.get(k) == v for k, v in want.items())
+
+
 def schicht_eingabe(name, spec):
     """The layer's declaration repository from the manifest (docs/SPEC.md 4.8); its fields are linted by installation.schema.json."""
     git, controller = spec["git"], spec["workspaces"]["controller"]
     org, _, repo = git["declarationRepo"].partition("/")
+    probe = (spec.get("identity") or {}).get("probeUser")
+    probe_user = None
+    if isinstance(probe, dict) and spec.get("lebensdauer") != "dauerhaft" and "/forgejo" in (probe.get("groups") or []):
+        probe_name = probe.get("name")
+        if not isinstance(probe_name, str) or not NAME.fullmatch(probe_name) or probe_name in (SCHICHT_LESER, SCHICHT_CONTROLLER, "bau-admin", org):
+            raise Eingabefehler(f"invalid spec.identity.probeUser.name: {probe_name!r}")
+        probe_user = probe_name
     return {"installation": name, "factory": spec["factory"], "organisation": org, "repository": repo, "status": f"{git['statusContext']}/check",
             "webhook": WEBHOOK.format(namespace=controller["namespace"]),
             "hmac": f"fabrik/{spec['factory']}/{name}/{controller['namespace']}/{controller['webhookSecretName']}",
-            # Read-only, this repository only; the container is argocd/<SCHICHT_LESER> of infra/external-secrets.
-            "konten": {SCHICHT_LESER: {"recht": "read", "scopes": ["read:repository"],
-                                       "ablage": {"name": f"fabrik/{spec['factory']}/{name}/argocd/{SCHICHT_LESER}"}}}}
+            "probe_user": probe_user,
+            "konten": {
+                # Read-only, this repository only; the container is argocd/<SCHICHT_LESER> of infra/external-secrets.
+                SCHICHT_LESER: {"recht": "read", "scopes": ["read:repository"],
+                                "ablage": {"name": f"fabrik/{spec['factory']}/{name}/argocd/{SCHICHT_LESER}"}},
+                # Controller Git API account (decision 18): Forgejo 15.0.11 POST /repos/{o}/{r}/statuses/{sha} requires
+                # repo write permission (reqRepoWriter(unit.TypeCode)) and scope write:repository (which implies read:repository);
+                # branch protection on main blocks direct push and restricts merge to SCHICHT_TEAM.
+                SCHICHT_CONTROLLER: {"recht": "write", "scopes": ["write:repository"],
+                                     "ablage": {"name": f"fabrik/{spec['factory']}/{name}/{controller['namespace']}/git-token"}},
+            }}
 
 
 class Forgejo:
@@ -212,13 +237,13 @@ class Bootstrap:
         cur = self.lies(f"{path}/{BRANCH}")
         if cur is None:
             self.schreibe("POST", path, want)
-        elif any(cur.get(k) != v for k, v in want.items()):
+        elif not gleich(cur, want):
             self.schreibe("PATCH", f"{path}/{BRANCH}", want)
         else:
             return
         if not self.dry:  # a field Forgejo ignores must not leave main open unnoticed
             cur = self.lies(f"{path}/{BRANCH}") or {}
-            bad = sorted(k for k, v in want.items() if cur.get(k) != v)
+            bad = sorted(k for k, v in want.items() if not gleich(cur, {k: v}))
             if bad:
                 raise Fehler("protection of main not as requested: " + ", ".join(bad))
 
@@ -230,27 +255,61 @@ class Bootstrap:
         for other in sorted(have - {repo}):
             self.schreibe("DELETE", f"/repos/{other}/teams/{name}")
 
+    def konto_pruefen(self, name, u):
+        if u.get("is_admin"):
+            raise Fehler(f"technical account {name} must not be an admin")
+        if self.liste(f"/users/{name}/repos") or self.liste(f"/users/{name}/orgs"):
+            raise Fehler(f"technical account {name} owns a repository or belongs to an organisation; nothing deleted")
+
+    def konto_anlegen(self, name, email=None):
+        # The password is random, unused (local sign-in is off) and kept nowhere.
+        self.schreibe("POST", "/admin/users", {"username": name, "email": email or f"{name}@fabrik.invalid", "password": secrets.token_urlsafe(32),
+                                               "must_change_password": False, "visibility": "private", "send_notify": False})
+        u = None if self.dry else self.lies(f"/users/{name}")
+        if u is not None:
+            if type(u.get("id")) is not int or u["id"] < 1:
+                raise Fehler(f"account {name} has no valid id")
+            print(f"account {name} id={u['id']}")
+        return u
+
+    def probe_benutzer(self, team):
+        """Headless probe account (spec.identity.probeUser with /forgejo in a throw-away installation): non-admin Forgejo user
+        in team deklaration so headless probes can open and merge declaration pull requests without a browser login."""
+        probe = self.e.get("probe_user")
+        if not probe:
+            return
+        u = self.lies(f"/users/{probe}")
+        if u is None:
+            self.konto_anlegen(probe, email=f"{probe}@example.invalid")
+        elif u.get("is_admin"):
+            raise Fehler(f"probe user {probe} must not be an admin")
+        if team is None:
+            if not self.dry:
+                raise Fehler(f"team {SCHICHT_TEAM} not found for probe user {probe}")
+            self.schreibe("PUT", f"/teams/{SCHICHT_TEAM}/members/{probe}")
+            return
+        if self.lies(f"/teams/{team['id']}/members/{probe}") is None:
+            self.schreibe("PUT", f"/teams/{team['id']}/members/{probe}")
+
     def konten(self):
         repo = f"{self.org}/{self.repo}"
         for name, k in self.e["konten"].items():
             u = None if self.dry and name in self.geloescht else self.lies(f"/users/{name}")
+            besteht = u is not None
             if u is None:
-                # The password is random, unused (local sign-in is off) and kept nowhere.
-                self.schreibe("POST", "/admin/users", {"username": name, "email": f"{name}@fabrik.invalid", "password": secrets.token_urlsafe(32),
-                                                       "must_change_password": False, "visibility": "private", "send_notify": False})
-                u = None if self.dry else self.lies(f"/users/{name}")
+                u = self.konto_anlegen(name)
             elif u.get("is_admin"):
                 raise Fehler(f"technical account {name} must not be an admin")
-            if u is not None:
+            else:
                 if type(u.get("id")) is not int or u["id"] < 1:
                     raise Fehler(f"account {name} has no valid id")
                 print(f"account {name} id={u['id']}")
             perm = self.lies(f"/repos/{repo}/collaborators/{name}/permission")
             if (perm or {}).get("permission") != k["recht"]:
                 self.schreibe("PUT", f"/repos/{repo}/collaborators/{name}", {"permission": k["recht"]})
-            self.token(name, k)
+            self.token(name, k, besteht=besteht, u=u, repo=repo)
 
-    def token(self, name, k):
+    def token(self, name, k, besteht=False, u=None, repo=None):
         a = k["ablage"]
         if self.umg.ablage_da(a) and not self.rotate and self.gilt(name, a):
             return
@@ -258,6 +317,13 @@ class Bootstrap:
             self.offen.append(name)
             print(f"open: {name}: ablage not ready, no token issued; run again when it exists")
             return
+        if besteht:
+            # Forgejo 15 deletes individual tokens only with basic auth, which is off (ENABLE_BASIC_AUTHENTICATION = false).
+            # Recreate the technical account before issuing a replacement token so stale or orphaned tokens never accumulate.
+            self.konto_pruefen(name, u)
+            self.schreibe("DELETE", f"/admin/users/{name}")
+            self.konto_anlegen(name)
+            self.schreibe("PUT", f"/repos/{repo}/collaborators/{name}", {"permission": k["recht"]})
         print(("plan: " if self.dry else "") + f"token for {name} -> secretsmanager")
         if self.dry:
             return
@@ -270,13 +336,14 @@ class Bootstrap:
             raise Fehler(f"{err}; open: the token of {name} named in the output is valid in Forgejo and stored nowhere, revoke it there")
 
     def gilt(self, name, a):
-        """The stored token signs in as its account. It does not after a run that deleted the account and stopped before the
-        new token was stored (--rotate), so a plain rerun issues one."""
+        """The stored token reads the declaration repository with the scopes it carries (Forgejo 15 refuses GET /user for
+        repository-scoped tokens without read:user). It fails after an account deletion or token revocation, so a plain
+        rerun recreates the account and issues a single working token."""
         wert = self.umg.wert(a)
         if not wert:
             return False
-        status, user = self.api.request("GET", "/user", token=wert)
-        return status == 200 and (user or {}).get("login") == name
+        status, repo = self.api.request("GET", f"/repos/{self.org}/{self.repo}", token=wert)
+        return status == 200 and isinstance(repo, dict)
 
     def vorpruefung(self):
         """--rotate checks everything it needs before it deletes an account: none is an admin, owns a repository or belongs to an
@@ -285,10 +352,7 @@ class Bootstrap:
             u = self.lies(f"/users/{name}")
             if u is None:
                 continue
-            if u.get("is_admin"):
-                raise Fehler(f"technical account {name} must not be an admin")
-            if self.liste(f"/users/{name}/repos") or self.liste(f"/users/{name}/orgs"):
-                raise Fehler(f"technical account {name} owns a repository or belongs to an organisation; nothing deleted")
+            self.konto_pruefen(name, u)
             self.geloescht.add(name)
         if not self.dry:
             self.schluessel = self.lies_schluessel()
@@ -308,15 +372,19 @@ class Bootstrap:
             self.schreibe("POST", f"/repos/{repo}/contents/tombstones.yaml", {
                 "message": f"chore: first state of {repo}\n\nTask: {e['factory']}/{TASK}\nAgent: {AGENT}\n",
                 "content": base64.b64encode(TOMBSTONES).decode()})
-        # Nobody pushes to main, admins included. The controller's status is required once main holds installation.yaml:
+        # Team before branch protection: Forgejo drops a merge-whitelist team that does not exist yet on the repository.
+        self.schicht_team(repo)
+        # Nobody pushes to main, admins included; only SCHICHT_TEAM may merge pull requests (blocking SCHICHT_CONTROLLER
+        # despite its write collaborator permission). The controller's status is required once main holds installation.yaml:
         # before that no controller runs to write it, so the first pull request (installation.yaml) merges by review alone and
         # the next run of this step adds the requirement (tools/ausrollen/ausserhalb-iac.md, A5.2).
         installiert = self.lies(f"/repos/{repo}/contents/installation.yaml?ref={BRANCH}") is not None
-        self.schutz({"rule_name": BRANCH, "enable_push": False, "enable_push_whitelist": False, "apply_to_admins": True,
+        self.schutz({"rule_name": BRANCH, "enable_push": False, "enable_push_whitelist": False,
+                     "push_whitelist_usernames": [], "push_whitelist_teams": [], "apply_to_admins": True,
+                     "enable_merge_whitelist": True, "merge_whitelist_usernames": [], "merge_whitelist_teams": [SCHICHT_TEAM],
                      "enable_status_check": installiert, "status_check_contexts": [e["status"]] if installiert else []})
-        self.schicht_team(repo)
-        # Argo CD's read access: a technical account with read on this one repository, its token in the container
-        # infra/external-secrets made; the release zentrale brings it to Argo CD's namespace.
+        # Technical accounts (Argo CD reader and controller Git status writer): each token lands in its container from
+        # infra/external-secrets; the host chart and release zentrale project them as Secrets without OpenTofu holding a value.
         for name, k in e["konten"].items():
             if not self.dry and not self.umg.ablage_bereit(k["ablage"]):
                 raise Fehler(f"{k['ablage']['name']}: no container in Secrets Manager for the token of {name}; apply infra/external-secrets first")
@@ -342,6 +410,7 @@ class Bootstrap:
         elif any(cur.get(k) != body[k] for k in ("permission", "includes_all_repositories", "units_map")):
             self.schreibe("PATCH", f"/teams/{cur['id']}", body)
         self.team_repository(name, cur, repo)
+        self.probe_benutzer(cur)
 
     def schicht_hook(self, repo):
         e, path = self.e, f"/repos/{repo}/hooks"
@@ -419,7 +488,7 @@ def main(argv=None, umgebung=None, api=None):
     try:
         spec = installation(a.installation)
         if spec is None or "git" not in spec:
-            raise Eingabefehler(f"{a.installation} is no permanent installation of infra/installationen with spec.git")
+            raise Eingabefehler(f"{a.installation} is no standalone installation of infra/installationen with spec.git")
         try:
             e = schicht_eingabe(a.installation, spec)
         except (KeyError, TypeError, AttributeError) as err:

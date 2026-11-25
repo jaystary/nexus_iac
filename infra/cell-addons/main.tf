@@ -264,7 +264,10 @@ locals {
       },
       # A sync that waits for a healthy wave ends after ten minutes (proposal): Argo CD deletes an Application only once its
       # operation is over, so without it the teardown's cascade waits forever behind one unhealthy object.
-      { params = { "controller.sync.timeout.seconds" = "600" } }
+      { params = { "controller.sync.timeout.seconds" = "600" } },
+      # Public CA of the installation's Forgejo certificate (read from CertificateRequest status in host.tf, never a Secret):
+      # Argo CD's Helm release remains the single writer of argocd-tls-certs-cm (no second writer in infra/zentrale).
+      local.forgejo_ca != null ? { tls = { certificates = { "forgejo.zentrale.svc.cluster.local" = "${local.forgejo_ca}\n" } } } : {}
     )
     controller     = merge({ image = local.argocd_image, resources = local.steuerung }, local.standalone ? { clusterRoleRules = { enabled = true, rules = local.controller_rules } } : null)
     repoServer     = { image = local.argocd_image, resources = local.large, copyutil = { resources = local.init } }
@@ -295,18 +298,28 @@ locals {
       }
       }, {
       # The application controller's own egress: without it the first policy that selects the controller for egress would
-      # leave it without DNS, the API, the repo server and Redis.
+      # leave it without DNS, the API, the repo server and Redis. For standalone workspace installations (docs/SPEC.md 4.2 Z9),
+      # also allow TCP 8443 to vCluster control-plane pods in Stream namespaces (<labelPrefix>/stream) after Service DNAT.
       apiVersion = "networking.k8s.io/v1"
       kind       = "NetworkPolicy"
       metadata   = { name = "argocd-application-controller-egress", namespace = "argocd" }
       spec = {
         podSelector = { matchLabels = { "app.kubernetes.io/name" = "argocd-application-controller" } }
         policyTypes = ["Egress"]
-        egress = [
+        egress = concat([
           { ports = [{ protocol = "UDP", port = 53 }, { protocol = "TCP", port = 53 }, { protocol = "TCP", port = 443 }] },
           { to = [{ podSelector = { matchLabels = { "app.kubernetes.io/name" = "argocd-repo-server" } } }], ports = [{ protocol = "TCP", port = 8081 }] },
           { to = [{ podSelector = { matchLabels = { "app.kubernetes.io/name" = "argocd-redis" } } }], ports = [{ protocol = "TCP", port = 6379 }] },
-        ]
+          ], local.standalone && try(local.spec.workspaces.labelPrefix, null) != null ? [{
+            to = [{
+              namespaceSelector = { matchExpressions = [{ key = "${local.spec.workspaces.labelPrefix}/stream", operator = "Exists" }] }
+              podSelector = {
+                matchLabels      = { app = "vcluster" }
+                matchExpressions = [{ key = "vcluster.loft.sh/managed-by", operator = "DoesNotExist" }]
+              }
+            }]
+            ports = [{ protocol = "TCP", port = 8443 }]
+        }] : [])
       }
     }]
   })]

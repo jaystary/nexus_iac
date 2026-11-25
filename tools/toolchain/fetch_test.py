@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import io
+import json
 import os
 import pathlib
 import tarfile
@@ -70,6 +71,13 @@ class Fetch(unittest.TestCase):
             self.fetch.tools({"tools": [dict(tool, platforms={"any": {"url": "http://x", "sha256": "0" * 64}})]})
         with self.assertRaisesRegex(self.fetch.Failed, "64 lowercase hex"):
             self.fetch.tools({"tools": [dict(tool, platforms={"any": {"url": "https://x", "sha256": "abc"}})]})
+
+    def test_committed_versions_json_pins_jv_and_passes_checks(self):
+        doc = json.loads(self.fetch.VERSIONS.read_text(encoding="utf-8"))
+        names = {t["name"]: t for t in self.fetch.tools(doc)}
+        self.assertIn("jv", names)
+        self.assertEqual(names["jv"]["version"], "6.0.3")
+        self.assertTrue({"linux_amd64", "linux_arm64", "darwin_arm64"} <= set(names["jv"]["platforms"]))
 
 
 if __name__ == "__main__":

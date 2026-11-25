@@ -8,7 +8,14 @@ locals {
   ]
   # regex fails the plan on a line without tag and digest, so nothing unpinned gets a repository.
   spiegel_repos = toset([for i in local.spiegel : "spiegel/${regex("^([^@]+):[^:/@]+@sha256:[0-9a-f]{64}$", i)[0]}"])
-  ecr_repos     = setunion(local.spiegel_repos, ["paket/host-chart", "paket/observability"])
+  ecr_repos = setunion(local.spiegel_repos, [
+    "paket/host-chart",
+    "paket/observability",
+    # Workspace-layer OCI artifacts built from nexus-workspaces until published to an upstream registry (SPEC 4.9).
+    "spiegel/nexus-workspaces/charts/installation",
+    "spiegel/nexus-workspaces/charts/boundary",
+    "spiegel/nexus-workspaces/workspace-controller",
+  ])
   # The base every image and chart reference starts with: the ECR host and the installation's pfad, without a trailing slash.
   registry = trimsuffix("${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com/${local.ecr_praefix}", "/")
 }

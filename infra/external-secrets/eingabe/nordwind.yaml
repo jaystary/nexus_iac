@@ -5,8 +5,9 @@ namensraeume:
   # Argo CD's read token of the declaration repository, filled by the Forgejo bootstrap (infra/forgejo-bau, schicht).
   argocd:
     - argocd-deklaration
-  # Namespace of the layer's controller (spec.workspaces.controller.namespace of the manifest).
-  ws-ctrl: []
+  # Namespace of the layer's controller (spec.workspaces.controller.namespace of the manifest); git-token is filled by infra/forgejo-bau (schicht).
+  ws-ctrl:
+    - git-token
   zentrale: []
 # The role of zentrale reads the RDS-managed master login for the Job datenbank-rollen of the release zentrale, found by its
 # tag; infra/datenbank comes after this root.

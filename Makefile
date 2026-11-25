@@ -33,7 +33,7 @@ HOST_SECOND := infra/host/chart/ci/second-values.yaml
 # At most this many units at once (proposal: all of them together time out starting their providers on a loaded machine).
 PARALLELITAET ?= 4
 
-.PHONY: toolchain pre-ci host-golden ausrollen-plan ausrollen abbauen-plan abbauen spiegel
+.PHONY: toolchain pre-ci host-golden installation-diff ausrollen-plan ausrollen abbauen-plan abbauen spiegel
 toolchain:
 	$(PYTHON) tools/toolchain/fetch.py
 	mkdir -p "$(TF_PLUGIN_CACHE_DIR)"
@@ -49,6 +49,7 @@ pre-ci: toolchain
 	$(PYTHON) infra/installationen/check.py
 	$(PYTHON) infra/konten/check.py
 	$(PYTHON) infra/installationen/check_test.py
+	$(PYTHON) infra/installation/check.py
 	$(PYTHON) infra/konten/vorhanden_test.py
 	$(PYTHON) infra/konten/check_test.py
 	$(PYTHON) infra/helm_registry_test.py
@@ -107,11 +108,49 @@ pre-ci: toolchain
 	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml "$(WORK)/zentrale.yaml"
 	$(PYTHON) infra/external-secrets/access_check.py $(BEISPIEL) $(HOST_GOLDEN) "$(WORK)/zentrale.yaml"
 	$(PYTHON) infra/host/chart/ci/kata_test.py
+	$(PYTHON) infra/cell-addons/declaration_url_test.py
 	$(PYTHON) infra/cell-addons/rechte_test.py "$(WORK)"/children/*.yaml
 
 # Rewrites the committed render after an intended change of the host chart or of the example inputs.
 host-golden: toolchain
 	helm template host --namespace argocd infra/host/chart $(HOST_VALUES) > $(HOST_GOLDEN)
+
+# Compare a fresh render of infra/installation's inputs against origin/main:installation.yaml of the declaration
+# repository clone (defaults to .artifacts/ausrollen/<installation>/deklaration; optional override DECL_REPO=<path>).
+# Read-only; prints unified diff and exits 1 when they differ.
+installation-diff: toolchain
+	@test -n "$(INSTALLATION)" || { echo "usage: make installation-diff INSTALLATION=<installation> [DECL_REPO=<path>]" >&2; exit 2; }
+	@set -eu; \
+	  decl="$(if $(DECL_REPO),$(DECL_REPO),.artifacts/ausrollen/$(INSTALLATION)/deklaration)"; \
+	  test -d "$$decl/.git" || { echo "installation-diff: missing declaration repository clone at $$decl (clone it in A6.3 or pass DECL_REPO=<path>)" >&2; exit 2; }; \
+	  meta=$$($(PYTHON) -c 'import sys; sys.path.insert(0, "infra/installationen"); import check; s = check.parse_yaml(open(sys.argv[1]).read())["spec"]; print(s["region"], s["factory"], s["git"]["declarationRepo"])' "infra/installationen/$(INSTALLATION).yaml"); \
+	  set -- $$meta; region="$$1"; factory="$$2"; decl_repo="$$3"; \
+	  origin=$$(git -C "$$decl" remote get-url origin); \
+	  case "$$origin" in *"/$${decl_repo}.git"|*"/$${decl_repo}") ;; *) echo "installation-diff: $$decl origin ($$origin) does not match spec.git.declarationRepo ($$decl_repo)" >&2; exit 2 ;; esac; \
+	  tmp=$$(mktemp -d); pf_pid=; cleanup() { [ -n "$$pf_pid" ] && kill "$$pf_pid" 2>/dev/null || true; rm -rf "$$tmp"; }; trap cleanup EXIT; \
+	  INSTALLATION_DIFF=1 INSTALLATION="$(INSTALLATION)" terragrunt run --working-dir infra/installation --non-interactive --tf-forward-stdout --log-level error --no-tips -- plan -lock=false -out="$$tmp/plan" -no-color >/dev/null; \
+	  INSTALLATION_DIFF=1 INSTALLATION="$(INSTALLATION)" terragrunt run --working-dir infra/installation --non-interactive --tf-forward-stdout --log-level error --no-tips -- show -json "$$tmp/plan" \
+	    | $(PYTHON) -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["planned_values"]["outputs"]["installation_yaml"]["value"])' >"$$tmp/rendered.yaml"; \
+	  case "$$origin" in \
+	    https://forgejo.zentrale.svc.cluster.local:8444/*) \
+	      kubectl --context "$(INSTALLATION)" -n zentrale get secret forgejo-tls -o jsonpath='{.data.ca\.crt}' | base64 -d >"$$tmp/ca.crt"; \
+	      if ! $(PYTHON) -c 'import socket; s = socket.create_connection(("127.0.0.1", 8444), 0.5); s.close()' 2>/dev/null; then \
+	        kubectl --context "$(INSTALLATION)" -n zentrale port-forward --address 127.0.0.1 service/forgejo 8444:8444 >"$$tmp/pf.log" 2>&1 & pf_pid=$$!; \
+	        $(PYTHON) -c 'import socket, sys, time; end = time.time() + 15; \
+	          exec("while time.time() < end:\n try:\n  s = socket.create_connection((\"127.0.0.1\", 8444), 0.5); s.close(); sys.exit(0)\n except OSError:\n  time.sleep(0.2)\nsys.exit(1)")' \
+	          || { cat "$$tmp/pf.log" >&2; exit 1; }; \
+	      fi; \
+	      auth=$$(aws secretsmanager get-secret-value --region "$$region" --secret-id "fabrik/$$factory/$(INSTALLATION)/argocd/argocd-deklaration" --output json \
+	        | $(PYTHON) -c 'import base64, json, sys; d = json.load(sys.stdin); t = (d.get("SecretString") or base64.b64decode(d["SecretBinary"]).decode()).strip(); print("Authorization: Basic " + base64.b64encode(("argocd-deklaration:" + t).encode()).decode())'); \
+	      GIT_CONFIG_COUNT=3 \
+	      GIT_CONFIG_KEY_0=http.sslCAInfo GIT_CONFIG_VALUE_0="$$tmp/ca.crt" \
+	      GIT_CONFIG_KEY_1=http.curloptResolve GIT_CONFIG_VALUE_1="forgejo.zentrale.svc.cluster.local:8444:127.0.0.1" \
+	      GIT_CONFIG_KEY_2=http.extraHeader GIT_CONFIG_VALUE_2="$$auth" \
+	      git -C "$$decl" fetch origin main --quiet ;; \
+	    *) git -C "$$decl" fetch origin main --quiet ;; \
+	  esac; \
+	  git -C "$$decl" show FETCH_HEAD:installation.yaml >"$$tmp/current.yaml"; \
+	  diff -u --label "origin/main:installation.yaml" --label "rendered:installation.yaml" "$$tmp/current.yaml" "$$tmp/rendered.yaml"
 
 # Each is one terragrunt run --all over every unit of the installation INSTALLATION. TG_FILTER in the environment, read by
 # Terragrunt itself, narrows each to some units: TG_FILTER=./infra/cell runs that unit alone (docs/SPEC.md 8, A1).

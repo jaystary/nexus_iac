@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Offline checks and generator-drift tests for infra/installation (SPEC.md section 5, Issue #7).
+
+Usage:
+    check.py                  run all checks (requires jv, tofu, and terragrunt on PATH)
+    check.py --update-golden  regenerate golden/nordwind.installation.yaml via Terragrunt + OpenTofu
+
+Validates rendered installation.yaml documents against the pinned workspace-layer Draft 2020-12 schema
+using the toolchain-pinned `jv` binary.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import yaml
+
+ROOT_DIR = pathlib.Path(__file__).resolve().parent
+REPO_DIR = ROOT_DIR.parents[1]
+SCHEMA_FILE = ROOT_DIR / "schema" / "installation.schema.json"
+PIN_FILE = ROOT_DIR / "schema" / "PIN.json"
+GOLDEN_FILE = ROOT_DIR / "golden" / "nordwind.installation.yaml"
+IMAGES_TXT = REPO_DIR / "infra" / "spiegel" / "images.txt"
+
+
+def require_tool(name: str) -> str:
+    found = shutil.which(name)
+    if not found:
+        raise RuntimeError(f"required toolchain binary not found on PATH: {name}")
+    return found
+
+
+def jv_validate(jv_bin: str, schema: pathlib.Path, instance_yaml: str) -> tuple[int, str]:
+    """Validate a YAML document against a JSON Schema file with jv; returns (rc, combined_output)."""
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8", delete=False) as tmp:
+        tmp.write(instance_yaml)
+        tmp_path = pathlib.Path(tmp.name)
+    try:
+        proc = subprocess.run(
+            [jv_bin, str(schema), str(tmp_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.returncode, (proc.stdout + proc.stderr).strip()
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def terragrunt_inputs(terragrunt_bin: str, installation: str, unit_dir: pathlib.Path = ROOT_DIR) -> dict:
+    env = os.environ.copy()
+    env["INSTALLATION"] = installation
+    env["TG_NO_COLOR"] = "true"
+    proc = subprocess.run(
+        [
+            terragrunt_bin,
+            "render",
+            "--working-dir",
+            str(unit_dir),
+            "--no-dependency-outputs",
+            "--json",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"terragrunt render failed:\n{proc.stdout}{proc.stderr}")
+    return dict(json.loads(proc.stdout)["inputs"])
+
+
+def render_with_tofu(
+    tofu_bin: str,
+    tfvars: dict,
+    main_tf_override: str | None = None,
+) -> tuple[int, str, str]:
+    """Run real OpenTofu in an isolated temp copy with local backend; returns (rc, yaml_out, stderr)."""
+    with tempfile.TemporaryDirectory(prefix="nw-inst-render-") as tmp:
+        workdir = pathlib.Path(tmp)
+        shutil.copy2(ROOT_DIR / "variables.tf", workdir / "variables.tf")
+        shutil.copy2(ROOT_DIR / "outputs.tf", workdir / "outputs.tf")
+        raw_main = (ROOT_DIR / "main.tf").read_text(encoding="utf-8") if main_tf_override is None else main_tf_override
+        local_main = re.sub(r'(?ms)^\s*backend\s+"s3"\s*\{.*?\n\s*\}\n?', "", raw_main)
+        (workdir / "main.tf").write_text(local_main, encoding="utf-8")
+
+        vars_payload = dict(tfvars)
+        vars_payload.setdefault("images_txt_path", str(IMAGES_TXT))
+        vars_file = workdir / "vars.tfvars.json"
+        vars_file.write_text(json.dumps(vars_payload, indent=2) + "\n", encoding="utf-8")
+
+        env = os.environ.copy()
+        env["TF_IN_AUTOMATION"] = "1"
+        env["TF_CLI_ARGS"] = ""
+        env.pop("TF_WORKSPACE", None)
+        env.pop("TF_DATA_DIR", None)
+
+        init_proc = subprocess.run(
+            [tofu_bin, "init", "-input=false", "-no-color"],
+            cwd=workdir,
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+        if init_proc.returncode != 0:
+            return init_proc.returncode, "", (init_proc.stdout + init_proc.stderr).decode("utf-8", errors="replace")
+
+        apply_proc = subprocess.run(
+            [tofu_bin, "apply", "-auto-approve", "-input=false", "-no-color", f"-var-file={vars_file}"],
+            cwd=workdir,
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+        if apply_proc.returncode != 0:
+            return apply_proc.returncode, "", (apply_proc.stdout + apply_proc.stderr).decode("utf-8", errors="replace")
+
+        out_proc = subprocess.run(
+            [tofu_bin, "output", "-raw", "installation_yaml"],
+            cwd=workdir,
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+        return out_proc.returncode, out_proc.stdout.decode("utf-8"), out_proc.stderr.decode("utf-8", errors="replace")
+
+
+def second_installation_manifest() -> dict:
+    """Disjoint invented second installation manifest rendered through the real Terragrunt unit."""
+    pin = json.loads(PIN_FILE.read_text(encoding="utf-8"))
+    manifest = yaml.safe_load((REPO_DIR / "infra" / "installationen" / "nordwind.yaml").read_text(encoding="utf-8"))
+    manifest["metadata"]["name"] = "suedsee"
+    spec = manifest["spec"]
+    spec["factory"] = "hafen"
+    spec["trustDomain"] = "suedsee.example.org"
+    spec["namen"]["praefix"] = "suedsee"
+    spec["registry"]["pfad"] = ""
+    spec["eintritt"]["domain"] = "streams.suedsee.internal"
+    spec["identity"] = {
+        "realm": "suedsee",
+        "groupClaim": "realm_groups",
+        "groupScheme": "/org/{factory}/ws/{stream}/{role}",
+        "controllerClientId": "suedsee-controller",
+        "streams": ["versand"],
+    }
+    spec["git"] = {
+        "declarationRepo": "suedsee/declarations",
+        "statusContext": "hafen-ws",
+    }
+    spec["workspaces"] = {
+        "labelPrefix": "ws.suedsee.example.org",
+        "installationReady": False,
+        "installationChart": {
+            "commit": pin["commit"],
+            "version": "0.1.0",
+            "digest": "sha256:" + "7" * 64,
+        },
+        "controller": {
+            "namespace": "ctrl-suedsee",
+            "serviceAccount": "suedsee-ctrl-sa",
+            "webhookSecretName": "suedsee-webhook-hmac",
+            "image": {"tag": "0.1.0", "digest": "sha256:" + "8" * 64},
+        },
+        "catalogSources": ["oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/spiegel/catalog"],
+        "modelTokensPerDay": 25000000,
+        "capacity": {"cpu": "64", "memory": "256Gi"},
+        "sizes": {
+            "medium": {
+                "controlPlane": {"cpu": "1", "memory": "2Gi", "storage": "10Gi", "ephemeralStorage": "4Gi"},
+                "workloads": {
+                    "cpu": "4",
+                    "memory": "8Gi",
+                    "storage": "40Gi",
+                    "ephemeralStorage": "20Gi",
+                    "pods": 60,
+                    "claims": 20,
+                    "objects": 100,
+                },
+            }
+        },
+        "rings": {
+            "0": {
+                "vclusterVersion": "0.38.0",
+                "boundaryChart": {"version": "0.1.0", "digest": "sha256:" + "5" * 64},
+                "kubernetesVersion": "1.35.10",
+                "corednsVersion": "1.15.0",
+            },
+            "1": {
+                "vclusterVersion": "0.38.0",
+                "boundaryChart": {"version": "0.1.0", "digest": "sha256:" + "6" * 64},
+                "kubernetesVersion": "1.36.6",
+                "corednsVersion": "1.15.0",
+                "rewriteHostsVersion": "3.24.2",
+                "snapshotVersion": "3.14.10-alpine3.24",
+            },
+        },
+        "dataClasses": ["open", "internal", "secret"],
+        "hostedModelClearance": "internal",
+        "declassifications": [{"stream": "versand", "service": "export-api", "outputDataClass": "open"}],
+        "snapshots": {"everyHours": 12, "keep": 14},
+        "runtimesAllowed": ["runc"],
+    }
+    return manifest
+
+
+class InstallationRootTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.jv = require_tool("jv")
+        cls.tofu = require_tool("tofu")
+        cls.terragrunt = require_tool("terragrunt")
+
+    def test_schema_pin_matches_sha256_and_metaschema(self):
+        pin = json.loads(PIN_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(set(pin.keys()), {"repo", "commit", "path", "sha256"})
+        self.assertEqual(pin["repo"], "nexus-workspaces")
+        self.assertRegex(pin["commit"], r"^[0-9a-f]{40}$")
+        self.assertEqual(pin["path"], "schemas/installation.schema.json")
+        actual = hashlib.sha256(SCHEMA_FILE.read_bytes()).hexdigest()
+        self.assertEqual(actual, pin["sha256"])
+        proc = subprocess.run([self.jv, str(SCHEMA_FILE)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_output_only_no_resources_or_providers(self):
+        self.assertEqual(list(ROOT_DIR.glob("*.tf.json")), [])
+        tf_files = sorted(ROOT_DIR.glob("*.tf"))
+        self.assertTrue(tf_files)
+        forbidden = (
+            r'(?m)^\s*resource\s+"',
+            r'(?m)^\s*provider\s+"',
+            r'(?m)^\s*data\s+"',
+            r'(?m)^\s*ephemeral\s+"',
+            r'(?m)^\s*module\s+"',
+            r'(?m)^\s*required_providers\s*\{',
+            r'(?m)^\s*import\s*\{',
+        )
+        for tf_file in tf_files:
+            text = tf_file.read_text(encoding="utf-8")
+            for pattern in forbidden:
+                self.assertIsNone(re.search(pattern, text), f"{tf_file.name} matched forbidden {pattern}")
+
+    def test_nordwind_render_golden_drift_and_schema(self):
+        inputs = terragrunt_inputs(self.terragrunt, "nordwind")
+        rc, rendered, err = render_with_tofu(self.tofu, inputs)
+        self.assertEqual(rc, 0, err)
+
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+        self.assertEqual(jv_rc, 0, jv_out)
+
+        self.assertTrue(GOLDEN_FILE.is_file(), f"missing {GOLDEN_FILE}; run check.py --update-golden")
+        self.assertEqual(
+            rendered,
+            GOLDEN_FILE.read_text(encoding="utf-8"),
+            "fresh OpenTofu render differs from golden/nordwind.installation.yaml; run check.py --update-golden if intended",
+        )
+
+    def test_second_installation_through_unit_without_example_names(self):
+        """Render a disjoint second installation manifest through the real Terragrunt unit and OpenTofu."""
+        with tempfile.TemporaryDirectory(prefix="nw-inst-second-") as tmp:
+            fake_repo = pathlib.Path(tmp)
+            subprocess.run(["git", "-C", str(fake_repo), "init", "-q"], check=True)
+            (fake_repo / "infra" / "installationen").mkdir(parents=True)
+            shutil.copy2(REPO_DIR / "infra" / "root.hcl", fake_repo / "infra" / "root.hcl")
+            shutil.copytree(REPO_DIR / "infra" / "konten", fake_repo / "infra" / "konten")
+            shutil.copytree(ROOT_DIR, fake_repo / "infra" / "installation")
+            (fake_repo / "infra" / "installationen" / "suedsee.yaml").write_text(
+                yaml.safe_dump(second_installation_manifest(), sort_keys=False),
+                encoding="utf-8",
+            )
+            inputs = terragrunt_inputs(self.terragrunt, "suedsee", unit_dir=fake_repo / "infra" / "installation")
+
+        rc, rendered, err = render_with_tofu(self.tofu, inputs)
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertNotIn("nordwind", rendered)
+        inst = yaml.safe_load(rendered)["installation"]
+        self.assertEqual(inst["registry"]["url"], "oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/spiegel")
+        self.assertEqual(sorted(inst["rings"].keys()), ["0", "1"])
+        self.assertEqual(inst["runtimes"]["allowed"], ["runc"])
+        self.assertEqual(len(inst["declassifications"]), 1)
+
+    def test_negative_removed_volume_snapshot_class_fails_naming_key(self):
+        main_tf = (ROOT_DIR / "main.tf").read_text(encoding="utf-8")
+        mutated = re.sub(r'(?m)^\s*volumeSnapshotClass\s*=\s*"ebs-delete"\s*\n', "", main_tf)
+        self.assertNotEqual(main_tf, mutated)
+        inputs = terragrunt_inputs(self.terragrunt, "nordwind")
+        rc, broken_yaml, err = render_with_tofu(self.tofu, inputs, main_tf_override=mutated)
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, broken_yaml)
+        self.assertNotEqual(jv_rc, 0, "expected jv validation failure when volumeSnapshotClass is removed")
+        self.assertIn("volumeSnapshotClass", jv_out)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--update-golden", action="store_true", help="Regenerate golden/nordwind.installation.yaml.")
+    args = parser.parse_args(argv)
+    if args.update_golden:
+        tofu_bin = require_tool("tofu")
+        tg_bin = require_tool("terragrunt")
+        jv_bin = require_tool("jv")
+        rc, rendered, err = render_with_tofu(tofu_bin, terragrunt_inputs(tg_bin, "nordwind"))
+        if rc != 0:
+            print(err, file=sys.stderr)
+            return 1
+        jv_rc, jv_out = jv_validate(jv_bin, SCHEMA_FILE, rendered)
+        if jv_rc != 0:
+            print(jv_out, file=sys.stderr)
+            return 1
+        GOLDEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        GOLDEN_FILE.write_text(rendered, encoding="utf-8")
+        print(f"updated {GOLDEN_FILE.relative_to(REPO_DIR)}")
+        return 0
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(InstallationRootTests)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    return 0 if result.wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
