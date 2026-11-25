@@ -168,9 +168,17 @@ provider "kubernetes" {
   }
 }
 
+# The Helm provider's registry client reads neither registry_config_path nor a credential helper; without a login it falls
+# back to the machine's Docker login. Ephemeral, so the token is fetched at every plan and apply and never enters state or plan.
+ephemeral "aws_ecr_authorization_token" "registry" {}
+
 provider "helm" {
-  # The unit terragrunt.hcl writes this file: the registry's host to the credential helper ecr-login, no secret on disk.
-  registry_config_path = "${path.module}/.terraform/installations/${var.installation}/registry.json"
+  # Helm saves this login in HELM_CONFIG_HOME, which the unit sets to its data directory (terragrunt.hcl).
+  registries = [{
+    url      = "oci://${split("/", local.ecr)[0]}"
+    username = ephemeral.aws_ecr_authorization_token.registry.user_name
+    password = ephemeral.aws_ecr_authorization_token.registry.password
+  }]
   kubernetes = {
     host                   = local.api_host
     tls_server_name        = local.api_name

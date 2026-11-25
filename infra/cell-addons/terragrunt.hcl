@@ -37,6 +37,8 @@ locals {
     KUBE_CONFIG_PATHS                   = ""
     KUBE_CTX                            = ""
     HELM_REGISTRY_CONFIG                = ""
+    # Where the Helm provider's registry login (main.tf registries) is saved: here, not in the person's home or keychain.
+    HELM_CONFIG_HOME = "${include.root.locals.daten}/helm"
   }
 }
 
@@ -75,13 +77,13 @@ inputs = merge({
   try(include.root.locals.manifest.spec.argocd.reconciliationJitter, null) != null ? { argocd_reconciliation_jitter = include.root.locals.manifest.spec.argocd.reconciliationJitter } : {},
 )
 
-# The Helm provider pulls the charts from the installation's mirror (main.tf registry_config_path): the amazon-ecr-credential-helper
-# (docker-credential-ecr-login) answers for the registry's host with the run's AWS credentials; no login, no token on disk.
+# Helm's registry login writes the token into HELM_CONFIG_HOME/registry/config.json, or into the machine's keychain when that
+# file names no registry (oras-go DetectDefaultNativeStore). The empty entry keeps it in this file; each run empties it again.
 generate "registry" {
-  path              = ".terraform/installations/${local.installation}/registry.json"
+  path              = "${include.root.locals.daten}/helm/registry/config.json"
   if_exists         = "overwrite"
   disable_signature = true
-  contents          = jsonencode({ credHelpers = { "${include.root.locals.manifest.spec.account}.dkr.ecr.${include.root.locals.manifest.spec.region}.amazonaws.com" = "ecr-login" } })
+  contents          = jsonencode({ auths = { "${include.root.locals.manifest.spec.account}.dkr.ecr.${include.root.locals.manifest.spec.region}.amazonaws.com" = {} } })
 }
 
 # The add-ons of an installation with an end or of a rebuild probe go with its teardown; every other run, and every run of a
