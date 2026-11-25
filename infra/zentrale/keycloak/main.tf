@@ -466,17 +466,18 @@ resource "keycloak_group_admin_permissions" "stream_lead" {
   )
 }
 
-# One view-only permission per Stream reusing its single-group stream_lead policy (no multi-group policy list, avoiding
-# provider 5.10.0 TypeList vs. Keycloak 26.8.2 UUID-sorted group drift) lets each lead traverse /<factory> in Keycloak's
-# Groups console without exposing /<factory>/members or any sibling Stream.
+# One view-only permission per factory root, granted by any of its Streams' single-group stream_lead policies: each lead
+# can traverse /<factory> in Keycloak's Groups console without seeing /<factory>/members or a sibling Stream. One
+# permission and not one per Stream: Keycloak 26.8.2 refuses a second permission on the same group and scope
+# (409 "Duplicate resource error"), so two Streams of one factory could not be applied.
 resource "keycloak_group_admin_permissions" "factory_view" {
-  for_each          = local.streams
+  for_each          = toset(distinct(values(local.stream_ebene1_path)))
   realm_id          = keycloak_realm.realm.id
   name              = "factory-view-${each.key}"
-  decision_strategy = "UNANIMOUS"
+  decision_strategy = "AFFIRMATIVE"
   scopes            = ["view"]
-  policies          = [keycloak_openid_client_group_policy.stream_lead[each.key].id]
-  group_ids         = [keycloak_group.ebene1[local.stream_ebene1_path[each.key]].id]
+  policies          = [for s in sort(tolist(local.streams)) : keycloak_openid_client_group_policy.stream_lead[s].id if local.stream_ebene1_path[s] == each.key]
+  group_ids         = [keycloak_group.ebene1[each.key].id]
 }
 
 # Optional self-service Stream connect page confidential OIDC client (SPEC 4.7, Issue #59).
