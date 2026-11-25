@@ -68,6 +68,8 @@ IMAGE_RELEASES = {
     # The GitHub release keycloak/keycloak 26.8.2 (published_at): the project rebuilt the image index on 2026-11-19 (its
     # arm64 created), which is the pinned digest; the release, not the rebuild, is what the 7 days measure here.
     "quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3": "2026-11-05T16:00:19Z",
+    # The GitHub release kubernetes/kube-state-metrics v2.20.0 (published_at; multi-arch index with linux/arm64).
+    "registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.20.0@sha256:42cfe3723a5f058171c627537fb57a3ea0f26e4380fa18555a95cb1a1b4cfc5b": "2026-08-18T08:46:24Z",
 }
 
 

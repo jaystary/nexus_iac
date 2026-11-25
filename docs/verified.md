@@ -212,6 +212,7 @@ That is 7.70 USD for 24 hours. On top, by size and not checked here as a sum: gp
 | cert-manager (EKS community add-on) | v1.21.3 | 2026-10-23 upstream | yes; the add-on's own version is open |
 | crane (go-containerregistry) | v0.22.1 | 2026-09-04 | yes |
 | Grafana Alloy | v1.22.0 | 2026-11-13 | yes |
+| kube-state-metrics | v2.20.0 | 2026-08-18 08:46 | yes (>90 days; `kubernetes/kube-state-metrics`, Apache-2.0, not archived, ~6,242 stars, last push 2026-11-24, 4 releases in 2026) |
 | kubelogin | v1.36.4 | 2026-09-08 | yes |
 | Prometheus Operator CRDs | not pinned in the specification | newest v0.95.2 (2026-11-12) | pin at A3 |
 

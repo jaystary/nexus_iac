@@ -303,16 +303,6 @@ spec:
     - podSelector:
         matchLabels:
           app.kubernetes.io/name: mimir
-  - ports:
-    - port: 443
-      protocol: TCP
-    - port: 10250
-      protocol: TCP
-    to:
-    - ipBlock:
-        cidr: 10.61.0.0/16
-    - ipBlock:
-        cidr: 172.20.0.0/16
   podSelector:
     matchLabels:
       app.kubernetes.io/name: otel-node
@@ -67575,7 +67565,7 @@ spec:
         factory: werk
         installation: nordwind
         kubeDns: 172.20.0.10
-        kubernetesApi: 172.20.0.1
+        labelPrefix: ws.nordwind.example.org
         registry: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind
         serviceCidr: 172.20.0.0/16
         storageClass: gp3-retain
@@ -67689,6 +67679,39 @@ spec:
       limit: 5
     syncOptions:
     - ServerSideApply=true
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
+  labels:
+    app.kubernetes.io/name: otel-node
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: werk
+    fabrik.example.org/installation: nordwind
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1102-observability
+  name: otel-node-host-egress
+  namespace: observability
+spec:
+  egress:
+  - toEntities:
+    - host
+    toPorts:
+    - ports:
+      - port: "10250"
+        protocol: TCP
+  - toEntities:
+    - kube-apiserver
+    toPorts:
+    - ports:
+      - port: "443"
+        protocol: TCP
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: otel-node
 ---
 # Source: host-chart/templates/host.yaml
 ---

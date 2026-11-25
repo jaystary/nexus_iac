@@ -78,9 +78,6 @@ fabrik.example.org/agent: bootstrap
 {{- if empty .Values.vpcCidr -}}
 {{- fail "observability runtime requires the installation's VPC CIDR" -}}
 {{- end -}}
-{{- if empty .Values.kubernetesApi -}}
-{{- fail "observability runtime requires the installation's kubernetes.default Service IP" -}}
-{{- end -}}
 {{- if empty .Values.kubeDns -}}
 {{- fail "observability runtime requires the installation's kube-dns Service IP" -}}
 {{- end -}}

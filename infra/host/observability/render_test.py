@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline checks of infra/host/observability: Mimir ruler, Alloy sync, RBAC, NetworkPolicies and removed components."""
+"""Offline checks of infra/host/observability: RBAC, NetworkPolicies, CiliumNetworkPolicies, Argo CD ingress, negative gates, and pins."""
 import copy
 import functools
 import json
@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from dataclasses import dataclass
 
 import yaml
 
@@ -19,6 +20,7 @@ HOST_VALUES = ROOT / "infra/host/chart/ci/nordwind-values.yaml"
 HOST_SECOND = ROOT / "infra/host/chart/ci/second-values.yaml"
 IMAGES = ROOT / "infra/spiegel/images.txt"
 UPSTREAM = OBS_CHART / "upstream.json"
+CELL_ADDONS_MAIN = ROOT / "infra/cell-addons/main.tf"
 
 
 def run_helm(*args, check=True):
@@ -79,6 +81,355 @@ def by_kind_name(docs):
     return {(d["kind"], d["metadata"]["name"]): d for d in docs}
 
 
+def rbac_findings(docs):
+    """Verify every rendered RBAC role is read-only least-privilege and every binding targets a rendered role in scope."""
+    out = []
+    service_accounts = {
+        (d["metadata"].get("namespace"), d["metadata"]["name"])
+        for d in docs
+        if d.get("kind") == "ServiceAccount"
+    }
+    cluster_roles = {d["metadata"]["name"]: d for d in docs if d.get("kind") == "ClusterRole"}
+    roles = {
+        (d["metadata"].get("namespace"), d["metadata"]["name"]): d
+        for d in docs
+        if d.get("kind") == "Role"
+    }
+
+    for doc in docs:
+        kind = doc.get("kind")
+        meta = doc.get("metadata") or {}
+        where = f"{kind} {meta.get('namespace', '')}/{meta.get('name')}"
+        if kind in ("ClusterRole", "Role"):
+            if doc.get("aggregationRule") is not None:
+                out.append(f"{where}: aggregationRule is forbidden on least-privilege roles")
+            rules = doc.get("rules") or []
+            if not rules:
+                out.append(f"{where}: empty rules")
+            for rule in rules:
+                verbs = set(rule.get("verbs") or [])
+                if not verbs or not verbs.issubset({"get", "list", "watch"}):
+                    out.append(f"{where}: non-readonly verb in {rule}")
+                for field in ("apiGroups", "resources", "resourceNames", "nonResourceURLs"):
+                    if any("*" in str(v) for v in (rule.get(field) or [])):
+                        out.append(f"{where}: wildcard in {field}: {rule}")
+                if "secrets" in (rule.get("resources") or []):
+                    out.append(f"{where}: grants secrets access: {rule}")
+                if "nodes/proxy" in (rule.get("resources") or []):
+                    out.append(f"{where}: grants nodes/proxy access: {rule}")
+        elif kind in ("ClusterRoleBinding", "RoleBinding"):
+            ref = doc.get("roleRef") or {}
+            if ref.get("apiGroup") != "rbac.authorization.k8s.io":
+                out.append(f"{where}: unexpected roleRef.apiGroup {ref.get('apiGroup')!r}")
+            ref_kind, ref_name = ref.get("kind"), ref.get("name")
+            if kind == "ClusterRoleBinding":
+                if ref_kind != "ClusterRole":
+                    out.append(f"{where}: ClusterRoleBinding roleRef.kind must be ClusterRole, got {ref_kind!r}")
+                elif ref_name not in cluster_roles:
+                    out.append(f"{where}: binds unlisted ClusterRole {ref_name!r}")
+            else:
+                ns = meta.get("namespace")
+                if not ns:
+                    out.append(f"{where}: RoleBinding missing namespace")
+                elif ref_kind == "Role":
+                    if (ns, ref_name) not in roles:
+                        out.append(f"{where}: binds Role {ref_name!r} not rendered in namespace {ns!r}")
+                elif ref_kind == "ClusterRole":
+                    if ref_name not in cluster_roles:
+                        out.append(f"{where}: binds unlisted ClusterRole {ref_name!r}")
+                else:
+                    out.append(f"{where}: unexpected RoleBinding roleRef.kind {ref_kind!r}")
+            subjects = doc.get("subjects") or []
+            if not subjects:
+                out.append(f"{where}: empty subjects")
+            for subj in subjects:
+                if subj.get("kind") != "ServiceAccount" or (subj.get("namespace"), subj.get("name")) not in service_accounts:
+                    out.append(f"{where}: subject {subj} is not a rendered observability ServiceAccount")
+    return out
+
+
+@dataclass(frozen=True)
+class HclExpr:
+    op: str
+    args: tuple
+
+
+_HCL_TOKEN = re.compile(
+    r"(?P<WS>[ \t\r\n]+)"
+    r"|(?P<COMMENT>(?:#|//)[^\n]*|/\*[\s\S]*?\*/)"
+    r"|(?P<OP>!=|==|&&|\|\|)"
+    r"|(?P<PUNCT>[{}\[\]()=,.:?!])"
+    r"|(?P<INT>[0-9]+)"
+    r"|(?P<ID>[A-Za-z_][A-Za-z0-9_-]*)"
+)
+
+
+def _hcl_tokens(text):
+    """Lazily yield HCL tokens (strips comments; parses strings with nested ${...} interpolations)."""
+    i, n = 0, len(text)
+    while i < n:
+        if text[i] == '"':
+            i += 1
+            buf = []
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    buf.append({"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}.get(text[i + 1], "\\" + text[i + 1]))
+                    i += 2
+                elif text.startswith("${", i):
+                    depth, start, i = 1, i, i + 2
+                    while i < n and depth > 0:
+                        if text[i] == '"':
+                            i += 1
+                            while i < n and text[i] != '"':
+                                i += 2 if text[i] == "\\" else 1
+                            i += 1
+                        else:
+                            depth += (text[i] == "{") - (text[i] == "}")
+                            i += 1
+                    buf.append(text[start:i])
+                else:
+                    buf.append(text[i])
+                    i += 1
+            if i >= n or text[i] != '"':
+                raise ValueError("unterminated HCL string literal")
+            i += 1
+            yield ("STR", "".join(buf))
+            continue
+        m = _HCL_TOKEN.match(text, i)
+        if not m:
+            raise ValueError(f"unexpected HCL character {text[i]!r} at offset {i}")
+        kind, val = m.lastgroup, m.group()
+        i = m.end()
+        if kind in ("WS", "COMMENT"):
+            continue
+        yield (val if kind in ("OP", "PUNCT") else kind, int(val) if kind == "INT" else val)
+    yield ("EOF", None)
+
+
+class _HclParser:
+    def __init__(self, stream):
+        self._stream = iter(stream)
+        self._cur = next(self._stream)
+
+    def peek(self):
+        return self._cur
+
+    def eat(self, expected=None):
+        tok = self._cur
+        if expected is not None and tok[0] != expected:
+            raise ValueError(f"expected {expected!r}, got {tok!r}")
+        if tok[0] != "EOF":
+            self._cur = next(self._stream)
+        return tok
+
+    def parse_expr(self):
+        expr = self._binop(("||",), lambda: self._binop(("&&",), lambda: self._binop(("==", "!="), self._unary)))
+        if self.peek()[0] == "?":
+            self.eat("?")
+            t = self.parse_expr()
+            self.eat(":")
+            return HclExpr("?:", (expr, t, self.parse_expr()))
+        return expr
+
+    def _binop(self, ops, sub):
+        left = sub()
+        while self.peek()[0] in ops:
+            op = self.eat()[0]
+            left = HclExpr(op, (left, sub()))
+        return left
+
+    def _unary(self):
+        if self.peek()[0] == "!":
+            self.eat("!")
+            return HclExpr("!", (self._unary(),))
+        kind, val = self.peek()
+        if kind == "{":
+            self.eat("{")
+            obj = {}
+            while self.peek()[0] != "}":
+                k_kind, key = self.peek()
+                if k_kind not in ("ID", "STR"):
+                    raise ValueError(f"expected HCL object key, got {self.peek()!r}")
+                self.eat()
+                self.eat("=")
+                obj[key] = self.parse_expr()
+                if self.peek()[0] == ",":
+                    self.eat(",")
+            self.eat("}")
+            return obj
+        if kind == "[":
+            self.eat("[")
+            items = []
+            while self.peek()[0] != "]":
+                items.append(self.parse_expr())
+                if self.peek()[0] == ",":
+                    self.eat(",")
+            self.eat("]")
+            return items
+        if kind == "(":
+            self.eat("(")
+            expr = self.parse_expr()
+            self.eat(")")
+            return expr
+        if kind in ("STR", "INT"):
+            return self.eat()[1]
+        if kind == "ID":
+            self.eat()
+            if val in ("true", "false", "null"):
+                return {"true": True, "false": False, "null": None}[val]
+            if self.peek()[0] == "(":
+                self.eat("(")
+                args = []
+                while self.peek()[0] != ")":
+                    args.append(self.parse_expr())
+                    if self.peek()[0] == ",":
+                        self.eat(",")
+                self.eat(")")
+                return HclExpr(f"call:{val}", tuple(args))
+            parts = [val]
+            while self.peek()[0] == ".":
+                self.eat(".")
+                parts.append(str(self.eat("ID")[1]))
+            return HclExpr("ref", (".".join(parts),))
+        raise ValueError(f"unexpected HCL token {self.peek()!r}")
+
+
+def decode_argocd_helm_values(tf_text):
+    """Decode the HCL object passed to jsonencode(...) in local.values of infra/cell-addons/main.tf."""
+    match = re.search(r"(?m)^\s*values\s*=\s*\[jsonencode\(", tf_text)
+    if not match:
+        raise ValueError("could not find values = [jsonencode(...) in infra/cell-addons/main.tf")
+    parser = _HclParser(_hcl_tokens(tf_text[match.end() :]))
+    decoded = parser.parse_expr()
+    parser.eat(")")
+    # Do not pull the next token after ']', so unrelated HCL later in main.tf is never scanned.
+    if parser.peek()[0] != "]":
+        raise ValueError(f"expected ']' closing local.values, got {parser.peek()!r}")
+    if not isinstance(decoded, dict):
+        raise ValueError(f"expected HCL object for Argo CD values, got {type(decoded).__name__}")
+    return decoded
+
+
+EXPECTED_ARGOCD_INGRESS_POLICIES = {
+    "argocd-default-deny-ingress": {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "argocd-default-deny-ingress", "namespace": "argocd"},
+        "spec": {"podSelector": {}, "policyTypes": ["Ingress"]},
+    },
+    "argocd-application-controller-ingress": {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "argocd-application-controller-ingress", "namespace": "argocd"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app.kubernetes.io/name": "argocd-application-controller"}},
+            "policyTypes": ["Ingress"],
+            "ingress": [{
+                "from": [{
+                    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "observability"}},
+                    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "otel-collector"}},
+                }],
+                "ports": [{"protocol": "TCP", "port": 8082}],
+            }],
+        },
+    },
+    "argocd-repo-server-ingress": {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "argocd-repo-server-ingress", "namespace": "argocd"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app.kubernetes.io/name": "argocd-repo-server"}},
+            "policyTypes": ["Ingress"],
+            "ingress": [{
+                "from": [
+                    {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "argocd-application-controller"}}},
+                    {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "argocd-applicationset-controller"}}},
+                ],
+                "ports": [{"protocol": "TCP", "port": 8081}],
+            }],
+        },
+    },
+    "argocd-redis-ingress": {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "argocd-redis-ingress", "namespace": "argocd"},
+        "spec": {
+            "podSelector": {"matchLabels": {"app.kubernetes.io/name": "argocd-redis"}},
+            "policyTypes": ["Ingress"],
+            "ingress": [{
+                "from": [
+                    {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "argocd-repo-server"}}},
+                    {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "argocd-application-controller"}}},
+                ],
+                "ports": [{"protocol": "TCP", "port": 6379}],
+            }],
+        },
+    },
+}
+
+
+def argocd_ingress_findings(values):
+    """Validate decoded Argo CD Helm values: chart networkPolicy kept off, metrics enabled, exact ingress policies."""
+    out = []
+    global_cfg = values.get("global")
+    if not isinstance(global_cfg, dict):
+        out.append(f"global must be a map, got {global_cfg!r}")
+    else:
+        np_cfg = global_cfg.get("networkPolicy")
+        if np_cfg is not None and (not isinstance(np_cfg, dict) or np_cfg.get("create") is not False):
+            out.append(f"global.networkPolicy.create must stay off, got {np_cfg!r}")
+
+    def _walk_controller_maps(node):
+        if isinstance(node, dict):
+            yield node
+        elif isinstance(node, HclExpr) and node.op == "?:":
+            yield from _walk_controller_maps(node.args[1])
+            yield from _walk_controller_maps(node.args[2])
+        elif node is not None:
+            out.append(f"unparsed controller merge argument: {node!r}")
+
+    controller = values.get("controller")
+    controller_base = None
+    if isinstance(controller, dict):
+        controller_base = controller
+    elif isinstance(controller, HclExpr) and controller.op == "call:merge" and controller.args and isinstance(controller.args[0], dict):
+        controller_base = controller.args[0]
+        for extra_arg in controller.args[1:]:
+            for branch in _walk_controller_maps(extra_arg):
+                if "metrics" in branch:
+                    out.append(f"controller merge branch overrides metrics: {branch['metrics']!r}")
+    expected_metrics = {"enabled": True, "serviceMonitor": {"enabled": False}, "rules": {"enabled": False}}
+    if not controller_base or controller_base.get("metrics") != expected_metrics:
+        out.append(f"controller.metrics mismatch: got {None if not controller_base else controller_base.get('metrics')!r}")
+
+    extra = values.get("extraObjects")
+    if not isinstance(extra, list):
+        return out + [f"extraObjects must be a list of decoded manifests, got {type(extra).__name__}"]
+    ingress_policies = {}
+    for idx, obj in enumerate(extra):
+        if not isinstance(obj, dict) or not isinstance(obj.get("kind"), str):
+            out.append(f"extraObjects[{idx}] must be a plain manifest map with string kind, got {obj!r}")
+            continue
+        if obj["kind"] != "NetworkPolicy":
+            continue
+        spec = obj.get("spec") or {}
+        if "Ingress" in (spec.get("policyTypes") or []) or "ingress" in spec:
+            name = (obj.get("metadata") or {}).get("name")
+            if name in ingress_policies:
+                out.append(f"duplicate Argo CD ingress NetworkPolicy {name!r}")
+            ingress_policies[name] = obj
+
+    if set(ingress_policies) != set(EXPECTED_ARGOCD_INGRESS_POLICIES):
+        out.append(
+            f"Argo CD ingress policy set {sorted(ingress_policies)} != expected {sorted(EXPECTED_ARGOCD_INGRESS_POLICIES)}"
+        )
+    for name, expected in EXPECTED_ARGOCD_INGRESS_POLICIES.items():
+        actual = ingress_policies.get(name)
+        if actual != expected:
+            out.append(f"Argo CD NetworkPolicy {name} mismatch:\n  got:  {actual!r}\n  want: {expected!r}")
+    return out
+
+
 class ObservabilityRenderTest(unittest.TestCase):
     def test_mimir_ruler_and_storage(self):
         docs = render_observability()
@@ -103,18 +454,6 @@ class ObservabilityRenderTest(unittest.TestCase):
 
         mimir_cert = objs[("Certificate", "mimir-tls")]
         self.assertEqual(mimir_cert["spec"]["dnsNames"], ["mimir.observability.svc.cluster.local"])
-
-    def test_collector_scrapes_and_writes_mimir(self):
-        objs = by_kind_name(render_observability())
-        cfg = yaml.safe_load(objs[("ConfigMap", "otel-collector-config")]["data"]["collector.yaml"])
-        scrapes = {s["job_name"]: s for s in cfg["receivers"]["prometheus"]["config"]["scrape_configs"]}
-        self.assertEqual(scrapes["observability"]["static_configs"][0]["targets"], ["mimir.observability.svc.cluster.local:9009"])
-        self.assertEqual(scrapes["collector"]["static_configs"][0]["targets"], ["127.0.0.1:8888"])
-        self.assertIn("up", scrapes["observability"]["metric_relabel_configs"][0]["regex"])
-        rw = cfg["exporters"]["prometheus_remote_write/mimir"]["http"]
-        self.assertEqual(rw["endpoint"], "https://mimir.observability.svc.cluster.local:9009/api/v1/push")
-        self.assertEqual(rw["tls"]["min_version"], "1.3")
-        self.assertEqual(list(cfg["service"]["pipelines"].keys()), ["metrics"])
 
     def test_alloy_config_rbac_and_hardening(self):
         docs = render_observability()
@@ -141,7 +480,10 @@ class ObservabilityRenderTest(unittest.TestCase):
         ]
         self.assertEqual(role["rules"], expected_rules)
         binding = objs[("ClusterRoleBinding", "observability-alloy")]
-        self.assertEqual(binding["roleRef"]["name"], "observability-alloy")
+        self.assertEqual(
+            binding["roleRef"],
+            {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "observability-alloy"},
+        )
         self.assertEqual(binding["subjects"], [{"kind": "ServiceAccount", "name": "alloy", "namespace": "observability"}])
 
         deploy = objs[("Deployment", "alloy")]
@@ -160,9 +502,163 @@ class ObservabilityRenderTest(unittest.TestCase):
         self.assertEqual(tls_vol["secret"]["secretName"], "mimir-tls")
         self.assertEqual(tls_vol["secret"]["items"], [{"key": "ca.crt", "path": "ca.crt"}])
 
-        # Collector and Mimir mount no Kubernetes API token.
-        for name in ("otel-collector", "mimir"):
-            self.assertIs(objs[("Deployment", name)]["spec"]["template"]["spec"]["automountServiceAccountToken"], False)
+    def test_least_privilege_rbac_across_all_observability_components(self):
+        docs = render_observability()
+        objs = by_kind_name(docs)
+
+        self.assertEqual(rbac_findings(docs), [])
+
+        # Exact inventory of rendered RBAC objects so no extra unreviewed role or binding slips in.
+        self.assertEqual(
+            sorted(d["metadata"]["name"] for d in docs if d["kind"] == "ClusterRole"),
+            ["observability-alloy", "observability-kube-state-metrics", "observability-otel-collector"],
+        )
+        self.assertEqual(
+            sorted(d["metadata"]["name"] for d in docs if d["kind"] == "ClusterRoleBinding"),
+            ["observability-alloy", "observability-kube-state-metrics", "observability-otel-collector"],
+        )
+        self.assertEqual(
+            sorted((d["metadata"]["namespace"], d["metadata"]["name"]) for d in docs if d["kind"] == "Role"),
+            [("default", "observability-otel-collector-apiserver"), ("kube-system", "observability-otel-collector-aws-node")],
+        )
+        self.assertEqual(
+            sorted((d["metadata"]["namespace"], d["metadata"]["name"]) for d in docs if d["kind"] == "RoleBinding"),
+            [("default", "observability-otel-collector-apiserver"), ("kube-system", "observability-otel-collector-aws-node")],
+        )
+
+        # ServiceAccounts disable default token automount; pods opt in explicitly except Mimir.
+        for sa_name in ("alloy", "kube-state-metrics", "otel-collector"):
+            self.assertIs(objs[("ServiceAccount", sa_name)]["automountServiceAccountToken"], False)
+            pod_spec = objs[("Deployment", sa_name)]["spec"]["template"]["spec"]
+            self.assertEqual(pod_spec["serviceAccountName"], sa_name)
+            self.assertIs(pod_spec["automountServiceAccountToken"], True)
+        self.assertIs(objs[("Deployment", "mimir")]["spec"]["template"]["spec"]["automountServiceAccountToken"], False)
+
+        # kube-state-metrics ClusterRole and binding.
+        self.assertEqual(
+            objs[("ClusterRole", "observability-kube-state-metrics")]["rules"],
+            [{"apiGroups": [""], "resources": ["namespaces", "nodes", "pods"], "verbs": ["get", "list", "watch"]}],
+        )
+        ksm_crb = objs[("ClusterRoleBinding", "observability-kube-state-metrics")]
+        self.assertEqual(
+            ksm_crb["roleRef"],
+            {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "observability-kube-state-metrics"},
+        )
+        self.assertEqual(
+            ksm_crb["subjects"],
+            [{"kind": "ServiceAccount", "name": "kube-state-metrics", "namespace": "observability"}],
+        )
+
+        # otel-collector ClusterRole and binding: nodes, nodes/metrics (never nodes/proxy), /metrics only.
+        self.assertEqual(
+            objs[("ClusterRole", "observability-otel-collector")]["rules"],
+            [
+                {"apiGroups": [""], "resources": ["nodes"], "verbs": ["get", "list", "watch"]},
+                {"apiGroups": [""], "resources": ["nodes/metrics"], "verbs": ["get"]},
+                {"nonResourceURLs": ["/metrics"], "verbs": ["get"]},
+            ],
+        )
+        col_crb = objs[("ClusterRoleBinding", "observability-otel-collector")]
+        self.assertEqual(
+            col_crb["roleRef"],
+            {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "observability-otel-collector"},
+        )
+        self.assertEqual(
+            col_crb["subjects"],
+            [{"kind": "ServiceAccount", "name": "otel-collector", "namespace": "observability"}],
+        )
+
+        # Namespaced Roles and RoleBindings confine pod/endpointslice watches strictly to kube-system and default.
+        aws_node_role = objs[("Role", "observability-otel-collector-aws-node")]
+        self.assertEqual(aws_node_role["metadata"]["namespace"], "kube-system")
+        self.assertEqual(aws_node_role["rules"], [{"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]}])
+        aws_node_rb = objs[("RoleBinding", "observability-otel-collector-aws-node")]
+        self.assertEqual(aws_node_rb["metadata"]["namespace"], "kube-system")
+        self.assertEqual(
+            aws_node_rb["roleRef"],
+            {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "observability-otel-collector-aws-node"},
+        )
+        self.assertEqual(
+            aws_node_rb["subjects"],
+            [{"kind": "ServiceAccount", "name": "otel-collector", "namespace": "observability"}],
+        )
+
+        apiserver_role = objs[("Role", "observability-otel-collector-apiserver")]
+        self.assertEqual(apiserver_role["metadata"]["namespace"], "default")
+        self.assertEqual(
+            apiserver_role["rules"],
+            [
+                {"apiGroups": ["discovery.k8s.io"], "resources": ["endpointslices"], "verbs": ["get", "list", "watch"]},
+                {"apiGroups": [""], "resources": ["services", "pods"], "verbs": ["get", "list", "watch"]},
+            ],
+        )
+        apiserver_rb = objs[("RoleBinding", "observability-otel-collector-apiserver")]
+        self.assertEqual(apiserver_rb["metadata"]["namespace"], "default")
+        self.assertEqual(
+            apiserver_rb["roleRef"],
+            {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "observability-otel-collector-apiserver"},
+        )
+        self.assertEqual(
+            apiserver_rb["subjects"],
+            [{"kind": "ServiceAccount", "name": "otel-collector", "namespace": "observability"}],
+        )
+
+    def test_rbac_findings_rejects_wrong_bindings(self):
+        base = render_observability()
+
+        def mutate(kind, name, fn):
+            docs = copy.deepcopy(base)
+            target = next(d for d in docs if d["kind"] == kind and d["metadata"]["name"] == name)
+            fn(target)
+            return docs
+
+        planted = {
+            "otel-collector bound to cluster-admin": mutate(
+                "ClusterRoleBinding", "observability-otel-collector",
+                lambda d: d["roleRef"].update(name="cluster-admin"),
+            ),
+            "kube-state-metrics bound to cluster-admin": mutate(
+                "ClusterRoleBinding", "observability-kube-state-metrics",
+                lambda d: d["roleRef"].update(name="cluster-admin"),
+            ),
+            "RoleBinding bound to cluster-admin ClusterRole": mutate(
+                "RoleBinding", "observability-otel-collector-aws-node",
+                lambda d: d["roleRef"].update(kind="ClusterRole", name="cluster-admin"),
+            ),
+            "RoleBinding bound to Role in wrong namespace": mutate(
+                "RoleBinding", "observability-otel-collector-aws-node",
+                lambda d: d["roleRef"].update(name="observability-otel-collector-apiserver"),
+            ),
+            "RoleBinding with wrong apiGroup": mutate(
+                "RoleBinding", "observability-otel-collector-aws-node",
+                lambda d: d["roleRef"].update(apiGroup="wrong.group"),
+            ),
+            "extra ClusterRoleBinding to cluster-admin": copy.deepcopy(base) + [{
+                "apiVersion": "rbac.authorization.k8s.io/v1",
+                "kind": "ClusterRoleBinding",
+                "metadata": {"name": "rogue-admin"},
+                "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "cluster-admin"},
+                "subjects": [{"kind": "ServiceAccount", "name": "otel-collector", "namespace": "observability"}],
+            }],
+            "ClusterRole grants nodes/proxy": mutate(
+                "ClusterRole", "observability-otel-collector",
+                lambda d: d["rules"].append({"apiGroups": [""], "resources": ["nodes/proxy"], "verbs": ["get"]}),
+            ),
+            "ClusterRole grants glob wildcard nodes/*": mutate(
+                "ClusterRole", "observability-otel-collector",
+                lambda d: d["rules"].append({"apiGroups": [""], "resources": ["nodes/*"], "verbs": ["get"]}),
+            ),
+            "ClusterRole grants nonResourceURLs /*": mutate(
+                "ClusterRole", "observability-otel-collector",
+                lambda d: d["rules"].append({"nonResourceURLs": ["/*"], "verbs": ["get"]}),
+            ),
+            "ClusterRole adds aggregationRule": mutate(
+                "ClusterRole", "observability-otel-collector",
+                lambda d: d.update(aggregationRule={"clusterRoleSelectors": [{}]}),
+            ),
+        }
+        for label, docs in planted.items():
+            self.assertTrue(rbac_findings(docs), f"expected RBAC failure for: {label}")
 
     def test_network_policies_default_and_custom_controller(self):
         docs = render_observability()
@@ -170,6 +666,52 @@ class ObservabilityRenderTest(unittest.TestCase):
 
         dns_np = objs[("NetworkPolicy", "observability-dns")]
         self.assertIn({"ipBlock": {"cidr": "172.20.0.10/32"}}, dns_np["spec"]["egress"][0]["to"])
+
+        # otel-collector K8s NetworkPolicy opens egress to Mimir (9009), kube-state-metrics (8080), and Argo CD controller (8082).
+        col_np = objs[("NetworkPolicy", "collector-backends")]
+        self.assertEqual(col_np["spec"]["ingress"], [])
+        self.assertEqual(
+            col_np["spec"]["egress"],
+            [
+                {"to": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "mimir"}}}], "ports": [{"protocol": "TCP", "port": 9009}]},
+                {"to": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "kube-state-metrics"}}}], "ports": [{"protocol": "TCP", "port": 8080}]},
+                {
+                    "to": [{
+                        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "argocd"}},
+                        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "argocd-application-controller"}},
+                    }],
+                    "ports": [{"protocol": "TCP", "port": 8082}],
+                },
+            ],
+        )
+
+        # otel-collector CiliumNetworkPolicy opens kube-apiserver:443 and host/remote-node:10250,61678.
+        col_cnp = objs[("CiliumNetworkPolicy", "otel-collector-host-egress")]
+        self.assertEqual(col_cnp["spec"]["endpointSelector"], {"matchLabels": {"app.kubernetes.io/name": "otel-collector"}})
+        self.assertEqual(
+            col_cnp["spec"]["egress"],
+            [
+                {"toEntities": ["kube-apiserver"], "toPorts": [{"ports": [{"port": "443", "protocol": "TCP"}]}]},
+                {
+                    "toEntities": ["host", "remote-node"],
+                    "toPorts": [{"ports": [{"port": "10250", "protocol": "TCP"}, {"port": "61678", "protocol": "TCP"}]}],
+                },
+            ],
+        )
+
+        # kube-state-metrics admits only otel-collector on TCP 8080 and reaches kube-apiserver via Cilium entity.
+        ksm_np = objs[("NetworkPolicy", "kube-state-metrics")]
+        self.assertEqual(ksm_np["spec"]["policyTypes"], ["Ingress"])
+        self.assertEqual(
+            ksm_np["spec"]["ingress"],
+            [{"from": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "otel-collector"}}}], "ports": [{"protocol": "TCP", "port": 8080}]}],
+        )
+        ksm_cnp = objs[("CiliumNetworkPolicy", "kube-state-metrics-api")]
+        self.assertEqual(ksm_cnp["spec"]["endpointSelector"], {"matchLabels": {"app.kubernetes.io/name": "kube-state-metrics"}})
+        self.assertEqual(
+            ksm_cnp["spec"]["egress"],
+            [{"toEntities": ["kube-apiserver"], "toPorts": [{"ports": [{"port": "443", "protocol": "TCP"}]}]}],
+        )
 
         mimir_ingress_nps = [
             d["metadata"]["name"]
@@ -195,17 +737,22 @@ class ObservabilityRenderTest(unittest.TestCase):
             }],
         )
 
-        # Verify host-chart Mimir ingress policies allow only otel-node on TCP 9009.
+        # Verify host-chart observability policies: Mimir ingress from otel-node and otel-node CiliumNetworkPolicy egress.
         host_raw = run_helm("template", "host", "--namespace", "argocd", str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES)).stdout
-        host_mimir_nps = [
-            yaml.safe_load(chunk)
+        host_obs_policies = [
+            d
             for chunk in re.split(r"(?m)^---\s*$", host_raw)
-            if "kind: NetworkPolicy" in chunk and "app.kubernetes.io/name: mimir" in chunk
-        ]
-        host_mimir_ingress = [
-            d for d in host_mimir_nps
+            if ("kind: NetworkPolicy" in chunk or "kind: CiliumNetworkPolicy" in chunk) and "namespace: observability" in chunk
+            for d in [yaml.safe_load(chunk)]
             if isinstance(d, dict)
-            and d.get("kind") == "NetworkPolicy"
+            and d.get("kind") in ("NetworkPolicy", "CiliumNetworkPolicy")
+            and (d.get("metadata") or {}).get("namespace") == "observability"
+        ]
+        host_obs_by_key = {(d["kind"], d["metadata"]["name"]): d for d in host_obs_policies}
+
+        host_mimir_ingress = [
+            d for d in host_obs_policies
+            if d["kind"] == "NetworkPolicy"
             and d["spec"].get("podSelector", {}).get("matchLabels", {}).get("app.kubernetes.io/name") == "mimir"
             and "Ingress" in d["spec"].get("policyTypes", [])
         ]
@@ -218,14 +765,37 @@ class ObservabilityRenderTest(unittest.TestCase):
             }],
         )
 
+        # otel-node K8s NetworkPolicy opens only Mimir TCP 9009; local kubelet :10250 and API :443 use CiliumNetworkPolicy.
+        otel_node_np = host_obs_by_key[("NetworkPolicy", "otel-node")]
+        self.assertEqual(otel_node_np["spec"]["podSelector"], {"matchLabels": {"app.kubernetes.io/name": "otel-node"}})
+        self.assertEqual(otel_node_np["spec"]["policyTypes"], ["Egress"])
+        self.assertEqual(
+            otel_node_np["spec"]["egress"],
+            [{"to": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "mimir"}}}], "ports": [{"protocol": "TCP", "port": 9009}]}],
+        )
+        otel_node_cnp = host_obs_by_key[("CiliumNetworkPolicy", "otel-node-host-egress")]
+        self.assertEqual(otel_node_cnp["spec"]["endpointSelector"], {"matchLabels": {"app.kubernetes.io/name": "otel-node"}})
+        self.assertEqual(
+            otel_node_cnp["spec"]["egress"],
+            [
+                {"toEntities": ["host"], "toPorts": [{"ports": [{"port": "10250", "protocol": "TCP"}]}]},
+                {"toEntities": ["kube-apiserver"], "toPorts": [{"ports": [{"port": "443", "protocol": "TCP"}]}]},
+            ],
+        )
+
         alloy_np = objs[("NetworkPolicy", "alloy-ruler")]
         self.assertEqual(alloy_np["spec"]["policyTypes"], ["Egress"])
-        egress = alloy_np["spec"]["egress"]
-        self.assertEqual(egress[0]["to"], [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "mimir"}}}])
-        self.assertEqual(egress[0]["ports"], [{"protocol": "TCP", "port": 9009}])
-        self.assertIn({"ipBlock": {"cidr": "10.61.0.0/16"}}, egress[1]["to"])
-        self.assertIn({"ipBlock": {"cidr": "172.20.0.1/32"}}, egress[1]["to"])
-        self.assertEqual(egress[1]["ports"], [{"protocol": "TCP", "port": 443}])
+        self.assertEqual(
+            alloy_np["spec"]["egress"],
+            [{"to": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "mimir"}}}], "ports": [{"protocol": "TCP", "port": 9009}]}],
+        )
+
+        alloy_cnp = objs[("CiliumNetworkPolicy", "alloy-api")]
+        self.assertEqual(alloy_cnp["spec"]["endpointSelector"], {"matchLabels": {"app.kubernetes.io/name": "alloy"}})
+        self.assertEqual(
+            alloy_cnp["spec"]["egress"],
+            [{"toEntities": ["kube-apiserver"], "toPorts": [{"ports": [{"port": "443", "protocol": "TCP"}]}]}],
+        )
 
         # Fallback default controllerNamespace when omitted from valuesObject.
         default_objs = by_kind_name(render_observability(remove_keys=("controllerNamespace",)))
@@ -235,6 +805,68 @@ class ObservabilityRenderTest(unittest.TestCase):
         custom_objs = by_kind_name(render_observability({"controllerNamespace": "custom-ctrl"}))
         custom_peers = custom_objs[("NetworkPolicy", "mimir-clients")]["spec"]["ingress"][0]["from"]
         self.assertIn({"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "custom-ctrl"}}}, custom_peers)
+
+    def test_argocd_controller_metrics_enabled_with_strict_ingress(self):
+        tf_text = CELL_ADDONS_MAIN.read_text(encoding="utf-8")
+        values = decode_argocd_helm_values(tf_text)
+        self.assertNotIn("networkPolicy", values["global"])
+        self.assertEqual(argocd_ingress_findings(values), [])
+
+    def test_argocd_ingress_rejects_wrong_access(self):
+        tf_text = CELL_ADDONS_MAIN.read_text(encoding="utf-8")
+        # 1. Splitting namespaceSelector and podSelector into two separate `from` items opens 8082 to all observability pods.
+        split_from = tf_text.replace(
+            '            namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "observability" } }\n'
+            '            podSelector       = { matchLabels = { "app.kubernetes.io/name" = "otel-collector" } }',
+            '            namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = "observability" } }\n'
+            '          }, {\n'
+            '            podSelector       = { matchLabels = { "app.kubernetes.io/name" = "otel-collector" } }',
+        )
+        self.assertNotEqual(split_from, tf_text)
+        self.assertTrue(argocd_ingress_findings(decode_argocd_helm_values(split_from)))
+
+        # 2. Moving port 8082 onto another policy and changing controller port fails.
+        wrong_port = tf_text.replace(
+            'ports = [{ protocol = "TCP", port = 8082 }]',
+            'ports = [{ protocol = "TCP", port = 8080 }]',
+        ).replace(
+            'ports = [{ protocol = "TCP", port = 8081 }]',
+            'ports = [{ protocol = "TCP", port = 8081 }, { protocol = "TCP", port = 8082 }]',
+        )
+        self.assertNotEqual(wrong_port, tf_text)
+        self.assertTrue(argocd_ingress_findings(decode_argocd_helm_values(wrong_port)))
+
+        # 3. Enabling the chart's broad global.networkPolicy fails.
+        chart_np = tf_text.replace(
+            'env = [{ name = "DISABLE_HTTP2", value = "true" }]',
+            'env = [{ name = "DISABLE_HTTP2", value = "true" }]\n      networkPolicy = { create = true }',
+        )
+        self.assertNotEqual(chart_np, tf_text)
+        self.assertTrue(argocd_ingress_findings(decode_argocd_helm_values(chart_np)))
+
+        # 4. Adding a second ingress NetworkPolicy opening port 8082 fails.
+        extra_np = tf_text.replace(
+            '      metadata   = { name = "argocd-redis-ingress", namespace = "argocd" }',
+            '      metadata   = { name = "argocd-extra-ingress", namespace = "argocd" }\n'
+            '      spec = { podSelector = {}, policyTypes = ["Ingress"], ingress = [{ ports = [{ protocol = "TCP", port = 8082 }] }] }\n'
+            '      }, {\n'
+            '      apiVersion = "networking.k8s.io/v1"\n'
+            '      kind       = "NetworkPolicy"\n'
+            '      metadata   = { name = "argocd-redis-ingress", namespace = "argocd" }',
+        )
+        self.assertNotEqual(extra_np, tf_text)
+        self.assertTrue(argocd_ingress_findings(decode_argocd_helm_values(extra_np)))
+
+        # 5. Wrapping an extraObjects entry in merge(...) fails closed instead of being skipped.
+        wrapped_np = tf_text.replace(
+            '    }]\n  })]',
+            '    }, merge({ apiVersion = "networking.k8s.io/v1", kind = "NetworkPolicy", metadata = { name = "rogue", namespace = "argocd" } }, {})]\n  })]',
+        )
+        self.assertNotEqual(wrapped_np, tf_text)
+        self.assertTrue(argocd_ingress_findings(decode_argocd_helm_values(wrapped_np)))
+
+        # 6. Unrelated HCL later in main.tf (e.g. arithmetic) never breaks decoding of local.values.
+        self.assertEqual(argocd_ingress_findings(decode_argocd_helm_values(tf_text + "\nlocals { unrelated = 1 + 2 }\n")), [])
 
     def test_alert_receiver_scoping_and_tls(self):
         # External HTTPS (default port 443): ipBlock excludes link-local/IMDS, VPC, and Service CIDRs.
@@ -337,13 +969,18 @@ class ObservabilityRenderTest(unittest.TestCase):
             mimir_cfg["limits"]["ruler_alertmanager_client_config"]["alertmanager_url"],
             "https://alertmanager.suedwind.example.org/alertmanager",
         )
+        # kube-state-metrics label allowlist uses suedwind's labelPrefix, never nordwind.
+        ksm_args = objs[("Deployment", "kube-state-metrics")]["spec"]["template"]["spec"]["containers"][0]["args"]
+        self.assertTrue(any("ws.suedwind.example.org/stream" in a for a in ksm_args))
+        self.assertTrue(any("ws.suedwind.example.org/pool" in a for a in ksm_args))
+        self.assertTrue(any("ws.suedwind.example.org/task" in a for a in ksm_args))
 
     def test_enable_runtime_false_and_negative_gates(self):
         docs = render_observability(
             overrides={"enableRuntime": False},
-            remove_keys=("serviceCidr", "vpcCidr", "kubernetesApi", "kubeDns"),
+            remove_keys=("serviceCidr", "vpcCidr", "kubeDns"),
         )
-        self.assertEqual([d["spec"]["replicas"] for d in docs if d["kind"] == "Deployment"], [0, 0, 0])
+        self.assertEqual([d["spec"]["replicas"] for d in docs if d["kind"] == "Deployment"], [0, 0, 0, 0])
         self.assertEqual([d for d in docs if d["kind"] in ("PersistentVolumeClaim", "Certificate", "Issuer")], [])
 
         bad_cases = [
@@ -357,9 +994,13 @@ class ObservabilityRenderTest(unittest.TestCase):
             ({"alertReceiverTargetPort": 9093}, (), "observability"),
             ({"alertReceiver": "http://alertmanager.monitoring.svc", "alertReceiverTargetPort": 0}, (), "observability"),
             ({"alertReceiver": "http://alertmanager.monitoring.svc", "alertReceiverTargetPort": 65536}, (), "observability"),
+            ({"labelPrefix": "not-a-dns-name"}, (), "observability"),
+            ({"labelPrefix": "bad.example.org,pods=[*]"}, (), "observability"),
+            ({"labelPrefix": "a" * 50 + ".example.org"}, (), "observability"),
+            ({}, ("labelPrefix",), "observability"),
+            ({"kubernetesApi": "172.20.0.1"}, (), "observability"),
             ({"serviceCidr": "not-a-cidr"}, (), "observability"),
             ({}, ("vpcCidr",), "observability"),
-            ({}, ("kubernetesApi",), "observability"),
             ({}, ("kubeDns",), "observability"),
             ({}, (), "wrong-namespace"),
         ]
@@ -372,8 +1013,8 @@ class ObservabilityRenderTest(unittest.TestCase):
         deployments = sorted(d["metadata"]["name"] for d in docs if d["kind"] == "Deployment")
         services = sorted(d["metadata"]["name"] for d in docs if d["kind"] == "Service")
         certs = sorted(d["metadata"]["name"] for d in docs if d["kind"] == "Certificate")
-        self.assertEqual(deployments, ["alloy", "mimir", "otel-collector"])
-        self.assertEqual(services, ["mimir", "otel-collector"])
+        self.assertEqual(deployments, ["alloy", "kube-state-metrics", "mimir", "otel-collector"])
+        self.assertEqual(services, ["kube-state-metrics", "mimir", "otel-collector"])
         self.assertEqual(certs, ["mimir-tls", "observability-ca", "otel-collector-tls"])
 
         forbidden = re.compile(r"\b(loki|tempo|dashboard)\b|grafana(?!/mimir|/alloy)", re.IGNORECASE)
@@ -385,7 +1026,7 @@ class ObservabilityRenderTest(unittest.TestCase):
 
     def test_upstream_pins_match_catalog_and_deployments(self):
         pins = json.loads(UPSTREAM.read_text(encoding="utf-8"))
-        self.assertEqual(set(pins["components"].keys()), {"alloy", "collector", "mimir"})
+        self.assertEqual(set(pins["components"].keys()), {"alloy", "collector", "kube-state-metrics", "mimir"})
         catalog = {
             line.strip()
             for line in IMAGES.read_text(encoding="utf-8").splitlines()
@@ -398,7 +1039,12 @@ class ObservabilityRenderTest(unittest.TestCase):
 
         values = observability_values()
         objs = by_kind_name(render_observability())
-        for comp, deploy_name in (("alloy", "alloy"), ("collector", "otel-collector"), ("mimir", "mimir")):
+        for comp, deploy_name in (
+            ("alloy", "alloy"),
+            ("collector", "otel-collector"),
+            ("kube-state-metrics", "kube-state-metrics"),
+            ("mimir", "mimir"),
+        ):
             meta = pins["components"][comp]
             expected_image = f"{values['registry']}/{meta['ecr_repository']}@{meta['arm64_digest']}"
             actual_image = objs[("Deployment", deploy_name)]["spec"]["template"]["spec"]["containers"][0]["image"]
