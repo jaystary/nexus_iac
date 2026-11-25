@@ -1319,7 +1319,7 @@ Confirm `IMG_DIGEST` equals `sha256:9b81b07b3ed79b2d5ac81f0088429d8848d3da406663
 
 ### B6.2 · Enable `kernelReady`, deliver `installation.yaml`, and verify core gateway, kernel, S3 Pod Identity, and Mimir TLS
 
-1. Pass 1 (`spec.core.kernelReady: false`, `spec.workspaces.installationReady: false`): apply `infra/external-secrets`, `infra/cell-addons`, `infra/datenbank`, `infra/zentrale/wurzel` (whose existing `zentrale` `datenbank-rollen` `pre-install,pre-upgrade` hook Job creates RDS database `kern` and roles `kern_owner`/`kern_node` alongside `keycloak`/`forgejo` using `zentrale`'s RDS master login; namespace `core` never holds `rds!db-*`), `infra/zentrale/keycloak`, and run `python3 infra/forgejo-bau/bootstrap.py <installation>` (which creates the read-only `nexus-kernel-git` account and writes its token to `fabrik/<factory>/<installation>/core/forge-token`). **Pass-order guarantee:** with `spec.core` declared, `infra/zentrale/wurzel` must run **after** `infra/cell-addons` (`terragrunt.hcl` enforces this in `make ausrollen`, and manual `TG_FILTER` runs must keep the same order). Before `helm_release.zentrale` installs or upgrades, `terraform_data.kern_db_secrets` (`depends_on`) polls Secrets Manager metadata (`describe-secret`, never `get-secret-value`) every 5 s for up to 5 min (`KERN_DB_WAIT_TIMEOUT`, `KERN_DB_WAIT_INTERVAL`) until `Application/host`'s `PushSecret/kern-migration-db` and `PushSecret/kern-node-db` in namespace `core` have created active `AWSCURRENT` versions (with `DeletedDate` unset) for `fabrik/<factory>/<installation>/core/kern-migration-db` and `fabrik/<factory>/<installation>/core/kern-node-db`. This holds both on the first core-enabled install and on every subsequent Zentrale chart, values, or `rotation` upgrade: if either entry is missing, lacks `AWSCURRENT`, or is pending deletion, `infra/zentrale/wurzel` fails before `helm_release.zentrale` starts its `datenbank-rollen` hook instead of hanging until Helm's timeout (to force a re-check on a retry after an unrelated Helm failure without input changes, pass `-replace='terraform_data.kern_db_secrets[0]'`). On standalone installations (without `spec.core`), `terraform_data.kern_db_secrets` is absent (`count = 0`); on a no-op `make ausrollen-plan`, it produces zero diff.
+1. Pass 1 (`spec.core.kernelReady: false`, `spec.workspaces.installationReady: false`): apply `infra/external-secrets`, `infra/cell-addons`, `infra/datenbank`, `infra/zentrale/wurzel` (whose existing `zentrale` `datenbank-rollen` `pre-install,pre-upgrade` hook Job creates RDS database `kern` and roles `kern_owner`/`kern_node` alongside `keycloak`/`forgejo` using `zentrale`'s RDS master login; namespace `core` never holds `rds!db-*`), `infra/zentrale/keycloak`, and run `python3 infra/forgejo-bau/bootstrap.py <installation>` (which creates the read-only `nexus-kernel-git` account and writes its token to `fabrik/<factory>/<installation>/core/forge-token`). **Pass-order guarantee:** `infra/external-secrets` must be applied **after** `spec.core` is added to `infra/installationen/<installation>.yaml` (if applied before `spec.core` is present, the `zentrale` ESO role lacks `ReadKernDbRoles` and the `datenbank-rollen` Job runs into its deadline); and with `spec.core` declared, `infra/zentrale/wurzel` must run **after** `infra/cell-addons` (`terragrunt.hcl` enforces this in `make ausrollen`, and manual `TG_FILTER` runs must keep the same order). Before `helm_release.zentrale` installs or upgrades, `terraform_data.kern_db_secrets` (`depends_on`) polls Secrets Manager metadata (`describe-secret`, never `get-secret-value`) every 5 s for up to 5 min (`KERN_DB_WAIT_TIMEOUT`, `KERN_DB_WAIT_INTERVAL`) until `Application/host`'s `PushSecret/kern-migration-db` and `PushSecret/kern-node-db` in namespace `core` have created active `AWSCURRENT` versions (with `DeletedDate` unset) for `fabrik/<factory>/<installation>/core/kern-migration-db` and `fabrik/<factory>/<installation>/core/kern-node-db`. This holds both on the first core-enabled install and on every subsequent Zentrale chart, values, or `rotation` upgrade: if either entry is missing, lacks `AWSCURRENT`, or is pending deletion, `infra/zentrale/wurzel` fails before `helm_release.zentrale` starts its `datenbank-rollen` hook instead of hanging until Helm's timeout (to force a re-check on a retry after an unrelated Helm failure without input changes, pass `-replace='terraform_data.kern_db_secrets[0]'`). On standalone installations (without `spec.core`), `terraform_data.kern_db_secrets` is absent (`count = 0`); on a no-op `make ausrollen-plan`, it produces zero diff.
 2. Generate `installation.yaml` (now carrying `installation.core` and `identity.tokenProxyPath`) via `infra/installation` (A6.2) and merge its pull request onto `main` of `spec.git.declarationRepo` (A6.3) **before** flipping `spec.workspaces.installationReady: true` (because `infra/cell-addons/installation.tf` sets `controller.caBundles.metricsConfigMap` and `controller.networkPolicy.metricsQueryEgress`, which `charts/installation` validates against `installation.core` on `main`).
 3. Pass 2: once `Certificate/observability/mimir-tls` and `Certificate/zentrale/forgejo-tls` are both `Ready=True` and `installation.yaml` with `core` is on `main`, set `spec.core.kernelReady: true` and `spec.workspaces.installationReady: true` in `infra/installationen/<installation>.yaml`, then apply `infra/cell-addons`. Prove kernel `/readyz` 200 via Deployment `Available` and pod `Ready` (the kubelet's HTTPS readiness probe against `/readyz` **is** the `/readyz` call; `/readyz` reads only the PostgreSQL journal, never S3 blobs; do **not** use `kubectl get --raw …/services/nexus-kernel-node:8443/proxy/readyz` because control-plane interfaces are intentionally denied by `nexus-kernel-node`'s NetworkPolicy, and do **not** widen `core` ingress):
 
@@ -1355,14 +1355,17 @@ aws eks list-pod-identity-associations --region <region> --cluster-name <install
   test -n "$HELPER_IMG"
   PY_IMG="$REGISTRY/spiegel/docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67"
   cleanup() {
+    rc=$?
     kubectl --context "$I" -n core delete pod b6-publish-probe --ignore-not-found >/dev/null || true
     kubectl --context "$I" -n core delete configmap b6-publish-probe-helper --ignore-not-found >/dev/null || true
     kubectl --context "$I" -n core delete networkpolicy b6-publish-probe-egress b6-publish-probe-ingress --ignore-not-found >/dev/null || true
     kubectl --context "$I" delete clusterspiffeid b6-publish-probe --ignore-not-found >/dev/null || true
+    exit "$rc"
   }
   trap cleanup EXIT
 
-  BEFORE=$(aws s3api list-objects-v2 --region "$R" --bucket "$BUCKET" --query 'KeyCount' --output text)
+  BEFORE=$(aws s3api list-objects-v2 --region "$R" --bucket "$BUCKET" --query 'length(Contents || `[]`)' --output text)
+  case "$BEFORE" in ""|*[!0-9]*) printf 'unexpected S3 BEFORE count: %s\n' "$BEFORE" >&2; exit 1 ;; esac
   cat <<'YAML' | sed "s#__HELPER_IMG__#$HELPER_IMG#g; s#__PY_IMG__#$PY_IMG#g" | kubectl --context "$I" apply -f -
 apiVersion: spire.spiffe.io/v1alpha1
 kind: ClusterSPIFFEID
@@ -1474,13 +1477,14 @@ YAML
   OUT=$(kubectl --context "$I" -n core logs b6-publish-probe -c probe)
   read -r HEX LEN <<< "$OUT"
   test -n "$HEX" && test -n "$LEN"
-  AFTER=$(aws s3api list-objects-v2 --region "$R" --bucket "$BUCKET" --query 'KeyCount' --output text)
+  AFTER=$(aws s3api list-objects-v2 --region "$R" --bucket "$BUCKET" --query 'length(Contents || `[]`)' --output text)
+  case "$AFTER" in ""|*[!0-9]*) printf 'unexpected S3 AFTER count: %s\n' "$AFTER" >&2; exit 1 ;; esac
   test "$AFTER" -eq "$((BEFORE + 1))"
   aws s3api head-object --region "$R" --bucket "$BUCKET" --key "$HEX" --query '[ServerSideEncryption,ContentLength]' --output text
   printf 'publish_ok count=%s->%s key=%s bytes=%s\n' "$BEFORE" "$AFTER" "$HEX" "$LEN"
 )
 ```
 
-Expected output: `aws:kms <bytes>` followed by `publish_ok count=0->1 key=<64-hex> bytes=<bytes>`.
+Expected output (the last line `publish_ok …` is the only success signal): `aws:kms <bytes>` followed by `publish_ok count=0->1 key=<64-hex> bytes=<bytes>`.
 
 5. For throw-away teardown, detach and remove all Streams (A6.6 step 7), then run `make abbauen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>`: `infra/datenbank` lifts `prevent_destroy` on both `aws_db_instance.zentrale` and `aws_s3_bucket.kern_blobs` (`force_destroy = true`), and confirms 0 leftover buckets (`aws s3api head-bucket --bucket <installation>-<account>-kern-blobs` returns 404). Permanent installations keep `prevent_destroy = true` on `aws_s3_bucket.kern_blobs`.
