@@ -314,7 +314,7 @@ Expected output: three `sha256:<64 hex>` digests and `(linux/arm64)` for `contro
 - `spec.workspaces.controller.image`: `{tag: <CTRL_TAG>, digest: <CTRL_DIGEST>}`
 - `spec.workspaces.rings."0".boundaryChart`: `{version: <BND_VER>, digest: <BND_DIGEST>}`
 
-If upgrading an existing host to host chart `0.1.13` and observability chart `0.1.2`, follow the five-step order in `## B4 · Metrics and alerts (issue #11)` below (`TG_FILTER=./infra/cell make ausrollen`, `make spiegel`, set both chart versions and digests in `infra/installationen/<installation>.yaml`, `TG_FILTER=./infra/cell-addons make ausrollen`, then sync `host` and `observability`).
+If upgrading an existing host to host chart `0.1.14` and observability chart `0.1.3`, follow the five-step order in `## B4 · Metrics and alerts (issue #11)` below (`TG_FILTER=./infra/cell make ausrollen`, `make spiegel`, set both chart versions and digests in `infra/installationen/<installation>.yaml`, `TG_FILTER=./infra/cell-addons make ausrollen`, then sync `host` and `observability`).
 
 ### A6.2 · Generate and validate `installation.yaml`
 
@@ -805,12 +805,12 @@ Exact commands to tag a pre-existing SPIRE volume and to restore `spire-server-0
 
 ## B4 · Metrics and alerts (issue #11)
 
-Upgrade order on a running installation when rolling out `host-chart` `0.1.13`, `observability` `0.1.2`, `kube-state-metrics` `v2.20.0`, Argo CD controller metrics + strict ingress NetworkPolicy, and `otel-node-host-egress` (`docs/SPEC.md` 4.10, 6.10). Run with `infra/tunnel.sh <installation>` open in a second terminal.
+Upgrade order on a running installation when rolling out `host-chart` `0.1.14`, `observability` `0.1.3`, `kube-state-metrics` `v2.20.0`, Argo CD controller metrics + strict ingress NetworkPolicy, and `otel-node-host-egress` (`docs/SPEC.md` 4.10, 6.10). Run with `infra/tunnel.sh <installation>` open in a second terminal.
 
 | # | Step | Who | Command |
 |---|---|---|---|
 | 1 | Create the new mirror ECR repository | Coordinator | `TG_FILTER=./infra/cell make ausrollen INSTALLATION=<installation>` (creates `spiegel/registry.k8s.io/kube-state-metrics/kube-state-metrics` before `make spiegel` pushes to it) |
-| 2 | Mirror the new image and push both charts | Coordinator | `make spiegel INSTALLATION=<installation>` (mirrors `kube-state-metrics:v2.20.0`, pushes `paket/observability:0.1.2` and `paket/host-chart:0.1.13`, and prints both immutable digests) |
-| 3 | Pin both chart versions and digests in the manifest | Coordinator | Set `spec.host.chart` (`version: 0.1.13` and its printed digest) and `spec.host.observability` (`version: 0.1.2` and its printed digest) in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest) |
-| 4 | Apply `infra/cell-addons` | Coordinator | `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>` (enables Argo CD `controller.metrics`, applies `argocd-default-deny-ingress` + strict ingress policies, and updates `Application/host` to `0.1.13`) |
+| 2 | Mirror the new image and push both charts | Coordinator | `make spiegel INSTALLATION=<installation>` (mirrors `kube-state-metrics:v2.20.0`, pushes `paket/observability:0.1.3` and `paket/host-chart:0.1.14`, and prints both immutable digests) |
+| 3 | Pin both chart versions and digests in the manifest | Coordinator | Set `spec.host.chart` (`version: 0.1.14` and its printed digest) and `spec.host.observability` (`version: 0.1.3` and its printed digest) in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest) |
+| 4 | Apply `infra/cell-addons` | Coordinator | `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>` (enables Argo CD `controller.metrics`, applies `argocd-default-deny-ingress` + strict ingress policies, and updates `Application/host` to `0.1.14`) |
 | 5 | Sync and verify live signals | Coordinator | Wait for `Application/host` and `Application/observability` to report `Synced/Healthy`; confirm `otel-node` logs zero `/stats/summary` timeouts, query all six ceiling signal groups through `<metrics_query_url>/api/v1/query`, and with at least one Stream active confirm `<metrics_query_url>/api/v1/rules` lists `workspace.host.ceilings` (10 rules) with `WorkspaceHostCeilingMetricsAbsent` `inactive` |

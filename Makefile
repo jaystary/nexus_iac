@@ -57,6 +57,7 @@ pre-ci: toolchain
 	$(PYTHON) tools/ausrollen/vergleich.py --check
 	$(PYTHON) tools/toolchain/fetch_test.py
 	$(PYTHON) infra/host/observability/render_test.py
+	$(PYTHON) tools/ausrollen/otelcol_validate_test.py
 	$(PYTHON) infra/spiegel/age.py infra/spiegel/images.txt >/dev/null
 	$(PYTHON) infra/spiegel/consumers_test.py
 	tofu fmt -check -recursive $(ROOTS)
@@ -117,6 +118,7 @@ pre-ci: toolchain
 	$(PYTHON) infra/host/chart/ci/kata_test.py
 	$(PYTHON) infra/cell-addons/declaration_url_test.py
 	$(PYTHON) infra/cell-addons/rechte_test.py "$(WORK)"/children/*.yaml
+	$(PYTHON) tools/ausrollen/otelcol_validate.py $(HOST_GOLDEN) "$(WORK)/children/observability.yaml" "$(WORK)/second.yaml" "$(WORK)/second-observability.yaml"
 
 # Rewrites the committed render after an intended change of the host chart or of the example inputs.
 host-golden: toolchain

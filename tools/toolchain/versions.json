@@ -74,6 +74,19 @@
       }
     },
     {
+      "name": "otelcol-contrib",
+      "version": "0.164.0",
+      "released": "2026-10-26",
+      "source": "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/tag/v0.164.0",
+      "checksums": "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.164.0/otelcol-contrib_0.164.0_<platform>.tar.gz.sha256",
+      "platforms": {
+        "linux_amd64": {"url": "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.164.0/otelcol-contrib_0.164.0_linux_amd64.tar.gz", "member": "otelcol-contrib", "sha256": "f0c1ce9f661399beb4a58b711924716e08ea70c3802db0715fcfde3cbbada2d4"},
+        "linux_arm64": {"url": "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.164.0/otelcol-contrib_0.164.0_linux_arm64.tar.gz", "member": "otelcol-contrib", "sha256": "8bd4a7f443405522a2175cc1a8675f9e99cc047c7181b73461efd08efbba38d3"},
+        "darwin_amd64": {"url": "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.164.0/otelcol-contrib_0.164.0_darwin_amd64.tar.gz", "member": "otelcol-contrib", "sha256": "b53ab416e9a90625c1453692f1d3a3c4eba72904424e31516866f73064b65d4f"},
+        "darwin_arm64": {"url": "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.164.0/otelcol-contrib_0.164.0_darwin_arm64.tar.gz", "member": "otelcol-contrib", "sha256": "af6a0c56886e3cc36ccebe849fa167bad2bc47a97a48fd8497a0d6f93d0cf73a"}
+      }
+    },
+    {
       "name": "pyyaml",
       "version": "6.0.3",
       "released": "2025-09-25",

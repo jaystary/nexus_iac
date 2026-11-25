@@ -79,6 +79,24 @@ class Fetch(unittest.TestCase):
         self.assertEqual(names["jv"]["version"], "6.0.3")
         self.assertTrue({"linux_amd64", "linux_arm64", "darwin_arm64"} <= set(names["jv"]["platforms"]))
 
+    def test_committed_versions_json_pins_otelcol_contrib_matching_mirror_catalog(self):
+        repo = HERE.parents[1]
+        doc = json.loads(self.fetch.VERSIONS.read_text(encoding="utf-8"))
+        names = {t["name"]: t for t in self.fetch.tools(doc)}
+        self.assertIn("otelcol-contrib", names)
+        tool = names["otelcol-contrib"]
+        self.assertEqual(set(tool["platforms"]), {"linux_amd64", "linux_arm64", "darwin_amd64", "darwin_arm64"})
+
+        images = (repo / "infra/spiegel/images.txt").read_text(encoding="utf-8").splitlines()
+        prefix = "docker.io/otel/opentelemetry-collector-contrib:"
+        matches = [line.strip() for line in images if line.strip().startswith(prefix)]
+        self.assertEqual(len(matches), 1, f"expected one collector pin in images.txt, got {matches}")
+        catalog_version = matches[0][len(prefix):].split("@", 1)[0]
+        self.assertEqual(tool["version"], catalog_version)
+
+        upstream = json.loads((repo / "infra/host/observability/upstream.json").read_text(encoding="utf-8"))
+        self.assertEqual(tool["version"], upstream["components"]["collector"]["version"])
+
 
 if __name__ == "__main__":
     unittest.main()
