@@ -187,13 +187,23 @@ processors:
   transform/metrics:
     error_mode: propagate
     metric_statements:
-      - 'keep_keys(resource.attributes, ["factory", "cell", "stream", "task.id", "agent"])'
-      - 'set(scope.name, "fabrik")'
-      - 'set(scope.version, "")'
-      - 'keep_keys(scope.attributes, [])'
-      - 'set(metric.description, "")'
-      - 'set(metric.unit, "")'
-      - 'set(datapoint.exemplars, nil) where metric.type != METRIC_TYPE_SUMMARY'
+      - context: resource
+        statements:
+          - 'keep_keys(attributes, ["factory", "cell", "stream", "task.id", "agent"])'
+      - context: scope
+        statements:
+          - 'set(name, "fabrik")'
+          - 'set(version, "")'
+          - 'keep_keys(attributes, [])'
+      - context: metric
+        statements:
+          - 'set(description, "")'
+          - 'set(unit, "")'
+      - context: datapoint
+        conditions:
+          - 'metric.type != METRIC_DATA_TYPE_SUMMARY'
+        statements:
+          - 'set(exemplars, nil)'
 exporters:
   prometheus_remote_write/mimir:
     http:
