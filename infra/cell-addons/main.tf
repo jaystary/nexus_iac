@@ -389,7 +389,9 @@ locals {
 }
 
 # The release's render, read at plan and held to what it may hold. experiments.manifest would also diff the live objects
-# (`resources`, provider 3.1.0+) and never converge. No reference to the release or namespace, so it is read at plan.
+# (`resources`, provider 3.1.0+) and never converge. No reference to any managed resource, so under OpenTofu >= 1.12
+# (where ephemeral.aws_ecr_authorization_token.registry on provider "helm" no longer writes a pending plan change; OpenTofu #3897)
+# it is read and its postconditions are enforced at plan time.
 data "helm_template" "argocd" {
   name      = "argocd"
   namespace = "argocd"
@@ -509,8 +511,9 @@ import {
   id       = each.value
 }
 
-# The operator's render, like data.helm_template.argocd: read at plan, client-only with the cluster's version, and held to the
-# per-namespace boundary: the catalog's image only, no cluster-wide store, push or generator kind.
+# The operator's render, like data.helm_template.argocd: read and postcondition-checked at plan (no managed-resource
+# dependency; requires OpenTofu >= 1.12 alongside the ephemeral Helm registry token), client-only with the cluster's version,
+# and held to the per-namespace boundary: the catalog's image only, no cluster-wide store, push or generator kind.
 data "helm_template" "external_secrets" {
   count        = local.standalone ? 1 : 0
   name         = "external-secrets"

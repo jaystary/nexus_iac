@@ -314,7 +314,7 @@ Expected output: three `sha256:<64 hex>` digests and `(linux/arm64)` for `contro
 - `spec.workspaces.controller.image`: `{tag: <CTRL_TAG>, digest: <CTRL_DIGEST>}`
 - `spec.workspaces.rings."0".boundaryChart`: `{version: <BND_VER>, digest: <BND_DIGEST>}`
 
-If upgrading an existing host to host chart `0.1.14` and observability chart `0.1.3`, follow the five-step order in `## B4 · Metrics and alerts (issue #11)` below (`TG_FILTER=./infra/cell make ausrollen`, `make spiegel`, set both chart versions and digests in `infra/installationen/<installation>.yaml`, `TG_FILTER=./infra/cell-addons make ausrollen`, then sync `host` and `observability`).
+If upgrading an existing host to host chart `0.1.14` and observability chart `0.1.3`, follow the five-step order in `## B4 · Metrics and alerts (issue #11)` below (`TG_FILTER=./infra/cell make ausrollen`, `make spiegel`, set both chart versions and digests in `infra/installationen/<installation>.yaml`, `TG_FILTER=./infra/cell-addons make ausrollen` followed by a full `make ausrollen` so `infra/cell`'s `cell_identity.manifest_sha256` output updates, then sync `host` and `observability`).
 
 ### A6.2 · Generate and validate `installation.yaml`
 
@@ -405,7 +405,7 @@ host=Synced/Healthy
 installation=Synced/Healthy
 ```
 
-(If `host` was just upgraded to `0.1.12` or later and `ExternalSecret/git-token` in `<controllerNs>` is still waiting on retry backoff, run the force-sync command in A5.2.)
+(If `host` was just upgraded to `0.1.12` or later and `ExternalSecret/git-token` in `<controllerNs>` is still waiting on retry backoff, run the force-sync command in A5.2.) Because this step edits `infra/installationen/<installation>.yaml` and applies only `infra/cell-addons`, finish with a full `make ausrollen INSTALLATION=<installation>` (passing `KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>` if the Keycloak proxy is running) so `infra/cell`'s `cell_identity.manifest_sha256` output updates (`0` resource changes) and subsequent `make ausrollen-plan` is clean.
 
 ### A6.5 · Drift check
 
@@ -471,7 +471,7 @@ Expected output: `statefulset.apps/vc-probe condition met`, and `stream-probe=Sy
 
 **3. Human login (`kubectl oidc-login`), `auth whoami`, and `get ns` through `svc/entry`:**
 
-Read the installation CA from public `ConfigMap/<controllerNs>/git-ca` (the `zentrale-ca` certificate shared by Forgejo and Keycloak) and pin the Stream API server's live TLS serving certificate from the handshake through `svc/entry` instead of reading `Secret/zentrale-ca` or `Secret/vc-probe` (keeps private keys off the operator's machine; `kubectl` still enforces the pinned certificate's validity and `probe.<domain>` SAN; `$CA_DIR` is removed in step 6):
+Read the installation CA from public `ConfigMap/<controllerNs>/git-ca` (the `zentrale-ca` certificate shared by Forgejo and Keycloak) and pin the Stream API server's live TLS serving certificate from the handshake through `svc/entry` instead of reading `Secret/zentrale-ca` or `Secret/vc-probe` (keeps private keys off the operator's machine; `kubectl` still enforces the pinned certificate's validity and `probe.<domain>` SAN; `$CA_DIR` is removed in step 6). Because virtual RBAC reconciliation on a new Stream can lag behind control-plane readiness by up to one controller resync cycle, the block polls `auth can-i` for up to 360 s (5 s sleep, failing closed on timeout) before listing namespaces and proceeding to step 4:
 
 ```sh
 CA_DIR=$(mktemp -d)
@@ -484,8 +484,27 @@ ID_TOK=$(kubectl oidc-login get-token \
   --certificate-authority="$CA_DIR/inst-ca.pem" | jq -er '.status.token')
 vk() { kubectl --server=https://127.0.0.1:9443 --tls-server-name="probe.<domain>" \
   --certificate-authority="$CA_DIR/probe-ca.pem" --token="$ID_TOK" "$@"; }
-vk auth whoami
-vk get ns
+if [ -n "$ID_TOK" ] && vk auth whoami; then
+  elapsed=0; CAN_I=no
+  while :; do
+    if [ "$(vk auth can-i create pods -n default --request-timeout=10s 2>/dev/null || true)" = "yes" ] \
+      && [ "$(vk auth can-i delete pods -n default --request-timeout=10s 2>/dev/null || true)" = "yes" ]; then
+      CAN_I=yes
+      break
+    fi
+    [ "$elapsed" -ge 360 ] && break
+    sleep 5
+    elapsed=$((elapsed + 5))
+  done
+  if [ "$CAN_I" = "yes" ]; then
+    vk get ns
+  else
+    echo "timed out after ${elapsed}s waiting for virtual RBAC (auth can-i create/delete pods -n default)" >&2
+    false
+  fi
+else
+  false
+fi
 ```
 
 Expected output: `auth whoami` prints the user's `sub` and its `/<factory>/probe/admin` group; `get ns` lists virtual namespaces (`default`, `kube-system`, `kube-public`, `kube-node-lease`).
@@ -923,7 +942,7 @@ Upgrade order on a running installation when rolling out `host-chart` `0.1.14`, 
 | 1 | Create the new mirror ECR repository | Coordinator | `TG_FILTER=./infra/cell make ausrollen INSTALLATION=<installation>` (creates `spiegel/registry.k8s.io/kube-state-metrics/kube-state-metrics` before `make spiegel` pushes to it) |
 | 2 | Mirror the new image and push both charts | Coordinator | `make spiegel INSTALLATION=<installation>` (mirrors `kube-state-metrics:v2.20.0`, pushes `paket/observability:0.1.3` and `paket/host-chart:0.1.14`, and prints both immutable digests) |
 | 3 | Pin both chart versions and digests in the manifest | Coordinator | Set `spec.host.chart` (`version: 0.1.14` and its printed digest) and `spec.host.observability` (`version: 0.1.3` and its printed digest) in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest) |
-| 4 | Apply `infra/cell-addons` | Coordinator | `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>` (enables Argo CD `controller.metrics`, applies `argocd-default-deny-ingress` + strict ingress policies, and updates `Application/host` to `0.1.14`) |
+| 4 | Apply `infra/cell-addons` | Coordinator | `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>` (enables Argo CD `controller.metrics`, applies `argocd-default-deny-ingress` + strict ingress policies, and updates `Application/host` to `0.1.14`); then finish with a full `make ausrollen INSTALLATION=<installation>` (passing `KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>` if the Keycloak proxy is running) so `infra/cell`'s `cell_identity.manifest_sha256` output updates (`0` resource changes) and subsequent `make ausrollen-plan` is clean |
 | 5 | Sync and verify live signals | Coordinator | Wait for `Application/host` and `Application/observability` to report `Synced/Healthy`; confirm `otel-node` logs zero `/stats/summary` timeouts, query all six ceiling signal groups through `<metrics_query_url>/api/v1/query`, and with at least one Stream active confirm `<metrics_query_url>/api/v1/rules` lists `workspace.host.ceilings` (10 rules) with `WorkspaceHostCeilingMetricsAbsent` `inactive` |
 
 ## B5 · Kata, the sandboxed class and own pools (issue #12)
@@ -995,7 +1014,7 @@ Expected output: `PR #<n> status=success`, `statefulset.apps/vc-kata-probe condi
 
 **2. Run a `restricted` workload pod inside `vc-kata-probe` and verify Kata scheduling on `EC2NodeClass/sandboxed` (`m7i`):**
 
-Log in to `vc-kata-probe` via `svc/entry` (pinning the live TLS serving certificate as in A6.6 step 3; `$KATA_CA_DIR` is removed in step 6; if `oidc-login` returns `invalid_client` immediately after step 1, wait one `workspace-controller` resync cycle for `stream-kata-probe-login` to appear in Keycloak and retry), create pod `kata-check` using the mirrored Alpine digest (`infra/spiegel/images.txt`), and verify the synced host pod schedules with `runtimeClassName: kata-clh-runtime-rs` onto a `sandboxed` `m7i` node. While `kata-check` waits for `Ready`, inspect `kubectl --context "$I" -n kata-system get pods -o wide` and `kubectl --context "$I" -n stream-kata-probe get events --sort-by=.lastTimestamp` if needed to confirm `kata-deploy` connects to the API server and any pod attempt before the shim is installed records `FailedCreatePodSandBox` without falling back to `runc` (`docs/SPEC.md` §8 B5):
+Log in to `vc-kata-probe` via `svc/entry` (pinning the live TLS serving certificate as in A6.6 step 3; `$KATA_CA_DIR` is removed in step 6; if `oidc-login` returns `invalid_client` immediately after step 1, wait one `workspace-controller` resync cycle for `stream-kata-probe-login` to appear in Keycloak and retry), wait for virtual RBAC readiness (`auth can-i create/delete pods -n default`, up to 360 s with 5 s sleep, failing closed on timeout), create pod `kata-check` using the mirrored Alpine digest (`infra/spiegel/images.txt`), and verify the synced host pod schedules with `runtimeClassName: kata-clh-runtime-rs` onto a `sandboxed` `m7i` node. While `kata-check` waits for `Ready`, inspect `kubectl --context "$I" -n kata-system get pods -o wide` and `kubectl --context "$I" -n stream-kata-probe get events --sort-by=.lastTimestamp` if needed to confirm `kata-deploy` connects to the API server and any pod attempt before the shim is installed records `FailedCreatePodSandBox` without falling back to `runc` (`docs/SPEC.md` §8 B5):
 
 ```sh
 KATA_CA_DIR=$(mktemp -d)
@@ -1009,26 +1028,45 @@ KATA_TOK=$(kubectl oidc-login get-token \
 kvk() { kubectl --server=https://127.0.0.1:9443 --tls-server-name="kata-probe.<domain>" \
   --certificate-authority="$KATA_CA_DIR/kata-probe-ca.pem" --token="$KATA_TOK" "$@"; }
 
-REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
-ALPINE="$REGISTRY/spiegel/mirror.gcr.io/library/alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6"
-kvk -n default delete pod kata-check --ignore-not-found
-kvk -n default run kata-check --image="$ALPINE" --restart=Never --overrides="$(jq -nc --arg img "$ALPINE" '{
-  spec:{automountServiceAccountToken:false,terminationGracePeriodSeconds:10,
-  securityContext:{runAsNonRoot:true,runAsUser:1000,seccompProfile:{type:"RuntimeDefault"}},
-  containers:[{name:"kata-check",image:$img,command:["sleep","1800"],
-  securityContext:{allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]}}}]}}')"
-kvk -n default wait pod/kata-check --for=condition=Ready --timeout=600s
-
-HOST_POD=$(kubectl --context "$I" -n stream-kata-probe get pod kata-check-x-default-x-vc-kata-probe -o jsonpath='{.metadata.name}')
-test "$HOST_POD" = "kata-check-x-default-x-vc-kata-probe" \
-  && RC=$(kubectl --context "$I" -n stream-kata-probe get pod "$HOST_POD" -o jsonpath='{.spec.runtimeClassName}') \
-  && NODE=$(kubectl --context "$I" -n stream-kata-probe get pod "$HOST_POD" -o jsonpath='{.spec.nodeName}') \
-  && NODE_CLASS=$(kubectl --context "$I" get node "$NODE" -o jsonpath='{.metadata.labels.karpenter\.k8s\.aws/ec2nodeclass}') \
-  && INST_TYPE=$(kubectl --context "$I" get node "$NODE" -o jsonpath='{.metadata.labels.node\.kubernetes\.io/instance-type}') \
-  && printf 'pod=%s runtimeClass=%s node=%s nodeClass=%s instanceType=%s\n' "$HOST_POD" "$RC" "$NODE" "$NODE_CLASS" "$INST_TYPE" \
-  && test "$RC" = "kata-clh-runtime-rs" \
-  && test "$NODE_CLASS" = "sandboxed" \
-  && case "$INST_TYPE" in m7i.*) true ;; *) echo "unexpected instance type: $INST_TYPE" >&2; false ;; esac
+if [ -n "$KATA_TOK" ] && kvk auth whoami >/dev/null; then
+  elapsed=0; CAN_I=no
+  while :; do
+    if [ "$(kvk auth can-i create pods -n default --request-timeout=10s 2>/dev/null || true)" = "yes" ] \
+      && [ "$(kvk auth can-i delete pods -n default --request-timeout=10s 2>/dev/null || true)" = "yes" ]; then
+      CAN_I=yes
+      break
+    fi
+    [ "$elapsed" -ge 360 ] && break
+    sleep 5
+    elapsed=$((elapsed + 5))
+  done
+  if [ "$CAN_I" = "yes" ]; then
+    REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry) \
+      && ALPINE="$REGISTRY/spiegel/mirror.gcr.io/library/alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6" \
+      && kvk -n default delete pod kata-check --ignore-not-found \
+      && kvk -n default run kata-check --image="$ALPINE" --restart=Never --overrides="$(jq -nc --arg img "$ALPINE" '{
+        spec:{automountServiceAccountToken:false,terminationGracePeriodSeconds:10,
+        securityContext:{runAsNonRoot:true,runAsUser:1000,seccompProfile:{type:"RuntimeDefault"}},
+        containers:[{name:"kata-check",image:$img,command:["sleep","1800"],
+        securityContext:{allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]}}}]}}')" \
+      && kvk -n default wait pod/kata-check --for=condition=Ready --timeout=600s \
+      && HOST_POD=$(kubectl --context "$I" -n stream-kata-probe get pod kata-check-x-default-x-vc-kata-probe -o jsonpath='{.metadata.name}') \
+      && test "$HOST_POD" = "kata-check-x-default-x-vc-kata-probe" \
+      && RC=$(kubectl --context "$I" -n stream-kata-probe get pod "$HOST_POD" -o jsonpath='{.spec.runtimeClassName}') \
+      && NODE=$(kubectl --context "$I" -n stream-kata-probe get pod "$HOST_POD" -o jsonpath='{.spec.nodeName}') \
+      && NODE_CLASS=$(kubectl --context "$I" get node "$NODE" -o jsonpath='{.metadata.labels.karpenter\.k8s\.aws/ec2nodeclass}') \
+      && INST_TYPE=$(kubectl --context "$I" get node "$NODE" -o jsonpath='{.metadata.labels.node\.kubernetes\.io/instance-type}') \
+      && printf 'pod=%s runtimeClass=%s node=%s nodeClass=%s instanceType=%s\n' "$HOST_POD" "$RC" "$NODE" "$NODE_CLASS" "$INST_TYPE" \
+      && test "$RC" = "kata-clh-runtime-rs" \
+      && test "$NODE_CLASS" = "sandboxed" \
+      && case "$INST_TYPE" in m7i.*) true ;; *) echo "unexpected instance type: $INST_TYPE" >&2; false ;; esac
+  else
+    echo "timed out after ${elapsed}s waiting for virtual RBAC (auth can-i create/delete pods -n default)" >&2
+    false
+  fi
+else
+  false
+fi
 ```
 
 Expected output: `pod/kata-check condition met`, followed by `pod=kata-check-x-default-x-vc-kata-probe runtimeClass=kata-clh-runtime-rs node=<node> nodeClass=sandboxed instanceType=<m7i-type>`, where `<m7i-type>` is an `m7i` type within the pool's 4 vCPU (for example `m7i.large` or `m7i.xlarge`, under the `4 CPU / 16Gi` pool ceiling).
@@ -1325,7 +1363,7 @@ Confirm `IMG_DIGEST` equals `sha256:9b81b07b3ed79b2d5ac81f0088429d8848d3da406663
 
 1. Pass 1 (`spec.core.kernelReady: false`, `spec.workspaces.installationReady: false`): apply `infra/external-secrets`, `infra/cell-addons`, `infra/datenbank`, `infra/zentrale/wurzel` (whose existing `zentrale` `datenbank-rollen` `pre-install,pre-upgrade` hook Job creates RDS database `kern` and roles `kern_owner`/`kern_node` alongside `keycloak`/`forgejo` using `zentrale`'s RDS master login; namespace `core` never holds `rds!db-*`), `infra/zentrale/keycloak`, and run `python3 infra/forgejo-bau/bootstrap.py <installation>` (which creates the read-only `nexus-kernel-git` account and writes its token to `fabrik/<factory>/<installation>/core/forge-token`). **Pass-order guarantee:** `infra/external-secrets` must be applied **after** `spec.core` is added to `infra/installationen/<installation>.yaml` (if applied before `spec.core` is present, the `zentrale` ESO role lacks `ReadKernDbRoles` and the `datenbank-rollen` Job runs into its deadline); and with `spec.core` declared, `infra/zentrale/wurzel` must run **after** `infra/cell-addons` (`terragrunt.hcl` enforces this in `make ausrollen`, and manual `TG_FILTER` runs must keep the same order). Before `helm_release.zentrale` installs or upgrades, `terraform_data.kern_db_secrets` (`depends_on`) polls Secrets Manager metadata (`describe-secret`, never `get-secret-value`) every 5 s for up to 5 min (`KERN_DB_WAIT_TIMEOUT`, `KERN_DB_WAIT_INTERVAL`) until `Application/host`'s `PushSecret/kern-migration-db` and `PushSecret/kern-node-db` in namespace `core` have created active `AWSCURRENT` versions (with `DeletedDate` unset) for `fabrik/<factory>/<installation>/core/kern-migration-db` and `fabrik/<factory>/<installation>/core/kern-node-db`. This holds both on the first core-enabled install and on every subsequent Zentrale chart, values, or `rotation` upgrade: if either entry is missing, lacks `AWSCURRENT`, or is pending deletion, `infra/zentrale/wurzel` fails before `helm_release.zentrale` starts its `datenbank-rollen` hook instead of hanging until Helm's timeout (to force a re-check on a retry after an unrelated Helm failure without input changes, pass `-replace='terraform_data.kern_db_secrets[0]'`). On standalone installations (without `spec.core`), `terraform_data.kern_db_secrets` is absent (`count = 0`); on a no-op `make ausrollen-plan`, it produces zero diff.
 2. Generate `installation.yaml` (now carrying `installation.core` and `identity.tokenProxyPath`) via `infra/installation` (A6.2) and merge its pull request onto `main` of `spec.git.declarationRepo` (A6.3) **before** flipping `spec.workspaces.installationReady: true` (because `infra/cell-addons/installation.tf` sets `controller.caBundles.metricsConfigMap` and `controller.networkPolicy.metricsQueryEgress`, which `charts/installation` validates against `installation.core` on `main`).
-3. Pass 2: once `Certificate/observability/mimir-tls` and `Certificate/zentrale/forgejo-tls` are both `Ready=True` and `installation.yaml` with `core` is on `main`, set `spec.core.kernelReady: true` and `spec.workspaces.installationReady: true` in `infra/installationen/<installation>.yaml`, then apply `infra/cell-addons`. Prove kernel `/readyz` 200 via Deployment `Available` and pod `Ready` (the kubelet's HTTPS readiness probe against `/readyz` **is** the `/readyz` call; `/readyz` reads only the PostgreSQL journal, never S3 blobs; do **not** use `kubectl get --raw …/services/nexus-kernel-node:8443/proxy/readyz` because control-plane interfaces are intentionally denied by `nexus-kernel-node`'s NetworkPolicy, and do **not** widen `core` ingress):
+3. Pass 2: once `Certificate/observability/mimir-tls` and `Certificate/zentrale/forgejo-tls` are both `Ready=True` and `installation.yaml` with `core` is on `main`, set `spec.core.kernelReady: true` and `spec.workspaces.installationReady: true` in `infra/installationen/<installation>.yaml`, then apply `infra/cell-addons` (finish with a full `make ausrollen INSTALLATION=<installation>`, passing `KEYCLOAK_PROXY=http://127.0.0.1:<proxyPort>` if the Keycloak proxy is running, so `infra/cell`'s `cell_identity.manifest_sha256` output updates with `0` resource changes and subsequent `make ausrollen-plan` is clean). Prove kernel `/readyz` 200 via Deployment `Available` and pod `Ready` (the kubelet's HTTPS readiness probe against `/readyz` **is** the `/readyz` call; `/readyz` reads only the PostgreSQL journal, never S3 blobs; do **not** use `kubectl get --raw …/services/nexus-kernel-node:8443/proxy/readyz` because control-plane interfaces are intentionally denied by `nexus-kernel-node`'s NetworkPolicy, and do **not** widen `core` ingress):
 
 ```sh
 TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>
