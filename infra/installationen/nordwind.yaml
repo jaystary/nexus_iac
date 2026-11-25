@@ -121,7 +121,7 @@ spec:
   factory: werk
   host:
     chart:
-      version: 0.1.18
+      version: 0.1.19
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     observability:
       version: 0.1.4

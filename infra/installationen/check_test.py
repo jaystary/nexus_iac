@@ -297,7 +297,7 @@ class CoreKeys(unittest.TestCase):
 
         def short_commit(spec):
             spec["core"] = sample_core()
-            spec["core"]["kernelChart"]["commit"] = "5ae84e0"
+            spec["core"]["kernelChart"]["commit"] = "0851cfc"
         one(self, short_commit, "$.spec.core.kernelChart.commit")
 
     def test_spiffe_paths_forbid_stream_prefix_and_collision(self):
@@ -612,7 +612,7 @@ class CoreKeys(unittest.TestCase):
             }
         self.assertEqual(findings(valid_publish), [])
 
-        # subjects is optional (controller's built-in publish right comes from nexus_v2@5ae84e0).
+        # subjects is optional (controller's built-in publish right comes from nexus_v2@0851cfc).
         def valid_publish_no_subjects(spec):
             valid_publish(spec)
             spec["core"]["publish"].pop("subjects")

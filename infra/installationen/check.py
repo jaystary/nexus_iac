@@ -417,7 +417,7 @@ W1_ADAPTER_GATE_CLASS_FLOORS = (
 
 
 def _validate_operator_call(name, idx, entry, ctrl_spiffe, stream_prefix, stream_pattern, factory):
-    """Enforce nexus_v2@5ae84e0 _input.tpl, kernel-node config.rs, and lib.rs beyond() guards on one spec.core.operatorCalls entry."""
+    """Enforce nexus_v2@0851cfc _input.tpl, kernel-node config.rs, and lib.rs beyond() guards on one spec.core.operatorCalls entry."""
     out = []
     if not isinstance(entry, dict):
         return out

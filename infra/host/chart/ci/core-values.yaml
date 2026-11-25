@@ -21,12 +21,12 @@ spec:
         name: workspace-own-node
         unit: node-s
     kernelChart:
-      commit: 5ae84e02b77e1023823203c61d15f15aff50fc8e
+      commit: 0851cfc18ce08b3b364132c31ffd60fa8ceda601
       version: 0.1.0
       digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     kernelImage:
       tag: 0.1.0
-      digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      digest: sha256:fce54d972819c2cfeec1508dc1186b69b5511e94f8ba4db3d778d475cd3230b1
     # AWS KMS Ed25519 signing under EKS Pod Identity (nexus_v2@1dc0962 N60, Issue #45): spec.core.keyList omitted
     # so the public key and canonical digest flow automatically from infra/datenbank with zero manual copying.
     signer:

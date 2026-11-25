@@ -180,6 +180,9 @@ spec:
             {{- if .Values.secrets.forgeToken }}
             - {name: forge-token, mountPath: /var/run/nexus/forge-token, readOnly: true}
             {{- end }}
+            {{- if .Values.secrets.viewsKey }}
+            - {name: views-key, mountPath: /var/run/nexus/views-key, readOnly: true}
+            {{- end }}
             {{- if .Values.secrets.databaseCa }}
             - {name: database-ca, mountPath: /etc/nexus/database, readOnly: true}
             {{- end }}
@@ -211,6 +214,10 @@ spec:
         {{- if .Values.secrets.forgeToken }}
         - name: forge-token
           secret: {secretName: {{ .Values.secrets.forgeToken | quote }}, defaultMode: 0440}
+        {{- end }}
+        {{- if .Values.secrets.viewsKey }}
+        - name: views-key
+          secret: {secretName: {{ .Values.secrets.viewsKey | quote }}, defaultMode: 0440}
         {{- end }}
         {{- if .Values.secrets.databaseCa }}
         - name: database-ca

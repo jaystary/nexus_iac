@@ -137,9 +137,15 @@ the declarations never bring it, and empty none, so every such change closes. */
 {{- end -}}
 {{- $_ := set $input "authority_repository" (.declarations | default "") -}}
 {{- end -}}
+{{- /* Feature: N21a. The cursor key of the views from its Secret, which the views need. */ -}}
+{{- if .Values.secrets.viewsKey -}}
+{{- $_ := set $input "views_key" "/var/run/nexus/views-key/key" -}}
+{{- else if hasKey .Values.declarations "views" -}}
+{{- fail "declarations.views needs secrets.viewsKey, the Secret of the cursor key" -}}
+{{- end -}}
 {{- $_ := required "declarations.keys is the key list of the Cell" .Values.declarations.keys -}}
 {{- range $member, $value := omit .Values.declarations "calls" -}}
-{{- if or (hasKey $input $member) (eq $member "forge") -}}
+{{- if or (hasKey $input $member) (eq $member "forge") (eq $member "views_key") -}}
 {{- fail (printf "declarations.%s is the chart's: it comes from the values of the installation" $member) -}}
 {{- end -}}
 {{- $_ := set $input $member $value -}}
