@@ -130,7 +130,8 @@ data "aws_eks_cluster" "cell" {
     # Checked directly on the split segments (so a scheme is refused also while spec.identity.streams is empty):
     # exactly /{factory}/{stream}/{role} so ebene1 is strictly the factory root and ebene2 is strictly per-Stream under FGAP v2.
     precondition {
-      condition     = local.schema_segments == ["{factory}", "{stream}", "{role}"]
+      # Compared as text: `==` between the list of split() and a tuple literal is false even when the elements are equal.
+      condition     = join("/", local.schema_segments) == "{factory}/{stream}/{role}"
       error_message = "spec.identity.groupScheme must split to the three segments {factory}, {stream}, {role} (e.g. /{factory}/{stream}/{role})."
     }
     precondition {
