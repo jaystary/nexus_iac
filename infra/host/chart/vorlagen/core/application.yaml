@@ -346,8 +346,9 @@ spec:
             databaseCa: kern-db-ca
             objectStore: ""
             forgeToken: forge-token
-            # Optional in nexus_v2@60f28c5 (N21a): pinned empty so enterprise values cannot inject a Secret name until views are declared by the installation.
-            viewsKey: ""
+            # Cursor sealing key (Issue #71, nexus_v2@60f28c5 N21a): pinned to the installation's own Secret synced by
+            # ExternalSecret/kern-views-key so declarations.views renders while enterprise values cannot substitute another Secret.
+            viewsKey: kern-views-key
           spire:
             helper: {{ printf "%s/spiegel/ghcr.io/spiffe/spiffe-helper@sha256:58f28329f6be32ab5a80248931845157d858f0aebdf7e462217a43f019e3452f" .Values.installation.registry | quote }}
             driver: csi.spiffe.io

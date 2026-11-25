@@ -1221,6 +1221,13 @@
                 "digest": {"description": "OCI manifest digest of the kernel-node image.", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
               }
             },
+            "viewsKeyVersion": {
+              "description": "Write-only rotation counter for the kernel views cursor sealing key in Secrets Manager (fabrik/<factory>/<installation>/core/kern-views-key, 64 lowercase hex digits encrypted under the installation's KMS key ebs_key_arn; Issue #71). Increment by 1 and apply infra/external-secrets to rotate without storing any secret in state.",
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "x-wirkung": {"kosten": "0.40 USD/month for one Secrets Manager secret plus KMS Decrypt calls", "riskClass": 2, "aenderbar": "jederzeit"}
+            },
             "keyList": {
               "description": "Optional static verification key list (declarations.keys of the kernel and ConfigMap/nexus-cell-key-list in controller.namespace; public Ed25519 keys only, never private key material). Omit when spec.core.signer.kms is true so the declared AWS KMS Ed25519 key's public half flows automatically from infra/datenbank with zero manual copying; if provided alongside signer.kms: true, supplies additional static verification keys (e.g. rotated/retired keys or fact-block/statement keys) merged with the active KMS key. Required when spec.core.signer.endpoint is set.",
               "type": "object",

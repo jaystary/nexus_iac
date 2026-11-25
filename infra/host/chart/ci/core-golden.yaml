@@ -68698,7 +68698,7 @@ spec:
           migration: kern-migration-db
           objectStore: ""
           svid: ""
-          viewsKey: ""
+          viewsKey: kern-views-key
         serviceAccount: nexus-kernel-node
         shutdown:
           drainMs: 20000
@@ -69140,6 +69140,42 @@ spec:
       kubelet:
         config:
           podPidsLimit: 4096
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: werk
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+  name: kern-views-key
+  namespace: core
+spec:
+  data:
+  - remoteRef:
+      key: fabrik/werk/nordwind/core/kern-views-key
+      property: key
+    secretKey: key
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    name: kern-views-key
+    template:
+      data:
+        key: '{{ .key }}'
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: werk
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1125-core
+      type: Opaque
 ---
 # Source: host-chart/templates/host.yaml
 ---

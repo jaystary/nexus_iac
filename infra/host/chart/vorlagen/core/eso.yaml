@@ -133,4 +133,42 @@ spec:
         kind: SecretStore
       remoteKey: {{ .Values.installation.secretPraefix }}/core/kern-node-db
       conversionStrategy: None
+---
+# Cursor sealing key (64 lowercase hex digits) for nexus-kernel-node views (Issue #71, nexus_v2 N21a).
+# Generated write-only by infra/external-secrets under the installation's KMS key (ebs_key_arn); read
+# identically by every replica as /var/run/nexus/views-key/key.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: kern-views-key
+  namespace: core
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: kern-views-key
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1125-core
+      data:
+        key: '{{ `{{ .key }}` }}'
+  data:
+    - secretKey: key
+      remoteRef:
+        key: {{ .Values.installation.secretPraefix }}/core/kern-views-key
+        property: key
 {{- end }}

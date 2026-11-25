@@ -1021,6 +1021,20 @@ def manifest_findings(paths, schema):
                         f"{path.name}: external-secrets/eingabe/{path.name} {section}.{ctrl_ns} "
                         f"must not declare {c_secret!r} (owned solely by infra/zentrale/keycloak)"
                     )
+        if isinstance(dig(doc, "spec", "core"), dict) and es_file.is_file():
+            es_doc = parse_yaml(es_file.read_text(encoding="utf-8"))
+            if not isinstance(dig(es_doc, "namensraeume"), dict) or "core" not in es_doc["namensraeume"]:
+                out.append(
+                    f"{path.name}: external-secrets/eingabe/{path.name} namensraeume must include 'core' "
+                    "when spec.core is declared"
+                )
+            for section in ("namensraeume", "uebernahme", "erzeugen"):
+                sec_entry = dig(es_doc, section, "core")
+                if isinstance(sec_entry, (list, dict)) and "kern-views-key" in sec_entry:
+                    out.append(
+                        f"{path.name}: external-secrets/eingabe/{path.name} {section}.core "
+                        "must not declare 'kern-views-key' (owned solely by infra/external-secrets)"
+                    )
         if port is not None:
             if port in ports:
                 out.append(f"{path.name}: tunnelPort {port} is also used by {ports[port]}")

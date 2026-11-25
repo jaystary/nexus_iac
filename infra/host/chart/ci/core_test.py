@@ -92,11 +92,12 @@ ENTERPRISE_OWNED_KERNEL_PATHS = frozenset({
     ("declarations", "calls"),
     ("declarations", "bindings"),
     ("declarations", "adapters"),
+    ("declarations", "views"),
 })
 # Optional kernel-node declarations in the closed 21-member declarations allow-list of nexus_v2@60f28c5 kernel/deploy
 # 0.2.0 that neither the host chart nor W2 enterprise generation emits yet: kept absent from valuesObject (passing
-# empty {} or [] fails _input.tpl for views or crashes kernel-node startup for structured declarations) and refused
-# in kernel/enterprise.generated.yaml at PR time by workspace-controller check's fail-closed allow-list.
+# empty {} or [] crashes kernel-node startup for structured declarations) and refused in kernel/enterprise.generated.yaml
+# at PR time by workspace-controller check's fail-closed allow-list.
 KERNEL_OPTIONAL_DECLARED_PATHS = frozenset({
     ("declarations", "duties"),
     ("declarations", "four_eyes"),
@@ -107,7 +108,6 @@ KERNEL_OPTIONAL_DECLARED_PATHS = frozenset({
     ("declarations", "principles"),
     ("declarations", "questions"),
     ("declarations", "tables"),
-    ("declarations", "views"),
     ("declarations", "windows"),
 })
 UNWRITTEN_KERNEL_PATHS = ENTERPRISE_OWNED_KERNEL_PATHS | KERNEL_OPTIONAL_DECLARED_PATHS
@@ -401,6 +401,14 @@ def sample_enterprise_generated_yaml(trust_domain="nordwind.example.org", factor
             "rule_sets": [
                 {"name": "vertragsfrist", "version": "1.0.0", "verlaengerungsdauer": None},
             ],
+            "views": [
+                {
+                    "view": "runs",
+                    "over": "run",
+                    "fields": ["chain", "capability", "version", "stream", "began", "end"],
+                    "filters": ["capability", "end"],
+                }
+            ],
         },
         "streams": {
             "reads": ["vertragsfrist"],
@@ -416,6 +424,9 @@ class CoreHostChartTest(unittest.TestCase):
         cls.core_by_id = by_id(cls.core)
 
     def test_standalone_golden_has_zero_core_objects(self):
+        standalone_raw = STANDALONE_GOLDEN.read_text(encoding="utf-8")
+        self.assertNotIn("kern-views-key", standalone_raw)
+        self.assertNotIn("viewsKey", standalone_raw)
         for d in self.standalone:
             ns = d["metadata"].get("namespace")
             name = d["metadata"]["name"]
@@ -429,6 +440,7 @@ class CoreHostChartTest(unittest.TestCase):
                     ("ConfigMap", "metrics-ca"),
                     ("ConfigMap", "nexus-cell-key-list"),
                     ("ExternalSecret", "forge-token"),
+                    ("ExternalSecret", "kern-views-key"),
                     ("Gateway", "model-gateway"),
                     ("Gateway", "model-gateway-internal"),
                     ("Deployment", "gateway-ratelimit"),
@@ -626,7 +638,7 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual(vals["serviceAccount"], "nexus-kernel-node")
         self.assertEqual(vals["secrets"]["objectStore"], "")
         self.assertEqual(vals["secrets"]["forgeToken"], "forge-token")
-        self.assertEqual(vals["secrets"]["viewsKey"], "")
+        self.assertEqual(vals["secrets"]["viewsKey"], "kern-views-key")
         self.assertEqual(vals["secrets"]["database"], "kern-node-db")
         self.assertEqual(vals["secrets"]["migration"], "kern-migration-db")
         self.assertNotEqual(vals["secrets"]["database"], vals["secrets"]["migration"])
@@ -677,6 +689,16 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn("sslmode", url_tpl)
         forge_es = self.core_by_id[("ExternalSecret", "core", "forge-token")]
         self.assertEqual(forge_es["spec"]["data"][0]["remoteRef"]["key"], "fabrik/werk/nordwind/core/forge-token")
+        views_es = self.core_by_id[("ExternalSecret", "core", "kern-views-key")]
+        self.assertEqual(views_es["spec"]["secretStoreRef"], {"kind": "SecretStore", "name": "secrets-manager"})
+        self.assertEqual(views_es["spec"]["target"]["name"], "kern-views-key")
+        self.assertEqual(views_es["spec"]["target"]["creationPolicy"], "Owner")
+        self.assertEqual(views_es["spec"]["target"]["deletionPolicy"], "Retain")
+        self.assertEqual(
+            views_es["spec"]["data"],
+            [{"secretKey": "key", "remoteRef": {"key": "fabrik/werk/nordwind/core/kern-views-key", "property": "key"}}],
+        )
+        self.assertEqual(views_es["spec"]["target"]["template"]["data"], {"key": "{{ .key }}"})
         self.assertFalse(
             any((d.get("metadata") or {}).get("annotations", {}).get("argocd.argoproj.io/hook") for d in self.core),
             "host chart must not rely on Argo CD hooks (kern roles run inside zentrale release datenbank-rollen)",
@@ -776,6 +798,8 @@ class CoreHostChartTest(unittest.TestCase):
             boot_input_raw = boot_docs[("ConfigMap", None, "t-input")]["data"]["input.json"]
             boot_input = json.loads(boot_input_raw)
             self.assertEqual(boot_input["authority_repository"], "nordwind/declarations")
+            self.assertEqual(boot_input["views_key"], "/var/run/nexus/views-key/key")
+            self.assertNotIn("views", boot_input)
             self.assertNotIn("svid", boot_input)
             self.assertEqual(boot_input["publish"], {"chain": "authority/blobs", "task": "betrieb/authority", "max": 786423})
             self.assertEqual(boot_input["gate"], {"digest": DEFAULT_GATE_DIGEST, "rules": DEFAULT_GATE_RULES})
@@ -904,7 +928,18 @@ class CoreHostChartTest(unittest.TestCase):
                 hashlib.sha256(merged_input_raw.encode("utf-8")).hexdigest(),
             )
             self.assertEqual(merged_input["authority_repository"], "nordwind/declarations")
+            self.assertEqual(merged_input["views_key"], "/var/run/nexus/views-key/key")
+            self.assertEqual(merged_input["views"], ent_fixture["declarations"]["views"])
             self.assertEqual(merged_input["svid"], "/var/run/nexus/svid")
+            merged_node_c = dep["spec"]["template"]["spec"]["containers"][0]
+            self.assertIn(
+                {"name": "views-key", "mountPath": "/var/run/nexus/views-key", "readOnly": True},
+                merged_node_c["volumeMounts"],
+            )
+            self.assertIn(
+                {"name": "views-key", "secret": {"secretName": "kern-views-key", "defaultMode": 0o440}},
+                dep["spec"]["template"]["spec"]["volumes"],
+            )
             self.assertEqual(merged_input["authority"], ent_fixture["declarations"]["authority"])
             self.assertEqual(merged_input["capabilities"], ent_fixture["declarations"]["capabilities"])
             self.assertEqual(merged_input["rule_sets"], ent_fixture["declarations"]["rule_sets"])
@@ -1002,7 +1037,11 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertEqual(node_c["lifecycle"]["preStop"]["sleep"]["seconds"], 5)
             self.assertIn({"name": "NEXUS_NODE_SHUTDOWN_MS", "value": "20000"}, node_c["env"])
             self.assertEqual(defended_dep["spec"]["template"]["spec"]["serviceAccountName"], "nexus-kernel-node")
-            self.assertNotIn("views-key", [v["name"] for v in defended_dep["spec"]["template"]["spec"]["volumes"]])
+            self.assertIn(
+                {"name": "views-key", "secret": {"secretName": "kern-views-key", "defaultMode": 0o440}},
+                defended_dep["spec"]["template"]["spec"]["volumes"],
+            )
+            self.assertNotIn("evil-views-key", yaml.safe_dump(defended_dep))
             self.assertEqual(defended_docs[("NetworkPolicy", None, "t-node")], merged_docs[("NetworkPolicy", None, "t-node")])
             self.assertEqual(defended_input, merged_input)
 
@@ -1120,6 +1159,7 @@ class CoreHostChartTest(unittest.TestCase):
             p1_by_id = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
         self.assertIn(("Gateway", "core-gateway", "model-gateway"), p1_by_id)
         self.assertIn(("SecretStore", "core", "secrets-manager"), p1_by_id)
+        self.assertIn(("ExternalSecret", "core", "kern-views-key"), p1_by_id)
         self.assertNotIn(("ConfigMap", "ws-ctrl", "nexus-cell-key-list"), p1_by_id)
         self.assertNotIn(("Application", "argocd", "kernel"), p1_by_id)
         self.assertNotIn(("ExternalSecret", "core", "kern-node-db"), p1_by_id)

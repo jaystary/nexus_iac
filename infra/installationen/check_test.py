@@ -1163,6 +1163,41 @@ class CoreKeys(unittest.TestCase):
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(f"{section}.ws-ctrl must not declare 'workspace-connect-oauth2'", found[0])
 
+    def test_views_key_version_and_dual_writer_refused(self):
+        import shutil
+        import tempfile
+
+        def valid_v2(spec):
+            spec["core"] = sample_core()
+            spec["core"]["viewsKeyVersion"] = 2
+        self.assertEqual(findings(valid_v2), [])
+
+        def zero_ver(spec):
+            spec["core"] = sample_core()
+            spec["core"]["viewsKeyVersion"] = 0
+        one(self, zero_ver, "$.spec.core.viewsKeyVersion")
+
+        for label, body, want in (
+            ("missing-core", "namensraeume:\n  ws-ctrl:\n    - git-token\n", "namensraeume must include 'core'"),
+            ("namensraeume", "namensraeume:\n  core:\n    - forge-token\n    - kern-views-key\n", "namensraeume.core must not declare 'kern-views-key'"),
+            ("uebernahme", "namensraeume:\n  core:\n    - forge-token\nuebernahme:\n  core:\n    - kern-views-key\n", "uebernahme.core must not declare 'kern-views-key'"),
+            ("erzeugen", "namensraeume:\n  core:\n    - forge-token\nerzeugen:\n  core:\n    kern-views-key:\n      zufall:\n        - key\n", "erzeugen.core must not declare 'kern-views-key'"),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="nw-vk-dup-") as tmp:
+                base = pathlib.Path(tmp)
+                (base / "installationen").mkdir()
+                (base / "konten").mkdir()
+                (base / "external-secrets" / "eingabe").mkdir(parents=True)
+                shutil.copy2(HERE / "harbor.yaml", base / "installationen" / "harbor.yaml")
+                shutil.copy2(HERE.parent / "konten" / "999988887777.yaml", base / "konten" / "999988887777.yaml")
+                (base / "external-secrets" / "eingabe" / "harbor.yaml").write_text(
+                    "installation: harbor\n" + body,
+                    encoding="utf-8",
+                )
+                found = check.manifest_findings([base / "installationen" / "harbor.yaml"], SCHEMA)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(want, found[0])
+
     def test_spec_core_forbidden_on_disposable_rebuild(self):
         def add_core_rebuild(spec):
             spec["wiederaufbauVon"] = "nordwind"

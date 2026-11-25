@@ -74,6 +74,27 @@ class Root(unittest.TestCase):
                 '[for n in ["kern-migration-db", "kern-node-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/core/${n}-??????"]',
                 '["arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/core/*"]',
             ),
+            "kern views key KMS decrypt for every namespace": TF.replace('local.has_core && each.key == "core"', "local.has_core"),
+            "kern views key KMS decrypt widened to key/*": TF.replace(
+                "Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]",
+                'Resource = ["arn:aws:kms:${local.spec.region}:${local.spec.account}:key/*"]',
+            ),
+            "kern views key KMS decrypt without SecretARN condition": TF.replace(
+                '          "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.kern_views_key[0].arn\n',
+                "",
+            ),
+            "kern views key KMS decrypt without ViaService condition": TF.replace(
+                '          "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"\n',
+                "",
+            ),
+            "kern views key without installation KMS key": TF.replace(
+                "  kms_key_id              = data.terraform_remote_state.cell[0].outputs.ebs_key_arn\n",
+                "",
+            ),
+            "kern views key secret name moved out of core": TF.replace(
+                'kern_views_key_name    = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
+                'kern_views_key_name    = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
+            ),
             "RDS master of every instance": TF.replace(rds, ""),
             "trust of every ServiceAccount": TF.replace("system:serviceaccount:${each.key}:external-secrets", "system:serviceaccount:*"),
             "no boundary": TF.replace("  permissions_boundary = aws_iam_policy.leser[each.key].arn\n", ""),
@@ -146,6 +167,8 @@ class Render(unittest.TestCase):
             store("core"),
             {"kind": "ExternalSecret", "metadata": {"name": "kern-node-db", "namespace": "core"},
              "spec": {"secretStoreRef": ref, "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX("core") + "kern-node-db"}}]}},
+            {"kind": "ExternalSecret", "metadata": {"name": "kern-views-key", "namespace": "core"},
+             "spec": {"secretStoreRef": ref, "data": [{"secretKey": "key", "remoteRef": {"key": PREFIX("core") + "kern-views-key", "property": "key"}}]}},
             {"kind": "PushSecret", "metadata": {"name": "kern-node-db", "namespace": "core"},
              "spec": {"secretStoreRefs": [ref], "dataTo": [{"remoteKey": PREFIX("core") + "kern-node-db"}]}},
             {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-kern-owner", "namespace": "zentrale", "annotations": hook_anns},
@@ -171,13 +194,16 @@ class Render(unittest.TestCase):
         retained_zentrale = copy.deepcopy(core_docs)
         retained_zentrale[-1]["spec"]["target"]["deletionPolicy"] = "Retain"
         self.assertTrue(ac.render_findings(e_core, spec_core, retained_zentrale, HOST_TF), "retained zentrale hook ExternalSecret read core DB role")
-        # Cross-namespace read from zentrale into any other core/* secret (such as forge-token) must fail.
+        # Cross-namespace read from zentrale into any other core/* secret (such as forge-token or kern-views-key) must fail.
         cross_zentrale_forge = copy.deepcopy(core_docs)
         cross_zentrale_forge[-1]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("core") + "forge-token"
         self.assertTrue(ac.render_findings(e_core, spec_core, cross_zentrale_forge, HOST_TF), "zentrale read core/forge-token")
+        cross_zentrale_views = copy.deepcopy(core_docs)
+        cross_zentrale_views[-1]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("core") + "kern-views-key"
+        self.assertTrue(ac.render_findings(e_core, spec_core, cross_zentrale_views, HOST_TF), "zentrale read core/kern-views-key")
         # Cross-namespace read from core into zentrale/* must fail.
         cross_core = copy.deepcopy(core_docs)
-        cross_core[-4]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("zentrale") + "keycloak-db"
+        cross_core[-5]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("zentrale") + "keycloak-db"
         self.assertTrue(ac.render_findings(e_core, spec_core, cross_core, HOST_TF), "core read zentrale secret")
         # Another namespace (argocd) still cannot read RDS master even with spec.core enabled.
         argocd_master = copy.deepcopy(core_docs) + [
