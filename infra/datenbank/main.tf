@@ -285,9 +285,49 @@ data "aws_iam_policy_document" "kern_blobs_assume" {
   }
 }
 
-# Least-privilege S3 blob policy (used as both policy and permissions boundary; Spec 05): content-addressed blobs are
-# write-once (If-None-Match: *) and read by digest, never deleted by the node. s3:ListBucket lets S3 answer 404
-# NoSuchKey instead of 403 AccessDenied for a missing blob (nexus_v2 kernel-node s3.rs).
+# Kernel Ed25519 KMS signing key (SPEC 4.11, 6.11, Issue #45): asymmetric ECC_NIST_EDWARDS25519 SIGN_VERIFY key.
+# Created only when spec.core is declared; never lifted in abbau_override.tf and always excluded on teardown
+# (terragrunt.hcl; deletion is scheduled by hand in step 5 like existing KMS keys). Key policy is managed separately
+# via aws_kms_key_policy.kern_signer so aws_iam_role.kern_blobs exists first with zero dependency cycle.
+resource "aws_kms_key" "kern_signer" {
+  count                    = local.has_core ? 1 : 0
+  description              = "Kernel Ed25519 signing key for ${var.installation}"
+  customer_master_key_spec = "ECC_NIST_EDWARDS25519"
+  key_usage                = "SIGN_VERIFY"
+  # Asymmetric KMS keys do not support automatic key rotation.
+
+  lifecycle {
+    # Never lifted in abbau_override.tf; teardown excludes aws_kms_key.kern_signer via -exclude (terragrunt.hcl).
+    prevent_destroy = true
+  }
+}
+
+data "aws_kms_public_key" "kern_signer" {
+  count  = local.has_core ? 1 : 0
+  key_id = aws_kms_key.kern_signer[0].arn
+
+  lifecycle {
+    postcondition {
+      condition     = self.customer_master_key_spec == "ECC_NIST_EDWARDS25519" && self.key_usage == "SIGN_VERIFY" && contains(self.signing_algorithms, "ED25519_SHA_512")
+      error_message = "aws_kms_key.kern_signer must be an ECC_NIST_EDWARDS25519 SIGN_VERIFY key supporting ED25519_SHA_512."
+    }
+    postcondition {
+      condition     = can(regex("^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$", replace(self.public_key, "/\\s+/", "")))
+      error_message = "aws_kms_public_key.kern_signer did not return a canonical 44-byte Ed25519 SPKI DER public key."
+    }
+  }
+}
+
+module "kern_signer_pubkey" {
+  count          = local.has_core ? 1 : 0
+  source         = "./ed25519"
+  public_key_b64 = data.aws_kms_public_key.kern_signer[0].public_key
+}
+
+# Least-privilege S3 blob + KMS Ed25519 signing policy (used as both policy and permissions boundary; Spec 05, Issues #13/#45):
+# content-addressed blobs are write-once (If-None-Match: *) and read by digest, never deleted by the node; s3:ListBucket lets
+# S3 answer 404 NoSuchKey instead of 403 AccessDenied for a missing blob (nexus_v2 kernel-node s3.rs); kms:Sign is scoped
+# solely to aws_kms_key.kern_signer with ED25519_SHA_512 (zero kms:GetPublicKey or wildcard resources on the pod role).
 resource "aws_iam_policy" "kern_blobs" {
   count = local.has_core ? 1 : 0
   name  = "${var.installation}-kern-blobs"
@@ -313,6 +353,13 @@ resource "aws_iam_policy" "kern_blobs" {
         Resource  = [data.terraform_remote_state.cell.outputs.ebs_key_arn]
         Condition = { StringEquals = { "kms:ViaService" = "s3.${local.spec.region}.amazonaws.com" } }
       },
+      {
+        Sid       = "KernelSignerKmsSign"
+        Effect    = "Allow"
+        Action    = ["kms:Sign"]
+        Resource  = [aws_kms_key.kern_signer[0].arn]
+        Condition = { StringEquals = { "kms:SigningAlgorithm" = "ED25519_SHA_512" } }
+      },
     ]
   })
 }
@@ -328,6 +375,67 @@ resource "aws_iam_role_policy_attachment" "kern_blobs" {
   count      = local.has_core ? 1 : 0
   role       = aws_iam_role.kern_blobs[0].name
   policy_arn = aws_iam_policy.kern_blobs[0].arn
+}
+
+# Key policy keeps account root for key administration while explicitly denying kms:Sign for every principal except
+# aws_iam_role.kern_blobs and unconditionally denying kms:CreateGrant (so no account admin, deploy role, or other
+# installation role with kms:* can sign gate/checkpoint records or mint grants).
+data "aws_iam_policy_document" "kern_signer_key" {
+  count = local.has_core ? 1 : 0
+  statement {
+    sid       = "EnableAccountIAMPermissions"
+    actions   = ["kms:*"]
+    resources = ["*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::${local.spec.account}:root"]
+    }
+  }
+  statement {
+    sid       = "AllowKernelNodeSign"
+    actions   = ["kms:Sign"]
+    resources = ["*"]
+    principals {
+      type        = "AWS"
+      identifiers = [aws_iam_role.kern_blobs[0].arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "kms:SigningAlgorithm"
+      values   = ["ED25519_SHA_512"]
+    }
+  }
+  statement {
+    sid       = "DenyNonKernelNodeSign"
+    effect    = "Deny"
+    actions   = ["kms:Sign"]
+    resources = ["*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "ArnNotEquals"
+      variable = "aws:PrincipalArn"
+      values   = [aws_iam_role.kern_blobs[0].arn]
+    }
+  }
+  statement {
+    sid       = "DenyCreateGrant"
+    effect    = "Deny"
+    actions   = ["kms:CreateGrant"]
+    resources = ["*"]
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+  }
+}
+
+resource "aws_kms_key_policy" "kern_signer" {
+  count  = local.has_core ? 1 : 0
+  key_id = aws_kms_key.kern_signer[0].id
+  policy = data.aws_iam_policy_document.kern_signer_key[0].json
 }
 
 resource "aws_eks_pod_identity_association" "kern_blobs" {
@@ -348,4 +456,19 @@ output "kern_blobs" {
     namespace       = local.kern_namespace
     service_account = local.kern_service_account
   } : null
+}
+
+output "kern_signer" {
+  description = "Kernel Ed25519 KMS signing key coordinates and raw 32-byte lowercase-hex public key when spec.core is declared; null in standalone mode."
+  value = local.has_core ? {
+    key_id         = aws_kms_key.kern_signer[0].key_id
+    key_arn        = aws_kms_key.kern_signer[0].arn
+    region         = local.spec.region
+    public_key_hex = module.kern_signer_pubkey[0].public_key_hex
+  } : null
+
+  precondition {
+    condition     = !local.has_core || module.kern_signer_pubkey[0].valid
+    error_message = "Failed to decode a valid non-zero 32-byte Ed25519 public key from aws_kms_public_key.kern_signer."
+  }
 }

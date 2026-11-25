@@ -143,6 +143,10 @@ resource "helm_release" "installation" {
       error_message = "spec.core is set and spec.workspaces.installationReady is true, but Mimir's public CA (Certificate observability/mimir-tls) is missing (observability_ca is null). Wait for Certificate/mimir-tls before enabling Application/installation."
     }
     precondition {
+      condition     = !local.has_core || (local.kernel_signer_kms ? local.kernel_ready : try(local.spec.core.keyList, null) != null)
+      error_message = "spec.core and spec.workspaces.installationReady are true, so ConfigMap/nexus-cell-key-list must be populated before workspace-controller starts: set spec.core.kernelReady: true when using KMS signing (spec.core.signer.kms: true), or provide spec.core.keyList otherwise."
+    }
+    precondition {
       condition     = local.installation_pin_valid
       error_message = "spec.workspaces.installationReady requires spec.git.declarationRepo, spec.workspaces.installationChart {commit, version, digest}, spec.workspaces.controller.image {tag, digest}, and spec.workspaces.rings.<id>.boundaryChart {version, digest}."
     }

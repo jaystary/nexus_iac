@@ -1,9 +1,10 @@
-{{- /* Argo CD Application for the kernel (nexus_v2 kernel/deploy @ aa6c67a; SPEC 4.11, 6.11, Issue #13).
-     Rendered only when spec.core is declared and all core runtime outputs (RDS, S3 blob bucket, Zentrale CA) are
-     present. Uses EKS Pod Identity via serviceAccount=nexus-kernel-node with secrets.objectStore="" (zero static S3
-     keys), separate migration/runtime RDS roles, and SPIRE spiffe-helper by digest. Signing stays off on the probe
-     (RFC 2606 .invalid endpoint + fail-closed zero-match egress rule; no signer stand-in deployed) until the owner
-     decides the production signer path. */ -}}
+{{- /* Argo CD Application for the kernel (nexus_v2 kernel/deploy @ 1dc0962, N60; SPEC 4.11, 6.11, Issues #13, #45).
+     Rendered only when spec.core is declared and all core runtime outputs (RDS, S3 blob bucket, Zentrale CA, and
+     KMS signing key when signer.kms: true) are present. Uses EKS Pod Identity via serviceAccount=nexus-kernel-node
+     with secrets.objectStore="" (zero static S3 or signing keys), separate migration/runtime RDS roles, and SPIRE
+     spiffe-helper by digest. In KMS mode (spec.core.signer.kms: true), the node signs directly through AWS KMS
+     (kms.<region>.amazonaws.com:443) with signer.endpoint="" and the declared Ed25519 public key flows automatically
+     from infra/datenbank into both declarations.keys and ConfigMap/nexus-cell-key-list. */ -}}
 {{- if .Values.spec.core }}
 {{- $core := .Values.spec.core }}
 {{- $ctrlNs := dig "workspaces" "controller" "namespace" "workspace-controller" .Values.spec }}
@@ -11,14 +12,24 @@
 {{- $declRepo := dig "git" "declarationRepo" "" .Values.spec }}
 {{- $issuer := printf "https://keycloak.zentrale.svc.cluster.local:8443/realms/%s" $realm }}
 {{- $signer := $core.signer | default dict }}
-{{- $signerEndpoint := $signer.endpoint | default "<<rueck:signerEndpoint>>" }}
+{{- $isKms := $signer.kms | default false }}
 {{- $signerKey := $signer.key | default "<<rueck:signerKey>>" }}
+{{- $signerEndpoint := "" }}
+{{- $signerRegion := "" }}
+{{- $signerServiceKey := "" }}
+{{- if $isKms }}
+{{- $signerRegion = .Values.rueck.kernSignerRegion | default "<<rueck:kernSignerRegion>>" }}
+{{- $signerServiceKey = .Values.rueck.kernSignerServiceKey | default "<<rueck:kernSignerServiceKey>>" }}
+{{- else }}
+{{- $signerEndpoint = $signer.endpoint | default "<<rueck:signerEndpoint>>" }}
+{{- end }}
+{{- $keyListJson := include "kern.keyListJson" . }}
 {{- $rdsHost := .Values.rueck.rdsHost | default "<<rueck:rdsHost>>" }}
 {{- $blobsBucket := .Values.rueck.kernBlobsBucket | default "<<rueck:kernBlobsBucket>>" }}
 {{- $blobsEndpoint := .Values.rueck.kernBlobsEndpoint | default "<<rueck:kernBlobsEndpoint>>" }}
 {{- $blobsRegion := .Values.rueck.kernBlobsRegion | default "<<rueck:kernBlobsRegion>>" }}
 {{- $caGuard := .Values.rueck.zentraleCa | default "<<rueck:zentraleCa>>" }}
-# core-guards: rds={{ $rdsHost }} ca={{ if contains "<<rueck:" $caGuard }}{{ $caGuard }}{{ else }}ready{{ end }} signer={{ if contains "<<rueck:" $signerEndpoint }}{{ $signerEndpoint }}{{ else }}ready{{ end }}
+# core-guards: rds={{ $rdsHost }} ca={{ if contains "<<rueck:" $caGuard }}{{ $caGuard }}{{ else }}ready{{ end }} signer={{ if $isKms }}{{ if or (contains "<<rueck:" $signerRegion) (contains "<<rueck:" $signerServiceKey) (contains "<<rueck:" $keyListJson) }}<<rueck:kernSigner>>{{ else }}kms-ready{{ end }}{{ else }}{{ if contains "<<rueck:" $signerEndpoint }}{{ $signerEndpoint }}{{ else }}ready{{ end }}{{ end }}
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -46,7 +57,7 @@ spec:
           limits:
             cpu: 500m
             memory: 256Mi
-        # EKS Pod Identity ServiceAccount (nexus_v2@aa6c67a, #198): zero static S3 keys.
+        # EKS Pod Identity ServiceAccount (nexus_v2@1dc0962, #45): zero static S3 or KMS signing keys.
         serviceAccount: nexus-kernel-node
         migration:
           role: kern_node
@@ -91,16 +102,29 @@ spec:
           roots: kern-forge-roots
         telemetry:
           endpoint: http://otel-collector.observability.svc.cluster.local:4320
-        # Signing stays off on the probe (RFC 2606 .invalid endpoint; every Gate passage stays closed) until the owner
-        # decides the production signer path (SPEC 6.11). No signer stand-in is deployed.
+        {{- if $isKms }}
+        # AWS KMS Ed25519 direct signing under EKS Pod Identity (nexus_v2@1dc0962 N60, Issue #45); zero Secrets.
+        signer:
+          endpoint: ""
+          region: {{ $signerRegion | quote }}
+          serviceKey: {{ $signerServiceKey | quote }}
+          key: {{ $signerKey | quote }}
+        {{- else }}
+        # Explicit stand-in or RFC 2606 .invalid signing-off endpoint.
         signer:
           endpoint: {{ $signerEndpoint | quote }}
           key: {{ $signerKey | quote }}
+        {{- end }}
         declarations:
           keys:
-            digest: {{ $core.keyList.digest | quote }}
+            {{- if not (contains "<<rueck:" $keyListJson) }}
+            {{- $keyListObj := fromJson $keyListJson }}
+            digest: {{ printf "sha256:%s" ($keyListJson | sha256sum) | quote }}
             list:
-{{- toYaml $core.keyList.list | nindent 14 }}
+{{- toYaml $keyListObj | nindent 14 }}
+            {{- else }}
+            digest: {{ $keyListJson | quote }}
+            {{- end }}
 {{- with $core.publish }}
           publish:
             chain: {{ .chain | quote }}
@@ -203,7 +227,22 @@ spec:
                 - protocol: TCP
                   port: 443
           keyService:
-            {{- if not (contains "<<rueck:" $signerEndpoint) }}
+            {{- if $isKms }}
+            # Public TCP 443 egress outside link-local/IMDS, VPC, and Service CIDRs (matching egress.objectStore;
+            # admits every public host on TCP 443 so the node can reach kms.<region>.amazonaws.com).
+            # shortcut: CIDR rule, no FQDN rule in chaining mode, replace with toFQDNs for kms.<region>.amazonaws.com once that is proven
+            # Pod Identity (169.254.170.23:80) is admitted by kernel/deploy and CiliumNetworkPolicy/nexus-kernel-pod-identity.
+            - to:
+                - ipBlock:
+                    cidr: 0.0.0.0/0
+                    except:
+                      - 169.254.0.0/16
+                      - {{ .Values.installation.vpcCidr | quote }}
+                      - {{ .Values.installation.serviceCidr | quote }}
+              ports:
+                - protocol: TCP
+                  port: 443
+            {{- else if not (contains "<<rueck:" $signerEndpoint) }}
             {{- $sParts := splitList ":" $signerEndpoint }}
             {{- $sHost := index $sParts 0 }}
             {{- $sPort := int (index $sParts 1) }}

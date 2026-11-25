@@ -1,23 +1,29 @@
 #!/usr/bin/env python3
-"""Offline verification of dual standalone vs spec.core host chart renders and core-enabled Zentrale DB role hooks (SPEC 4.11, 6.10, 6.11, Issue #13).
+"""Offline verification of dual standalone vs spec.core host chart renders and core-enabled Zentrale DB role hooks (SPEC 4.11, 6.10, 6.11, Issues #13, #45).
 
 Verifies that:
 - standalone nordwind-golden.yaml (without spec.core) carries ZERO core resources, namespaces, or flags;
-- core-golden.yaml (with spec.core) renders the complete core gateway (agentgateway v1.7.0 strict SPIFFE 2A
-  stream-mtls + disjoint internal W9 kernel-mtls + spec.ai.provider model backends with passthrough auth & TLS SNI +
-  envoyproxy/ratelimit + valkey), the kernel prerequisites and Application/kernel (nexus_v2@aa6c67a EKS Pod Identity
-  with serviceAccount=nexus-kernel-node, secrets.objectStore="", secrets.forgeToken="forge-token", zero AWS_* static
-  keys, CiliumNetworkPolicy toEntities: [host] TCP 80, separate kern-migration-db & kern-node-db & forge-token
-  ExternalSecrets, canonical declarations.keys.list without example-* key IDs, fail-closed .invalid signer egress
-  with no stand-in deployed), renewable ConfigMap/metrics-ca and ConfigMap/nexus-cell-key-list in
-  controller.namespace, and coreEnabled=true on Application/observability;
-- pass-1 (kernelReady: false without RDS/signer) and missing zentraleCa gate cleanly without template errors;
+- core-golden.yaml (with spec.core and signer.kms: true) renders the complete core gateway (agentgateway v1.7.0
+  strict SPIFFE 2A stream-mtls + disjoint internal W9 kernel-mtls + spec.ai.provider model backends with passthrough
+  auth & TLS SNI + envoyproxy/ratelimit + valkey), the kernel prerequisites and Application/kernel (nexus_v2@1dc0962
+  N60 EKS Pod Identity with serviceAccount=nexus-kernel-node, secrets.objectStore="", secrets.forgeToken="forge-token",
+  signer.region + signer.serviceKey + signer.key with signer.endpoint="", egress.keyService public TCP 443
+  excluding IMDS/VPC/Service CIDRs (matching egress.objectStore), zero AWS_* static keys, CiliumNetworkPolicy toEntities: [host] TCP 80, separate
+  kern-migration-db & kern-node-db & forge-token ExternalSecrets, declared Ed25519 public key from rueck flowing into
+  both declarations.keys and ConfigMap/nexus-cell-key-list with matching canonical SHA-256 digest and kinds containing
+  both gate and checkpoint, zero example-* key IDs), renewable ConfigMap/metrics-ca in controller.namespace, and
+  coreEnabled=true on Application/observability;
+- KMS mode defaults (kinds=[gate, checkpoint], from=1970-01-01T00:00:00Z), KMS mode merged with extra rotated keys in
+  spec.core.keyList, harbor.yaml Pass-1/Pass-2 renders, pass-1 (kernelReady: false without RDS/KMS signer) holding back
+  both Application/kernel and ConfigMap/nexus-cell-key-list, and backwards-compatible endpoint/.invalid signer variants
+  all render cleanly;
 - optional spec.core.publish passes declarations.publish and publish rights in declarations.calls;
-- in-cluster vs external spec.core.models and signer endpoints render valid NetworkPolicies and TLS toggles;
+- schema and template guards refuse mixing kms & endpoint, missing gate/checkpoint kinds, duplicate key IDs, example-*
+  key IDs, malformed KMS public keys, and removed spec.core.rotation;
 - infra/zentrale with coreEnabled=true bootstraps kern_owner/kern_node in zentrale's existing datenbank-rollen Job
   with hook-failed cleanup (zero RDS master access in namespace core) and passes access_check.py alongside
   core-golden.yaml;
-- no private keys, passwords, or static AWS credentials appear in any rendered Secret.
+- no private keys, passwords, signing keys, or static AWS credentials appear in any rendered Secret.
 """
 
 import copy
@@ -193,7 +199,7 @@ class CoreHostChartTest(unittest.TestCase):
         sa = self.core_by_id[("ServiceAccount", "core", "nexus-kernel-node")]
         self.assertIs(sa["automountServiceAccountToken"], False)
 
-        # Kernel Application uses nexus_v2@aa6c67a Pod Identity contract with ZERO static S3 keys and read-only forgeToken.
+        # Kernel Application uses nexus_v2@1dc0962 N60 Pod Identity + AWS KMS Ed25519 contract with ZERO static keys.
         app = self.core_by_id[("Application", "argocd", "kernel")]
         vals = app["spec"]["source"]["helm"]["valuesObject"]
         self.assertEqual(vals["serviceAccount"], "nexus-kernel-node")
@@ -209,17 +215,25 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertNotIn("AWS_ACCESS_KEY_ID", yaml.safe_dump(app))
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", yaml.safe_dump(app))
         self.assertRegex(vals["image"], r"^[^:@]+@sha256:[0-9a-f]{64}$")
-        # Signing stays off on the probe: .invalid endpoint with fail-closed zero-match egress (no stand-in rule).
-        self.assertEqual(vals["signer"]["endpoint"], "signer-unconfigured.core.invalid:8080")
+        # AWS KMS Ed25519 direct signing: endpoint empty, region + serviceKey + key populated, TCP 443 egress rule.
+        self.assertEqual(vals["signer"]["endpoint"], "")
+        self.assertEqual(vals["signer"]["region"], "eu-central-1")
+        self.assertEqual(
+            vals["signer"]["serviceKey"],
+            "arn:aws:kms:eu-central-1:999988887777:key/2b3c4d5e-1111-2222-3333-a1b2c3d4e5f6",
+        )
+        self.assertEqual(vals["signer"]["key"], "node-1")
         self.assertEqual(
             vals["egress"]["keyService"],
-            [{"to": [{"podSelector": {"matchLabels": {"fabrik.example.org/signer": "unconfigured"}}}],
-              "ports": [{"protocol": "TCP", "port": 8080}]}],
+            [{
+                "to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": ["169.254.0.0/16", "10.61.0.0/16", "172.20.0.0/16"]}}],
+                "ports": [{"protocol": "TCP", "port": 443}],
+            }],
         )
         self.assertNotIn("publish", vals["declarations"])
         self.assertNotIn("calls", vals["declarations"])
 
-        # Canonical declarations.keys.list object matching nexus_v2@aa6c67a kernel-keys schema (no example-* key IDs).
+        # Canonical declarations.keys.list populated from rueck.kernSignerPublicKey (zero manual keyList copy).
         kl = vals["declarations"]["keys"]
         self.assertIsInstance(kl["list"], dict)
         self.assertIn("keys", kl["list"])
@@ -227,14 +241,18 @@ class CoreHostChartTest(unittest.TestCase):
         for key_entry in kl["list"]["keys"]:
             self.assertFalse(str(key_entry["id"]).startswith("example-"))
         k0 = kl["list"]["keys"][0]
+        self.assertEqual(k0["id"], "node-1")
         self.assertEqual(k0["scheme"], "ed25519")
-        self.assertRegex(k0["public"], r"^[0-9a-f]{64}$")
+        self.assertEqual(k0["public"], "22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add")
+        self.assertIn("gate", k0["kinds"])
+        self.assertIn("checkpoint", k0["kinds"])
         self.assertEqual(k0["kinds"], ["gate", "checkpoint", "report"])
 
         kl_cm = self.core_by_id[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]
         raw_json = kl_cm["data"]["key-list.json"]
         self.assertEqual(json.loads(raw_json), kl["list"])
         self.assertEqual("sha256:" + hashlib.sha256(raw_json.encode("utf-8")).hexdigest(), kl["digest"])
+        self.assertEqual(kl["digest"], "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4")
 
         # Separate DB credentials with no sslmode= query param + read-only forge-token; NO Argo CD PostSync hook in host chart.
         for es_name, role in (("kern-migration-db", "kern_owner"), ("kern-node-db", "kern_node")):
@@ -255,13 +273,15 @@ class CoreHostChartTest(unittest.TestCase):
         obs_app = self.core_by_id[("Application", "argocd", "observability")]
         self.assertIs(obs_app["spec"]["source"]["helm"]["valuesObject"]["coreEnabled"], True)
 
-    def test_pass1_and_model_or_signer_variants(self):
+    def test_pass1_kms_defaults_rotation_and_endpoint_variants(self):
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
-        # Pass 1: kernelReady false (no rdsHost, no kernBlobs, no signer) and missing zentraleCa.
+
+        # Pass 1 in KMS mode: kernelReady false (no rdsHost, no kernBlobs, no kernSigner*) and missing zentraleCa.
+        # Both Application/kernel AND ConfigMap/nexus-cell-key-list wait cleanly on <<rueck:kernSignerPublicKey>>.
         pass1 = copy.deepcopy(base_core)
         pass1["spec"]["core"]["kernelReady"] = False
-        pass1["spec"]["core"].pop("signer")
-        for k in ("rdsHost", "kernBlobsBucket", "kernBlobsEndpoint", "kernBlobsRegion"):
+        for k in ("rdsHost", "kernBlobsBucket", "kernBlobsEndpoint", "kernBlobsRegion",
+                  "kernSignerRegion", "kernSignerServiceKey", "kernSignerPublicKey"):
             pass1["rueck"].pop(k, None)
         pass1["rueck"]["zentraleCa"] = "<<rueck:zentraleCa>>"
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
@@ -269,15 +289,74 @@ class CoreHostChartTest(unittest.TestCase):
             f.flush()
             p1_by_id = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
         self.assertIn(("Gateway", "core-gateway", "model-gateway"), p1_by_id)
-        self.assertIn(("ConfigMap", "ws-ctrl", "nexus-cell-key-list"), p1_by_id)
         self.assertIn(("SecretStore", "core", "secrets-manager"), p1_by_id)
+        self.assertNotIn(("ConfigMap", "ws-ctrl", "nexus-cell-key-list"), p1_by_id)
         self.assertNotIn(("Application", "argocd", "kernel"), p1_by_id)
         self.assertNotIn(("ExternalSecret", "core", "kern-node-db"), p1_by_id)
         self.assertNotIn(("ConfigMap", "core-gateway", "identity-ca"), p1_by_id)
         self.assertNotIn(("ConfigMap", "core", "kern-identity-roots"), p1_by_id)
 
-        # Models variant: external HTTPS hosted + in-cluster plaintext selfHosted + external signer + publish.
-        variant = copy.deepcopy(base_core)
+        # KMS mode defaults (kinds and from omitted) + merged extra historical key in spec.core.keyList for rotation.
+        rotated = copy.deepcopy(base_core)
+        rotated["spec"]["core"]["signer"] = {"kms": True, "key": "node-kms-2"}
+        old_key_list = {
+            "keys": [{
+                "id": "node-1",
+                "scheme": "ed25519",
+                "public": "e75db5f276b59ee3d8faa775c328893b5bcb72fcb4b7a8aa6cbdf1529ea954f6",
+                "kinds": ["gate", "checkpoint"],
+                "from": "2025-01-01T00:00:00Z",
+                "until": "2026-12-01T00:00:00Z",
+            }]
+        }
+        old_canon = json.dumps(old_key_list, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        rotated["spec"]["core"]["keyList"] = {
+            "digest": "sha256:" + hashlib.sha256(old_canon).hexdigest(),
+            "list": old_key_list,
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump(rotated, f)
+            f.flush()
+            r_by_id = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
+        r_vals = r_by_id[("Application", "argocd", "kernel")]["spec"]["source"]["helm"]["valuesObject"]
+        r_keys = r_vals["declarations"]["keys"]["list"]["keys"]
+        self.assertEqual([k["id"] for k in r_keys], ["node-kms-2", "node-1"])
+        self.assertEqual(r_keys[0]["kinds"], ["gate", "checkpoint"])
+        self.assertEqual(r_keys[0]["from"], "1970-01-01T00:00:00Z")
+        self.assertEqual(r_keys[0]["public"], base_core["rueck"]["kernSignerPublicKey"])
+        r_cm_json = r_by_id[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"]
+        self.assertEqual(json.loads(r_cm_json), r_vals["declarations"]["keys"]["list"])
+        self.assertEqual("sha256:" + hashlib.sha256(r_cm_json.encode("utf-8")).hexdigest(), r_vals["declarations"]["keys"]["digest"])
+
+        # Backwards-compatible endpoint mode (.invalid fail-closed AND external signer) + models + publish.
+        static_kl = {
+            "digest": "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4",
+            "list": {
+                "keys": [{
+                    "id": "node-1",
+                    "scheme": "ed25519",
+                    "public": "22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add",
+                    "kinds": ["gate", "checkpoint", "report"],
+                    "from": "1970-01-01T00:00:00Z",
+                }]
+            },
+        }
+        invalid_ep = copy.deepcopy(base_core)
+        invalid_ep["spec"]["core"]["keyList"] = copy.deepcopy(static_kl)
+        invalid_ep["spec"]["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"}
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump(invalid_ep, f)
+            f.flush()
+            inv_by_id = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
+        inv_vals = inv_by_id[("Application", "argocd", "kernel")]["spec"]["source"]["helm"]["valuesObject"]
+        self.assertEqual(inv_vals["signer"], {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"})
+        self.assertEqual(
+            inv_vals["egress"]["keyService"],
+            [{"to": [{"podSelector": {"matchLabels": {"fabrik.example.org/signer": "unconfigured"}}}],
+              "ports": [{"protocol": "TCP", "port": 8080}]}],
+        )
+
+        variant = copy.deepcopy(invalid_ep)
         variant["spec"]["core"]["models"] = {
             "hosted": {"host": "api.models.example.org", "port": 443, "tls": True},
             "selfHosted": {"host": "vllm.inference.svc.cluster.local", "port": 8000, "tls": False},
@@ -312,13 +391,130 @@ class CoreHostChartTest(unittest.TestCase):
             [{"subject": "spiffe://nordwind.example.org/core/b6-publish-probe", "call": "publish", "capability": "", "object_type": ""}],
         )
 
-    def test_example_key_ids_and_removed_rotation_refused_by_host_chart_schema(self):
-        # Matching nexus_v2@aa6c67a (N59a): host chart schema refuses example-* key IDs and removed spec.core.rotation.
+        # Enterprise harbor.yaml renders cleanly in Pass 1 (holding back kernel & key list) and Pass 2 (with KMS rueck).
+        harbor_manifest = ROOT / "infra/installationen/harbor.yaml"
+        h_p1 = by_id(render_helm(HOST_CHART, "argocd", harbor_manifest, HOST_VALUES))
+        self.assertIn(("Gateway", "core-gateway", "model-gateway"), h_p1)
+        self.assertNotIn(("Application", "argocd", "kernel"), h_p1)
+        self.assertNotIn(("ConfigMap", "ws-ctrl", "nexus-cell-key-list"), h_p1)
+
+        harbor_p2_overlay = {"spec": {"core": {"kernelReady": True}}, "rueck": copy.deepcopy(base_core["rueck"])}
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump(harbor_p2_overlay, f)
+            f.flush()
+            h_p2 = by_id(render_helm(HOST_CHART, "argocd", harbor_manifest, HOST_VALUES, f.name))
+        self.assertIn(("Application", "argocd", "kernel"), h_p2)
+        self.assertIn(("ConfigMap", "ws-ctrl", "nexus-cell-key-list"), h_p2)
+
+    def test_invalid_signer_key_ids_kinds_and_removed_rotation_refused(self):
+        # Matching nexus_v2@1dc0962 (N59a, N60): host chart schema & template refuse example-* key IDs,
+        # mixing kms and endpoint, missing checkpoint/gate kinds, duplicate key IDs, bad public hex, and rotation.
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
-        for label, expected_path, expected_err, mutate in (
-            ("keyList", "/spec/core/keyList/list/keys/0/id", "'not' failed", lambda c: c["spec"]["core"]["keyList"]["list"]["keys"][0].update(id="example-gate")),
-            ("signer", "/spec/core/signer/key", "'not' failed", lambda c: c["spec"]["core"]["signer"].update(key="example-gate")),
-            ("rotation", "/spec/core", "additional properties 'rotation' not allowed", lambda c: c["spec"]["core"].update(rotation=0)),
+        def extra_keylist(count):
+            keys = [{
+                "id": f"old-{i:02d}",
+                "scheme": "ed25519",
+                "public": f"a{i + 1:063x}",
+                "kinds": ["gate", "checkpoint"],
+                "from": "2025-01-01T00:00:00Z",
+                "until": "2026-01-01T00:00:00Z",
+            } for i in range(count)]
+            doc = {"keys": keys}
+            canon = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            return {"digest": "sha256:" + hashlib.sha256(canon).hexdigest(), "list": doc}
+
+        # Boundary: 1 KMS key + 63 extra keys (= 64) renders cleanly; 1 + 64 (= 65 > 64) is refused below.
+        at_limit = copy.deepcopy(base_core)
+        at_limit["spec"]["core"]["keyList"] = extra_keylist(63)
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump(at_limit, f)
+            f.flush()
+            lim_by_id = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
+        lim_keys = lim_by_id[("Application", "argocd", "kernel")]["spec"]["source"]["helm"]["valuesObject"]["declarations"]["keys"]["list"]["keys"]
+        self.assertEqual(len(lim_keys), 64)
+
+        for label, expected_parts, mutate in (
+            ("signer-example", ("/spec/core/signer/key", "'not' failed"), lambda c: c["spec"]["core"]["signer"].update(key="example-gate")),
+            ("signer-special-char", ("/spec/core/signer/key",), lambda c: c["spec"]["core"]["signer"].update(key="node&1")),
+            ("mix-kms-endpoint", ("/spec/core/signer", "oneOf"), lambda c: c["spec"]["core"]["signer"].update(endpoint="signer.core.invalid:8080")),
+            ("endpoint-without-keylist", ("spec.core.keyList is required when spec.core.signer.endpoint is set",), lambda c: c["spec"]["core"].update(signer={"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"})),
+            ("missing-checkpoint", ("must include both gate and checkpoint",), lambda c: c["spec"]["core"]["signer"].update(kinds=["gate", "report"])),
+            ("missing-gate", ("must include both gate and checkpoint",), lambda c: c["spec"]["core"]["signer"].update(kinds=["checkpoint", "report"])),
+            ("bad-pubkey", ("rueck.kernSignerPublicKey must be a non-zero 64-char",), lambda c: c["rueck"].update(kernSignerPublicKey="0" * 64)),
+            ("rotation", ("/spec/core", "additional properties 'rotation' not allowed"), lambda c: c["spec"]["core"].update(rotation=0)),
+            ("merged-keylist-exceeds-64", ("merged kernel key list has 65 keys (max 64)",), lambda c: c["spec"]["core"].update(keyList=extra_keylist(64))),
+            (
+                "keylist-example",
+                ("/spec/core/keyList/list/keys/0/id", "'not' failed"),
+                lambda c: c["spec"]["core"].update(
+                    keyList={
+                        "digest": "sha256:" + "1" * 64,
+                        "list": {
+                            "keys": [{
+                                "id": "example-gate",
+                                "scheme": "ed25519",
+                                "public": "22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add",
+                                "kinds": ["gate", "checkpoint"],
+                                "from": "1970-01-01T00:00:00Z",
+                            }]
+                        },
+                    }
+                ),
+            ),
+            (
+                "keylist-zero-pubkey",
+                ("/spec/core/keyList/list/keys/0/public", "'not' failed"),
+                lambda c: c["spec"]["core"].update(
+                    keyList={
+                        "digest": "sha256:" + "1" * 64,
+                        "list": {
+                            "keys": [{
+                                "id": "old-1",
+                                "scheme": "ed25519",
+                                "public": "0" * 64,
+                                "kinds": ["gate", "checkpoint"],
+                                "from": "1970-01-01T00:00:00Z",
+                            }]
+                        },
+                    }
+                ),
+            ),
+            (
+                "kms-extra-keylist-bad-digest",
+                ("does not match canonical JSON sha256",),
+                lambda c: c["spec"]["core"].update(
+                    keyList={
+                        "digest": "sha256:" + "0" * 64,
+                        "list": {
+                            "keys": [{
+                                "id": "old-1",
+                                "scheme": "ed25519",
+                                "public": "e75db5f276b59ee3d8faa775c328893b5bcb72fcb4b7a8aa6cbdf1529ea954f6",
+                                "kinds": ["gate", "checkpoint"],
+                                "from": "2025-01-01T00:00:00Z",
+                            }]
+                        },
+                    }
+                ),
+            ),
+            (
+                "dup-extra-key",
+                ("duplicates key id",),
+                lambda c: c["spec"]["core"].update(
+                    keyList={
+                        "digest": "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4",
+                        "list": {
+                            "keys": [{
+                                "id": "node-1",
+                                "scheme": "ed25519",
+                                "public": "22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add",
+                                "kinds": ["gate", "checkpoint", "report"],
+                                "from": "1970-01-01T00:00:00Z",
+                            }]
+                        },
+                    }
+                ),
+            ),
         ):
             bad = copy.deepcopy(base_core)
             mutate(bad)
@@ -331,10 +527,10 @@ class CoreHostChartTest(unittest.TestCase):
                     text=True,
                     check=False,
                 )
-            self.assertNotEqual(proc.returncode, 0, f"expected host chart schema to refuse {label}")
+            self.assertNotEqual(proc.returncode, 0, f"expected host chart to refuse {label}")
             combined = proc.stdout + proc.stderr
-            self.assertIn(expected_path, combined)
-            self.assertIn(expected_err, combined)
+            for part in expected_parts:
+                self.assertIn(part, combined, f"{label}: missing {part!r} in {combined}")
 
     def test_no_secret_holds_private_or_credential_material(self):
         # Only kern-db-ca may be a Secret in core-golden (public AWS RDS CA certs only, required by kernel/deploy).

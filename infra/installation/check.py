@@ -339,19 +339,7 @@ class InstallationRootTests(unittest.TestCase):
             },
             "kernelChart": {"version": "0.1.0", "digest": "sha256:" + "a" * 64},
             "kernelImage": {"tag": "0.1.0", "digest": "sha256:" + "b" * 64},
-            "keyList": {
-                "digest": "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4",
-                "list": {
-                    "keys": [{
-                        "id": "node-1",
-                        "scheme": "ed25519",
-                        "public": "22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add",
-                        "kinds": ["gate", "checkpoint", "report"],
-                        "from": "1970-01-01T00:00:00Z",
-                    }]
-                },
-            },
-            "signer": {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"},
+            "signer": {"kms": True, "key": "node-1"},
         }
         return self._render_manifest_inputs(manifest)
 

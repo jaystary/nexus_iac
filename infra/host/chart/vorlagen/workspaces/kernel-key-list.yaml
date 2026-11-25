@@ -1,8 +1,12 @@
-{{- /* Canonical kernel verification key list ConfigMap in controller.namespace (SPEC 4.11, Issue #13).
+{{- /* Canonical kernel verification key list ConfigMap in controller.namespace (SPEC 4.11, Issues #13, #45).
      Mounted unconditionally by nexus-workspaces charts/installation Deployment/workspace-controller at
-     /var/run/nexus/kernel-keys/key-list.json whenever installation.core is present. Public keys only. */ -}}
+     /var/run/nexus/kernel-keys/key-list.json (WORKSPACE_CONTROLLER_KERNEL_KEY_LIST_FILE) whenever installation.core
+     is present. Uses the single kern.keyListJson template shared with Application/kernel so both hold identical
+     canonical JSON bytes (public keys only; waits cleanly via <<rueck:kernSignerPublicKey>> in KMS mode until
+     infra/datenbank has created aws_kms_key.kern_signer). */ -}}
 {{- if .Values.spec.core }}
 {{- $ctrlNs := dig "workspaces" "controller" "namespace" "workspace-controller" .Values.spec }}
+{{- $keyListJson := include "kern.keyListJson" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -15,5 +19,5 @@ metadata:
     fabrik.example.org/stream: plattform
     fabrik.example.org/task: t-1125-core
 data:
-  key-list.json: {{ .Values.spec.core.keyList.list | toJson | quote }}
+  key-list.json: {{ $keyListJson | quote }}
 {{- end }}

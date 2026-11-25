@@ -57,6 +57,7 @@ data "terraform_remote_state" "cell" {
 locals {
   has_core          = local.standalone && try(local.spec.core, null) != null
   kernel_ready      = local.has_core && try(local.spec.core.kernelReady, false)
+  kernel_signer_kms = local.has_core && try(local.spec.core.signer.kms, false)
   kernel_chart      = try(local.spec.core.kernelChart, null)
   kernel_image      = try(local.spec.core.kernelImage, null)
   kernel_chart_repo = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
@@ -147,13 +148,16 @@ locals {
   } : {}
   rds_host = local.kernel_ready ? (try(local.spec.datenbank.endpunkt, null) != null ? data.aws_db_instance.zentrale[0].address : try(local.datenbank_out.database.address, null)) : null
   rueck_core = local.has_core ? {
-    observabilityCa   = local.observability_ca
-    rdsCa             = file("${path.module}/../datenbank/rds-ca/${local.spec.region}-bundle.pem")
-    s3Ca              = file("${path.module}/../datenbank/s3-ca/amazon-roots.pem")
-    rdsHost           = local.rds_host
-    kernBlobsBucket   = local.kernel_ready ? try(local.datenbank_out.kern_blobs.bucket, null) : null
-    kernBlobsEndpoint = local.kernel_ready ? try(local.datenbank_out.kern_blobs.endpoint, null) : null
-    kernBlobsRegion   = local.kernel_ready ? try(local.datenbank_out.kern_blobs.region, null) : null
+    observabilityCa      = local.observability_ca
+    rdsCa                = file("${path.module}/../datenbank/rds-ca/${local.spec.region}-bundle.pem")
+    s3Ca                 = file("${path.module}/../datenbank/s3-ca/amazon-roots.pem")
+    rdsHost              = local.rds_host
+    kernBlobsBucket      = local.kernel_ready ? try(local.datenbank_out.kern_blobs.bucket, null) : null
+    kernBlobsEndpoint    = local.kernel_ready ? try(local.datenbank_out.kern_blobs.endpoint, null) : null
+    kernBlobsRegion      = local.kernel_ready ? try(local.datenbank_out.kern_blobs.region, null) : null
+    kernSignerRegion     = local.kernel_ready ? try(local.datenbank_out.kern_signer.region, null) : null
+    kernSignerServiceKey = local.kernel_ready ? try(local.datenbank_out.kern_signer.key_arn, null) : null
+    kernSignerPublicKey  = local.kernel_ready ? try(local.datenbank_out.kern_signer.public_key_hex, null) : null
   } : {}
   rueck = { for k, v in merge(local.rueck_base, local.rueck_core) : k => coalesce(v, "<<rueck:${k}>>") }
 
@@ -329,8 +333,23 @@ resource "helm_release" "host" {
       error_message = "spec.core.kernelReady is true, but infra/datenbank outputs (kern_blobs, database.address) are missing; apply infra/datenbank first."
     }
     precondition {
-      condition     = !local.kernel_ready || (try(local.spec.core.signer.endpoint, null) != null && try(local.spec.core.signer.key, null) != null)
-      error_message = "spec.core.kernelReady is true, but spec.core.signer (endpoint, key) is missing."
+      condition = !local.kernel_ready || (
+        try(local.spec.core.signer.key, null) != null &&
+        (
+          (try(local.spec.core.signer.kms, false) && try(local.spec.core.signer.endpoint, null) == null) ||
+          (!try(local.spec.core.signer.kms, false) && try(local.spec.core.signer.endpoint, null) != null && try(local.spec.core.keyList, null) != null)
+        )
+      )
+      error_message = "spec.core.kernelReady is true, but spec.core.signer must specify key and either kms: true or endpoint with spec.core.keyList (never both)."
+    }
+    precondition {
+      condition = !(local.kernel_ready && local.kernel_signer_kms) || (
+        try(local.datenbank_out.kern_signer.region, null) == local.spec.region &&
+        can(regex(local.kms, try(local.datenbank_out.kern_signer.key_arn, ""))) &&
+        can(regex("^[0-9a-f]{64}$", try(local.datenbank_out.kern_signer.public_key_hex, ""))) &&
+        try(local.datenbank_out.kern_signer.public_key_hex, "") != "0000000000000000000000000000000000000000000000000000000000000000"
+      )
+      error_message = "spec.core.kernelReady is true with KMS signing, but infra/datenbank output kern_signer (region, key_arn in this account/region, non-zero 64-hex public_key_hex) is missing or invalid; apply infra/datenbank first."
     }
   }
 

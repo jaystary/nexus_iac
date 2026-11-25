@@ -335,6 +335,12 @@ class CoreKeys(unittest.TestCase):
             redigest(spec["core"])
         one(self, bad_public_key, "$.spec.core.keyList.list.keys[0].public")
 
+        def zero_public_key(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["public"] = "0" * 64
+            redigest(spec["core"])
+        one(self, zero_public_key, "$.spec.core.keyList.list.keys[0].public")
+
         def bad_kind(spec):
             spec["core"] = sample_core()
             spec["core"]["keyList"]["list"]["keys"][0]["kinds"] = ["unknown"]
@@ -410,7 +416,20 @@ class CoreKeys(unittest.TestCase):
             spec["core"]["keyList"]["list"]["keys"][0]["kinds"] = ["checkpoint", "report"]
             redigest(spec["core"])
             spec["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"}
-        one(self, signer_without_gate_kind, "must include kind 'gate'")
+        one(self, signer_without_gate_kind, "must include kinds 'gate' and 'checkpoint'")
+
+        def signer_without_checkpoint_kind(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["kinds"] = ["gate", "report"]
+            redigest(spec["core"])
+            spec["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"}
+        one(self, signer_without_checkpoint_kind, "missing: checkpoint")
+
+        def endpoint_without_key_list(spec):
+            spec["core"] = sample_core()
+            spec["core"].pop("keyList")
+            spec["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"}
+        one(self, endpoint_without_key_list, "spec.core.keyList is required when spec.core.signer.endpoint is set")
 
         def bad_port(spec):
             spec["core"] = sample_core()
@@ -431,6 +450,135 @@ class CoreKeys(unittest.TestCase):
             spec["core"] = sample_core()
             spec["core"]["signer"] = {"endpoint": "bad.svc:8080", "key": "node-1"}
         one(self, bad_svc_host, "must target <service>.<namespace>.svc[.cluster.local]")
+
+    def test_kms_signer_mode_defaults_rotation_and_refusals(self):
+        # KMS mode works cleanly with spec.core.keyList omitted (zero manual key copying).
+        def valid_kms(spec):
+            spec["core"] = sample_core()
+            spec["core"].pop("keyList")
+            spec["core"]["kernelReady"] = True
+            spec["core"]["signer"] = {"kms": True, "key": "node-kms-1"}
+        self.assertEqual(findings(valid_kms), [])
+
+        # KMS mode with explicit kinds, window, and an additional historical verification key passes.
+        def valid_kms_with_extra_key(spec):
+            spec["core"] = sample_core()
+            spec["core"]["kernelReady"] = True
+            spec["core"]["signer"] = {
+                "kms": True,
+                "key": "node-kms-2",
+                "kinds": ["gate", "checkpoint", "report"],
+                "from": "2026-11-25T00:00:00Z",
+                "until": "2027-11-25T00:00:00Z",
+            }
+        self.assertEqual(findings(valid_kms_with_extra_key), [])
+
+        # Mixing kms and endpoint is refused by oneOf.
+        def mix_kms_and_endpoint(spec):
+            valid_kms(spec)
+            spec["core"]["signer"]["endpoint"] = "signer.core.invalid:8080"
+        one(self, mix_kms_and_endpoint, "$.spec.core.signer")
+
+        # Neither kms nor endpoint is refused by oneOf.
+        def neither_kms_nor_endpoint(spec):
+            valid_kms(spec)
+            spec["core"]["signer"] = {"key": "node-kms-1"}
+        one(self, neither_kms_nor_endpoint, "$.spec.core.signer")
+
+        # kms: false is refused.
+        def kms_false(spec):
+            valid_kms(spec)
+            spec["core"]["signer"] = {"kms": False, "key": "node-kms-1"}
+        self.assertTrue(any("$.spec.core.signer" in f for f in findings(kms_false)))
+
+        # KMS mode requires both gate and checkpoint kinds.
+        def kms_missing_checkpoint(spec):
+            valid_kms(spec)
+            spec["core"]["signer"]["kinds"] = ["gate", "report"]
+        one(self, kms_missing_checkpoint, "missing: checkpoint")
+
+        def kms_missing_gate(spec):
+            valid_kms(spec)
+            spec["core"]["signer"]["kinds"] = ["checkpoint", "report"]
+        one(self, kms_missing_gate, "missing: gate")
+
+        # KMS mode refuses example-* key IDs.
+        def kms_example_key(spec):
+            valid_kms(spec)
+            spec["core"]["signer"]["key"] = "example-gate"
+        one(self, kms_example_key, "$.spec.core.signer.key")
+
+        # KMS mode refuses invalid calendar dates and until <= from.
+        def kms_bad_from(spec):
+            valid_kms(spec)
+            spec["core"]["signer"]["from"] = "2026-02-30T00:00:00Z"
+        one(self, kms_bad_from, "spec.core.signer.from")
+
+        def kms_until_before_from(spec):
+            valid_kms(spec)
+            spec["core"]["signer"]["from"] = "2026-11-25T00:00:00Z"
+            spec["core"]["signer"]["until"] = "2026-11-25T00:00:00Z"
+        one(self, kms_until_before_from, "must be after from")
+
+        # KMS mode refuses duplicating signer.key inside extra spec.core.keyList.
+        def kms_dup_in_extra_keylist(spec):
+            spec["core"] = sample_core()
+            spec["core"]["signer"] = {"kms": True, "key": "node-1"}
+        one(self, kms_dup_in_extra_keylist, "duplicates KMS signer key")
+
+        # KMS mode permits 63 extra keys (merged = 64) and refuses 64 extra keys (merged = 65 > 64) fail-closed.
+        import hashlib
+        def build_extra_keylist(count):
+            keys = [{
+                "id": f"old-{i:02d}",
+                "scheme": "ed25519",
+                "public": f"a{i + 1:063x}",
+                "kinds": ["gate", "checkpoint"],
+                "from": "2025-01-01T00:00:00Z",
+                "until": "2026-01-01T00:00:00Z",
+            } for i in range(count)]
+            doc = {"keys": keys}
+            canon = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            return {"digest": "sha256:" + hashlib.sha256(canon).hexdigest(), "list": doc}
+
+        def kms_with_63_extra_keys(spec):
+            valid_kms(spec)
+            spec["core"]["keyList"] = build_extra_keylist(63)
+        self.assertEqual(findings(kms_with_63_extra_keys), [])
+
+        def kms_with_64_extra_keys_exceeds_64(spec):
+            valid_kms(spec)
+            spec["core"]["keyList"] = build_extra_keylist(64)
+        one(self, kms_with_64_extra_keys_exceeds_64, "merged spec.core.keyList plus KMS signer key exceeds 64 keys")
+
+        # endpoint mode refuses KMS-only fields (kinds/from/until).
+        def endpoint_with_kinds(spec):
+            spec["core"] = sample_core()
+            spec["core"]["signer"] = {"endpoint": "signer.core.invalid:8080", "key": "node-1", "kinds": ["gate", "checkpoint"]}
+        one(self, endpoint_with_kinds, "$.spec.core.signer")
+
+        # installationReady: true with spec.core requires ConfigMap/nexus-cell-key-list to have a key source.
+        def install_ready_kms_without_kernel_ready(spec):
+            valid_kms(spec)
+            spec["core"]["kernelReady"] = False
+            spec["workspaces"]["installationReady"] = True
+        one(self, install_ready_kms_without_kernel_ready, "spec.core.kernelReady must be true when spec.workspaces.installationReady is true")
+
+        def install_ready_core_without_key_source(spec):
+            spec["core"] = sample_core()
+            spec["core"].pop("keyList")
+            spec["workspaces"]["installationReady"] = True
+        one(self, install_ready_core_without_key_source, "spec.core.keyList (or spec.core.signer.kms: true with spec.core.kernelReady: true) is required")
+
+        def install_ready_kms_with_kernel_ready(spec):
+            valid_kms(spec)
+            spec["workspaces"]["installationReady"] = True
+        self.assertEqual(findings(install_ready_kms_with_kernel_ready), [])
+
+        def install_ready_static_keylist(spec):
+            spec["core"] = sample_core()
+            spec["workspaces"]["installationReady"] = True
+        self.assertEqual(findings(install_ready_static_keylist), [])
 
     def test_rotation_key_removed_and_publish_validated(self):
         def with_rotation(spec):
