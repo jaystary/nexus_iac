@@ -1,6 +1,6 @@
 # infra/konto: Account-Ebene
 
-OpenTofu-Wurzel der Account-Ebene nach [Spec 55](../../docs/specs/55-bootstrap-admin.md) P3 (E17.4/E17.4b). Sie schreibt den State-Bucket, den bestehenden Monatsalarm, die sechs Cost Allocation Tags und den Löschschutz der dauerhaften Cells (E23.321, Abschnitt unten). Der State-Bucket bleibt versioniert, privat, Bucket-owner-enforced, SSE-S3, nur TLS und gegen Löschen geschützt. Budget und Tags liegen ebenfalls unter `prevent_destroy`; eine Cell-Löschung betrifft sie nicht. Der Saat-Bucket gehört weiterhin zu [`infra/saat`](../saat/README.md).
+OpenTofu-Wurzel der Account-Ebene. Sie schreibt den State-Bucket, den bestehenden Monatsalarm, die sechs Cost Allocation Tags und den Löschschutz der dauerhaften Cells. Der State-Bucket bleibt versioniert, privat, Bucket-owner-enforced, SSE-S3, nur TLS und gegen Löschen geschützt. Budget und Tags liegen ebenfalls unter `prevent_destroy`; eine Cell-Löschung betrifft sie nicht. Der Saat-Bucket gehört weiterhin zu [`infra/saat`](../saat/README.md).
 
 ## Eingabe
 
@@ -10,14 +10,14 @@ Einzige Eingabe ist die Account-Datei [`infra/konten/<account>.yaml`](../konten/
 |---|---|---|---|---|
 | `metadata.name` | Account-ID, gleich Dateiname | zwölf Ziffern | nie | aus `infra/installationen/<installation>.yaml` |
 | `spec.region` | Heimatregion von State-Bucket und Backend | Regionsname | nie | `eu-central-1`, Backend aller Wurzeln |
-| `spec.stateBucket.name` | Name des State-Buckets | S3-Bucketname | nie | `<installation>-999988887777-rebuild-state`, bisher in der Cell-Wurzel (`rebuild-state.tf`, gelöscht) und `infra/cell.sh` |
-| `spec.stateBucket.uebernehmen` | Bucket besteht schon und wird per `import` übernommen | `true`, `false` (Default) | jederzeit | `true`: Cell 01 hat ihn angelegt |
-| `spec.quote.vcpuOnDemand` | Mindestquote On-Demand in vCPU | ganze Zahl ≥ 0 | jederzeit | 8, bisher `MIN_VCPU` in `infra/preflight.sh` (Spec 05, AK-05-05) |
+| `spec.stateBucket.name` | Name des State-Buckets | S3-Bucketname | nie | `<installation>-999988887777-rebuild-state`, bisher in der Cell-Wurzel (`rebuild-state.tf`, gelöscht) |
+| `spec.stateBucket.uebernehmen` | Bucket besteht schon und wird per `import` übernommen | `true`, `false` (Default) | jederzeit | `true`: ein früherer Schreiber hat ihn angelegt |
+| `spec.quote.vcpuOnDemand` | Mindestquote On-Demand in vCPU | ganze Zahl ≥ 0 | jederzeit | 8, bisher `MIN_VCPU` in `infra/preflight.sh` |
 | `spec.quote.vcpuSpot` | Mindestquote Spot in vCPU | ganze Zahl ≥ 0 | jederzeit | 8, ebenso |
-| `spec.scad` | Sollwert Split Cost Allocation Data | `aus`, `resource-requests` | jederzeit | `resource-requests`, eingeschaltet laut Spec 05 (AK-05-04) |
+| `spec.scad` | Sollwert Split Cost Allocation Data | `aus`, `resource-requests` | jederzeit | `resource-requests` |
 
 | `spec.budgetDeckel.installationDatei` | Cell-Manifest relativ zur Account-Datei: Name, Factory und Monatsdeckel | relativer YAML-Pfad | nie | `../installationen/<installation>.yaml`; Deckel bleibt dort 350 EUR |
-| `spec.budgetDeckel.euroProUtcTag` | beschriebenes Tageslimit; keine AWS-Ressource | Zahl > 0 | jederzeit | 20 EUR/UTC-Tag; befristete Records wie E-311 können abweichen |
+| `spec.budgetDeckel.euroProUtcTag` | beschriebenes Tageslimit; keine AWS-Ressource | Zahl > 0 | jederzeit | 20 EUR/UTC-Tag; ein befristeter Record kann abweichen |
 | `spec.budgetDeckel.usdProEuro` | Kurs, USD je EUR; Limit wird auf Cents abgerundet | Zahl > 0 | jederzeit | 1,1172; 350 EUR ergeben 391,02 USD |
 | `spec.budgetDeckel.kursdatum` | Provenienz des Kurses und Budget-Tag | gültiges `YYYY-MM-DD` | jederzeit | `2026-10-30`, der Tag am bestehenden Budget (gelesen im Plan vom 18.11.2026) |
 | `spec.budgetDeckel.periodeAb` | bestehender Periodenbeginn, UTC-Mitternacht | gültiges `YYYY-MM-DD` | nie | `2026-10-01` |
@@ -27,7 +27,7 @@ Einzige Eingabe ist die Account-Datei [`infra/konten/<account>.yaml`](../konten/
 | `spec.budgetDeckel.uebernehmen` | vorhandenes Monatsbudget importieren | `true`, `false` (Default) | jederzeit | `true` |
 | `spec.costAllocationTags.{factory,installation,stream,task,agent,eksCluster}.schluessel` | exakt sechs bekannte Kostentags | `fabrik.example.org/{factory,installation,stream,task,agent}`, `aws:eks:cluster-name` | jederzeit | bisherige Aktivierungsliste |
 | `spec.costAllocationTags.<eintrag>.uebernehmen` | genau diesen Tag importieren | `true`, `false` (Default) | jederzeit | je Eintrag `true` |
-| `spec.loeschschutzAufgehoben` | dauerhafte Cells ohne Löschschutz durch AWS | Liste dauerhafter Cells des Accounts, Default leer | nur mit Go des Inhabers | fehlt: Cell 01 geschützt |
+| `spec.loeschschutzAufgehoben` | dauerhafte Cells ohne Löschschutz durch AWS | Liste dauerhafter Cells des Accounts, Default leer | nur mit Go des Inhabers | fehlt: jede dauerhafte Cell geschützt |
 
 Die Manifeste `infra/installationen/*.yaml` neben `infra/konten` liest die Wurzel zusätzlich: welche Cells des Accounts dauerhaft sind (`spec.lebensdauer`) und wer sie ausrollt (`spec.zugang.admins`).
 
@@ -39,13 +39,13 @@ SCAD und Quoten bleiben Handgriffe in der Billing-Konsole bzw. in Service Quotas
 
 ## Start
 
-Root, Go des Inhabers je Apply (E-76). Jede Zeile läuft aus der Wurzel des Repositorys.
+Root, Go des Inhabers je Apply. Jede Zeile läuft aus der Wurzel des Repositorys.
 
-### Budget und Kostentags übernehmen (E17.4b)
+### Budget und Kostentags übernehmen
 
 Voraussetzung: Der Admin legt das in `empfaengerSecret` benannte Secret in `spec.region` außerhalb dieses Tickets an. SecretString enthält nur die freigegebene Adresse. Agenten lesen oder erzeugen das Secret nicht; der Provider liest es beim Plan. Ein fehlendes Secret bricht mit dem Fehler der Secret-Abfrage ab, ein ungültiger Inhalt mit einer Precondition. Es gibt keinen Ersatzwert und keinen Empfänger-Output. Plan und State enthalten den Wert und bleiben privat außerhalb von Git und Berichten.
 
-Der State-Bucket wurde bereits in E17.4 übernommen. Für den neuen Umzug sind ausschließlich diese sieben Imports zulässig:
+Der State-Bucket ist bereits übernommen. Für den neuen Umzug sind ausschließlich diese sieben Imports zulässig:
 
 | Adresse in `infra/konto` | Import-ID |
 |---|---|
@@ -112,7 +112,7 @@ Falls die Übernahme nach dem Vergessen scheitert, bleiben AWS-Objekte unveränd
 
 ### Neuer Account (der einzige Henne-Ei-Schritt)
 
-Der State-Bucket muss bestehen, bevor eine Wurzel ihren State darin ablegen kann, auch diese. Deshalb läuft der erste Apply einmal mit lokalem State in einem Verzeichnis außerhalb des Repositorys und zieht danach in den eigenen Bucket um; kein State und kein `backend "local"` liegen je unter `infra/` (Invariante 9). Zuerst `infra/konten/<account>.yaml` nach dem Schema anlegen, mit `uebernehmen: false` oder ohne die Schalter. Cell-Manifest und administrativ angelegtes Empfänger-Secret müssen bereits vor dem ersten Plan vorhanden sein.
+Der State-Bucket muss bestehen, bevor eine Wurzel ihren State darin ablegen kann, auch diese. Deshalb läuft der erste Apply einmal mit lokalem State in einem Verzeichnis außerhalb des Repositorys und zieht danach in den eigenen Bucket um; kein State und kein `backend "local"` liegen je unter `infra/`. Zuerst `infra/konten/<account>.yaml` nach dem Schema anlegen, mit `uebernehmen: false` oder ohne die Schalter. Cell-Manifest und administrativ angelegtes Empfänger-Secret müssen bereits vor dem ersten Plan vorhanden sein.
 
 ```sh
 set -eu
@@ -124,7 +124,7 @@ bucket=$(python3 infra/konten/check.py --wert "$datei" spec.stateBucket.name)
 region=$(python3 infra/konten/check.py --wert "$datei" spec.region)
 tmp=$(mktemp -d)
 cp -R infra/konto "$tmp/konto"
-cp infra/tags.yaml "$tmp/tags.yaml"   # default_tags aus der zentralen Definition (Spec 03 Abschnitt 3)
+cp infra/tags.yaml "$tmp/tags.yaml"   # default_tags aus der zentralen Definition
 printf 'terraform {\n  backend "local" {\n    path = "%s/konto.tfstate"\n  }\n}\n' "$tmp" >"$tmp/konto/backend_override.tf"
 tofu -chdir="$tmp/konto" init -input=false -lockfile=readonly
 tofu -chdir="$tmp/konto" plan -input=false -var konto_datei="$datei" -out="$tmp/erst.tfplan"
@@ -137,9 +137,9 @@ tofu -chdir=infra/konto init -input=false -lockfile=readonly -backend-config=buc
 tofu -chdir=infra/konto plan -input=false -var konto_datei="$datei" -detailed-exitcode
 ```
 
-Der letzte Plan endet mit Exit 0 (keine Änderung). Grenze: `infra/cell.sh` und die übrigen Wurzeln bilden den Bucketnamen noch selbst und kennen nur den Account der Cell 01 (Spec 55 P2).
+Der letzte Plan endet mit Exit 0 (keine Änderung).
 
-## Löschschutz der dauerhaften Cells (E23.321)
+## Löschschutz der dauerhaften Cells
 
 Auftrag des Inhabers (18.11.2026): AWS selbst verweigert das Löschen jeder dauerhaften Cell, erklärt in OpenTofu. [`loeschschutz.tf`](loeschschutz.tf) liest `infra/installationen/*.yaml` neben `infra/konten`, nimmt jede Cell mit `spec.account` gleich diesem Account und `spec.lebensdauer: dauerhaft`, ohne die Namen in `spec.loeschschutzAufgehoben`, und schreibt die IAM-Policy `loeschschutz-dauerhafte-cells` (`prevent_destroy`). Sie hängt an jedem User und jeder Rolle aus `spec.zugang.admins` aller Manifeste des Accounts (`aws_iam_user_policy_attachment`, `aws_iam_role_policy_attachment`); unter ihnen laufen `tofu`, die Wrapper und der Runner (`AWS_PROFILE`). Nie am Root-User: er ist kein Admin eines Manifests, und eine Identitäts-Policy bindet ihn nicht. Build-Worker, CI-Pods (`infra/build`, `infra/bau-ci`) und die übrigen Rollen wenden kein OpenTofu an und haben keine dieser Löschaktionen außer den eng auf ihre Wegwerf-Cell begrenzten Rollen von `infra/cell-rebuild-recovery` und `infra/experiment-acceptance`; sie tragen die Policy nicht, sonst scheiterte ihr eigener Abbau am Anhang (`DeleteConflict`).
 
@@ -165,7 +165,7 @@ Auftrag des Inhabers (18.11.2026): AWS selbst verweigert das Löschen jeder daue
 
 **Lücken:** ein Objekt ohne den Cell-Tag (etwa die Objekte von `infra/bau-ci/plattform`: ECR `loesung/*`, KMS-Schlüssel, IRSA-Rollen tragen nur ihre Labels; ihr Bucket ist über den Namen geschützt); Daten in einem Objekt (`s3:DeleteObject`/`DeleteObjectVersion`, `ecr:BatchDeleteImage`, `secretsmanager:PutSecretValue`, Löschschutz-Schalter wie `rds:ModifyDBInstance`); S3 Tables (`s3tables:DeleteTableBucket`) und AgentCore Memory; der Bucket der Pod-Identity-Probe einer dauerhaften Cell (`<installation>-<account>-b0-probe`) fällt unter den Namen und braucht für ihren Abbau das Aufheben. Wer IAM schreiben darf, kann die Policy selbst lösen; sie schützt vor dem versehentlichen Löschen, nicht vor einem Admin, der sie bewusst entfernt.
 
-**Wirkung auf Cell 01:** jeder Plan einer Wurzel, der ein Objekt der Cell löscht oder ersetzt (auch eine Knotengruppe, eine Security Group oder einen Anhang einer Rolle), scheitert jetzt beim Apply an `AccessDenied`. Updates an Ort und Stelle (`CreatePolicyVersion`, `PutRolePolicy`, `UpdateNodegroupVersion`, …) bleiben erlaubt.
+**Wirkung auf eine dauerhafte Cell:** jeder Plan einer Wurzel, der ein Objekt der Cell löscht oder ersetzt (auch eine Knotengruppe, eine Security Group oder einen Anhang einer Rolle), scheitert jetzt beim Apply an `AccessDenied`. Updates an Ort und Stelle (`CreatePolicyVersion`, `PutRolePolicy`, `UpdateNodegroupVersion`, …) bleiben erlaubt.
 
 **Erster Apply, Aufheben, Wiederherstellen** (Root, Go des Inhabers je Apply). Der Schritt `konto` des Runners wendet keine Änderung der Policy an (`nurUebernehmen`; `nurAendern` nennt nur das Budget): bis zum ersten Apply zeigt `make ausrollen-plan` für `konto` zwei Anlagen. Aufheben für eine Cell: ihren Namen unter `spec.loeschschutzAufgehoben` der Account-Datei eintragen; Wiederherstellen: ihn entfernen. Danach jeweils:
 
@@ -197,7 +197,7 @@ TF_WORKSPACE=default tofu -chdir=infra/konto plan -input=false -var konto_datei=
 rm -rf "$tmp"
 ```
 
-Erwarteter erster Plan für das Konto der Cell 01: `aws_iam_policy.loeschschutz` und `aws_iam_user_policy_attachment.loeschschutz["fabrik-admin"]` neu, sonst nichts; der zweite Plan endet mit Exit 0. Ein Admin, der aus allen Manifesten verschwindet, nimmt seinen Anhang mit: das verweigert `prevent_destroy`, so wie das Entfernen der Policy selbst; beides ist ein eigener Schritt mit Go.
+Erwarteter erster Plan für ein Konto mit einem Admin `fabrik-admin`: `aws_iam_policy.loeschschutz` und `aws_iam_user_policy_attachment.loeschschutz["fabrik-admin"]` neu, sonst nichts; der zweite Plan endet mit Exit 0. Ein Admin, der aus allen Manifesten verschwindet, nimmt seinen Anhang mit: das verweigert `prevent_destroy`, so wie das Entfernen der Policy selbst; beides ist ein eigener Schritt mit Go.
 
 ## Prüfung
 
@@ -205,8 +205,8 @@ Erwarteter erster Plan für das Konto der Cell 01: `aws_iam_policy.loeschschutz`
 
 ## Pins und feste Entscheidungen
 
-Provider `hashicorp/aws` 6.69.1 (`.terraform.lock.hcl`). Fest: Billing-Endpunkt `us-east-1`, genau ein MONTHLY-Alarm ohne Abschaltaktion, Versionierung ohne Ablaufregel, SSE-S3 statt KMS, nur TLS, kein Writer-Recht in der Bucket-Policy (Spec 11, Abschnitt zum State-Bucket).
+Provider `hashicorp/aws` 6.69.1 (`.terraform.lock.hcl`). Fest: Billing-Endpunkt `us-east-1`, genau ein MONTHLY-Alarm ohne Abschaltaktion, Versionierung ohne Ablaufregel, SSE-S3 statt KMS, nur TLS, kein Writer-Recht in der Bucket-Policy.
 
-## Betrieb in Mode C
+## Operation without a model
 
 Kein Schritt braucht ein Modell. Fällt S3 aus, läuft kein OpenTofu-Befehl; laufende Cells sind davon nicht betroffen.

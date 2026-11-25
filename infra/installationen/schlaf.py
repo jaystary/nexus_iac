@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Sleep and wake of a permanent Cell (Spec 11, "Schlaf der Cell 01 außerhalb von Sitzungen", E23.298).
+"""Sleep and wake of a permanent Cell.
 
 usage:
   schlaf.py vorher INSTALLATION STAND_JSON        before sleep: exit 1 with named reasons, else writes the stand to STAND_JSON
   schlaf.py wach INSTALLATION STAND_JSON START    after wake: waits until all of the stand is back (exit 0) or the deadline (exit 1);
                                           START is the UTC epoch second taken before the apply
-Reads only: `aws ... describe-*`, `kubectl get` (Invariant 9); no model (Invariant 8). Standard library only.
+Reads only: `aws ... describe-*`, `kubectl get`; no model. Standard library only.
 """
 import collections
 import json
@@ -18,7 +18,7 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 BASE_GROUPS = {"system-ondemand", "steuerung-ondemand"}
 HEALTHY_POSTGRES = "Cluster in healthy state"
-TAKT, FRIST = 20, 45 * 60  # seconds (Vorschlag, Spec 11)
+TAKT, FRIST = 20, 45 * 60  # seconds (Vorschlag)
 
 
 class Refused(ValueError):

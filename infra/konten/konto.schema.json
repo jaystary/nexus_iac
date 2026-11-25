@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://fabrik.example.org/schemas/konto.schema.json",
-  "title": "Account-Datei (Spec 55 P3)",
+  "title": "Account-Datei",
   "description": "Eingabedatei eines AWS-Accounts: infra/konten/<account>.yaml. Der Dateiname ist die Account-ID; eine Cell nennt ihren Account in spec.account und findet die Datei darüber. Schreiber ist die OpenTofu-Wurzel infra/konto, geprüft vor jedem Bau von infra/preflight.sh.",
   "type": "object",
   "additionalProperties": false,
@@ -48,30 +48,30 @@
           "description": "Heimatregion des Accounts: dort liegen State-Bucket und Tofu-Backend jeder Wurzel.",
           "type": "string",
           "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$",
-          "x-wirkung": {"kosten": "keine; Datenhaltung folgt der Region (EU-Verarbeitung nach Spec 01)", "riskClass": null, "aenderbar": "nie"}
+          "x-wirkung": {"kosten": "keine; Datenhaltung folgt der Region (EU-Verarbeitung)", "riskClass": null, "aenderbar": "nie"}
         },
         "kontoweiteInstallation": {
-          "description": "Die eine dauerhafte Cell dieses Accounts, die die kontoweiten Objekte besitzt: nur für sie laufen die Einheiten, deren exclude auf kontoweit von infra/root.hcl prüft (Athena-Arbeitsgruppe fabrik-ledger, Glue-Datenbanken fabrik_cur und fabrik_ledger, npm-Spiegel, Bau-CI; Spec 11, Kontoweite Namen). Unabhängig von registry.art: eine zweite Cell mit eigener Registry unter anderem pfad besitzt sie nicht. Ein Feld, also genau ein Eigentümer; infra/konten/check.py verlangt eine dauerhafte Cell aus infra/installationen in diesem Account.",
+          "description": "Die eine dauerhafte Cell dieses Accounts, die die kontoweiten Objekte besitzt: nur für sie laufen die Einheiten, deren exclude auf kontoweit von infra/root.hcl prüft (Athena-Arbeitsgruppe fabrik-ledger, Glue-Datenbanken fabrik_cur und fabrik_ledger, npm-Spiegel, Bau-CI, Kontoweite Namen). Unabhängig von registry.art: eine zweite Cell mit eigener Registry unter anderem pfad besitzt sie nicht. Ein Feld, also genau ein Eigentümer; infra/konten/check.py verlangt eine dauerhafte Cell aus infra/installationen in diesem Account.",
           "x-optional": true,
           "type": "string",
           "pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$",
           "x-wirkung": {"kosten": "keine", "riskClass": 3, "aenderbar": "nie"}
         },
         "stateBucket": {
-          "description": "S3-Bucket für den OpenTofu-State aller Wurzeln dieses Accounts (Spec 11, Bindung von Manifest, State und Plan).",
+          "description": "S3-Bucket für den OpenTofu-State aller Wurzeln dieses Accounts (Bindung von Manifest, State und Plan).",
           "type": "object",
           "additionalProperties": false,
           "required": ["name"],
           "x-wirkung": {"kosten": "unter 1 USD im Monat (wenige MB State, versioniert, ohne Ablaufregel)", "riskClass": null, "aenderbar": "nie"},
           "properties": {
             "name": {
-              "description": "Name des Buckets; die Units der Terragrunt-Wurzeln und tools/ausrollen lesen ihn von hier (Spec 55 P2). Ein Bucket, den eine Cell-Wurzel anlegte, heißt <installation>-<account>-rebuild-state.",
+              "description": "Name des Buckets; die Units der Terragrunt-Wurzeln und tools/ausrollen lesen ihn von hier. Ein Bucket, den eine Cell-Wurzel anlegte, heißt <installation>-<account>-rebuild-state.",
               "type": "string",
               "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
               "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "nie"}
             },
             "uebernehmen": {
-              "description": "true: der Bucket besteht schon (angelegt von einem früheren Schreiber, für 999988887777 von infra/cell der Cell 01) und infra/konto übernimmt ihn samt Schutzkonfiguration per import, statt ihn neu anzulegen. Im neuen Account false.",
+              "description": "true: der Bucket besteht schon (angelegt von einem früheren Schreiber) und infra/konto übernimmt ihn samt Schutzkonfiguration per import, statt ihn neu anzulegen. Im neuen Account false.",
               "type": "boolean",
               "default": false,
               "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
@@ -92,7 +92,7 @@
           }
         },
         "quote": {
-          "description": "Sollwerte der EC2-vCPU-Quoten in der Heimatregion; infra/preflight.sh meldet FAIL, wenn eine Quote darunter liegt. Erhöhen ist ein Handgriff in Service Quotas (AK-05-05).",
+          "description": "Sollwerte der EC2-vCPU-Quoten in der Heimatregion; infra/preflight.sh meldet FAIL, wenn eine Quote darunter liegt. Erhöhen ist ein Handgriff in Service Quotas.",
           "x-optional": true,
           "type": "object",
           "additionalProperties": false,
@@ -100,13 +100,13 @@
           "x-wirkung": {"kosten": "keine; die Quote ist eine Obergrenze, kein Verbrauch", "riskClass": null, "aenderbar": "jederzeit"},
           "properties": {
             "vcpuOnDemand": {
-              "description": "Mindestquote Running On-Demand Standard Instances (L-1216C47A) in vCPU. 8 reicht für die kleinste Variante (Spec 05); ohne Quote startet kein Knoten.",
+              "description": "Mindestquote Running On-Demand Standard Instances (L-1216C47A) in vCPU. 8 reicht für die kleinste Variante; ohne Quote startet kein Knoten.",
               "type": "integer",
               "minimum": 0,
               "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
             },
             "vcpuSpot": {
-              "description": "Mindestquote All Standard Spot Instance Requests (L-34B43A08) in vCPU; 32 erst mit den Karpenter-Pools (Spec 05), 0 schaltet die Prüfung ab.",
+              "description": "Mindestquote All Standard Spot Instance Requests (L-34B43A08) in vCPU; 32 erst mit den Karpenter-Pools, 0 schaltet die Prüfung ab.",
               "type": "integer",
               "minimum": 0,
               "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}
@@ -132,7 +132,7 @@
               "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
             },
             "euroProUtcTag": {
-              "description": "Beschriebenes Limit je UTC-Tag in EUR vor Steuern: 20 EUR. Kein DAILY-Budget, keine Abschaltung und keine neue AWS-Ressource. Ein zeitlich begrenzter Decision Record kann einen abweichenden Wert vorgeben (E-311: 30 USD bis 16.11.2026 07:00 UTC); dessen Betrag ersetzt dieses dauerhafte Feld nicht.",
+              "description": "Beschriebenes Limit je UTC-Tag in EUR vor Steuern: 20 EUR. Kein DAILY-Budget, keine Abschaltung und keine neue AWS-Ressource. Ein zeitlich begrenzter Decision Record kann einen abweichenden Wert vorgeben; dessen Betrag ersetzt dieses dauerhafte Feld nicht.",
               "type": "number",
               "exclusiveMinimum": 0,
               "x-wirkung": {"kosten": "keine; steuert nur Warnungen und Kostenzuordnung", "riskClass": null, "aenderbar": "jederzeit"}
@@ -335,7 +335,7 @@
           "x-wirkung": {"kosten": "keine Gebühr; mehr Zeilen im CUR und damit etwas mehr S3 und Athena", "riskClass": null, "aenderbar": "jederzeit"}
         },
         "loeschschutzAufgehoben": {
-          "description": "Dauerhafte Cells dieses Accounts (lebensdauer dauerhaft in infra/installationen), deren Löschschutz durch AWS aufgehoben ist; je Name ein Schalter. Ohne Eintrag verweigert AWS den Admin-Identitäten der Manifeste das Löschen der Objekte mit dem Tag fabrik.example.org/installation der Cell und ihrer Buckets <installation>-* (Deny-Policy von infra/konto, E23.321). Ein Eintrag nur mit Go des Inhabers, wirksam erst mit dem Apply von infra/konto (README, Löschschutz); infra/konto verweigert einen Namen, der keine dauerhafte Cell des Accounts ist.",
+          "description": "Dauerhafte Cells dieses Accounts (lebensdauer dauerhaft in infra/installationen), deren Löschschutz durch AWS aufgehoben ist; je Name ein Schalter. Ohne Eintrag verweigert AWS den Admin-Identitäten der Manifeste das Löschen der Objekte mit dem Tag fabrik.example.org/installation der Cell und ihrer Buckets <installation>-* (Deny-Policy von infra/konto). Ein Eintrag nur mit Go des Inhabers, wirksam erst mit dem Apply von infra/konto (README, Löschschutz); infra/konto verweigert einen Namen, der keine dauerhafte Cell des Accounts ist.",
           "type": "array",
           "uniqueItems": true,
           "items": {

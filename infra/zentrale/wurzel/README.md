@@ -30,6 +30,6 @@ terragrunt apply zentrale.tfplan
 
 `tofu validate`; [`keycloak_proxy_test.py`](keycloak_proxy_test.py) for the proxy the realm root uses; [`kern_db_wait_test.py`](kern_db_wait_test.py) for the `spec.core` database-secret wait before `helm_release.zentrale`. The proof is plan and apply on a probe installation, then a second plan without changes.
 
-## Mode C
+## Operation without a model
 
 No model takes part.

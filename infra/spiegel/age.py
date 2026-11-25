@@ -11,7 +11,7 @@ OBSERVABILITY_PINS = (
     'docker.io/grafana/mimir:3.2.4@sha256:e4ff85d922c7c0a5131576d2659a1b98b3abfd73c92448dccf8ad3a6049a7ed8',
 )
 
-# E14.10: Helm charts are OCI artifacts in the catalog. Each exact pin carries its release instant (GitHub release);
+# Helm charts are OCI artifacts in the catalog. Each exact pin carries its release instant (GitHub release);
 # the mirror stays closed until the minimum age has passed: 7 days, the rule of AGENTS.md.
 CHART_MIN_AGE = datetime.timedelta(days=7)
 CHART_RELEASES = {

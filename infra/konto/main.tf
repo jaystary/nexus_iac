@@ -1,4 +1,4 @@
-# Account level (Spec 55 P3, E17.4/E17.4b): state bucket, budget and cost tags. The account file owns the inputs
+# Account level: state bucket, budget and cost tags. The account file owns the inputs
 # and references the Cell manifest, which remains the single owner of its monthly EUR budget.
 terraform {
   required_version = ">= 1.11.0"
@@ -30,7 +30,7 @@ variable "konto_datei" {
 locals {
   konto  = yamldecode(file(var.konto_datei))
   bucket = local.konto.spec.stateBucket.name
-  # Adopt the bucket created by the Cell 01 root instead of creating it (konto.schema.json, uebernehmen).
+  # Adopt the bucket an earlier writer created instead of creating it (konto.schema.json, uebernehmen).
   uebernehmen = try(local.konto.spec.stateBucket.uebernehmen, false) ? toset([local.bucket]) : toset([])
 }
 
@@ -116,7 +116,7 @@ resource "aws_s3_bucket_policy" "state" {
 }
 
 # Import IDs of all six resources are the bucket name. Moves across roots cannot use `moved`; the Cell root forgot
-# them with `removed` (E17.4, since deleted). OpenTofu tests cannot import, so the mock tests set uebernehmen false.
+# them with `removed` (since deleted). OpenTofu tests cannot import, so the mock tests set uebernehmen false.
 import {
   for_each = local.uebernehmen
   to       = aws_s3_bucket.state

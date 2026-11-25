@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Compare two Cells by the written check list infra/ausrollen-vergleich.yaml (spec 11, "Vergleich zweier Cells").
+"""Compare two Cells by the written check list infra/ausrollen-vergleich.yaml.
 
     vergleich.py lesen --installation INSTALLATION --out DIR               one reading per check of one Cell plus manifest.json
     vergleich.py vergleichen --a DIR --b DIR --out FILE    one row per check; exit 0 only if every check holds
     vergleich.py --check                                   schema and every command read-only
 
 Reads only. Before anything runs, every command of the list must have one of the read-only forms below; a Secret is never
-read, not even its name. Never writes to a cluster or to AWS and needs no model (Invariants 8 and 9). Standard library plus
+read, not even its name. Never writes to a cluster or to AWS and needs no model. Standard library plus
 PyYAML. The Cell's values come from its manifest and account file (infra/installationen, infra/konten); a tofu check runs through
 Terragrunt in the unit infra/<root>, which sets the root's workspace and data directory for the Cell (infra/root.hcl).
 """
@@ -380,7 +380,7 @@ def features(root, cell, values, spec):
 
 def names(values):
     """Placeholder to value: the account-wide names of infra/installationen/namen.json, then the Cell's own values. replace_names
-    takes the Factory first, so where Cell 01's prefix equals its Factory's name a Factory form wins."""
+    takes the Factory first, so where a Cell's prefix equals its Factory's name a Factory form wins."""
     out = {f"<{k}>": v for k, v in values.get("namen", {}).items()}
     out.update({f"<{k}>": values[k] for k in PLACEHOLDERS if values.get(k)})
     return out

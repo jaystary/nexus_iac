@@ -1,4 +1,4 @@
-# Budget alarms and cost tags belong to the account, not to a Cell lifecycle (Spec 55 P3, E17.4b).
+# Budget alarms and cost tags belong to the account, not to a Cell lifecycle.
 locals {
   budget              = local.konto.spec.budgetDeckel
   budget_installation = yamldecode(file("${dirname(var.konto_datei)}/${local.budget.installationDatei}"))

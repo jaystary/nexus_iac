@@ -39,6 +39,6 @@ The browser must trust the CA of the output `issuer_ca_pem` of `keycloak/`.
 
 `python3 infra/zentrale/render_test.py` renders the chart with the values the root passes for the example installation and checks the Keycloak Deployment (part of `make pre-ci`; it needs `helm`). The proof of the release is its apply on a probe installation.
 
-## Mode C
+## Operation without a model
 
 No model takes part.

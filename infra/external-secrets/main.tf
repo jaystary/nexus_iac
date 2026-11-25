@@ -1,7 +1,7 @@
-# Secrets Manager access of a Cell's namespaces for the External Secrets Operator (Spec 51, Secrets aus Secrets Manager;
-# E14.14e, E-122 point 1): one IRSA role per namespace, trusted only by that namespace's ServiceAccount external-secrets and
+# Secrets Manager access of a Cell's namespaces for the External Secrets Operator:
+# one IRSA role per namespace, trusted only by that namespace's ServiceAccount external-secrets and
 # reading only fabrik/<factory>/<installation>/<namespace>/*, plus the secret containers. Values never enter this root or its state.
-# While running Secrets move over (E14.14k), a role may also create exactly the entries its PushSecrets take over.
+# While running Secrets move over, a role may also create exactly the entries its PushSecrets take over.
 terraform {
   required_version = ">= 1.11.0"
   required_providers {
@@ -21,7 +21,7 @@ terraform {
 variable "endet" {
   type        = bool
   nullable    = false
-  description = "true for a throw-away Cell (spec 11, \"Abbau einer Cell\"): the roll-out runner passes the one decision of infra/installationen/check.py (ende_grund). Its secrets then go without recovery window, so the teardown leaves no name pending (review 18.11., L7); Cell 01 passes false and keeps it."
+  description = "true for a throw-away Cell: the roll-out runner passes the one decision of infra/installationen/check.py (ende_grund). Its secrets then go without recovery window, so the teardown leaves no name pending; a permanent Cell passes false and keeps it."
   # The variable alone says nothing more; the refusal for a permanent Cell needs its manifest, so it is the precondition on
   # data.aws_eks_cluster.cell (shortcut: a validation naming var.eingabe would hold it earlier, once a plan here proves it).
   validation {
@@ -47,11 +47,11 @@ locals {
   # The slash before * keeps zentrale away from zentrale-probe.
   praefix = { for ns, _ in local.eingabe.namensraeume : ns => "fabrik/${local.spec.factory}/${local.installation}/${ns}/" }
   secrets = merge({}, [for ns, names in local.eingabe.namensraeume : { for n in names : "${ns}/${n}" => { ns = ns, name = "${local.praefix[ns]}${n}" } }]...)
-  # Namespace -> ECR repository prefixes its role may pull from (Argo CD's repo-creds, Spec 51).
+  # Namespace -> ECR repository prefixes its role may pull from (Argo CD's repo-creds).
   ecr = try(local.eingabe.ecr, {})
-  # Namespace -> running Secrets its PushSecrets copy once (Spec 51 E14.14k); never also a container, see the precondition.
+  # Namespace -> running Secrets its PushSecrets copy once; never also a container, see the precondition.
   uebernahme = try(local.eingabe.uebernahme, {})
-  # Namespace -> name -> a Secret no running writer has in a new Cell (Spec 51): one random value per Secret for the fields
+  # Namespace -> name -> a Secret no running writer has in a new Cell: one random value per Secret for the fields
   # under zufall, fixed fields under fest, where "{zufall}" stands for it. Written write-only, never in the state; a new
   # version writes a new random value (the rotation of docs/SPEC.md 6.8).
   erzeugen = merge({}, [for ns, names in try(local.eingabe.erzeugen, {}) : { for n, s in names : "${ns}/${n}" => {
@@ -155,7 +155,7 @@ data "aws_iam_openid_connect_provider" "host" {
   url = data.aws_eks_cluster.cell.identity[0].oidc[0].issuer
 }
 
-# Permissions and boundary in one document (Spec 05: a boundary for every role we create).
+# Permissions and boundary in one document.
 resource "aws_iam_policy" "leser" {
   for_each = local.praefix
   name     = "${local.installation}-eso-${each.key}"
@@ -175,15 +175,15 @@ resource "aws_iam_policy" "leser" {
       Resource = flatten([for p in local.ecr[each.key] : [for r in [p, "${p}/*"] : "arn:aws:ecr:${local.spec.region}:${local.spec.account}:repository/${try(local.spec.registry.pfad, yamldecode(file("${path.module}/../installationen/${local.spec.wiederaufbauVon}.yaml")).spec.registry.pfad, "")}${r}"]])
     },
     ] : [], contains(keys(local.uebernahme), each.key) ? [{
-      # E14.14k: ESO's PushSecret creates each named entry once with the running value and its managed-by tag. No PutSecretValue,
+      # ESO's PushSecret creates each named entry once with the running value and its managed-by tag. No PutSecretValue,
       # so an existing value is never overwritten. DeleteSecret only in a Cell with an end, whose PushSecrets delete their entry
-      # when the teardown deletes them (spec 11 "Abbau einer Cell"). The six ? are exactly the suffix Secrets Manager appends.
+      # when the teardown deletes them. The six ? are exactly the suffix Secrets Manager appends.
       Sid      = "TakeOver"
       Effect   = "Allow"
       Action   = concat(["secretsmanager:CreateSecret", "secretsmanager:TagResource"], var.endet ? ["secretsmanager:DeleteSecret"] : [])
       Resource = [for n in local.uebernahme[each.key] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:${each.value}${n}-??????"]
     }] : [],
-    # Spec 51 (E23.321): the two statements differ in their attributes (one has a Condition), so the conditional carries them as
+    # The two statements differ in their attributes (one has a Condition), so the conditional carries them as
     # JSON strings, which always unify, and the for decodes each one back into the statement list.
     [for statement in(local.rds_master && each.key == "zentrale" ? [jsonencode({
       # The master login of the installation's database for the Job datenbank-rollen, read only: RDS names its managed
@@ -253,7 +253,7 @@ resource "aws_iam_role_policy_attachment" "leser" {
   policy_arn = aws_iam_policy.leser[each.key].arn
 }
 
-# Container only: the value comes from whoever creates it (Spec 51), never from here, so it never lands in the state.
+# Container only: the value comes from whoever creates it, never from here, so it never lands in the state.
 resource "aws_secretsmanager_secret" "container" {
   for_each                = local.secrets
   name                    = each.value.name

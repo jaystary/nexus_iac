@@ -4,9 +4,9 @@ locals {
   manifest      = yamldecode(file(local.manifest_path))
   name          = local.manifest.metadata.name
   spec          = local.manifest.spec
-  # Nodes of the system pool, a setting of the Cell beside its size class (spec 11, "Systemknoten je Cell").
+  # Nodes of the system pool, a setting of the Cell beside its size class.
   system_knoten = try(local.spec.systemKnoten, 1)
-  # wach or schlaf (spec 11, "Schlaf der Cell 01"): asleep, every node group runs no node and the NAT instance is stopped.
+  # wach or schlaf: asleep, every node group runs no node and the NAT instance is stopped.
   betrieb = try(local.spec.betrieb, "wach")
   schlaf  = local.betrieb == "schlaf"
   # The image registry is an input: eigen creates spiegel/* and paket/* under its pfad, vorhanden uses those of another
@@ -31,7 +31,7 @@ locals {
 }
 
 output "cell_identity" {
-  # A Cell with an end stores its date (spec 11, "Abbau einer Cell"); every other Cell stores none.
+  # A Cell with an end stores its date; every other Cell stores none.
   value = merge({
     workspace       = terraform.workspace
     name            = local.name

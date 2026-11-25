@@ -325,7 +325,7 @@ module "kern_signer_pubkey" {
   public_key_b64 = data.aws_kms_public_key.kern_signer[0].public_key
 }
 
-# Least-privilege S3 blob + KMS Ed25519 signing policy (used as both policy and permissions boundary; Spec 05, Issues #13/#45):
+# Least-privilege S3 blob + KMS Ed25519 signing policy (used as both policy and permissions boundary, Issues #13/#45):
 # content-addressed blobs are write-once (If-None-Match: *) and read by digest, never deleted by the node; s3:ListBucket lets
 # S3 answer 404 NoSuchKey instead of 403 AccessDenied for a missing blob (nexus_v2 kernel-node s3.rs); kms:Sign is scoped
 # solely to aws_kms_key.kern_signer with ED25519_SHA_512 (zero kms:GetPublicKey or wildcard resources on the pod role).

@@ -1,10 +1,10 @@
-# Persistent host storage (spec 05); lifecycle never deletes retained application data.
+# Persistent host storage; lifecycle never deletes retained application data.
 locals {
   installation_ebs_key = local.disposable_installation ? aws_kms_key.ebs_disposable : aws_kms_key.ebs
   # spec.verschluesselung (installation.schema.json, default zellschluessel): this key is the Cell's one encryption key (output
-  # ebs_key_arn); je-dienst (Cell 01) keeps their own keys.
+  # ebs_key_arn); je-dienst keeps their own keys.
   zellschluessel = "zellschluessel" == try(local.spec.verschluesselung, try(local.shared_manifest.spec.verschluesselung, "zellschluessel"))
-  # The provider's default_tags for the writers they never reach (Spec 03): launch templates, EFS, EBS CSI, VPC CNI, NAT root.
+  # The provider's default_tags for the writers they never reach: launch templates, EFS, EBS CSI, VPC CNI, NAT root.
   installation_volume_tags = merge(yamldecode(templatefile("${path.module}/../tags.yaml", { eigner = "installation.${local.name}" })), {
     "fabrik.example.org/installation" = local.name
     "fabrik.example.org/factory"      = local.spec.factory

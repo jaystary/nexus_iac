@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://fabrik.example.org/schemas/ausrollen-vergleich.schema.json",
-  "title": "Vergleich zweier Cells (Spec 11, E23.321)",
+  "title": "Vergleich zweier Cells",
   "description": "Die geschriebene Prüfliste, nach der tools/ausrollen/vergleich.py eine ausgerollte Cell mit einer anderen vergleicht: infra/ausrollen-vergleich.yaml. Ein Schritt ist eine Unit infra/<wurzel> oder ein Schritt von tools/ausrollen/ausserhalb-iac.md und hat mindestens eine Prüfung oder steht unter ausnahmen; jeder Befehl hat eine der nur lesenden Formen am Kopf von vergleich.py.",
   "type": "object",
   "additionalProperties": false,

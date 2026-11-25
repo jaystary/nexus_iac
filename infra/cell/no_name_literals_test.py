@@ -1,7 +1,6 @@
-"""Spec 11 "VPC CNI" and "Cell als Eingabe" (E23.342, decision of the coordinator 18.11.2026), written by the test author
-before the fix: no .tf file of infra/cell names a Cell, Factory or account as a literal outside
+"""The Cell as input, written by the test author before the fix: no .tf file of infra/cell names a Cell, Factory or account as a literal outside
 comments, so nothing a Cell does depends on its name, and no Cell renders the Strict network policy mode before the Strict
-acceptance of Spec 11. Reads files only."""
+acceptance. Reads files only."""
 
 import pathlib
 import re
@@ -78,7 +77,7 @@ class NoNameLiterals(unittest.TestCase):
         self.assertEqual(findings(re.compile(r'"(?:' + "|".join(map(re.escape, names)) + r')"')), [])
 
     def test_no_cell_renders_the_strict_network_policy_mode(self):
-        # Strict with no policy yet denies every pod: a new Cell cannot come up (Spec 11 "VPC CNI").
+        # Strict with no policy yet denies every pod: a new Cell cannot come up.
         self.assertEqual(findings(re.compile(r'"strict"', re.IGNORECASE)), [])
 
 

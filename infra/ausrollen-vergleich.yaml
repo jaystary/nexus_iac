@@ -1,4 +1,4 @@
-# Written check list of the proof run (spec 11, "Vergleich zweier Cells"; E-476 point 1): what tools/ausrollen/vergleich.py
+# Written check list of the proof run: what tools/ausrollen/vergleich.py
 # reads in a rolled-out Cell and how two Cells relate. Schema: ausrollen-vergleich.schema.json. A step is a unit infra/<root>
 # or a step of tools/ausrollen/ausserhalb-iac.md; each has a check or stands under ausnahmen. Commands are argv lists, run
 # without a shell, read-only by the allow-list at the head of vergleich.py (vergleich.py --check); a Secret is never read,
@@ -104,7 +104,7 @@ pruefungen:
         muster: '^terraform_data\.karpenter_drain\[0\]$'
         grund: "Only a throw-away installation carries the destroy-time PushSecret and Karpenter drain resource (infra/cell-addons/host.tf)."
   # Pod Identity associations of the roots cell to spire-aws, the last of them in the order; the list form names no
-  # role (open in spec 11), a role of the other Cell shows only through a name in namespace or service account.
+  # role, a role of the other Cell shows only through a name in namespace or service account.
   - id: pod-identitaet
     schritt: spire-aws
     befehl: [aws, eks, list-pod-identity-associations, --cluster-name, <installation>, --region, <region>, --query, 'associations[].[namespace,serviceAccount]', --output, text]
@@ -162,13 +162,13 @@ pruefungen:
       - merkmal: grundlage
         wert: argo
         muster: '^cert-manager '
-        grund: "A Cell with spec.grundlageVorForgejo has cert-manager as the EKS add-on of infra/cell, not as an Application (E23.342)."
+        grund: "A Cell with spec.grundlageVorForgejo has cert-manager as the EKS add-on of infra/cell, not as an Application."
   - id: appprojects
     schritt: bootstrap-sync
     befehl: [kubectl, --context, <installation>, get, appprojects.argoproj.io, -n, argocd, -o, 'jsonpath={range .items[*]}{.metadata.name} {.spec.sourceRepos[*]} {.spec.destinations[*].server} {.spec.destinations[*].namespace}{"\n"}{end}']
     beziehung: gleich-nach-namen
     weglassen: []
-  # The images of cert-manager's Deployments come from the EKS add-on in a Cell with spec.grundlageVorForgejo (E23.342); their
+  # The images of cert-manager's Deployments come from the EKS add-on in a Cell with spec.grundlageVorForgejo; their
   # names stay compared.
   - id: workloads
     schritt: bootstrap-sync
@@ -256,7 +256,7 @@ ausnahmen:
   - schritt: forgejo-admin
     grund: "A short-lived admin and its token Secret; never read."
   - schritt: forgejo-bootstrap
-    grund: "Writes organisations, repositories, rules of main, teams, accounts and hooks into Forgejo through its API with an admin token this tool does not hold; the list does not read Forgejo. Only that Argo CD syncs from its repository shows (bootstrap-quelle, applications); the rest is open in spec 11."
+    grund: "Writes organisations, repositories, rules of main, teams, accounts and hooks into Forgejo through its API with an admin token this tool does not hold; the list does not read Forgejo. Only that Argo CD syncs from its repository shows (bootstrap-quelle, applications); the rest is not compared."
   - schritt: ledger-aws
     grund: "Once per account (jeKonto): a further Cell of the same account does not run it, so there is no state of its own to compare."
   - schritt: context-lakehouse
@@ -265,9 +265,9 @@ ausnahmen:
     grund: "Only for a Cell with an enrolled Owner Memory volume (nurMitEingabe), which an empty Cell does not have."
   - schritt: spiegel-npm
     grund: "Once per account (jeKonto): a further Cell of the same account does not run it."
-  # The render steps of the Cell's directory (spec 11, "Verzeichnis der Cell als Render (E23.321)") and their waits.
+  # The render steps of the Cell's directory and their waits.
   - schritt: digest-plattform
-    grund: "Writes files in git only (Invariant 9), nothing in the Cell; what Argo CD syncs from them is compared by the rows of bootstrap-sync (workloads, externalsecrets, netzregeln)."
+    grund: "Writes files in git only (one writer per object), nothing in the Cell; what Argo CD syncs from them is compared by the rows of bootstrap-sync (workloads, externalsecrets, netzregeln)."
   - schritt: digest-plattform-da
     grund: "Reads a file of the repository, nothing in the Cell."
   - schritt: cell-ruecklesung
@@ -275,12 +275,12 @@ ausnahmen:
   - schritt: cell-ruecklesung-da
     grund: "Reads a file of the repository, nothing in the Cell."
   - schritt: cell-verzeichnis
-    grund: "Writes files in git only (Invariant 9), nothing in the Cell; what Argo CD syncs from them is compared by the rows of bootstrap-sync (namensraeume, speicherklassen, speicherklassen-schluessel, workloads, externalsecrets, netzregeln, karpenter-pools)."
+    grund: "Writes files in git only (one writer per object), nothing in the Cell; what Argo CD syncs from them is compared by the rows of bootstrap-sync (namensraeume, speicherklassen, speicherklassen-schluessel, workloads, externalsecrets, netzregeln, karpenter-pools)."
   - schritt: cell-verzeichnis-da
     grund: "Reads files of the repository, nothing in the Cell."
   - schritt: cell-verzeichnis-gepusht
     grund: "Commit and push by the coordinator; its trace in the Cell is the revision Argo CD syncs, compared by bootstrap-quelle and the rows of bootstrap-sync."
-  # The SPIRE order between the two passes (E23.342).
+  # The SPIRE order between the two passes.
   - schritt: spire-server
     grund: "A person's render, committed and pushed by the coordinator; its trace in the Cell is the StatefulSet spire-server, compared by the row workloads."
   - schritt: bootstrap-sync-2
@@ -292,7 +292,7 @@ ausnahmen:
   - schritt: grundlage
     grund: "Reads one CRD of the Cell, which the row crds compares."
   - schritt: cell-verzeichnis-2
-    grund: "Writes files in git only (Invariant 9), nothing in the Cell; what Argo CD syncs from them is compared by the rows of bootstrap-sync and of factory-ready (factory, kontingente)."
+    grund: "Writes files in git only (one writer per object), nothing in the Cell; what Argo CD syncs from them is compared by the rows of bootstrap-sync and of factory-ready (factory, kontingente)."
   - schritt: cell-verzeichnis-2-da
     grund: "Reads files of the repository, nothing in the Cell."
   - schritt: cell-verzeichnis-2-gepusht

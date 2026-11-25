@@ -118,7 +118,7 @@
           }
         }
       },
-      "description": "StorageClass storageClass (gp3) einer Cell mit spec.grundlageVorForgejo (Spec 11, Reihenfolge einer leeren Cell; E23.342): kmsKeyId ist der EBS-Schlüssel der Cell (Ausgabe ebs_key_arn von infra/cell), wegwerf gibt Volumes mit dem Claim auf (reclaimPolicy Delete) wie die StorageClass des Cell-Verzeichnisses. Die Wurzel setzt es aus dem Cell-Manifest; leer (Default) rendert keine StorageClass, sie kommt dann aus dem Verzeichnis der Cell.",
+      "description": "StorageClass storageClass (gp3) einer Cell mit spec.grundlageVorForgejo: kmsKeyId ist der EBS-Schlüssel der Cell (Ausgabe ebs_key_arn von infra/cell), wegwerf gibt Volumes mit dem Claim auf (reclaimPolicy Delete) wie die StorageClass des Cell-Verzeichnisses. Die Wurzel setzt es aus dem Cell-Manifest; leer (Default) rendert keine StorageClass, sie kommt dann aus dem Verzeichnis der Cell.",
       "x-wirkung": {
         "kosten": "keine",
         "riskClass": null,

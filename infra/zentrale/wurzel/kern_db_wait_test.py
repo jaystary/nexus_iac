@@ -3,7 +3,7 @@
 
 Runtime polling, retry, and timeout behaviour against AWS Secrets Manager is proven live on the probe
 (tools/ausrollen/ausserhalb-iac.md B6.2 bullet 1 and B3.6). Offline tests cover only guards:
-- Access rule (Invariant 3): zero get-secret-value or aws_secretsmanager_secret_version anywhere in
+- Access rule (no secret held): zero get-secret-value or aws_secretsmanager_secret_version anywhere in
   infra/zentrale/wurzel/*.tf; describe-secret stays metadata-only with endpoint overrides disabled and checks both the
   ARN prefix and exact Name == id.
 - Wiring and ordering guard: terraform_data.kern_db_secrets has count = local.has_core ? 1 : 0, triggers_replace covers
@@ -126,7 +126,7 @@ class KernDbWaitGuardTest(unittest.TestCase):
         cls.script = extract_wait_script(cls.wait_block)
 
     def test_no_secret_value_read_anywhere_in_root(self):
-        # Access rule (Invariant 3): zero get-secret-value or secret_version reads anywhere in infra/zentrale/wurzel/*.tf.
+        # Access rule (no secret held): zero get-secret-value or secret_version reads anywhere in infra/zentrale/wurzel/*.tf.
         for tf_path in sorted(HERE.glob("*.tf")):
             tf_text = tf_path.read_text(encoding="utf-8")
             self.assertNotIn("get-secret-value", tf_text, tf_path.name)

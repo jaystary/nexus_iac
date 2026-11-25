@@ -24,6 +24,6 @@ The restore of `forgejo-data` from a snapshot into a new claim, the database to 
 listed steps with their commands: `tools/ausrollen/ausserhalb-iac.md`, B1. After a restore the original volume stays
 detached; the next `make ausrollen` moves the policy to the restored volume, because it targets only the attached one.
 
-## Mode C
+## Operation without a model
 
 No model takes part: DLM takes and prunes the snapshots; a restore is the listed commands.
