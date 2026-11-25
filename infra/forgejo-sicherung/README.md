@@ -15,7 +15,7 @@ Part of `make ausrollen`, after `infra/zentrale/wurzel` (the volume exists once 
 the Zentrale. During throw-away teardown (`abbau = true` from `root.hcl`), the live EBS volume lookup is skipped so a
 destroy plan or a repeated `make abbauen` after a partial teardown succeeds even once the Zentrale volume is gone. DLM
 keeps its snapshots when the policy goes: a probe's teardown deletes them by the listed step
-(`tools/ausrollen/ausserhalb-iac.md`, "Abbau einer Cell", step 2a). On normal plan/apply (`abbau = false`), the unit
+(`tools/ausrollen/ausserhalb-iac.md`, "Teardown of an installation", step 4). On normal plan/apply (`abbau = false`), the unit
 needs Forgejo running: while it is scaled to 0 no volume is in use and its plan stops (B1.4 says when).
 
 ## Restore

@@ -203,7 +203,7 @@ abbauen-plan: toolchain
 abbauen: toolchain
 	$(TERRAGRUNT_ALLE) -- destroy || { echo "make abbauen FAILED: the unit named above and every unit it depends on (infra/cell" \
 	  "last) are NOT destroyed and still cost money. Fix the cause, run make abbauen again, then count what is left with" \
-	  "tools/ausrollen/ausserhalb-iac.md, Abbau einer Cell, step 4." >&2; exit 1; }
+	  "tools/ausrollen/ausserhalb-iac.md, Teardown of an installation, step 6." >&2; exit 1; }
 
 # Copies the charts without OCI upstream, this checkout's host and observability charts and the images of
 # infra/spiegel/images.txt into the installation's registry, after infra/cell is applied. The digests printed for

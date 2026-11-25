@@ -3,7 +3,7 @@
 declarative lifecycle { destroy = false } forgetting, and conditional partial-teardown import blocks).
 
 Live drain and rebuild-after-teardown behaviour against a cluster is proven by probe teardown and rebuild
-(tools/ausrollen/ausserhalb-iac.md, Abbau einer Cell steps 1, 2, 4; A6.6 step 7; B6.2 step 5). Offline tests cover only
+(tools/ausrollen/ausserhalb-iac.md, Teardown of an installation steps 2, 3, 6; A6.6 step 7; B6.2 step 5). Offline tests cover only
 guards:
 - Input guard (local.wegwerf and defaults): host.tf's exact konto_eigen / konto_eigner / kontoweit / wegwerf locals
   evaluated by the real pinned OpenTofu binary across the committed example (nordwind), kontoObjekte: vorhanden,

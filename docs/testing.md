@@ -90,13 +90,13 @@ make ausrollen-plan INSTALLATION=<name>        # coordinator; needs AWS profile 
 make installation-diff INSTALLATION=<name>     # coordinator; needs AWS profile, tunnel and declaration clone
 ```
 
-Runbook sections in [`tools/ausrollen/ausserhalb-iac.md`](../tools/ausrollen/ausserhalb-iac.md) (German headings, kept as in the starting material) follow the roll-out order: `Reihenfolge einer Cell`, `A1 · Host roots`, `Issue #4`, `A2 (issue 3): Cilium`, `Issue #6 (A5)`, `Issue #5`, `Issue #7 (A6)`, `B1`–`B6`, and `Abbau einer Cell`.
+Runbook sections in [`tools/ausrollen/ausserhalb-iac.md`](../tools/ausrollen/ausserhalb-iac.md) follow the roll-out order: `Order of an installation` and `Teardown of an installation` name every step, then `A1 · Host roots`, `Issue #4`, `A2 (issue 3): Cilium`, `Issue #6 (A5)`, `Issue #5`, `Issue #7 (A6)` and `B1`–`B6` hold their commands (headings kept as in the starting material).
 
 ## What this does not prove
 
 - **No in-repo probe record:** live probe runs are recorded only in pull request bodies; no file in Git records which commit was last proven live or its run outputs.
 - **No scheduled drift check:** no CI workflow runs a periodic "plan shows no change" check on a standing installation (`.github/workflows/pre-ci.yml` runs `make pre-ci` only).
-- **Unchecked German runbook:** `tools/ausrollen/ausserhalb-iac.md` and `tools/ausrollen/README.md` are German and still mention parts of the older Cell model (`make lint`, `tools/schreiber`, Cell 01); nothing checks the runbook against the current units.
+- **Unchecked runbook:** nothing checks `tools/ausrollen/ausserhalb-iac.md` against the current units, and `tools/ausrollen/README.md` is German and still describes the older Cell model.
 - **Narrow `tofu test` scope:** only provider-free helper modules have `.tftest.hcl` files (`infra/cell/kapazitaet`, `infra/datenbank/ed25519`); no root uses a mock provider.
 - **Open live points:** [`docs/SPEC.md` section 12](SPEC.md#12-open-points) lists AWS-side behaviour not yet proven live (including Cilium L7 chaining on EKS 1.36, `aws_kms` SPIRE key manager, and KMS kernel signing).
 - **No branch protection on `main`:** waiting for green `pre-ci` and review is enforced by the coordinator, not by GitHub.
