@@ -273,7 +273,7 @@ def _duration_seconds(value):
 
 
 # What the roots of the Zentrale (infra/datenbank, infra/zentrale/wurzel, infra/zentrale/keycloak) read from the manifest
-# of an installation with a Zentrale input: optional in the schema, required here, so a gap stops the lint, not the plan.
+# of an installation with a Zentrale (its input, spec.identity or spec.git): optional in the schema, required here, so a gap stops the lint, not the plan.
 ZENTRALE_PFLICHT = [("datenbank",), ("eintritt", "identityHost"), ("identity", "realm"), ("identity", "groupScheme"),
                     ("identity", "controllerClientId"), ("git", "declarationRepo"), ("git", "statusContext"),
                     ("workspaces", "labelPrefix"), ("workspaces", "controller", "namespace"),
@@ -282,10 +282,11 @@ ZENTRALE_PFLICHT = [("datenbank",), ("eintritt", "identityHost"), ("identity", "
 
 def manifest_findings_of(doc, name, konto=None, zentrale=False):
     """Rules of one manifest the schema subset cannot say; konto is its parsed account file, if there is one; zentrale: the
-    installation has infra/zentrale/eingabe/<name>."""
+    installation has infra/zentrale/eingabe/<name>; spec.identity or spec.git counts as a Zentrale as well."""
     out, spec = [], doc.get("spec", {})
-    if zentrale:
-        out += [f"{name}: spec.{'.'.join(k)} is required with a Zentrale (infra/zentrale/eingabe/{name})"
+    # spec.identity or spec.git means a Zentrale too: infra/datenbank and infra/zentrale/wurzel read their sections.
+    if zentrale or "identity" in spec or "git" in spec:
+        out += [f"{name}: spec.{'.'.join(k)} is required with a Zentrale (spec.identity, spec.git or infra/zentrale/eingabe/{name})"
                 for k in ZENTRALE_PFLICHT if dig(spec, *k) is None]
     disposable = "wiederaufbauVon" in spec
     if disposable and spec.get("betrieb") not in (None, "wach"):

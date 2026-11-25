@@ -177,7 +177,7 @@
           }
         },
         "workspaces": {
-          "description": "Settings of the workspace layer that the host roots and the Zentrale read (docs/SPEC.md 4.12); infra/installationen/check.py requires controller with a Zentrale input, and the layer's other keys join with infra/installation.",
+          "description": "Settings of the workspace layer that the host roots and the Zentrale read (docs/SPEC.md 4.12); infra/installationen/check.py requires controller with a Zentrale (its input, spec.identity or spec.git), and the layer's other keys join with infra/installation.",
           "type": "object",
           "additionalProperties": false,
           "required": ["labelPrefix"],

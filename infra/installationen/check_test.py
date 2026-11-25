@@ -104,7 +104,22 @@ class Zentrale(unittest.TestCase):
             self.assertTrue(found, keys)
             self.assertTrue(all(f.startswith(f"nordwind.yaml: spec.{'.'.join(keys)}") and "required with a Zentrale" in f
                                 for f in found), found)
-            self.assertEqual(check.manifest_findings_of(doc, "nordwind.yaml"), [], keys)
+            bare = copy.deepcopy(doc)  # no Zentrale at all: neither its input nor spec.identity or spec.git
+            for key in ("identity", "git"):
+                bare["spec"].pop(key, None)
+            self.assertEqual(check.manifest_findings_of(bare, "nordwind.yaml"), [], keys)
+
+    def test_identity_or_git_without_a_database_is_refused(self):
+        # infra/datenbank and infra/zentrale/wurzel read spec.datenbank; the plan failed on a probe that lacked it.
+        doc = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
+        del doc["spec"]["datenbank"]
+        found = check.manifest_findings_of(doc, "nordwind.yaml")
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].startswith("nordwind.yaml: spec.datenbank is required with a Zentrale"), found)
+        for drop in ("identity", "git"):  # either section alone is a Zentrale too
+            one_left = copy.deepcopy(doc)
+            del one_left["spec"][drop]
+            self.assertIn(found[0], check.manifest_findings_of(one_left, "nordwind.yaml"), drop)
 
     def test_backups_cannot_be_turned_off(self):
         self.assertEqual(findings(lambda spec: spec["datenbank"].pop("sicherungTage")), [])  # default 7
