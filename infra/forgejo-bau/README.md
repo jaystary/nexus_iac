@@ -30,10 +30,22 @@ Nothing but the manifest `infra/installationen/<installation>.yaml`: `spec.facto
 
 ## Rotation
 
-`--rotate` (`docs/SPEC.md` 6.8, step B3.7) deletes each technical account (`argocd-deklaration`, `workspace-controller-git`)
-with all its tokens, since Forgejo 15 deletes a single token only with basic auth, which the chart turns off; it makes each
-account again with one new token in Secrets Manager and writes the webhook's key again from Secrets Manager. A plain rerun
-that finds a dead or missing token recreates the technical account the same way so stale tokens never accumulate.
+`--rotate` (`docs/SPEC.md` 6.8, step B3.7) replaces the webhook first and then rotates each technical account
+(`argocd-deklaration`, `workspace-controller-git`, and with `spec.core` `nexus-kernel-git`) by deleting and recreating
+the account with one new token in Secrets Manager (Forgejo 15 deletes a single token only with basic auth, which the
+chart turns off). Because Forgejo 15.0.11 `PATCH /repos/{owner}/{repo}/hooks/{id}` ignores `config.secret`
+(`routers/api/v1/utils/hook.go`, `editHook`) and exposes no delivery-list REST endpoint, `bootstrap.py` uses one
+positive proof order (decision 17: single key, no second slot): before `--rotate`, ESO force-syncs
+`Secret/<webhookSecretName>` to the new key and `deploy/workspace-controller` rolls out so every Ready pod starts
+strictly after `Secret.data`'s update; `bootstrap.py --rotate` fails closed before writing anything (printing the
+force-sync and rollout-restart commands to run first) if the Secret still holds an older key or any Ready pod started at
+or before that update. Once ready, `bootstrap.py` creates the replacement hook (`POST`), proves it via
+`POST .../hooks/{id}/tests` against the running `workspace-controller` pods' logs — strictly expecting
+`webhook_authenticated` with `secret_slot: current` and rolling back the replacement hook on any failure before touching
+technical accounts — and only then deletes the old hook(s). A plain run with one matching hook performs no write and no
+`kubectl` controller check; a plain run with no existing hook creates it without requiring a controller delivery proof;
+a plain rerun that finds a dead or missing token recreates the technical account so stale tokens never accumulate, and
+repairs drifted or duplicate hooks.
 
 ## Operation in Mode C
 
