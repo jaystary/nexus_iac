@@ -71,7 +71,7 @@ re-enabling sync, and verifying identical `spire/spire-bundle` fingerprint and S
 [`tools/ausrollen/ausserhalb-iac.md`](../../tools/ausrollen/ausserhalb-iac.md) under B2.
 
 Destroying a throw-away probe's DLM policy does not delete snapshots already taken; every SPIRE DLM snapshot carries
-`fabrik.example.org/installation`, so `Abbau einer Cell` step `2a` in
+`fabrik.example.org/installation`, so `Teardown of an installation` step `4` in
 [`tools/ausrollen/ausserhalb-iac.md`](../../tools/ausrollen/ausserhalb-iac.md) deletes them after `make abbauen`, and
 the EBS CSI role's `ebs_restore` policy (`infra/cell/speicher.tf`) covers creating the restored volume from them.
 
