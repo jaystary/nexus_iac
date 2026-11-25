@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The runbook names only what exists: every `make <target>` of tools/ausrollen/ausserhalb-iac.md is a target of the
-Makefile, and every repository path in one of its commands (a fenced block, or an inline code span with a space in it)
+"""The runbook names only what exists: every `make <target>` in a command of tools/ausrollen/ausserhalb-iac.md is a
+target of the Makefile it reads, and every repository path in one of its commands (a fenced block, or an inline code span with a space in it)
 is a file or directory of this checkout. A placeholder `<...>` stands for any name, `{a,b}` for each of its parts."""
 
 import itertools
@@ -12,7 +12,9 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 RUNBOOK = "tools/ausrollen/ausserhalb-iac.md"
 TARGET = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)\s*:(?![=])", re.MULTILINE)
-MAKE = re.compile(r"(?<![\w-])make ([a-z][a-z0-9_-]*)")
+# make, its options (`-C <dir>` read apart) and variables, then the target.
+MAKE = re.compile(r"(?<![\w-])make((?:\s+(?:-C\s*\S+|-\S+|[A-Za-z_]\w*=\S*))*)\s+([a-z][a-z0-9_-]*)")
+CHDIR = re.compile(r"-C\s*(\S+)")
 # A path of this repository starts at one of its top directories; one after `/`, `$` or `>` lies in another tree.
 PATH = re.compile(r"(?<![\w./$>{-])(?:\./)?((?:infra|tools|docs|ledger)/[\w./<>{},*-]*[\w*>}/-])")
 
@@ -38,20 +40,40 @@ def expand(path):
         yield "".join(itertools.chain.from_iterable(itertools.zip_longest(parts[::2], choice, fillvalue="")))
 
 
+def makes(lines):
+    """(directory of the Makefile, target) of every make call in lines; a directory outside this tree is left out."""
+    calls = set()
+    for line in lines:
+        for options, target in MAKE.findall(line):
+            chdir = CHDIR.findall(options)
+            directory = chdir[-1].rstrip("/") if chdir else "."
+            if PATH.fullmatch(directory) or directory == ".":
+                calls.add((directory, target))
+    return calls
+
+
 def findings(root):
-    text = (root / RUNBOOK).read_text(encoding="utf-8")
-    targets = set(TARGET.findall((root / "Makefile").read_text(encoding="utf-8")))
-    found = [f"make {t}: no such target in Makefile" for t in sorted(set(MAKE.findall(text)) - targets)]
-    paths = {p.rstrip(".") for line in commands(text) for p in PATH.findall(line)}
+    """Missing targets and paths, and how many make calls and paths were read."""
+    lines = commands((root / RUNBOOK).read_text(encoding="utf-8"))
+    calls = makes(lines)
+    paths = {p.rstrip(".") for line in lines for p in PATH.findall(line)}
+    found = []
+    for directory, target in sorted(calls):
+        makefile = root / directory / "Makefile"
+        if not makefile.is_file() or target not in TARGET.findall(makefile.read_text(encoding="utf-8")):
+            found.append(f"make {target}: no such target in {(pathlib.Path(directory) / 'Makefile').as_posix()}")
     for path in sorted(paths):
         if not all(next(root.glob(g.rstrip("/")), None) for g in expand(path)):
             found.append(f"{path}: no such file or directory")
-    return found
+    return found, len(calls), len(paths)
 
 
 class RunbookTest(unittest.TestCase):
     def test_the_runbook_names_only_what_exists(self):
-        self.assertEqual(findings(ROOT), [])
+        found, calls, paths = findings(ROOT)
+        self.assertEqual(found, [])
+        # A broken parse of the fences would read nothing and pass.
+        self.assertTrue(calls and paths)
 
     def test_a_missing_target_or_path_is_found(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -62,10 +84,13 @@ class RunbookTest(unittest.TestCase):
             (root / "Makefile").write_text("ausrollen:\n\ttrue\n")
             (root / RUNBOOK).write_text(
                 "Run `TG_FILTER=./infra/b make ausrollen INSTALLATION=<installation>` and `make weg`; `infra/gone/` is prose.\n"
+                "To make sure, read it. `make -j2 V=1 fort` and `make -C infra/a pruefen` and `make -C $LAYER_DIR test`\n"
                 "```sh\npython3 infra/a/check.py infra/a/<installation>.yaml $DIR/infra/elsewhere.py\n```\n")
-            self.assertEqual(findings(root), ["make weg: no such target in Makefile",
-                                              "infra/a/check.py: no such file or directory",
-                                              "infra/b: no such file or directory"])
+            self.assertEqual(findings(root), (["make fort: no such target in Makefile",
+                                               "make weg: no such target in Makefile",
+                                               "make pruefen: no such target in infra/a/Makefile",
+                                               "infra/a/check.py: no such file or directory",
+                                               "infra/b: no such file or directory"], 4, 4))
 
 
 if __name__ == "__main__":

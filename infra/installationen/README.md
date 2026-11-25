@@ -1,218 +1,210 @@
-# infra/installationen: Cell-Manifeste
+# infra/installationen: installation manifests
 
-Eine Datei je Cell, `<installation>.yaml`; der Dateiname ist der Name der Cell und der Tofu-Workspace von `infra/cell`. Das Manifest ist die einzige Stelle mit account-spezifischen Werten ([Spec 04](../../docs/specs/04-ressourcen.md#cell-manifest-kein-controller)); ein anderer Account ist ein neues Manifest, kein geänderter Code. Das Schema daneben, [`installation.schema.json`](installation.schema.json) (JSON Schema 2020-12), beschreibt jedes Feld: `description`, erlaubte Werte, `default` oder `required` (optionale Felder ohne Default tragen `x-optional`) und `x-wirkung` mit `kosten`, `riskClass` (0–3 oder `null`) und `aenderbar` (`jederzeit`, `mit-neuaufbau`, `nie`) nach [Spec 55](../../docs/specs/55-bootstrap-admin.md) §4 Punkt 2. Ein Agent liest Optionen und Wirkung dort, nicht im Code.
+One file per installation, `<installation>.yaml`; the file name is the installation's name and the OpenTofu workspace of
+`infra/cell`. The manifest is the one place with account-specific values; another account is a new manifest, not changed
+code. The schema beside it, [`installation.schema.json`](installation.schema.json) (JSON Schema 2020-12), describes every
+field: `description`, allowed values, `default` or `required` (optional fields without a default carry `x-optional`),
+and `x-wirkung` with `kosten`, `riskClass` (0 to 3 or `null`) and `aenderbar` (`jederzeit`, `mit-neuaufbau`, `nie`).
+Options and effects are read there, not in code. Git ignores every manifest but the examples `nordwind` and `harbor`.
 
-## Felder
+## Fields
 
-| Feld | Bedeutung | Erlaubt | Änderbar |
+| Field | Meaning | Allowed | Changeable |
 |---|---|---|---|
-| `metadata.name` | Name der Installation, gleich Dateiname | `^[a-z][a-z0-9-]{0,19}[a-z0-9]$`, 2 bis 21 Zeichen, ohne `-zentrale-` (sonst könnte die Datenbankrolle einer anderen Installation ihre Instanz lesen, `infra/external-secrets`) | nie |
-| `spec.typ` | Art der Cell | `bau`, `exp`, `prod` | nie |
-| `spec.groesse` | Größenklasse; XS = `t4g.large` On-Demand als Systemknoten, je Knoten rund 56 USD im Monat | nur `XS` (S, M, L sind nicht gebaut) | mit Neuaufbau |
-| `spec.systemKnoten` | Zahl der Knoten des Systempools `system-ondemand` (Dienste der Zentrale, Add-ons); je Knoten rund 56 USD im Monat | optional, 1–3; Default 1; eine Wegwerfprobe verlangt 1 | jederzeit, ohne Neuaufbau |
-| `spec.natTyp` | Instanztyp der NAT-Instanz (Egress aller privaten Subnetze): 0,0048 USD/h (`t4g.nano`) bis 0,0768 USD/h (`t4g.large`), Basis-Bandbreite 0,032 bis 0,512 Gbit/s | optional, `t4g.nano` bis `t4g.large`; Default `t4g.nano` | jederzeit, ohne Neuaufbau, aber Stop und Start der Instanz |
-| `spec.betrieb` | Betrieb der Cell: `wach`, oder `schlaf` außerhalb der Arbeitssitzungen; schlafend laufen keine Knoten von `infra/cell`, die NAT-Instanz ist gestoppt, Control Plane, Volumes und State bleiben | optional, `wach` oder `schlaf`; Default `wach`; eine Wegwerfprobe bleibt wach | jederzeit, ohne Neuaufbau, auf dem Weg in „Schlaf und Aufwachen“ |
-| `spec.kubernetes.minor` | Minor version of the EKS cluster; the values are the host versions the pinned vCluster release supports | `1.34`, `1.35`, `1.36`; required | any time, upward only |
-| `spec.kubernetes.addons.<add-on>` | Version of an EKS add-on of `infra/cell`: `vpcCni`, `kubeProxy`, `coredns`, `podIdentity`, `ebsCsi`, `snapshotController`, `certManager`; read with `aws eks describe-addon-versions` ([`infra/cell/README.md`](../cell/README.md), "Versions") | optional, `v<x.y.z>-eksbuild.<n>`; absent, EKS installs its default for the minor | any time |
-| `spec.kubernetes.nodeRelease` | Release of the AL2023 image of the managed node groups | optional, `<Kubernetes version>-<date>` of `minor`; absent, the newest at creation | any time; replaces the nodes one by one |
-| `spec.knoten.steuerung` | Managed node group `steuerung-ondemand` for the control planes of the Streams: `typ`, `min`, `max`; label and `NoSchedule` taint `<workspaces.labelPrefix>/pool: steuerung` | optional; `t4g.medium` (default) or `t4g.large`, 1 to 3 nodes *(proposal)*, default 1 | any time |
+| `metadata.name` | name of the installation, equal to the file name | `^[a-z][a-z0-9-]{0,19}[a-z0-9]$`, 2 to 21 characters, without `-zentrale-` (else the database role of another installation could read its instance, `infra/external-secrets`) | never |
+| `spec.typ` | kind of installation | `bau`, `exp`, `prod` | never |
+| `spec.groesse` | size class; XS is `t4g.large` on demand as system node, about 56 USD a month per node | only `XS` (S, M, L are not built) | with a rebuild |
+| `spec.systemKnoten` | number of nodes of the system pool `system-ondemand` (the Zentrale's services, the add-ons); about 56 USD a month per node | optional, 1 to 3; default 1; a disposable rebuild requires 1 | any time, without a rebuild |
+| `spec.natTyp` | instance type of the NAT instance (egress of every private subnet): 0.0048 USD/h (`t4g.nano`) to 0.0768 USD/h (`t4g.large`), base bandwidth 0.032 to 0.512 Gbit/s | optional, `t4g.nano` to `t4g.large`; default `t4g.nano` | any time, without a rebuild, but the instance stops and starts |
+| `spec.betrieb` | `wach`, or `schlaf` outside working hours: asleep, no node of `infra/cell` runs and the NAT instance is stopped; control plane, volumes and state stay | optional, `wach` or `schlaf`; default `wach`; a disposable rebuild stays `wach` | any time, without a rebuild, by "Sleep and wake" |
+| `spec.kubernetes.minor` | minor version of the EKS cluster; the values are the host versions the pinned vCluster release supports | `1.34`, `1.35`, `1.36`; required | any time, upward only |
+| `spec.kubernetes.addons.<add-on>` | version of an EKS add-on of `infra/cell`: `vpcCni`, `kubeProxy`, `coredns`, `podIdentity`, `ebsCsi`, `snapshotController`, `certManager`; read with `aws eks describe-addon-versions` ([`infra/cell/README.md`](../cell/README.md), "Versions") | optional, `v<x.y.z>-eksbuild.<n>`; absent, EKS installs its default for the minor | any time |
+| `spec.kubernetes.nodeRelease` | release of the AL2023 image of the managed node groups | optional, `<Kubernetes version>-<date>` of `minor`; absent, the newest at creation | any time; replaces the nodes one by one |
+| `spec.knoten.steuerung` | managed node group `steuerung-ondemand` for the control planes of the Streams: `typ`, `min`, `max`; label and `NoSchedule` taint `<workspaces.labelPrefix>/pool: steuerung` | optional; `t4g.medium` (default) or `t4g.large`, 1 to 3 nodes *(proposal)*, default 1 | any time |
 | `spec.knoten.shared` | Karpenter `NodePool` `shared` (`limits.cpu`, `limits.memory`), summed with managed compute and any other declared Karpenter pool limits in `infra/cell/kapazitaet` against `spec.kapazitaet.vcpuGesamt` | required (`limits.cpu`, `limits.memory`) | any time |
 | `spec.knoten.sandboxed` | `EC2NodeClass` `sandboxed` for Kata microVM own pools: `nestedVirtualization` (`true` sets `cpuOptions.nestedVirtualization: enabled`, `false` omits it for `.metal`), `instanceFamilies` (default `["m7i"]`). Validated offline against AWS nested-virt / x86_64 `.metal` support and `spec.kapazitaet`; `infra/installation` forwards `nestedVirtualization` (default `true`) and `instanceFamilies` (default `["m7i"]` whenever `spec.knoten.sandboxed` is declared; `1..16` unique family names matching `^[a-z][a-z0-9]{1,15}$`, omitted only when `spec.knoten.sandboxed` is absent) into `installation.yaml` `pools.own` so the layer's boundary `NodePool` renders `karpenter.k8s.aws/instance-family` and selects the `4 CPU / 16Gi` nested-virt or `96 CPU / 192Gi` `.metal` capacity floor | optional; `nestedVirtualization` boolean (default `true`), `instanceFamilies` 1..16 supported x86_64 family names matching `^[a-z][a-z0-9]{1,15}$` (default `["m7i"]`) | any time |
-| `spec.knoten.podPidsLimit` | Kubelet `podPidsLimit` of every node of the managed node groups and Karpenter `EC2NodeClass` objects | optional, 1 to 4096; default 4096 | any time; replaces the nodes one by one |
-| `spec.workspaces.labelPrefix` | Prefix of the layer's labels, `labelPrefix` of `installation.yaml` | DNS name; required | with a rebuild |
+| `spec.knoten.podPidsLimit` | kubelet `podPidsLimit` of every node of the managed node groups and Karpenter `EC2NodeClass` objects | optional, 1 to 4096; default 4096 | any time; replaces the nodes one by one |
+| `spec.workspaces.labelPrefix` | prefix of the layer's labels, `labelPrefix` of `installation.yaml` | DNS name; required | with a rebuild |
 | `spec.zugang.breakGlassRole` | IAM role that is cluster admin by its own access entry, beside `admins` | optional, role ARN of the account, none of `admins` | any time |
-| `spec.namen.praefix` | Präfix der kontoweiten Namen dieser Cell nach `namen.json` (Lease-Tabelle, Memory, Owner-Memory) | Pflicht für eine dauerhafte Cell, 2–16 Kleinbuchstaben und Ziffern, je Account verschieden; eine Wegwerfprobe hat kein `namen` | nie |
-| `spec.trustDomain` | Trust domain of this installation's SPIRE root, read by `infra/spire/aws` and the host chart's SPIRE Application | Required for every installation without `wiederaufbauVon`, a DNS name, distinct across all installations in the repository (docs/SPEC.md 4.5); forbidden for a disposable rebuild (`wiederaufbauVon`), which keeps its owner's | nie |
-| `spec.registry` | Image-Registry: `account`, `region`, `pfad`, `art` (`eigen` legt `spiegel/*` und `paket/*` an, `vorhanden` nutzt die der Cell mit `eigen`) ([Spec 11](../../docs/specs/11-cell-template.md#kontoweite-namen-e23321)) | Pflicht für eine dauerhafte Cell; Account und Region der Cell; `pfad` (etwa `<installation>/`) steht vor jedem Repository und in der Basis `registry`, leer ist er mit `eigen` in einem Account mit `kontoObjekte: vorhanden` verweigert (docs/SPEC.md 4.9); je Account, Region und `pfad` genau eine Cell mit `eigen`; eine Wegwerfprobe hat keine | mit Neuaufbau |
-| `spec.eksSecretsEncryption` | optionale KMS-Umschlagverschlüsselung für Kubernetes Secrets im EKS-Cluster mit dem Cell-KMS-Schlüssel (`infra/cell/eks.tf`, E13.147): `{ aktiv: true }` | optional, `{ aktiv: boolean }`; Default `false`; mit `wiederaufbauVon` unzulässig | mit Neuaufbau (EKS erlaubt kein nachträgliches Entfernen oder Umhängen) |
-| `spec.ecrHistorie` | Zahl der neuesten Bauten, die jedes `spiegel/`- und `paket/`-Repository behält ([Spec 11](../../docs/specs/11-cell-template.md#ecr-historie-lifecycle-regeln-je-repository)) | optional, 1–1000; Default 10 | jederzeit, ohne Neuaufbau |
-| `spec.account` | AWS-Account, als Text | zwölf Ziffern | nie |
-| `spec.region` | AWS-Region | wie im Namen | nie |
-| `spec.netz.cidr` | VPC-CIDR | IPv4, /16 bis /28 | mit Neuaufbau |
-| `spec.netz.serviceCidr` | Service-CIDR des EKS | IPv4; Default `172.20.0.0/16` | mit Neuaufbau |
-| `spec.zugang.admins` | Clusteradmins | IAM-User- oder -Rollen-ARNs des Accounts, mindestens einer | jederzeit |
-| `spec.zugang.tunnelPort` | lokaler Port von `infra/tunnel.sh` | 1024–65535, je Cell verschieden | jederzeit |
-| `spec.datenklasse` | erlaubte Datenklasse (Invariante 6) | Form `a-b`; bekannt `synthetisch`, `betrieblich`, `personenbezogen-maskiert` | mit Neuaufbau |
-| `spec.connectivity` | Außenverbindung; Änderung ist Risk Class 2 | 0–3 | jederzeit |
-| `spec.budgetDeckel.euroProMonat` | Monatsdeckel vor Steuern | Zahl > 0 | jederzeit |
-| `spec.lebensdauer` | `dauerhaft` oder Datum, ab dem nur noch der Abbau gilt | `dauerhaft` oder `YYYY-MM-DD` | jederzeit |
-| `spec.factory` | Factory der Cell | DNS-Label | nie |
-| `spec.argocd` | Deklarative Abgleichszeiten für Argo CD (`infra/cell-addons`, `argocd-cm`, E13.161): `reconciliationTimeout` und optional `reconciliationJitter` | optional; `reconciliationTimeout` `10s`–`300s` (oder `1m`–`5m`, Default `60s`), `reconciliationJitter` `0s`–`120s` (oder `1m`–`2m`, höchstens `reconciliationTimeout`, weggelassen ohne Schlüssel) | jederzeit |
-| `spec.wiederaufbauVon` | macht die Cell zur Wegwerfprobe dieser dauerhaften Build Cell | optional, Name einer Build Cell | nie |
-| `spec.template` | Pin des Cell Template ([Spec 53](../../docs/specs/53-versionen-und-entwicklung.md), E16.2) | optional, nur die Form Objekt ist geprüft | jederzeit |
+| `spec.namen.praefix` | prefix of the account-wide names of this installation by `namen.json` | required for a permanent installation, 2 to 16 lower-case letters and digits, distinct per account; a disposable rebuild has no `namen` | never |
+| `spec.trustDomain` | trust domain of this installation's SPIRE root, read by `infra/spire/aws` and the host chart's SPIRE Application | required for every installation without `wiederaufbauVon`, a DNS name, distinct across all installations in the repository (docs/SPEC.md 4.5); forbidden for a disposable rebuild (`wiederaufbauVon`), which keeps its owner's | never |
+| `spec.registry` | image registry: `account`, `region`, `pfad`, `art` (`eigen` creates `spiegel/*` and `paket/*`, `vorhanden` uses those of the installation with `eigen`) | required for a permanent installation; its account and region; `pfad` (such as `<installation>/`) stands before every repository and in the base `registry`, and empty it is refused with `eigen` in an account with `kontoObjekte: vorhanden` (docs/SPEC.md 4.9); per account, region and `pfad` exactly one installation with `eigen`; a disposable rebuild has none | with a rebuild |
+| `spec.eksSecretsEncryption` | optional KMS envelope encryption of Kubernetes Secrets in the EKS cluster with the installation's KMS key (`infra/cell/eks.tf`): `{ aktiv: true }` | optional, `{ aktiv: boolean }`; default `false`; refused with `wiederaufbauVon` | with a rebuild (EKS allows no later removal or change of key) |
+| `spec.ecrHistorie` | number of newest builds each `spiegel/` and `paket/` repository keeps | optional, 1 to 1000; default 10 | any time, without a rebuild |
+| `spec.account` | AWS account, as text | twelve digits | never |
+| `spec.region` | AWS region | as in the name | never |
+| `spec.netz.cidr` | VPC CIDR | IPv4, /16 to /28 | with a rebuild |
+| `spec.netz.serviceCidr` | service CIDR of EKS | IPv4; default `172.20.0.0/16` | with a rebuild |
+| `spec.zugang.admins` | cluster admins | IAM user or role ARNs of the account, at least one | any time |
+| `spec.zugang.tunnelPort` | local port of `infra/tunnel.sh` | 1024 to 65535, distinct per installation | any time |
+| `spec.datenklasse` | the class of data allowed | form `a-b`; known are `synthetisch`, `betrieblich`, `personenbezogen-maskiert` | with a rebuild |
+| `spec.connectivity` | degree of outside connection; a change is risk class 2 | 0 to 3 | any time |
+| `spec.budgetDeckel.euroProMonat` | monthly cap before tax | number > 0 | any time |
+| `spec.lebensdauer` | `dauerhaft`, or the date from which only the teardown is allowed | `dauerhaft` or `YYYY-MM-DD` | any time |
+| `spec.factory` | the installation's Factory | DNS label | never |
+| `spec.argocd` | reconciliation times of Argo CD (`infra/cell-addons`, `argocd-cm`): `reconciliationTimeout` and optional `reconciliationJitter` | optional; `reconciliationTimeout` `10s` to `300s` (or `1m` to `5m`, default `60s`), `reconciliationJitter` `0s` to `120s` (or `1m` to `2m`, at most `reconciliationTimeout`, left out without the key) | any time |
+| `spec.wiederaufbauVon` | makes the installation a disposable rebuild of this permanent installation | optional, name of a permanent installation | never |
+| `spec.template` | pin of the template the installation is built from | optional, only the form object is checked | any time |
 
-Kosten und Risk Class je Feld stehen im Schema. Nicht im Manifest, weil feste Entscheidungen: NAT-Instanz außer ihrem Typ (`spec.natTyp`) und ihrem Laufzustand (`spec.betrieb`), KMS-Fenster (Spec 55 §4 Punkt 3).
+Cost and risk class per field stand in the schema. Not in the manifest, because they are fixed decisions: the NAT
+instance apart from its type (`spec.natTyp`) and its run state (`spec.betrieb`), and the KMS deletion window.
 
-## Reihenfolge
+## Order
 
-1. Ein vorhandenes Manifest kopieren und anpassen; die Admin-Identität aus dem Account-Bootstrap muss vorher bestehen.
-2. `make lint` (oder `python3 infra/installationen/check.py`) prüft jedes Manifest gegen das Schema, den Dateinamen gegen `metadata.name` und die `tunnelPort`-Werte auf Eindeutigkeit.
-3. `make preflight`, `make plan`, `make apply` mit `INSTALLATION=<installation>` (über `infra/cell.sh`); die Preconditions in `infra/cell/identity.tf` sind die zweite Sperre und prüfen zusätzlich, was ein Schema nicht kann: Admin-ARNs im eigenen Account, Name gleich `<typ>-<region>`, Netz der Probe disjunkt zur Quelle, Quelle dauerhaft.
-4. Weiter mit Tunnel, Spiegel und Basis wie im [README der Wurzel](../../README.md).
+1. Copy an example manifest and adapt it; the admin identity must exist before.
+2. `python3 infra/installationen/check.py` checks each manifest against the schema, the file name against
+   `metadata.name` and the `tunnelPort` values for uniqueness.
+3. `TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION=<installation>`, then the same with `make ausrollen`. The
+   preconditions in `infra/cell/identity.tf` are the second lock and check what a schema cannot.
+4. Go on with [`tools/ausrollen/ausserhalb-iac.md`](../../tools/ausrollen/ausserhalb-iac.md), "Order of an installation".
 
-## Systemknoten ändern
+## Change the system nodes
 
-`spec.systemKnoten` ändert nur die Zahl der Knoten des Systempools ([Spec 11](../../docs/specs/11-cell-template.md#systemknoten-je-cell-e1118)); der vorhandene Knoten und seine Pods bleiben stehen. Die Schritte für Cell 01, im Hauptcheckout nach dem Merge, mit laufendem Tunnel (`infra/tunnel.sh <installation>`):
+`spec.systemKnoten` changes only the number of nodes of the system pool; the present node and its pods stay. With the
+tunnel open (`infra/tunnel.sh <installation>`):
 
-1. **Vorher.** Keine Wegwerfprobe hält State: Plan und Abbau einer Probe sind an den Hash des Manifests ihrer Quelle gebunden, sie wird also vorher abgebaut. Den Stand der laufenden Pods festhalten:
+1. **Before.** Record the running pods:
 
    ```sh
-   export AWS_PROFILE=fabrik-admin INSTALLATION=<installation>
+   export INSTALLATION=<installation>
    stand=$(mktemp -d)
    pods() { kubectl --context "$INSTALLATION" get pods -A --field-selector status.phase=Running \
      -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.metadata.uid} {.spec.nodeName}{"\n"}{end}' | sort; }
    pods >"$stand/vorher"
    ```
 
-2. **Plan.** `make plan` prüft Manifest und Identität, speichert den Plan und lässt die Kapazitätsregel aus E-89 über Plan und frische Inventur laufen; der zweite Befehl nennt jede Ressource und jeden Output, die der gespeicherte Plan ändert:
+2. **Plan.**
 
    ```sh
    python3 infra/installationen/check.py
-   make plan
-   TF_WORKSPACE="$INSTALLATION" TF_DATA_DIR="$PWD/infra/cell/.terraform/installations/$INSTALLATION" tofu -chdir=infra/cell show -json "$INSTALLATION.tfplan" |
-     jq -c '[.resource_changes[] | select(.change.actions != ["no-op"]) | [.address, .change.actions[]]], [.output_changes | to_entries[] | select(.value.actions != ["no-op"]) | .key]'
+   TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION="$INSTALLATION"
    ```
 
-   Der Plan muss zeigen: `Plan: 0 to add, 1 to change, 0 to destroy.`, darin nur `aws_eks_node_group.system` an Ort und Stelle mit `desired_size`, `min_size` und `max_size` von 1 auf 2, und als einzige Output-Änderung `cell_identity` (Hash des Manifests). Der zweite Befehl gibt genau `[["aws_eks_node_group.system","update"]]` und `["cell_identity"]` aus. `make plan` endet mit `Capacity accepted: N instances and M vCPU after the plan, Karpenter reserve included`, eine Instanz und 2 vCPU mehr als zuvor. Alles andere, auch ein Ersetzen der Node Group oder eine zweite Ressource, heißt: nicht anwenden. `Capacity refused` nennt die überschrittene Grenze; eine höhere Grenze ist ein Eintrag in `spec.kapazitaet` der Account-Datei.
+   The plan must show `Plan: 0 to add, 1 to change, 0 to destroy.`: only `aws_eks_node_group.system` in place, with
+   `desired_size`, `min_size` and `max_size` from 1 to 2, and the output `cell_identity` (hash of the manifest). Anything
+   else, a replaced node group or a second resource too, means: do not apply. A plan above `spec.kapazitaet` of the
+   account file fails at the precondition of the output `cluster`.
 
-3. **Apply.** Wendet genau den gespeicherten Plan an und prüft Identität und Kapazität vorher noch einmal:
+3. **Apply.** `TG_FILTER=./infra/cell make ausrollen INSTALLATION="$INSTALLATION"`. It plans again before it applies;
+   that plan must equal the one of step 2.
+
+4. **Readback**, read-only:
 
    ```sh
-   make apply
-   ```
-
-4. **Readback**, nur lesend:
-
-   ```sh
-   aws eks describe-nodegroup --region eu-central-1 --cluster-name "$INSTALLATION" --nodegroup-name system-ondemand \
+   aws eks describe-nodegroup --region <region> --cluster-name "$INSTALLATION" --nodegroup-name system-ondemand \
      --query 'nodegroup.[status,scalingConfig,health.issues]'
    kubectl --context "$INSTALLATION" get nodes -l eks.amazonaws.com/nodegroup=system-ondemand \
      -L topology.kubernetes.io/zone,node.kubernetes.io/instance-type
    kubectl --context "$INSTALLATION" get daemonsets -A
    pods >"$stand/nachher"; comm -23 "$stand/vorher" "$stand/nachher"
-   make plan
+   TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION="$INSTALLATION"
    rm -r "$stand"
    ```
 
-   Erwartet: `ACTIVE` mit `desiredSize`, `minSize` und `maxSize` 2 und ohne Health-Issues; zwei Knoten `Ready`, beide `t4g.large` in derselben Zone; bei jedem DaemonSet `READY` gleich `DESIRED`, die DaemonSets des Systempools mit einem Pod mehr; `comm` gibt höchstens Pods inzwischen beendeter Jobs aus, kein laufender Pod hat UID oder Knoten gewechselt; der zweite Plan meldet `No changes`.
+   Expected: `ACTIVE` with `desiredSize`, `minSize` and `maxSize` 2 and no health issues; two nodes `Ready`, both
+   `t4g.large` in the same zone; each DaemonSet with `READY` equal to `DESIRED`; `comm` prints at most pods of finished
+   Jobs, no running pod changed UID or node; the second plan shows no change.
 
-Ein kleinerer Wert leert einen Knoten, den EKS wählt, und verlegt dessen Pods; das ist ein eigener, angekündigter Schritt mit denselben Befehlen.
+A smaller value drains a node EKS chooses and moves its pods; that is a step of its own, announced, with the same
+commands.
 
-## NAT-Instanz ändern
+## Change the NAT instance
 
-`spec.natTyp` ändert nur den Instanztyp der NAT-Instanz ([Spec 11](../../docs/specs/11-cell-template.md#nat-instanz-je-cell-e14123)); Preise und Basis-Bandbreite je Typ stehen dort. Die Instanz wird nicht ersetzt, aber gestoppt und mit dem neuen Typ wieder gestartet: einige Minuten ohne Egress aus der Cell, die öffentliche IP wechselt. Darum nicht während einer Image-Runde oder eines Worker-Laufs. Die Schritte für Cell 01, im Hauptcheckout nach dem Merge, mit laufendem Tunnel; Plan, Prüfung und Apply wie in „Systemknoten ändern“, Schritt 2 und 3:
+`spec.natTyp` changes only the instance type of the NAT instance. The instance is not replaced, but stopped and started
+again with the new type: some minutes without egress, and the public IP changes. With the tunnel open; plan and apply as
+in "Change the system nodes", steps 2 and 3:
 
-1. **Plan.** `make plan` mit `python3 infra/installationen/check.py` davor und dem `tofu show -json`-Befehl aus Schritt 2 von „Systemknoten ändern“. Erwartet: `Plan: 0 to add, 1 to change, 0 to destroy.`, darin nur `aws_instance.nat` mit `instance_type` von `t4g.nano` auf den neuen Typ (`update`, kein `replace`, `user_data` unverändert), als einzige Output-Änderung `cell_identity`; der zweite Befehl gibt genau `[["aws_instance.nat","update"]]` und `["cell_identity"]` aus. `Capacity accepted` meldet dieselbe Zahl von Instanzen und vCPU wie zuvor. Alles andere, besonders `delete` oder `replace` der Instanz, heißt: nicht anwenden.
-2. **Apply.** `make apply`. Der Apply endet erst, wenn die Instanz wieder läuft.
-3. **Readback**, nur lesend, und danach der Messwert:
+1. **Plan.** Expected: `Plan: 0 to add, 1 to change, 0 to destroy.`: only `aws_instance.nat` with `instance_type` from
+   the old to the new type (`update`, no `replace`, `user_data` unchanged), and the output `cell_identity`. Anything
+   else, `delete` or `replace` of the instance above all, means: do not apply.
+2. **Apply.** It ends when the instance runs again.
+3. **Readback**, read-only:
 
    ```sh
-   aws ec2 describe-instances --region eu-central-1 --filters "Name=tag:Name,Values=$INSTALLATION-nat" "Name=instance-state-name,Values=running" \
+   aws ec2 describe-instances --region <region> --filters "Name=tag:Name,Values=$INSTALLATION-nat" "Name=instance-state-name,Values=running" \
      --query 'Reservations[].Instances[].[InstanceType,State.Name,PublicIpAddress]'
-   make plan
+   TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION="$INSTALLATION"
    ```
 
-   Erwartet: genau eine laufende Instanz mit dem neuen Typ; der zweite Plan meldet `No changes`. Danach liest ein Pod in Cell 01 ein Image-Layer aus dem ECR-Spiegel und misst die Rate; über 100 Mbit/s gilt der Wechsel als wirksam, und der Wert geht in den Prüfbericht.
+   Expected: exactly one running instance with the new type; the plan shows no change.
 
-## Schlaf und Aufwachen
+## Sleep and wake
 
-`spec.betrieb: schlaf` legt die Cell 01 außerhalb der Arbeitssitzungen schlafen ([Spec 11](../../docs/specs/11-cell-template.md#schlaf-der-cell-01-außerhalb-von-sitzungen-e23298)): Die Node Groups `system-ondemand` und `steuerung-ondemand` laufen mit 0 Knoten, die NAT-Instanz ist gestoppt. Control Plane, EBS-Volumes, S3, KMS-Schlüssel, ECR und State bleiben; nichts wird gelöscht. Aufwachen ist `betrieb: wach`. Plan und Apply der Cell brauchen keinen Tunnel; die beiden Prüfungen von `schlaf.py` lesen nur, und kein Schritt braucht ein Modell (Mode C). Alles im Hauptcheckout nach dem Merge. Die Dauern sind *(Vorschlag, nicht gemessen)*, bis die erste Probe sie misst.
+**Not yet run on an installation of this repository.** `schlaf.py` still reads the CloudNativePG clusters
+(`clusters.postgresql.cnpg.io`) of the starting material, which an installation does not have, so `schlaf.py vorher`
+and `schlaf.py wach` stop with a failed read until that read is removed.
 
-Solange die Cell schläft, scheitern `infra/tunnel.sh` („no running system node“), jeder Port-Forward, `kubectl`, die Management Plane, Forgejo, Keycloak und alles, was über sie geht (Runden, Rollentest, Root-Push). Eine Runde endet so schon in der Vorprüfung von `infra/build/root-verify.sh` mit `root-verify <id>: abort access: kubectl auth can-i get secrets -n test-a answered '…', expected yes`, bevor Plan oder Worker entstehen; ein Worker ohne Ausgang über die gestoppte NAT-Instanz startet also nicht. Diese Zeile heißt: Die Cell schläft, erst aufwachen. Solange sie schläft, weist der Plan-Guard jede andere Änderung an `infra/cell` ab; was `main` inzwischen gemergt hat, kommt mit dem Wach-Plan, über den Plan-Guard der Cell und die Kapazitätsregel wie bei einer wachen Cell.
+`spec.betrieb: schlaf` puts a permanent installation to sleep: the node groups `system-ondemand` and
+`steuerung-ondemand` run with 0 nodes, the NAT instance is stopped. Control plane, EBS volumes, S3, KMS keys, ECR and
+state stay; nothing is deleted. Waking is `betrieb: wach`. The checks of `schlaf.py` only read, and no step needs a
+model. Durations are not measured yet.
 
-**Einmal vorher.** Schlaf- und Wach-Plan skalieren die Node Groups nur innerhalb ihres unveränderten `max_size`; für die Kapazitätsregel ist das kein Start, sie brauchen kein Go und warten auf kein Datum ([Spec 11](../../docs/specs/11-cell-template.md), Kapazitätsregel, Punkt 1). Der erste Plan nach dem Merge, wach, legt nur `aws_ec2_instance_state.nat[0]` mit `running` an und nennt den neuen Output `betrieb`; `make plan` und `make apply` wie in „NAT-Instanz ändern“, die Instanz läuft unverändert weiter.
+While it sleeps, `infra/tunnel.sh` ("no running system node"), every port-forward, `kubectl`, Forgejo, Keycloak and
+everything through them fail.
 
-**Einschlafen**, rund 10 bis 20 Minuten:
+**Fall asleep:**
 
-1. Wartungsfenster der Datenbank öffnen, sonst hält die PodDisruptionBudget von `postgres-1` den Drain auf: `postgresWartung: true` in `infra/zentrale/eingabe/<installation>.yaml`, dann Plan und Apply der Zentrale wie im [README der Wurzel](../zentrale/wurzel/README.md), Schritt 13, mit laufendem Tunnel:
-
-   ```sh
-   export AWS_PROFILE=fabrik-admin INSTALLATION=<installation>
-   (cd infra/zentrale/wurzel && terragrunt plan)
-   (cd infra/zentrale/wurzel && terragrunt apply)
-   ```
-
-2. **Plan.** `betrieb: schlaf` unter `spec:` in `infra/installationen/$INSTALLATION.yaml`, dann:
-
-   ```sh
-   python3 infra/installationen/check.py
-   make plan
-   TF_WORKSPACE="$INSTALLATION" TF_DATA_DIR="$PWD/infra/cell/.terraform/installations/$INSTALLATION" tofu -chdir=infra/cell show -json "$INSTALLATION.tfplan" |
-     jq -c '[.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | [.address, .change.actions[]]], [.output_changes | to_entries[] | select(.value.actions != ["no-op"]) | .key]'
-   ```
-
-   Erwartet: `Plan: 0 to add, 3 to change, 0 to destroy.`; `Betrieb accepted: sleep plan (wach -> schlaf) with 3 change(s)`; `Capacity accepted: the plan starts no compute`; der zweite Befehl gibt genau `[["aws_ec2_instance_state.nat[0]","update"],["aws_eks_node_group.steuerung","update"],["aws_eks_node_group.system","update"]]` und `["betrieb","cell_identity"]` aus. `Betrieb refused` nennt die Ressource, die nicht in einen Schlaf-Plan gehört: Dann liegt noch eine andere Änderung an `infra/cell` an; sie kommt vorher, wach, mit eigenem Plan.
-
-3. **Vorher prüfen und Apply** in einem Befehl, mit laufendem Tunnel, damit zwischen Prüfung und Apply nichts Neues startet. Die Prüfung liest nur; der Stand liegt außerhalb von `/tmp`, weil ein Neustart des Laptops `/tmp` leert. Erst stoppt die NAT-Instanz, dann leert EKS die Knoten; der Tunnel bricht dabei ab.
+1. **Plan.** `betrieb: schlaf` under `spec:` in `infra/installationen/$INSTALLATION.yaml`, then
+   `python3 infra/installationen/check.py` and `TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION="$INSTALLATION"`.
+   Expected: `Plan: 0 to add, 3 to change, 0 to destroy.` with `aws_ec2_instance_state.nat[0]`,
+   `aws_eks_node_group.steuerung` and `aws_eks_node_group.system`, and the outputs `betrieb` and `cell_identity`.
+   Anything else is another change to `infra/cell`; it comes first, awake, with its own plan.
+2. **Check and apply** in one command, with the tunnel open, so nothing new starts between check and apply. The stand
+   lies outside `/tmp`, which a restart empties. The NAT instance stops first, then EKS drains the nodes; the tunnel
+   breaks.
 
    ```sh
    stand=".artifacts/schlaf/$INSTALLATION.json"
-   date -u +%H:%M:%S; python3 infra/installationen/schlaf.py vorher "$INSTALLATION" "$stand" && make apply; date -u +%H:%M:%S
+   date -u +%H:%M:%S; python3 infra/installationen/schlaf.py vorher "$INSTALLATION" "$stand" && TG_FILTER=./infra/cell make ausrollen INSTALLATION="$INSTALLATION"; date -u +%H:%M:%S
    ```
 
-   Erwartet: `Schlaf frei: Stand mit … Volumes, … Workloads, … Applications`, danach der Apply. Sonst nennt `Schlaf verweigert:` jeden Grund (`instanz`, `argocd`, `pdb`, `lesen`), und nichts wird angewandt. Abwarten, bis der Sync fertig ist und Karpenter seine Knoten geleert hat, dann denselben Befehl erneut; der gespeicherte Plan bleibt gültig, solange `make plan` nicht neu lief. Nie etwas löschen oder skalieren. Wird der Schlaf aufgegeben, schließt `postgresWartung: false` das Wartungsfenster aus Schritt 1 wieder (wie in Schritt 5 des Aufwachens), und `betrieb` kommt zurück auf `wach`.
+   Expected: `Schlaf frei: …`, then the apply. Otherwise `Schlaf verweigert:` names each reason (`instanz`, `argocd`,
+   `pdb`, `lesen`) and nothing is applied: wait until the sync is done and Karpenter has emptied its nodes, then run the
+   same command again. Never delete or scale anything.
 
-4. **Rücklesung**, nur AWS:
+3. **Readback**, AWS only:
 
    ```sh
    for group in system-ondemand steuerung-ondemand; do
-     aws eks describe-nodegroup --region eu-central-1 --cluster-name "$INSTALLATION" --nodegroup-name "$group" \
+     aws eks describe-nodegroup --region <region> --cluster-name "$INSTALLATION" --nodegroup-name "$group" \
        --query 'nodegroup.[nodegroupName,status,scalingConfig]' --output text
    done
-   aws ec2 describe-instances --region eu-central-1 --filters "Name=tag:Name,Values=$INSTALLATION-nat" \
+   aws ec2 describe-instances --region <region> --filters "Name=tag:Name,Values=$INSTALLATION-nat" \
      --query 'Reservations[].Instances[].State.Name' --output text
-   vpc=$(aws ec2 describe-vpcs --region eu-central-1 --filters "Name=tag:Name,Values=$INSTALLATION" --query 'Vpcs[0].VpcId' --output text)
-   aws ec2 describe-instances --region eu-central-1 --filters "Name=vpc-id,Values=$vpc" Name=instance-state-name,Values=pending,running \
-     --query 'Reservations[].Instances[].InstanceId' --output text
-   make plan
+   TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION="$INSTALLATION"
    ```
 
-   Erwartet: beide Node Groups `ACTIVE` mit `desiredSize` und `minSize` 0 und `maxSize` unverändert (`systemKnoten`, `knoten.steuerung.max`); die NAT-Instanz `stopped`; keine Instanz im VPC; der zweite Plan meldet `No changes`. Steht doch noch eine Instanz im VPC, nennen ihre Tags den Schreiber (`aws ec2 describe-instances --region eu-central-1 --instance-ids <id> --query 'Reservations[].Instances[].Tags'`): Ein Karpenter-Knoten (`karpenter.sh/nodepool`) hat ohne Systemknoten keinen Controller mehr und bleibt stehen; dann aufwachen, warten, bis `vorher` frei ist, und wieder einschlafen. Eine Instanz eines anderen Schreibers, etwa ein Worker von `infra/build`, endet nur über dessen eigenen Weg. Nie eine Instanz von Hand beenden.
+   Expected: both node groups `ACTIVE` with `desiredSize` and `minSize` 0 and `maxSize` unchanged; the NAT instance
+   `stopped`; the plan shows no change. An instance still in the VPC names its writer in its tags; a Karpenter node
+   (`karpenter.sh/nodepool`) has no controller without system nodes and stays: wake up, wait until `vorher` passes,
+   sleep again. Never end an instance by hand.
 
-**Aufwachen**, rund 15 bis 30 Minuten bis alles zurück ist, auch in einer neuen Shell:
+**Wake up:**
 
-1. **Plan.** `betrieb: wach` in `infra/installationen/$INSTALLATION.yaml` (oder die Zeile entfernen), dann:
+1. **Plan.** `betrieb: wach` in the manifest (or remove the line), then the plan as above. Expected: the same three
+   addresses and two outputs as when falling asleep.
+2. **Apply.** The NAT instance starts first, then the nodes:
 
    ```sh
-   export AWS_PROFILE=fabrik-admin INSTALLATION=<installation>
    stand=".artifacts/schlaf/$INSTALLATION.json"
-   python3 infra/installationen/check.py
-   make plan
-   TF_WORKSPACE="$INSTALLATION" TF_DATA_DIR="$PWD/infra/cell/.terraform/installations/$INSTALLATION" tofu -chdir=infra/cell show -json "$INSTALLATION.tfplan" |
-     jq -c '[.resource_changes[] | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | [.address, .change.actions[]]], [.output_changes | to_entries[] | select(.value.actions != ["no-op"]) | .key]'
+   start=$(date -u +%s); TG_FILTER=./infra/cell make ausrollen INSTALLATION="$INSTALLATION"; date -u +%H:%M:%S
    ```
 
-   Erwartet: `Plan: 0 to add, 3 to change, 0 to destroy.`, `Betrieb accepted: wake plan (schlaf -> wach) with 3 change(s)`, dieselben drei Adressen und dieselben zwei Outputs wie beim Einschlafen, `Capacity accepted: the plan starts no compute`. Hat `main` während des Schlafs `infra/cell` geändert, kommt das im selben Plan dazu: Der Guard prüft dann nur, dass Node Groups ihr `max_size` erreichen und die NAT-Instanz startet; den Rest prüfen der Plan-Guard der Cell und die Kapazitätsregel wie bei einer wachen Cell, die dann auch ein Go verlangen kann.
-
-2. **Apply.** Erst startet die NAT-Instanz, dann die Knoten:
-
-   ```sh
-   start=$(date -u +%s); make apply; date -u +%H:%M:%S
-   ```
-
-3. **Tunnel**, in einem zweiten Terminal, sobald ein Systemknoten läuft; vorher endet er mit `no running system node`:
-
-   ```sh
-   infra/tunnel.sh "$INSTALLATION"
-   ```
-
-4. **Nach dem Aufwachen prüfen**, nur lesend. Die Prüfung fragt alle 20 Sekunden und endet, wenn alles aus dem Stand zurück ist, spätestens 45 Minuten nach `start`:
+3. **Tunnel**, in a second terminal, once a system node runs: `infra/tunnel.sh "$INSTALLATION"`.
+4. **Check after waking**, read-only; it asks every 20 seconds and ends when all of the stand is back, at the latest 45
+   minutes after `start`:
 
    ```sh
    python3 infra/installationen/schlaf.py wach "$INSTALLATION" "$stand" "$start"
    ```
 
-   Erwartet: `wach: alles zurück, N min M s nach dem Start des Apply`; die Dauer gehört in den Prüfbericht. Bis dahin nennt sie, was noch fehlt (`nat`, `knoten`, `kubectl`, `volume`, `workload`, `postgres`, `argocd`).
+   Expected: `wach: alles zurück, …`. Until then it names what is missing (`nat`, `knoten`, `kubectl`, `volume`,
+   `workload`, `argocd`). `volume: …` means a claim is bound to another volume: stop, never delete a claim.
 
-5. Wartungsfenster schließen: `postgresWartung: false` in der Eingabe der Zentrale, `terragrunt plan` der Zentrale und `apply` wie in Schritt 1 des Einschlafens; danach steht die PodDisruptionBudget `postgres-primary` wieder. Zuletzt `make plan`: `No changes`.
+Never in the path: `kubectl delete`, `scale` or `annotate`, `tofu state rm`, `-target`, a deleted or new NAT instance.
 
-**Wenn das Aufwachen halb hängen bleibt.** Nichts davon löscht etwas; die Volumes bleiben, was auch passiert.
+## Check
 
-- `make apply` scheitert: in einer neuen Shell erst die zwei Zeilen `export …` und `stand=…` aus Schritt 1, dann `make plan` und `make apply` erneut. Der Plan enthält nur, was noch fehlt; der Guard prüft beim Aufwachen nur die Richtung von Node Groups und NAT-Instanz, und trägt der State schon `wach`, ist es ein gewöhnlicher Plan der wachen Cell, der die Größen zurückholt. Skalieren innerhalb von `max_size` braucht in beiden Fällen kein Go. Ohne Tunnel meldet `cell.sh` nach einem gescheiterten Node-Group-Update `Could not read unschedulable nodes`; die Ursache nennt `aws eks describe-nodegroup … --query 'nodegroup.health.issues'`.
-- Die Knoten laufen, aber `schlaf.py wach` endet nach der Frist mit offenen Punkten: nur lesend nachsehen (`kubectl --context "$INSTALLATION" -n <namespace> describe pod …`, `get events`). `volume: … hat … statt …` heißt, ein PVC hängt an einem anderen PV: anhalten, nie ein PVC löschen; der Koordinator entscheidet. `argocd: …` mit anderer Revision heißt, Forgejo antwortet nicht mit dem Stand von vorher. `postgres: …` heißt, CNPG hat `postgres-1` noch nicht auf seinem Volume gestartet.
-- Zurück in den Schlaf geht jederzeit über denselben Weg mit `betrieb: schlaf`; die Volumes bleiben, wo sie sind.
-- Nie im Pfad: `kubectl delete`, `scale` oder `annotate`, `tofu state rm`, `-target`, eine gelöschte oder neu angelegte NAT-Instanz.
-
-## Prüfung
-
-`python3 infra/installationen/check.py [Manifest…]` (Standardbibliothek, Exit 1 bei einem Befund) prüft auch das Schema selbst: jedes Feld braucht die Teile oben. `python3 infra/installationen/check_test.py` belegt Positiv- und Negativbeispiele und vergleicht die Urteile mit `jsonschema` und PyYAML, wenn beide installiert sind. `python3 -B infra/installationen/schlaf_test.py` belegt Plan-Guard und Prüfungen von Schlaf und Aufwachen mit synthetischen Plänen und Rücklesungen, ohne AWS und Cluster.
+`python3 infra/installationen/check.py [manifest…]` (standard library, exit 1 on a finding) also checks the schema
+itself: every field needs the parts above. `python3 infra/installationen/check_test.py` holds positive and negative
+cases and compares the verdicts with `jsonschema` and PyYAML when both are installed.

@@ -9,8 +9,8 @@ separation is a second installation.
 
 ## Status
 
-- Throwaway probe installations have been brought up from `main`, checked and torn down to an empty inventory; each run
-  is in [`docs/probe-runs.md`](docs/probe-runs.md). No standing installation exists.
+- Probe installations have been brought up from `main`, checked and torn down to an empty inventory; the runs from
+  25.11.2026 on are in [`docs/probe-runs.md`](docs/probe-runs.md).
 - Every root validates offline, and `make pre-ci` checks the whole tree ([`docs/testing.md`](docs/testing.md)).
 - The core (core gateway, kernel) is part of the release and optional: an installation without `spec.core` renders
   none of it.
@@ -52,8 +52,8 @@ inventory. Everything else is declared in the units of `infra/` and applied by `
 |---|---|
 | `make toolchain` | fetches the pinned tools into `$HOME/.cache/nexus_iac`; a changed cached file stops it |
 | `make pre-ci` | every offline check (`docs/testing.md`): the guard, the input lints, `tofu validate` and `tofu test` of every root, the Terragrunt render of every unit, the chart renders against their committed copies, the render, mirror and access checks, the runbook's names |
-| `make ausrollen-plan INSTALLATION=<name>`, `make ausrollen INSTALLATION=<name>` | one `terragrunt run --all` plan or apply over every unit; `TG_FILTER=./infra/<root>` narrows it |
-| `make abbauen-plan INSTALLATION=<name>`, `make abbauen INSTALLATION=<name>` | the same for the teardown; only an installation with an end can be torn down |
+| `make ausrollen-plan INSTALLATION=<name>`, `make ausrollen INSTALLATION=<name>` | one `terragrunt run --all` plan or apply over every unit; `TG_FILTER=./infra/<root>` narrows it. With `KEYCLOAK_PROXY=http://127.0.0.1:<port>` (the proxy of runbook step 7) it includes `infra/zentrale/keycloak` and `infra/installation`; without it, they are left out |
+| `make abbauen-plan INSTALLATION=<name>`, `make abbauen INSTALLATION=<name>` | the same for the teardown, with `KEYCLOAK_PROXY=http://127.0.0.1:<port>`: without it `infra/zentrale/keycloak` stops in its hook and nothing after it is destroyed. Only an installation with an end can be torn down |
 | `make spiegel INSTALLATION=<name>` | copies the charts and images of `infra/spiegel/images.txt` and this checkout's host and observability charts into the installation's ECR, printing the two chart digests |
 | `make installation-diff INSTALLATION=<name>` | compares a fresh render of `installation.yaml` with the one on `main` of the declaration repository; read-only |
 

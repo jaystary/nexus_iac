@@ -5,7 +5,7 @@ code. It is the first step of `make pre-ci`. It needs Python 3 and git, nothing 
 
 | Rule | Catches | Where |
 |---|---|---|
-| `account` | a run of twelve digits that is not the placeholder `999988887777` and has no hex digit beside it | every file |
+| `account` | a run of twelve digits that is not the placeholder `999988887777`, has no hex digit beside it, and does not stand in the tag of an image pinned by digest (between `:` and `@sha256:`, where a build timestamp stands) | every file |
 | `home-path` | `/Users/<name>` or `/home/<name>` | every file |
 | `cell-name` | a name in the form of a Cell of the Cell model, `<bau\|exp\|prod>-<region>-<nn>` (the rule of `infra/cell/no_name_literals_test.py`) | every file outside `docs/` |
 | `factory-name` | the word `pilot`, the first Factory of the Cell model, also in `m1-pilot` | every file outside `docs/` |
@@ -16,9 +16,7 @@ Not read: `tools/guard/` itself (its tests plant one fault per rule).
 
 ## The baseline
 
-`baseline.json` holds the count of accepted hits per rule and file. Two are left: the twelve-digit build timestamp in
-the tag of the CloudNativePG PostgreSQL image, in `infra/spiegel/images.txt` and `infra/zentrale/values.yaml`. The tag
-is the image's real name upstream, and the runbook finds the image's line by it.
+`baseline.json` holds the count of accepted hits per rule and file. It is empty: no accepted hit is left.
 
 A count above the baseline, or a hit in a file the baseline does not name, fails with exit 1 and prints file, line and
 rule. A count below the baseline fails too, until `python3 tools/guard/guard.py --update` lowers it; `--update`

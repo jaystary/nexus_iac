@@ -59,6 +59,14 @@ class GuardTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn(f"infra/a.tf:1: {rule}: ", out)
 
+    def test_a_timestamp_in_a_pinned_image_tag_is_no_account_number(self):
+        tag = "image: ghcr.io/example/postgresql:18.6-202610120828-system@sha256:" + "a" * 64 + "\n"
+        self.assertEqual(Tree(self, {"values.yaml": tag}, {}).run(), (0, ""))
+        bare = "timestamp: 202610120828\nunpinned: ghcr.io/example/postgresql:18.6-202610120828-system\n"
+        code, out = Tree(self, {"values.yaml": bare}, {}).run()
+        self.assertEqual(code, 1)
+        self.assertEqual(out.count(": account: 202610120828"), 2)
+
     def test_names_pass_in_docs_but_private_data_does_not(self):
         self.assertEqual(Tree(self, {"docs/a.md": PLANTED["factory-name"] + PLANTED["cell-name"]}, {}).run()[0], 0)
         self.assertEqual(Tree(self, {"docs/a.md": PLANTED["account"]}, {}).run()[0], 1)

@@ -26,6 +26,8 @@ RULES = {
     "factory-name": re.compile(r"(?<![A-Za-z0-9])pilot(?![A-Za-z0-9])"),
     "repo-name": re.compile(r"(?<![A-Za-z0-9])sfa(?![A-Za-z0-9])"),
 }
+# The tag of an image pinned by digest (`:<tag>@sha256:`) may carry a build timestamp of twelve digits; no account number.
+IMAGE_TAG = re.compile(r":[A-Za-z0-9._-]+@sha256:")
 # Prose under docs/ explains with these names; private data is refused there too.
 NAME_RULES = {"cell-name", "factory-name", "repo-name"}
 # Not read: the guard's own planted cases and its baseline.
@@ -64,8 +66,10 @@ def scan(root):
             for rule, pattern in RULES.items():
                 if rule in NAME_RULES and rel.startswith("docs/"):
                     continue
-                for hit in pattern.findall(line):
-                    if rule == "account" and hit == PLACEHOLDER:
+                for match in pattern.finditer(line):
+                    hit = match.group()
+                    if rule == "account" and (hit == PLACEHOLDER or any(
+                            tag.start() < match.start() and match.end() < tag.end() for tag in IMAGE_TAG.finditer(line))):
                         continue
                     by_file = counts.setdefault(rule, {})
                     by_file[rel] = by_file.get(rel, 0) + 1
