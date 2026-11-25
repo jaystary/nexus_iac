@@ -23,6 +23,7 @@ TF = (HERE / "main.tf").read_text(encoding="utf-8")
 HOST_TF = (HERE.parent / "cell-addons" / "host.tf").read_text(encoding="utf-8")
 PREFIX = lambda ns: f"fabrik/{SPEC['factory']}/{INST}/{ns}/"  # noqa: E731
 PUSH_NS = next(iter(E["uebernahme"]))
+OTHER = str(int(SPEC["account"]) + 1).zfill(12)  # another account, never written as a literal
 MASTER = f"arn:aws:secretsmanager:{SPEC['region']}:{SPEC['account']}:secret:rds!db-0a1b2c3d-aBcDeF"
 
 
@@ -102,10 +103,10 @@ class Render(unittest.TestCase):
             "store assumes another role": an("SecretStore", PUSH_NS, lambda d: aws(d).update(role=f"arn:aws:iam::{SPEC['account']}:role/{INST}-eso-zentrale")),
             "store with a static key": an("SecretStore", PUSH_NS, lambda d: aws(d).update(auth={"secretRef": {"accessKeyIDSecretRef": {"name": "k"}}})),
             "store of another region": an("SecretStore", PUSH_NS, lambda d: aws(d).update(region="us-east-1")),
-            "role of another account": an("ServiceAccount", "zentrale", lambda d: d["metadata"]["annotations"].update({"eks.amazonaws.com/role-arn": f"arn:aws:iam::111122223333:role/{INST}-eso-zentrale"})),
+            "role of another account": an("ServiceAccount", "zentrale", lambda d: d["metadata"]["annotations"].update({"eks.amazonaws.com/role-arn": f"arn:aws:iam::{OTHER}:role/{INST}-eso-zentrale"})),
             "read through a cluster store": an("ExternalSecret", "zentrale", lambda d: d["spec"]["secretStoreRef"].update(kind="ClusterSecretStore")),
             "push through a cluster store": an("PushSecret", PUSH_NS, lambda d: d["spec"]["secretStoreRefs"][0].update(kind="ClusterSecretStore")),
-            "RDS master of another account": an("ExternalSecret", "zentrale", lambda d: d["spec"]["data"][0]["remoteRef"].update(key=MASTER.replace(str(SPEC["account"]), "111122223333"))),
+            "RDS master of another account": an("ExternalSecret", "zentrale", lambda d: d["spec"]["data"][0]["remoteRef"].update(key=MASTER.replace(str(SPEC["account"]), OTHER))),
             "RDS master of another region": an("ExternalSecret", "zentrale", lambda d: d["spec"]["data"][0]["remoteRef"].update(key=MASTER.replace(SPEC["region"], "us-east-1"))),
         }
         for was, docs in planted.items():
