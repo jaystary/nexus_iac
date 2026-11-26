@@ -161,7 +161,7 @@ Expected: `infra/cell` `Plan: 0 to add, 1 to change, 0 to destroy.` with only `a
 
 The base moves off `shared` onto the node group `system-ondemand` (`docs/SPEC.md` 4.1, "Placement of the base"). Awake, with the tunnel open (`infra/tunnel.sh <installation>`), and only after the owner's yes for the second system node (one `t4g.large` more: 2 vCPU, 8 GiB). The expected plan lines are derived from the code *(unverified)*.
 
-1. **Manifest.** `spec.systemKnoten: 2`; when `spec.kapazitaet.vcpuGesamt` of the account file is already reached, `spec.knoten.shared.limits.cpu` 2 lower, as in the examples. With `spec.core`, `spec.kubernetes.minor` is `1.36` (the kernel's placement policy needs it). `make spiegel`, then the digests of host chart `0.1.27` and observability chart `0.1.5` into `spec.host`. `python3 infra/installationen/check.py` passes.
+1. **Manifest.** `spec.systemKnoten: 2`; when `spec.kapazitaet.vcpuGesamt` of the account file is already reached, `spec.knoten.shared.limits.cpu` 2 lower, as in the examples. With `spec.core`, `spec.kubernetes.minor` is `1.36` (the kernel's placement policy needs it). `make spiegel`, then the digests of host chart `0.1.28` and observability chart `0.1.5` into `spec.host`. `python3 infra/installationen/check.py` passes.
 2. **`infra/cell` first**, so the second node is there before any pod is pinned:
 
    ```sh
@@ -178,7 +178,7 @@ The base moves off `shared` onto the node group `system-ondemand` (`docs/SPEC.md
    TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$INSTALLATION"
    ```
 
-   Expected: updates in place of `helm_release.cilium`, `helm_release.argocd`, `helm_release.external_secrets[0]`, `helm_release.host[0]` (values with `systemKnoten: 2` and the new chart pins) and, with `installationReady`, `helm_release.installation[0]` (`controller.nodeSelector`): `Plan: 0 to add, 5 to change, 0 to destroy.` (4 without `installationReady`). Restarts, in this order: the Cilium operator (the agents stay, no traffic stops); Argo CD's pods and ESO's three, each by its Deployment; then Argo CD syncs host chart `0.1.27`: the policy `basis-platz-core` (wave −1) before every workload, then Karpenter's controller, the entry controller and its two proxies (one at a time; the spread puts one on each system node), the SPIRE server (one replica: no new SVID for the seconds of its restart, issued ones stay valid), the metrics stack, the core gateway's proxy, Valkey and rate limit. The workspace controller rolls with `maxUnavailable: 0`: a new replica is up before an old one goes.
+   Expected: updates in place of `helm_release.cilium`, `helm_release.argocd`, `helm_release.external_secrets[0]`, `helm_release.host[0]` (values with `systemKnoten: 2` and the new chart pins), with `installationReady`, `helm_release.installation[0]` (`controller.nodeSelector`), and, with `spec.core`, `helm_release.project[0]` (adds `MutatingAdmissionPolicy` and `MutatingAdmissionPolicyBinding` to `AppProject/default`): `Plan: 0 to add, 6 to change, 0 to destroy.` with both `installationReady` and `spec.core` (5 with `installationReady` alone, 4 without either). Restarts, in this order: the Cilium operator (the agents stay, no traffic stops); Argo CD's pods and ESO's three, each by its Deployment; then Argo CD syncs host chart `0.1.28`: the policy `basis-platz-core` (wave −1) before every workload, then Karpenter's controller, the entry controller and its two proxies (one at a time; the spread puts one on each system node), the SPIRE server (one replica: no new SVID for the seconds of its restart, issued ones stay valid), the metrics stack, the core gateway's proxy, Valkey and rate limit. The workspace controller rolls with `maxUnavailable: 0`: a new replica is up before an old one goes.
 4. **`infra/zentrale/wurzel`**:
 
    ```sh
@@ -186,17 +186,26 @@ The base moves off `shared` onto the node group `system-ondemand` (`docs/SPEC.md
    TG_FILTER=./infra/zentrale/wurzel make ausrollen INSTALLATION="$INSTALLATION"
    ```
 
-   Expected: `Plan: 0 to add, 1 to change, 0 to destroy.` with only `helm_release.zentrale` (its description carries the new chart hash). Keycloak rolls with `maxSurge: 0` and `maxUnavailable: 1`: one replica serves while the other starts on a system node, then the second follows onto the other one. Forgejo restarts (`Recreate`, its volume moves with it): Git is away for its restart.
-5. **The kernel**, with `spec.core`: its chart did not change, so its pods move only when they start again, and the policy places each new one. One replica at a time, the next only after the new one is ready, so one always serves. The loop deletes each node pod of the kernel once and waits until its replacement is Ready; it is no second writer: it changes no declared object, the Deployment and its ReplicaSet stay as Argo CD synced them and create the replacement, which the policy places when it is created. It is the one restart of this move; the sleep path's "never `kubectl delete`" stays, because there a deleted pod would come back unchanged.
+   Expected: `Plan: 0 to add, 1 to change, 0 to destroy.` with only `helm_release.zentrale` (its description carries the new chart hash); with `spec.core`, `Plan: 1 to add, 1 to change, 1 to destroy.` because `terraform_data.kern_db_secrets[0]` is replaced by design to re-check the kernel's database secrets before the Helm upgrade. Keycloak rolls with `maxSurge: 0` and `maxUnavailable: 1`: one replica serves while the other starts on a system node, then the second follows onto the other one. Forgejo restarts (`Recreate`, its volume moves with it): Git is away for its restart.
+5. **The kernel**, with `spec.core`: its chart did not change, so its pods move only when they start again, and the policy places each new one. One replica at a time, the next only after the Deployment reaches `readyReplicas == 2` with two live Ready pods (excluding the deleted one), so one always serves — never `kubectl wait pods -l ... --for=condition=Ready`, which matches the still-ready sibling pod and returns 0 even if admission refuses to create the replacement, causing the loop to delete the second pod too. The loop deletes each node pod of the kernel once and waits until its replacement is Ready; it is no second writer: it changes no declared object, the Deployment and its ReplicaSet stay as Argo CD synced them and create the replacement, which the policy places when it is created. It is the one restart of this move; the sleep path's "never `kubectl delete`" stays, because there a deleted pod would come back unchanged.
 
    ```sh
    for p in $(kubectl --context "$INSTALLATION" -n core get pods -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node -o name); do
-     kubectl --context "$INSTALLATION" -n core delete "$p" --wait=true &&
-     kubectl --context "$INSTALLATION" -n core wait pods -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node --for=condition=Ready --timeout=5m || break
+     kubectl --context "$INSTALLATION" -n core delete "$p" --wait=true || break
+     end=$(( $(date +%s) + 300 ))
+     ok=0
+     while [ "$(date +%s)" -lt "$end" ]; do
+       ready=$(kubectl --context "$INSTALLATION" -n core get deploy nexus-kernel-node -o jsonpath='{.status.readyReplicas}')
+       live=$(kubectl --context "$INSTALLATION" -n core get pods -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node -o json \
+         | jq --arg gone "${p#pod/}" '[.items[] | select(.metadata.name != $gone and .metadata.deletionTimestamp == null and any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length')
+       if [ "$ready" = "2" ] && [ "$live" = "2" ]; then ok=1; break; fi
+       sleep 5
+     done
+     [ "$ok" = "1" ] || { echo "replacement of $p not ready within 5m; stopping" >&2; break; }
    done
    ```
 
-   A pod that stays Pending names its cause in its events (`kubectl --context "$INSTALLATION" -n core describe pod <pod>`); then stop: the other replica still serves.
+   A pod that stays Pending names its cause in its events (`kubectl --context "$INSTALLATION" -n core describe pod <pod>`); an admission refusal prevents pod creation and appears on the ReplicaSet (`kubectl --context "$INSTALLATION" -n core describe rs -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node`). In either case stop: the other replica still serves.
 6. **Read-back** (the issue's third proof): the nodes with their group or pool, then every pod of the base that runs on a node that carries a Stream's workload. A Stream's workload is a pod in a namespace labelled `<labelPrefix>/stream`; DaemonSet pods run on every node by design and are left out.
 
    ```sh
