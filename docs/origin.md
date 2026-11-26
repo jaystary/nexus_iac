@@ -132,7 +132,7 @@ Makefile has `ausrollen`, `ausrollen-plan`, `abbauen`, `abbauen-plan` and `spieg
 Factories from `keycloak.factories` of its Zentrale input in place of module `fabriken`, no longer reads the state of
 `infra/context/memory` (the host values lose `memoryId` and `adressen.agentcore`), and reads the host chart's schema from
 `infra/host/chart/`; `infra/ausrollen-vergleich.yaml` has no check of a root that is not here; `exclude_from_copy` names
-`docs/` and `tools/` only; `infra/cell/no_name_literals_test.py` reads the installation and Factory names from the
+`docs/` and the trees under `tools/` that no root reads (`infra/cell` reads `tools/toolchain/versions.json`); `infra/cell/no_name_literals_test.py` reads the installation and Factory names from the
 example installations; `infra/cell-addons/factory-host.json` is empty, so no input names the Cell model's running Cell;
 the host chart lost its unused `release` values (keys of the Factory's `fabrik-cell`, among them a provenance string
 of `stellwerk/rbac-matrix.yaml`), whose template was left out.

@@ -64,8 +64,8 @@ terraform {
   # Terragrunt runs every unit in a copy under its .terragrunt-cache; the roots read inputs beside them (../installationen,
   # tags.yaml), so the copy is the repository at the unit's path, without the trees no root reads.
   source = "${get_repo_root()}//${get_path_from_repo_root()}"
-  # No root reads these trees.
-  exclude_from_copy = ["docs/**", "tools/**"]
+  # No root reads these trees. tools/toolchain stays in: infra/cell reads the copy tool's pin from its versions.json.
+  exclude_from_copy = ["docs/**", "tools/ausrollen/**", "tools/guard/**"]
   # Terragrunt leaves hidden files out of its copy; without its .helmignore a local chart packs tests and tools past the
   # release Secret's 1 MiB.
   include_in_copy = ["**/.helmignore"]
