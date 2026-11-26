@@ -174,9 +174,75 @@ Preconditions that this repository does not fulfil yet (issue #6 and the layer):
 | 5 Login | per session | `kubectl oidc-login get-token --oidc-issuer-url=https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm> --oidc-client-id=<login client> --oidc-pkce-method=S256 --certificate-authority=<dir>/<installation>-ca.pem`; the browser must trust `<installation>-ca.pem` too, or the login page is refused |
 | 5a Cluster entry of a Stream | once per Stream | `kubectl config set-cluster <stream> --server=https://127.0.0.1:9443 --tls-server-name=<stream>.<domain> --certificate-authority=<dir>/<stream>-ca.pem --embed-certs` |
 | 5b User and context of a Stream | once per Stream | `kubectl config set-credentials <stream>-login --exec-api-version=client.authentication.k8s.io/v1 --exec-interactive-mode=IfAvailable --exec-command=kubectl --exec-arg=oidc-login --exec-arg=get-token --exec-arg=--oidc-issuer-url=https://keycloak.zentrale.svc.cluster.local:8443/realms/<realm> --exec-arg=--oidc-client-id=<login client> --exec-arg=--oidc-pkce-method=S256 --exec-arg=--certificate-authority=<dir>/<installation>-ca.pem`, then `kubectl config set-context <stream> --cluster=<stream> --user=<stream>-login` |
-| 6 Connect page CA and host entry (optional, when `spec.workspaces.connect` is set, issue `#59`) | once per machine | `kubectl --context <installation> -n agentgateway-system get secret entry-ca -o jsonpath='{.data.ca\.crt}' \| base64 -d > <dir>/<installation>-entry-ca.pem` (import into browser trust store alongside `<installation>-ca.pem`), add `127.0.0.1 <connectHost>` and `::1 <connectHost>` to `/etc/hosts` (`<connectHost>` defaults to `connect.<domain>`), and open `https://<connectHost>:9443` (matching `spec.workspaces.connect.entryPort`, or forward `443:443` for default `443`) while steps 1–3 are running. Right after A5.1 (2) (`infra/zentrale/keycloak`) on initial bootstrap, force-sync `ExternalSecret/<credentialsSecretName>` (`kubectl --context <installation> -n <controllerNs> annotate externalsecret <credentialsSecretName> external-secrets.io/force-sync="$(date +%s)" --overwrite`) so `Deployment/workspace-controller` mounts the secret immediately instead of waiting for ESO retry backoff. Rotate `<credentialsSecretName>` (default `workspace-connect-oauth2`) by bumping `spec.workspaces.connect.secretVersion`, applying `infra/zentrale/keycloak`, force-syncing `ExternalSecret/<credentialsSecretName>`, and restarting `Deployment/workspace-controller` |
+| 6 Connect page CA and host entry (optional, when `spec.workspaces.connect` is set, issue `#59`) | once per machine | `kubectl --context <installation> -n agentgateway-system get secret entry-ca -o jsonpath='{.data.ca\.crt}' \| base64 -d > <dir>/<installation>-entry-ca.pem` (import into browser trust store alongside `<installation>-ca.pem`; it permits only names under `<domain>` and `<appDomain>`, and after "Replacing the entry CA" below the old one is removed first), add `127.0.0.1 <connectHost>` and `::1 <connectHost>` to `/etc/hosts` (`<connectHost>` defaults to `connect.<domain>`), and open `https://<connectHost>:9443` (matching `spec.workspaces.connect.entryPort`, or forward `443:443` for default `443`) while steps 1–3 are running. Right after A5.1 (2) (`infra/zentrale/keycloak`) on initial bootstrap, force-sync `ExternalSecret/<credentialsSecretName>` (`kubectl --context <installation> -n <controllerNs> annotate externalsecret <credentialsSecretName> external-secrets.io/force-sync="$(date +%s)" --overwrite`) so `Deployment/workspace-controller` mounts the secret immediately instead of waiting for ESO retry backoff. Rotate `<credentialsSecretName>` (default `workspace-connect-oauth2`) by bumping `spec.workspaces.connect.secretVersion`, applying `infra/zentrale/keycloak`, force-syncing `ExternalSecret/<credentialsSecretName>`, and restarting `Deployment/workspace-controller` |
 
 Nothing resolves `<stream>.<domain>`: the client connects to the local port and sends the name as the TLS server name.
+
+### Replacing the entry CA (issue #96)
+
+`entry-ca` is a root that people trust in the browser. From host chart `0.1.25` it permits only names under `spec.eintritt.domain` and `spec.eintritt.appDomain` and no IP address (`docs/SPEC.md` 4.4). cert-manager does not issue a CA again when only its constraints change, so this section runs **once** on an installation whose `entry-ca` was issued by host chart `0.1.24` or older, and **again** whenever `spec.eintritt.appDomain` is set, changed or removed while `entry-ca` exists. An installation that starts at `0.1.25` with its final `appDomain` needs nothing. Set a coming `appDomain` in the same manifest change as the chart, so one replacement covers both.
+
+**When clients break:** at step 3 only, never at an Argo CD sync. Step 2's sync and the yearly renewal keep the key and the Secret. Step 3 makes a new key: from then on every browser and every script that trusts the old `entry-ca` refuses the connect page and the applications until it trusts the new `ca.crt` (step 5). The old key is gone after step 3, so the old certificate in a trust store no longer covers anything new. That is the point of the step.
+
+`I` is the installation; the tunnel of Issue #5 step 1 is open.
+
+**1. The chart and the old CA.** `make spiegel INSTALLATION="$I"` pushes `host-chart:0.1.25` (Issue #4); set `spec.host.chart.version: 0.1.25` and the printed digest in `infra/installationen/$I.yaml` (and `spec.eintritt.appDomain` where it comes now); `python3 infra/installationen/check.py infra/installationen/$I.yaml` prints `0 finding(s)`. Record the old CA:
+
+```sh
+NS=agentgateway-system
+kubectl --context "$I" -n "$NS" get secret entry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > /tmp/entry-ca-old.pem
+OLD=$(openssl x509 -in /tmp/entry-ca-old.pem -noout -fingerprint -sha256); echo "$OLD"
+```
+
+**2. The sync.**
+
+```sh
+TG_FILTER=./infra/cell-addons make ausrollen-plan INSTALLATION="$I"
+TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"
+```
+
+The plan shows `helm_release.host[0]` updated in place: the Application's `targetRevision` (the new digest) and, in its values, only `spec.host.chart` `{version, digest}` (and `spec.eintritt.appDomain` where it is set now; then also that input's own steps, issue #91). Anything else, stop. Then wait until `kubectl --context "$I" -n argocd get application host -o jsonpath='{.status.sync.status}/{.status.health.status}'` prints `Synced/Healthy` and `kubectl --context "$I" -n "$NS" get certificate entry-ca -o jsonpath='{.spec.nameConstraints}{"\n"}'` prints the constraint (`"critical":true`, the domains, the two IP ranges). The Secret is untouched: `kubectl --context "$I" -n "$NS" get secret entry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -noout -fingerprint -sha256` still prints `$OLD`, and `openssl x509 -in /tmp/entry-ca-old.pem -noout -text | grep -c 'Name Constraints'` prints `0` on the first run.
+
+**3. A new CA, then the leaves.** Deleting the Secret makes cert-manager issue `Certificate/entry-ca` again with a new key and the declared constraints; the leaves follow from it:
+
+```sh
+kubectl --context "$I" -n "$NS" delete secret entry-ca
+i=0; until NEW=$(kubectl --context "$I" -n "$NS" get secret entry-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null | base64 -d | openssl x509 -noout -fingerprint -sha256 2>/dev/null) && [ -n "$NEW" ] && [ "$NEW" != "$OLD" ]; do
+  i=$((i + 1)); [ "$i" -lt 60 ] || { echo "entry-ca was not issued again" >&2; break; }; sleep 2; done; echo "$NEW"
+kubectl --context "$I" -n "$NS" get secret entry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > /tmp/entry-ca.pem
+for c in entry-connect-tls entry-apps-tls; do
+  kubectl --context "$I" -n "$NS" get certificate "$c" >/dev/null 2>&1 || continue
+  kubectl --context "$I" -n "$NS" delete secret "$c"
+  i=0; until kubectl --context "$I" -n "$NS" get secret "$c" -o jsonpath='{.data.tls\.crt}' 2>/dev/null | base64 -d > "/tmp/$c.pem" && openssl verify -CAfile /tmp/entry-ca.pem "/tmp/$c.pem"; do
+    i=$((i + 1)); [ "$i" -lt 60 ] || { echo "$c was not issued from the new CA" >&2; break; }; sleep 2; done
+done
+```
+
+Expected: a fingerprint other than `$OLD`, no `was not issued` line, and `/tmp/entry-connect-tls.pem: OK` (with `spec.workspaces.connect`) and `/tmp/entry-apps-tls.pem: OK` (with `appDomain`). The listeners serve the new leaves without a restart.
+
+**4. The constraint and a name outside it.**
+
+```sh
+openssl x509 -in /tmp/entry-ca.pem -noout -text | grep -A7 'X509v3 Name Constraints'
+kubectl --context "$I" -n "$NS" apply -f - <<'EOF'
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: entry-ca-probe, namespace: agentgateway-system}
+spec:
+  secretName: entry-ca-probe
+  dnsNames: [outside.example.org]
+  privateKey: {algorithm: ECDSA, size: 256}
+  issuerRef: {name: entry-ca, kind: Issuer}
+EOF
+kubectl --context "$I" -n "$NS" wait certificate/entry-ca-probe --for=condition=Ready --timeout=120s
+kubectl --context "$I" -n "$NS" get secret entry-ca-probe -o jsonpath='{.data.tls\.crt}' | base64 -d > /tmp/entry-ca-probe.pem
+openssl verify -CAfile /tmp/entry-ca.pem /tmp/entry-ca-probe.pem; echo "verify exit $?"
+kubectl --context "$I" -n "$NS" delete certificate entry-ca-probe && kubectl --context "$I" -n "$NS" delete secret entry-ca-probe
+```
+
+Expected: `X509v3 Name Constraints: critical`, under `Permitted:` the lines `DNS:<domain>` and (with `appDomain`) `DNS:<appDomain>`, under `Excluded:` the two ranges `0.0.0.0/0` and `::/0` (OpenSSL prints them as address/mask). cert-manager signs the probe (its CA issuer does not check the constraint, `docs/SPEC.md` 4.4), and the client refuses it: `error 47 at 0 depth lookup: permitted subtree violation` and `verify exit 2`. A `Ready` that never comes, with the `CertificateRequest` refused, is the other accepted outcome; delete the probe all the same.
+
+**5. Each person, in the browser.** Remove the old `<installation>-entry-ca` from the trust store (same name as the new one: tell them apart by the SHA-256 fingerprint `$OLD`), fetch the new one by Issue #5 row 6 and trust it, then open `https://<connectHost>:9443` and `https://<stream>.<appDomain>:9443` through the entry port-forward: both open without a certificate warning. Every script that pinned the old `ca.crt` fetches it again. Post the fingerprints, the `grep` output of step 4 and its `verify exit 2` at the issue.
 
 ## Issue #7 (A6): `installation.yaml`, declaration repository, layer, and live proof
 

@@ -45,6 +45,17 @@ spec:
   issuerRef:
     name: entry-selfsigned
     kind: Issuer
+  # People trust this CA in a browser, so it signs only under the two entry domains and for no IP address (SPEC 4.4).
+  nameConstraints:
+    critical: true
+    permitted:
+      dnsDomains:
+        - {{ .Values.spec.eintritt.domain | quote }}
+{{- if $appDomain }}
+        - {{ $appDomain | quote }}
+{{- end }}
+    excluded:
+      ipRanges: ["0.0.0.0/0", "::/0"]
 ---
 apiVersion: cert-manager.io/v1
 kind: Issuer
