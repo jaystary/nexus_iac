@@ -67,7 +67,7 @@ def extract_tf_block(text, header_re):
 
 
 class ConnectHostAndKeycloakGuards(unittest.TestCase):
-    def _assert_connect_host_render(self, docs, host, forwarded_host, ctrl_ns, secret_name, factory, inst_name, apps=False):
+    def _assert_connect_host_render(self, docs, host, forwarded_host, ctrl_ns, secret_name, factory, inst_name, ca_domains, apps=False):
         idx = by_id(docs)
         gw = idx[("Gateway", "agentgateway-system", "entry")]
         listeners = {item["name"]: item for item in gw["spec"]["listeners"]}
@@ -86,7 +86,12 @@ class ConnectHostAndKeycloakGuards(unittest.TestCase):
         })
 
         self.assertIn(("Issuer", "agentgateway-system", "entry-selfsigned"), idx)
-        self.assertIn(("Certificate", "agentgateway-system", "entry-ca"), idx)
+        # A browser that trusts entry-ca accepts it only under the entry domains, never for an IP address (issue #96).
+        self.assertEqual(idx[("Certificate", "agentgateway-system", "entry-ca")]["spec"]["nameConstraints"], {
+            "critical": True,
+            "permitted": {"dnsDomains": ca_domains},
+            "excluded": {"ipRanges": ["0.0.0.0/0", "::/0"]},
+        })
         self.assertIn(("Issuer", "agentgateway-system", "entry-ca"), idx)
         leaf = idx[("Certificate", "agentgateway-system", "entry-connect-tls")]
         self.assertEqual(leaf["spec"]["dnsNames"], [host])
@@ -141,6 +146,7 @@ class ConnectHostAndKeycloakGuards(unittest.TestCase):
                 secret_name="workspace-connect-oauth2",
                 factory="werk",
                 inst_name="nordwind",
+                ca_domains=["streams.nordwind.internal"],
             )
 
         second_docs = render_helm(MANIFEST, HOST_VALUES, SECOND_VALUES)
@@ -152,6 +158,7 @@ class ConnectHostAndKeycloakGuards(unittest.TestCase):
             secret_name="suedwind-connect-oauth2",
             factory="halle",
             inst_name="suedwind",
+            ca_domains=["streams.suedwind.internal", "apps.suedwind.example"],
             apps=True,
         )
 
@@ -289,6 +296,8 @@ class StreamApplicationsEntry(unittest.TestCase):
                 self.assertEqual(cert["spec"]["dnsNames"], ["*.apps.nordwind.example"])
                 self.assertEqual(cert["spec"]["issuerRef"], {"name": "entry-ca", "kind": "Issuer"})
                 self.assertIn(("Issuer", "agentgateway-system", "entry-ca"), idx)
+                self.assertEqual(idx[("Certificate", "agentgateway-system", "entry-ca")]["spec"]["nameConstraints"]["permitted"],
+                                 {"dnsDomains": ["streams.nordwind.internal", "apps.nordwind.example"]})
                 self.assertEqual(("Certificate", "agentgateway-system", "entry-connect-tls") in idx, not without_connect)
 
                 pol = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-headers")]

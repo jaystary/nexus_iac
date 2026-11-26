@@ -67884,6 +67884,15 @@ spec:
   issuerRef:
     kind: Issuer
     name: entry-selfsigned
+  nameConstraints:
+    critical: true
+    excluded:
+      ipRanges:
+      - 0.0.0.0/0
+      - ::/0
+    permitted:
+      dnsDomains:
+      - streams.nordwind.internal
   privateKey:
     algorithm: ECDSA
     rotationPolicy: Never
