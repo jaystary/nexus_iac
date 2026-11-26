@@ -3437,7 +3437,7 @@ TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION="$I"
 TG_FILTER=./infra/cell make ausrollen INSTALLATION="$I"
 ```
 
-The plan must show `Plan: 6 to add, 0 to change, 0 to destroy.` with exactly `aws_cloudwatch_log_group.spiegel[0]`, `aws_iam_policy.spiegel_boundary[0]`, `aws_iam_role.spiegel[0]`, `aws_iam_role_policy.spiegel[0]`, `aws_security_group.spiegel[0]` and `aws_codebuild_project.spiegel[0]`, and the new output `spiegel_projekt`; anything else, stop. The apply ends `Apply complete! Resources: 6 added, 0 changed, 0 destroyed.` Nothing that runs changes. Then `make spiegel INSTALLATION="$I"` only when a chart or a line is new; every line already mirrored prints `present <ref>`.
+The plan must show `Plan: 6 to add, 0 to change, 0 to destroy.` with exactly `aws_cloudwatch_log_group.spiegel[0]`, `aws_iam_policy.spiegel_boundary[0]`, `aws_iam_role.spiegel[0]`, `aws_iam_role_policy.spiegel[0]`, `aws_security_group.spiegel[0]` and `aws_codebuild_project.spiegel[0]`, and the new output `spiegel_projekt`; anything else, stop. The apply ends `Apply complete! Resources: 6 added, 0 changed, 0 destroyed.` An installation that already holds the six from before the interface rights of `docs/SPEC.md` 4.9 shows instead `Plan: 0 to add, 2 to change, 0 to destroy.`, `aws_iam_role_policy.spiegel[0]` and `aws_iam_policy.spiegel_boundary[0]` updated in place. Nothing that runs changes. Then `make spiegel INSTALLATION="$I"` only when a chart or a line is new; every line already mirrored prints `present <ref>`.
 
 **1. Board, issues unit and the controller's token** (`infra/forgejo-bau/bootstrap.py`, `docs/SPEC.md` 4.8). Record the hash of `git-token` first, then read the dry run:
 

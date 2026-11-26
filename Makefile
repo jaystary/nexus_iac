@@ -245,5 +245,11 @@ spiegel: toolchain
 	  echo "spiegel: build $$id started $$(date -u +%H:%M:%S)"; \
 	  while :; do status=$$(aws codebuild batch-get-builds --region "$$region" --ids "$$id" --query 'builds[0].buildStatus' --output text); \
 	    [ "$$status" != IN_PROGRESS ] && break; sleep 20; done; \
-	  aws logs tail --region "$$region" "/aws/codebuild/$$projekt" --log-stream-names "$${id#*:}" --since 1d --format short; \
+	  build=$$(aws codebuild batch-get-builds --region "$$region" --ids "$$id" --query 'builds[0]' --output json); \
+	  [ "$$status" = SUCCEEDED ] || printf '%s' "$$build" | $(PYTHON) -c 'import json, sys; b = json.load(sys.stdin); \
+	    [print("spiegel: phase", p["phaseType"], p.get("phaseStatus", "-"), c.get("statusCode", "-"), c["message"]) \
+	     for p in b.get("phases") or [] for c in p.get("contexts") or [] if c.get("message")]'; \
+	  stream=$$(printf '%s' "$$build" | $(PYTHON) -c 'import json, sys; print((json.load(sys.stdin).get("logs") or {}).get("streamName") or "")'); \
+	  if [ -n "$$stream" ]; then aws logs tail --region "$$region" "/aws/codebuild/$$projekt" --log-stream-names "$$stream" --since 1d --format short 2>/dev/null \
+	    || echo "spiegel: the build's log stream $$stream cannot be read"; else echo "spiegel: the build wrote no log"; fi; \
 	  echo "spiegel: build $$status $$(date -u +%H:%M:%S)"; [ "$$status" = SUCCEEDED ]
