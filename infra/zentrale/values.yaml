@@ -24,6 +24,8 @@ labelPrefix: ""
 # true when spec.core is declared: admits core-gateway (model-gateway) and core (nexus-kernel) to Keycloak 8443 and
 # core (nexus-kernel) to Forgejo 8444, and bootstraps database kern and roles kern_owner/kern_node in datenbank-rollen.
 coreEnabled: false
+# true when spec.eintritt.appDomain is set: admits each Stream's application login proxy (apps-login) to Keycloak 8443.
+applicationsEnabled: false
 # true when spec.kosten is set: admits the cost ledger's publisher (kosten/kosten-publisher) to Forgejo 8444 in an
 # installation with spec.grundlageVorForgejo (templates/grundlage-netz.yaml).
 kostenEnabled: false
