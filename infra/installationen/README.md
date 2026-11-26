@@ -14,7 +14,7 @@ Options and effects are read there, not in code. Git ignores every manifest but 
 | `metadata.name` | name of the installation, equal to the file name | `^[a-z][a-z0-9-]{0,19}[a-z0-9]$`, 2 to 21 characters, without `-zentrale-` (else the database role of another installation could read its instance, `infra/external-secrets`) | never |
 | `spec.typ` | kind of installation | `bau`, `exp`, `prod` | never |
 | `spec.groesse` | size class; XS is `t4g.large` on demand as system node, about 56 USD a month per node | only `XS` (S, M, L are not built) | with a rebuild |
-| `spec.systemKnoten` | number of nodes of the system pool `system-ondemand` (the Zentrale's services, the add-ons); about 56 USD a month per node | optional, 1 to 3; default 1; a disposable rebuild requires 1 | any time, without a rebuild |
+| `spec.systemKnoten` | number of nodes of the system pool `system-ondemand`, where the whole base runs (the Zentrale's services, the kernel, the controller, the add-ons; `docs/SPEC.md` 4.1); two hold it with one replica of each two-replica service per node, one does not; about 56 USD a month per node | optional, 2 or 3; default 2; a disposable rebuild requires 2 | any time, without a rebuild |
 | `spec.natTyp` | instance type of the NAT instance (egress of every private subnet): 0.0048 USD/h (`t4g.nano`) to 0.0768 USD/h (`t4g.large`), base bandwidth 0.032 to 0.512 Gbit/s | optional, `t4g.nano` to `t4g.large`; default `t4g.nano` | any time, without a rebuild, but the instance stops and starts |
 | `spec.betrieb` | `wach`, or `schlaf` outside working hours: asleep, no node of NodePool `shared` or of `infra/cell` runs and the NAT instance is stopped; control plane, database, volumes and state stay | optional, `wach` or `schlaf`; default `wach`; a disposable rebuild stays `wach` | any time, without a rebuild, by "Sleep and wake" |
 | `spec.kubernetes.minor` | minor version of the EKS cluster; the values are the host versions the pinned vCluster release supports | `1.34`, `1.35`, `1.36`; required | any time, upward only |
@@ -81,7 +81,7 @@ tunnel open (`infra/tunnel.sh <installation>`):
    ```
 
    The plan must show `Plan: 0 to add, 1 to change, 0 to destroy.`: only `aws_eks_node_group.system` in place, with
-   `desired_size`, `min_size` and `max_size` from 1 to 2, and the output `cell_identity` (hash of the manifest). Anything
+   `desired_size`, `min_size` and `max_size` from 2 to 3, and the output `cell_identity` (hash of the manifest). Anything
    else, a replaced node group or a second resource too, means: do not apply. A plan above `spec.kapazitaet` of the
    account file fails at the precondition of the output `cluster`.
 
@@ -101,12 +101,12 @@ tunnel open (`infra/tunnel.sh <installation>`):
    rm -r "$stand"
    ```
 
-   Expected: `ACTIVE` with `desiredSize`, `minSize` and `maxSize` 2 and no health issues; two nodes `Ready`, both
+   Expected: `ACTIVE` with `desiredSize`, `minSize` and `maxSize` 3 and no health issues; three nodes `Ready`, all
    `t4g.large` in the same zone; each DaemonSet with `READY` equal to `DESIRED`; `comm` prints at most pods of finished
    Jobs, no running pod changed UID or node; the second plan shows no change.
 
-A smaller value drains a node EKS chooses and moves its pods; that is a step of its own, announced, with the same
-commands.
+A smaller value drains a node EKS chooses and moves its pods to the other system nodes; that is a step of its own,
+announced, with the same commands. Below 2 the check refuses: the base does not fit on one node (`docs/SPEC.md` 4.1).
 
 ## Change the NAT instance
 

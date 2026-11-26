@@ -178,7 +178,7 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       restartPolicy: Never
-      nodeSelector: {kubernetes.io/arch: arm64}
+      nodeSelector: {{ merge (dict "kubernetes.io/arch" "arm64") (include "zentrale.basis" . | fromYaml) | toJson }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 26

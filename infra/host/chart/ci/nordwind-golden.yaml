@@ -67471,6 +67471,7 @@ spec:
           runAsUser: 65532
       dnsPolicy: Default
       nodeSelector:
+        eks.amazonaws.com/nodegroup: system-ondemand
         kubernetes.io/os: linux
       priorityClassName: system-cluster-critical
       schedulerName: default-scheduler
@@ -67541,6 +67542,8 @@ spec:
               readOnly: true
             - mountPath: /arbeit
               name: arbeit
+          nodeSelector:
+            eks.amazonaws.com/nodegroup: system-ondemand
           restartPolicy: Never
           securityContext:
             runAsGroup: 65532
@@ -67572,10 +67575,22 @@ spec:
       replicas: 2
       template:
         spec:
+          nodeSelector:
+            eks.amazonaws.com/nodegroup: system-ondemand
           securityContext:
             seccompProfile:
               type: RuntimeDefault
           topologySpreadConstraints:
+          - labelSelector:
+              matchLabels:
+                gateway.networking.k8s.io/gateway-name: entry
+            matchLabelKeys:
+            - pod-template-hash
+            maxSkew: 1
+            minDomains: 2
+            nodeTaintsPolicy: Honor
+            topologyKey: kubernetes.io/hostname
+            whenUnsatisfiable: DoNotSchedule
           - labelSelector:
               matchLabels:
                 gateway.networking.k8s.io/gateway-name: entry
@@ -67652,6 +67667,8 @@ spec:
             tag: 87c1363bf0cbc7fdb375866e592294114c8763097d2d0c9fc45fcb1fe00a4ab8
         image:
           registry: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/cr.agentgateway.dev
+        nodeSelector:
+          eks.amazonaws.com/nodegroup: system-ondemand
         podSecurityContext:
           seccompProfile:
             type: RuntimeDefault
@@ -67785,6 +67802,8 @@ spec:
           image:
             registry: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/ghcr.io
             tag: sha256:ff546f4c62dafc479a0cd79eae9a7b6df2975754d75efd31706098e0d7548837
+          nodeSelector:
+            eks.amazonaws.com/nodegroup: system-ondemand
           podSecurityContext:
             fsGroup: 1000
             runAsGroup: 1000
@@ -68405,7 +68424,7 @@ spec:
     consolidateAfter: 5m
     consolidationPolicy: WhenEmpty
   limits:
-    cpu: "10"
+    cpu: "8"
     memory: 64Gi
   template:
     metadata:

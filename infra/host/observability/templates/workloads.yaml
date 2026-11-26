@@ -44,6 +44,7 @@ spec:
       nodeSelector:
         kubernetes.io/os: linux
         kubernetes.io/arch: arm64
+        {{- include "obs.basis" . | nindent 8 }}
       securityContext:
         runAsNonRoot: true
         runAsUser: {{ $spec.uid }}
@@ -178,6 +179,7 @@ spec:
       nodeSelector:
         kubernetes.io/os: linux
         kubernetes.io/arch: arm64
+        {{- include "obs.basis" . | nindent 8 }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65534

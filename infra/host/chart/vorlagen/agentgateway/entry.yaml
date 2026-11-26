@@ -141,9 +141,23 @@ spec:
           # net.ipv4.ip_unprivileged_port_start (port 443 without a capability), is on the list restricted admits.
           securityContext:
             seccompProfile: {type: RuntimeDefault}
-          # shortcut: ScheduleAnyway (proposal), so that a node group in one zone still runs both; DoNotSchedule once the
-          # node group spans zones.
+          nodeSelector:
+            {{ include "host.basis" . }}
+          # One replica per system node (docs/SPEC.md 4.1).
+          # shortcut: zones as ScheduleAnyway (proposal), so that a node group in one zone still runs both; DoNotSchedule
+          # once the node group spans zones.
           topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: DoNotSchedule
+              nodeTaintsPolicy: Honor
+              # Counts only the pods of one ReplicaSet, so a rollout cannot leave both on one node; with one node the
+              # second waits Pending.
+              minDomains: 2
+              matchLabelKeys: [pod-template-hash]
+              labelSelector:
+                matchLabels:
+                  gateway.networking.k8s.io/gateway-name: entry
             - maxSkew: 1
               topologyKey: topology.kubernetes.io/zone
               whenUnsatisfiable: ScheduleAnyway

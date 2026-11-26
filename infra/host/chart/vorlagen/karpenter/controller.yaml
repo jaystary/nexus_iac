@@ -504,6 +504,7 @@ spec:
       dnsPolicy: Default
       nodeSelector:
         kubernetes.io/os: linux
+        {{ include "host.basis" . }}
       # The upstream chart's default: after a sleep it must find room on the fresh system node (docs/SPEC.md 7.1).
       priorityClassName: system-cluster-critical
       schedulerName: default-scheduler

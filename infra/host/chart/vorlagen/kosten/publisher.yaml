@@ -118,6 +118,8 @@ spec:
           serviceAccountName: kosten-publisher
           automountServiceAccountToken: false
           restartPolicy: Never
+          nodeSelector:
+            {{ include "host.basis" . }}
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532

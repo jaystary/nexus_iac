@@ -45,6 +45,8 @@
         "admissionregistration.k8s.io"
       ],
       "resources": [
+        "mutatingadmissionpolicies",
+        "mutatingadmissionpolicybindings",
         "validatingadmissionpolicies",
         "validatingadmissionpolicybindings"
       ],
@@ -542,6 +544,14 @@
     {
       "group": "",
       "kind": "Namespace"
+    },
+    {
+      "group": "admissionregistration.k8s.io",
+      "kind": "MutatingAdmissionPolicy"
+    },
+    {
+      "group": "admissionregistration.k8s.io",
+      "kind": "MutatingAdmissionPolicyBinding"
     },
     {
       "group": "admissionregistration.k8s.io",

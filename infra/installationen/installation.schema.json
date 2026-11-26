@@ -58,11 +58,11 @@
           "x-wirkung": {"kosten": "XS = t4g.large On-Demand als Systemknoten, je Knoten rund 56 USD im Monat (AWS Pricing API 31.10.2026); die Zahl der Knoten nennt systemKnoten", "riskClass": null, "aenderbar": "mit-neuaufbau"}
         },
         "systemKnoten": {
-          "description": "Zahl der Knoten des Systempools system-ondemand, auf dem die Dienste der Zentrale und die Add-ons laufen; Instanztyp und Kapazitätsart kommen aus groesse. Alle Knoten liegen in einem Subnetz und einer Zone. Eine Wiederaufbauprobe (wiederaufbauVon) verlangt 1 (Systemknoten je Cell).",
+          "description": "Zahl der Knoten des Systempools system-ondemand, auf dem die Dienste der Zentrale und die Add-ons laufen; Instanztyp und Kapazitätsart kommen aus groesse. Alle Knoten liegen in einem Subnetz und einer Zone. Die ganze Basis läuft dort und passt nicht auf einen Knoten, daher mindestens 2 (docs/SPEC.md 4.1); eine Wiederaufbauprobe (wiederaufbauVon) verlangt 2.",
           "type": "integer",
-          "minimum": 1,
+          "minimum": 2,
           "maximum": 3,
-          "default": 1,
+          "default": 2,
           "x-wirkung": {"kosten": "je Knoten ein t4g.large On-Demand, rund 56 USD im Monat (AWS Pricing API 31.10.2026); jeder Knoten zählt in spec.kapazitaet der Account-Datei als eine Instanz mit 2 vCPU", "riskClass": null, "aenderbar": "jederzeit"}
         },
         "natTyp": {

@@ -19,7 +19,8 @@ The workspace is the installation's name; every value comes from its manifest
   of both groups 110 pods instead of its ENI arithmetic. `spec.netz.cni: eni` is refused by a precondition: ENI mode is not built, and without it the nodes would join
   without a CNI.
 - **Nodes** (`eks.tf`, `steuerung.tf`): the managed node groups `system-ondemand` (`spec.systemKnoten` nodes of the size
-  class, untainted) and `steuerung-ondemand` (`spec.knoten.steuerung`, label and `NoSchedule` taint
+  class, untainted; every base pod that is not a DaemonSet selects it by `eks.amazonaws.com/nodegroup`, and so do the
+  EKS add-ons' controllers, `docs/SPEC.md` 4.1) and `steuerung-ondemand` (`spec.knoten.steuerung`, label and `NoSchedule` taint
   `<spec.workspaces.labelPrefix>/pool=steuerung`). Both launch templates carry IMDSv2 with hop limit 1, a root volume
   under the installation's key, and the kubelet `podPidsLimit` of `spec.knoten.podPidsLimit` in an AL2023 `NodeConfig`.
   Both groups follow `spec.kubernetes.minor` and `nodeRelease`. Limit: a change of `spec.knoten.steuerung.typ` (or of the

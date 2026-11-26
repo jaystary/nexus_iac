@@ -30,6 +30,10 @@ class HostKeys(unittest.TestCase):
     def test_the_example_passes(self):
         self.assertEqual(findings(lambda spec: None), [])
 
+    def test_one_system_node_is_refused(self):
+        # The base runs on the system nodes and does not fit on one (docs/SPEC.md 4.1).
+        one(self, lambda spec: spec.update(systemKnoten=1), "$.spec.systemKnoten: minimum: got 1, want 2")
+
     def test_a_minor_outside_the_supported_hosts(self):
         one(self, lambda spec: spec["kubernetes"].update(minor="1.37", nodeRelease="1.37.0-20261012"), "$.spec.kubernetes.minor")
 
@@ -1249,6 +1253,13 @@ class CoreKeys(unittest.TestCase):
             spec.pop("trustDomain", None)
             spec["core"] = sample_core()
         one(self, add_core_rebuild, "has no spec.core")
+
+    def test_spec_core_needs_the_minor_that_serves_mutating_admission_policies(self):
+        def core_on_old_minor(spec):
+            spec["core"] = sample_core()
+            spec["kubernetes"]["minor"] = "1.35"
+            spec["kubernetes"]["nodeRelease"] = "1.35.9-20261112"
+        one(self, core_on_old_minor, "spec.core needs spec.kubernetes.minor 1.36")
 
 
 class HarborExample(unittest.TestCase):

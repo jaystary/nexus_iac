@@ -106,6 +106,9 @@ locals {
     "fabrik.example.org/task"    = "t-1031-cell-bootstrap"
     "fabrik.example.org/agent"   = "bootstrap"
   }
+  # Every base pod that is not a DaemonSet runs on the managed node group system-ondemand, whose label EKS writes, and so
+  # never on a node of a Stream (docs/SPEC.md 4.1, "Placement of the base").
+  basis        = { "eks.amazonaws.com/nodegroup" = "system-ondemand" }
   pod_security = { runAsNonRoot = true, runAsUser = 999, runAsGroup = 999, fsGroup = 999, seccompProfile = { type = "RuntimeDefault" } }
   # shortcut: CPU requests (proposal) sized for a small ARM system node, because the Redis pin is ARM64 only; raise them
   # with the first measurement on a probe.
@@ -242,7 +245,7 @@ locals {
     createClusterRoles = local.standalone
     global = {
       podLabels       = local.labels
-      nodeSelector    = { "kubernetes.io/os" = "linux", "kubernetes.io/arch" = "arm64" }
+      nodeSelector    = merge({ "kubernetes.io/os" = "linux", "kubernetes.io/arch" = "arm64" }, local.basis)
       securityContext = local.pod_security
       logging         = { format = "json" }
       # Keeps the Kubernetes client off the older x/net HTTP/2 transport (infra/argocd/README.md); Redis ignores it.
@@ -458,15 +461,16 @@ locals {
   eso_values = [jsonencode({
     global = {
       repository = "${local.registry}/${local.eso_image_pin[0]}@sha256"
-      # No pool of its own: the image index has amd64 and arm64, so any untainted node of the host takes it (docs/SPEC.md 4.1).
-      podLabels = local.eso_labels
+      podLabels  = local.eso_labels
     }
-    image = local.eso_image
+    # With the base on the system nodes (docs/SPEC.md 4.1); the chart names the selector of each of its three pods apart.
+    nodeSelector = local.basis
+    image        = local.eso_image
     # After a sleep each of the three must find room on the fresh system node before NodePool shared returns
     # (docs/SPEC.md 7.1): the controller refreshes Argo CD's registry token, the webhook (failurePolicy Fail) admits the
     # host chart's secret stores, the cert controller keeps the webhook's certificate.
-    webhook           = { image = local.eso_image, resources = local.eso_small, priorityClassName = "system-cluster-critical" }
-    certController    = { image = local.eso_image, resources = local.eso_small, priorityClassName = "system-cluster-critical" }
+    webhook           = { image = local.eso_image, resources = local.eso_small, priorityClassName = "system-cluster-critical", nodeSelector = local.basis }
+    certController    = { image = local.eso_image, resources = local.eso_small, priorityClassName = "system-cluster-critical", nodeSelector = local.basis }
     resources         = { requests = { cpu = "25m", memory = "64Mi" }, limits = { memory = "256Mi" } }
     priorityClassName = "system-cluster-critical"
     # A cluster-wide store could name any ServiceAccount and cross the per-namespace boundary. PushSecret is on only for the

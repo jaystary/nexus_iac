@@ -26,6 +26,10 @@ locals {
     Condition = { StringNotEquals = { "aws:RequestedRegion" = local.spec.region } }
   }
 
+  # Every base pod that is not a DaemonSet runs on this root's node group system-ondemand, by the label EKS writes on its
+  # nodes, and so never on a node of a Stream (docs/SPEC.md 4.1, "Placement of the base").
+  basis = { "eks.amazonaws.com/nodegroup" = "system-ondemand" }
+
   # shortcut: concrete bootstrap task in ZIEL.md; hand over to the standing platform task after identity setup.
   bootstrap_pod_labels = {
     "fabrik.example.org/factory" = local.spec.factory
@@ -253,6 +257,6 @@ resource "aws_eks_addon" "coredns" {
   addon_name                  = "coredns"
   addon_version               = local.addons.coredns
   resolve_conflicts_on_create = "OVERWRITE"
-  configuration_values        = jsonencode({ replicaCount = 1, podLabels = local.bootstrap_pod_labels })
+  configuration_values        = jsonencode({ replicaCount = 1, podLabels = local.bootstrap_pod_labels, nodeSelector = local.basis })
   depends_on                  = [aws_eks_node_group.system]
 }

@@ -252,6 +252,7 @@ resource "aws_eks_addon" "ebs" {
   configuration_values = jsonencode({
     controller = {
       replicaCount    = 1
+      nodeSelector    = local.basis
       podLabels       = local.bootstrap_pod_labels
       extraVolumeTags = local.installation_volume_tags
       loggingFormat   = "json"
@@ -268,7 +269,7 @@ resource "aws_eks_addon" "snapshot_controller" {
   addon_name                  = "snapshot-controller"
   addon_version               = local.addons.snapshotController
   resolve_conflicts_on_create = "OVERWRITE"
-  configuration_values        = jsonencode({ podLabels = local.bootstrap_pod_labels })
+  configuration_values        = jsonencode({ podLabels = local.bootstrap_pod_labels, nodeSelector = local.basis })
   depends_on                  = [aws_eks_node_group.system]
 }
 

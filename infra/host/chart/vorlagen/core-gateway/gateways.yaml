@@ -31,6 +31,8 @@ spec:
       replicas: 1
       template:
         spec:
+          nodeSelector:
+            {{ include "host.basis" . }}
           securityContext:
             seccompProfile:
               type: RuntimeDefault

@@ -74,7 +74,7 @@ class KataAndSandboxedRender(unittest.TestCase):
         self.assertNotIn("kata", default_nc["spec"]["userData"])
 
         shared = find_one(docs, "NodePool", "shared")
-        self.assertEqual(shared["spec"]["limits"]["cpu"], "10")
+        self.assertEqual(shared["spec"]["limits"]["cpu"], "8")
         self.assertEqual(shared["spec"]["template"]["spec"]["nodeClassRef"]["name"], "default")
         self.assertEqual(shared["spec"]["template"]["metadata"]["labels"], {"ws.nordwind.example.org/pool": "shared"})
         # Asleep Argo CD prunes it, and a drain blocked by a PodDisruptionBudget ends (docs/SPEC.md 7.1).

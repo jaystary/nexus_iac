@@ -6,9 +6,10 @@ resource "aws_eks_addon" "cert_manager" {
   resolve_conflicts_on_create = "OVERWRITE"
   # the add-on schema has no global.commonLabels; every component takes podLabels
   configuration_values = jsonencode({
-    podLabels  = local.bootstrap_pod_labels
-    cainjector = { podLabels = local.bootstrap_pod_labels }
-    webhook    = { podLabels = local.bootstrap_pod_labels }
+    podLabels    = local.bootstrap_pod_labels
+    nodeSelector = local.basis
+    cainjector   = { podLabels = local.bootstrap_pod_labels, nodeSelector = local.basis }
+    webhook      = { podLabels = local.bootstrap_pod_labels, nodeSelector = local.basis }
   })
   depends_on = [aws_eks_node_group.system]
 }

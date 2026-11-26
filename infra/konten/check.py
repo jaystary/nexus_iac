@@ -158,7 +158,7 @@ def _manifest_compute(inst):
     system_type = GROESSEN.get(groesse)
     if not system_type:
         errors.append(f"unsupported spec.groesse {groesse!r}")
-    system_count = spec["systemKnoten"] if "systemKnoten" in spec else 1
+    system_count = spec["systemKnoten"] if "systemKnoten" in spec else 2
     if not (isinstance(system_count, int) and not isinstance(system_count, bool) and system_count >= 0):
         errors.append(f"invalid spec.systemKnoten {system_count!r}")
     knoten_raw = spec.get("knoten")

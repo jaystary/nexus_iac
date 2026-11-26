@@ -6,10 +6,16 @@ usage:
                                                   else writes the stand to STAND_JSON
   schlaf.py leer INSTALLATION                     before infra/cell applies schlaf: waits until NodePool shared, every
                                                   NodeClaim and every Karpenter node are gone (exit 0), or 45 minutes after
-                                                  its own start (exit 1); run again, it starts its clock again
+                                                  its own start (exit 1); run again, it starts its clock again. The
+                                                  45 minutes (Vorschlag) hold Argo CD's prune (a minute), the pool's
+                                                  forced drain (terminationGracePeriod 10m) and the instances' end; the
+                                                  system nodes come after it: EKS ends them at the latest 15 minutes
+                                                  after their drain began, whatever the PodDisruptionBudgets
   schlaf.py wach INSTALLATION STAND_JSON START    after both units applied wach: waits until all of the stand is back
                                                   (exit 0) or the deadline (exit 1); START is the UTC epoch second taken
-                                                  before the apply of infra/cell
+                                                  before the apply of infra/cell; until the second system node is
+                                                  Ready the second replica of a spread service waits Pending, which it
+                                                  names as a workload short of its ready replicas, not as a failure
 Reads only: `aws ... describe-*`, `kubectl get`;
 no model. Standard library only. The database is the RDS instance of infra/datenbank (or the restored instance
 spec.datenbank.endpunkt): sleep leaves it running, waking finds it as before.
@@ -152,7 +158,8 @@ def snapshot(read, cell, fleet, apps, db, found_streams):
 
 def vorher(read, cell, db, prefix):
     """Reasons that refuse the sleep, and the stand to compare after waking; db is the RDS instance's identifier, prefix
-    the layer's labelPrefix. Awake, the installation's own workloads may run on a node of NodePool shared."""
+    the layer's labelPrefix. Awake, the base runs on the system nodes and only Streams' workloads on NodePool shared
+    (docs/SPEC.md 4.1), so a node of shared is allowed here and goes with the pool."""
     fleet = instances(read, cell)
     reasons = outside(fleet, cell, SHARED)
     found_streams = streams(read, prefix)
