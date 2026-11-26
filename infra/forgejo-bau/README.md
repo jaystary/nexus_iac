@@ -2,7 +2,8 @@
 
 `bootstrap.py` brings the layer's part of an installation's Forgejo to the state `docs/SPEC.md` 4.8 describes: the
 organisation and the private declaration repository of `spec.git.declarationRepo` with its first commit `tombstones.yaml`,
-the rule of `main`, the team `deklaration` (plus, for a throw-away probe whose `spec.identity.probeUser` includes
+its issues unit and the board's labels `kind/epic` and `kind/task`, the rule of `main`, the team `deklaration` (write on
+code, pull requests and issues; plus, for a throw-away probe whose `spec.identity.probeUser` includes
 `/forgejo`, that non-admin Forgejo user in team `deklaration` for headless PR merges), Argo CD's reading account
 `argocd-deklaration` and the controller's Git status account `workspace-controller-git` (decision 18) with their tokens in
 Secrets Manager, and the webhook to the layer's controller, signed with the key `infra/external-secrets` makes. It is the
@@ -44,8 +45,9 @@ or before that update. Once ready, `bootstrap.py` creates the replacement hook (
 `webhook_authenticated` with `secret_slot: current` and rolling back the replacement hook on any failure before touching
 technical accounts — and only then deletes the old hook(s). A plain run with one matching hook performs no write and no
 `kubectl` controller check; a plain run with no existing hook creates it without requiring a controller delivery proof;
-a plain rerun that finds a dead or missing token recreates the technical account so stale tokens never accumulate, and
-repairs drifted or duplicate hooks.
+a plain rerun that finds a dead or missing token, or one whose scopes differ from the declared ones (read as an admin from
+`GET /users/{username}/tokens`, matched by the token's last eight characters), recreates that technical account alone so
+stale tokens never accumulate, and repairs drifted or duplicate hooks and board labels.
 
 ## Operation without a model
 
