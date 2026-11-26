@@ -75,7 +75,7 @@ stand=".artifacts/schlaf/$INSTALLATION.json"   # outside /tmp, which a restart e
    python3 infra/installationen/schlaf.py leer "$INSTALLATION" && TG_FILTER=./infra/cell make ausrollen INSTALLATION="$INSTALLATION"; date -u +%H:%M:%S
    ```
 
-   `leer` asks every 20 seconds and prints what still stands: `pool: NodePool shared besteht` until Argo CD prunes it, `wird gelöscht` while Karpenter drains, `nodeclaim: …` and `instanz: … Karpenter-Knoten des Pools shared` until the instance is terminated. A drain blocked by a PodDisruptionBudget ends after `terminationGracePeriod: 10m` of the pool. Its 45 minutes count from its own start: the same command again has its full time. Expected: `leer: keine Karpenter-Knoten mehr, …`, then the apply of `infra/cell`'s plan of step 2. The NAT instance stops first, then EKS drains the system and control-plane nodes; the tunnel breaks.
+   `leer` asks every 20 seconds and prints what still stands: `pool: NodePool shared besteht` until Argo CD prunes it, `wird gelöscht` while Karpenter drains, `nodeclaim: …` and `instanz: … Karpenter-Knoten des Pools shared` until the instance is terminated. A drain blocked by a PodDisruptionBudget ends after `terminationGracePeriod: 10m` of the pool. Its 45 minutes count from its own start: the same command again has its full time. Expected: `leer: keine Karpenter-Knoten mehr, …`, then the apply of `infra/cell`'s plan of step 2. The NAT instance stops first, then EKS drains the system and control-plane nodes; the tunnel breaks. A reduction of the desired count does not respect PodDisruptionBudgets: EKS tries to evict the pods and terminates the node after at most 15 minutes, whether they are gone or not (<https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html>, read 2026-11-26). The kernel, Keycloak and the workspace controller thus stop with both replicas, as sleep wants. Whether the apply returns before the instances end is *(unverified)*: step 5 may show a system node `shutting-down` for up to those 15 minutes; read it again until only the NAT instance is left.
 5. **Readback**, AWS only:
 
    ```sh
@@ -101,7 +101,7 @@ stand=".artifacts/schlaf/$INSTALLATION.json"   # outside /tmp, which a restart e
    ```
 
    Expected plan: the three addresses and two outputs of sleep step 2, back to `running` and the manifest's sizes. The NAT instance starts first, then the nodes.
-2. **Tunnel**, in a second terminal, once a system node runs: `bash infra/tunnel.sh "$INSTALLATION"`. Argo CD, the ESO controller and Karpenter's controller carry `system-cluster-critical` and take the system node first; the rest waits for `shared`.
+2. **Tunnel**, in a second terminal, once a system node runs: `bash infra/tunnel.sh "$INSTALLATION"`. Argo CD, the ESO controller and Karpenter's controller carry `system-cluster-critical` and take a system node first; the rest of the base waits Pending for room on the two system nodes, the second replica of Keycloak, the entry proxy and the kernel until the second node is Ready (`docs/SPEC.md` 4.1); only Streams' workloads wait for `shared`.
 3. **The pool.**
 
    ```sh
@@ -116,7 +116,7 @@ stand=".artifacts/schlaf/$INSTALLATION.json"   # outside /tmp, which a restart e
    python3 infra/installationen/schlaf.py wach "$INSTALLATION" "$stand" "$start"
    ```
 
-   Expected: `wach: alles zurück, …`. Until then it names what is missing: `nat`, `knoten`, `kubectl` (no tunnel yet), `pool` (step 3 not applied or not synced), `datenbank`, `volume`, `workload` (the node of `shared` still starts), `argocd`, `stream`.
+   Expected: `wach: alles zurück, …`. Until then it names what is missing: `nat`, `knoten`, `kubectl` (no tunnel yet), `pool` (step 3 not applied or not synced), `datenbank`, `volume`, `workload` (a base pod until both system nodes are Ready, the second replica of a spread service among them: expected for the minutes until the second node registers; or a Stream's pod while a node of `shared` still starts), `argocd`, `stream`.
 5. **Streams.** The members wake the Streams they want awake by pull request, `sleeping` to `active`.
 
 **On a refusal or a line that stays**
@@ -134,10 +134,10 @@ stand=".artifacts/schlaf/$INSTALLATION.json"   # outside /tmp, which a restart e
 | `lesen: …` | a read failed (tunnel, login) | fix it, then the same command |
 | `leer` at its deadline | a NodeClaim does not go | read `kubectl --context "$INSTALLATION" get nodeclaims.karpenter.sh -o wide`, the NodeClaim's events (`kubectl --context "$INSTALLATION" describe nodeclaims.karpenter.sh <name>`) and Karpenter's log (`kubectl --context "$INSTALLATION" -n karpenter logs deploy/karpenter --since=30m`); never end it by hand; run step 4 again (a new full 45 minutes). To give up the sleep: `betrieb: wach` and wake step 3 alone (the node groups still run): NodePool `shared` comes back, NodeClaims already deleting still end, Karpenter starts nodes for what waits |
 | `wach`: `pool` stays | Argo CD does not sync, or gave up its retries | read `kubectl --context "$INSTALLATION" -n argocd get pods` and `kubectl --context "$INSTALLATION" -n argocd get application host -o jsonpath='{.status.sync.status} {.status.operationState.phase} {.status.operationState.message}'`; then the remedy below |
-| `wach`: `workload` stays | a pod waits | `kubectl --context "$INSTALLATION" get pods -A --field-selector status.phase=Pending`, `kubectl --context "$INSTALLATION" get nodeclaims.karpenter.sh`; a pod of the base that the system node cannot hold: the remedy below |
+| `wach`: `workload` stays | a pod waits | `kubectl --context "$INSTALLATION" get pods -A --field-selector status.phase=Pending`, `kubectl --context "$INSTALLATION" get nodeclaims.karpenter.sh`; a pod of the base that the two system nodes cannot hold once both are Ready: the remedy below |
 | `wach`: `volume` or `stream: <s> fehlt` | a claim bound to another volume, or a Stream namespace gone | stop; never delete or recreate a claim or namespace by hand |
 
-**Remedy when the pool or a base pod stays away after the wake.** Through the writers only, never `argocd app sync` or a deleted pod. Argo CD does not try the same source again after a failed sync; a changed manifest is a new source, because `infra/cell-addons` passes all of it as the values of `Application/host`. Set `spec.systemKnoten` one higher (at most 3, "Change the system nodes" in `infra/installationen/README.md`), then:
+**Remedy when the pool or a base pod stays away after the wake.** Through the writers only: never `argocd app sync`, and no pod deleted in its place (a deleted pod comes back with the same spec into the same lack of room). Argo CD does not try the same source again after a failed sync; a changed manifest is a new source, because `infra/cell-addons` passes all of it as the values of `Application/host`. Set `spec.systemKnoten` one higher (at most 3, "Change the system nodes" in `infra/installationen/README.md`) and `spec.knoten.shared.limits.cpu` 2 lower, so the sum in `spec.kapazitaet` stays: in the examples 2 to 3 nodes and `"8"` to `"6"`, 10 + 6 = 16 vCPU (one node more alone gives 18 > 16 and the plan of `infra/cell` fails), then:
 
 ```sh
 python3 infra/installationen/check.py
@@ -147,7 +147,7 @@ TG_FILTER=./infra/cell-addons make ausrollen-plan INSTALLATION="$INSTALLATION"
 TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$INSTALLATION"
 ```
 
-Expected: `infra/cell` `Plan: 0 to add, 1 to change, 0 to destroy.` with only `aws_eks_node_group.system` (`desired_size`, `min_size` and `max_size` one higher, 2 to 3 in the examples) and the output `cell_identity`; above `spec.kapazitaet` of the account file the plan fails at the precondition of the output `cluster`, and the remedy is not open. `infra/cell-addons` `Plan: 0 to add, 1 to change, 0 to destroy.` with only `helm_release.host[0]`, its `values` with the new `systemKnoten`; the apply starts a new sync. Then wake step 4 again. Once `wach` passes, `spec.systemKnoten` goes back to its value the same way: `infra/cell` first (EKS drains a node it chooses; its pods move to the other system nodes, never to `shared`, docs/SPEC.md 4.1), then `infra/cell-addons`, each `1 to change`.
+Expected: `infra/cell` `Plan: 0 to add, 1 to change, 0 to destroy.` with only `aws_eks_node_group.system` (`desired_size`, `min_size` and `max_size` one higher, 2 to 3 in the examples) and the output `cell_identity`; above `spec.kapazitaet` of the account file the plan fails at the precondition of the output `cluster`. `infra/cell-addons` `Plan: 0 to add, 1 to change, 0 to destroy.` with only `helm_release.host[0]`, its `values` with the new `systemKnoten` and `limits.cpu`; the apply starts a new sync. Then wake step 4 again. Once `wach` passes, both values go back the same way: `infra/cell` first (EKS drains a node it chooses; its pods move to the other system nodes, never to `shared`, docs/SPEC.md 4.1), then `infra/cell-addons`, each `1 to change`.
 
 ## Moving the base onto the system nodes on a standing installation (issue #102)
 
@@ -179,7 +179,7 @@ The base moves off `shared` onto the node group `system-ondemand` (`docs/SPEC.md
    ```
 
    Expected: `Plan: 0 to add, 1 to change, 0 to destroy.` with only `helm_release.zentrale` (its description carries the new chart hash). Keycloak rolls with `maxSurge: 0` and `maxUnavailable: 1`: one replica serves while the other starts on a system node, then the second follows onto the other one. Forgejo restarts (`Recreate`, its volume moves with it): Git is away for its restart.
-5. **The kernel**, with `spec.core`: its chart did not change, so its pods move only when they start again, and the policy places each new one. One replica at a time, the next only after the new one is ready, so one always serves. Deleting a pod is no write of a declared object: the ReplicaSet makes the new one.
+5. **The kernel**, with `spec.core`: its chart did not change, so its pods move only when they start again, and the policy places each new one. One replica at a time, the next only after the new one is ready, so one always serves. The loop deletes each node pod of the kernel once and waits until its replacement is Ready; it is no second writer: it changes no declared object, the Deployment and its ReplicaSet stay as Argo CD synced them and create the replacement, which the policy places when it is created. It is the one restart of this move; the sleep path's "never `kubectl delete`" stays, because there a deleted pod would come back unchanged.
 
    ```sh
    for p in $(kubectl --context "$INSTALLATION" -n core get pods -l app.kubernetes.io/name=nexus-kernel,app.kubernetes.io/component=node -o name); do

@@ -40,7 +40,8 @@ locals {
         genericDigest = local.cilium_pin["operator-generic"][2]
         useDigest     = true
       }
-      # shortcut: one operator, because the chart's two need two untainted nodes and the smallest installation has one; raise it with a second system node.
+      # shortcut: one operator, a restart away from none; the chart's two need two untainted nodes, which the two system nodes now
+      # give (docs/SPEC.md 4.1); raising it is issue #109.
       replicas = 1
       # With the base on the system nodes (docs/SPEC.md 4.1); the chart's own selector (linux) stays beside it.
       nodeSelector = local.basis

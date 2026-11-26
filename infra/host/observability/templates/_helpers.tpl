@@ -86,3 +86,7 @@ fabrik.example.org/agent: bootstrap
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- /* With the base on the system nodes, never on a node of a Stream (docs/SPEC.md 4.1). */ -}}
+{{- define "obs.basis" -}}
+eks.amazonaws.com/nodegroup: system-ondemand
+{{- end -}}

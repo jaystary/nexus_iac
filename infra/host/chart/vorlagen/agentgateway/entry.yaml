@@ -143,7 +143,7 @@ spec:
             seccompProfile: {type: RuntimeDefault}
           nodeSelector:
             {{ include "host.basis" . }}
-          # One replica per system node while there are two, both on one node while there is one (docs/SPEC.md 4.1).
+          # One replica per system node (docs/SPEC.md 4.1).
           # shortcut: zones as ScheduleAnyway (proposal), so that a node group in one zone still runs both; DoNotSchedule
           # once the node group spans zones.
           topologySpreadConstraints:
@@ -151,6 +151,10 @@ spec:
               topologyKey: kubernetes.io/hostname
               whenUnsatisfiable: DoNotSchedule
               nodeTaintsPolicy: Honor
+              # Counts only the pods of one ReplicaSet, so a rollout cannot leave both on one node; with one node the
+              # second waits Pending.
+              minDomains: 2
+              matchLabelKeys: [pod-template-hash]
               labelSelector:
                 matchLabels:
                   gateway.networking.k8s.io/gateway-name: entry

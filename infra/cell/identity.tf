@@ -5,7 +5,7 @@ locals {
   name          = local.manifest.metadata.name
   spec          = local.manifest.spec
   # Nodes of the system pool, a setting of the Cell beside its size class.
-  system_knoten = try(local.spec.systemKnoten, 1)
+  system_knoten = try(local.spec.systemKnoten, 2)
   # wach or schlaf: asleep, every node group runs no node and the NAT instance is stopped.
   betrieb = try(local.spec.betrieb, "wach")
   schlaf  = local.betrieb == "schlaf"
@@ -92,8 +92,8 @@ output "cell_identity" {
   }
 
   precondition {
-    condition     = try(contains([1, 2, 3], local.system_knoten), false)
-    error_message = "spec.systemKnoten must be 1, 2 or 3 (infra/installationen/installation.schema.json)."
+    condition     = try(contains([2, 3], local.system_knoten), false)
+    error_message = "spec.systemKnoten must be 2 or 3: the base runs on the system nodes and does not fit on one (docs/SPEC.md 4.1)."
   }
 
   precondition {
@@ -126,7 +126,7 @@ output "cell_identity" {
       local.shared_manifest.metadata.name == local.shared_owner &&
       !contains(keys(local.shared_manifest.spec), "wiederaufbauVon") && local.shared_manifest.spec.lebensdauer == "dauerhaft" &&
       local.spec.typ == "bau" && local.shared_manifest.spec.typ == "bau" &&
-      local.spec.groesse == "XS" && local.shared_manifest.spec.groesse == "XS" && local.system_knoten == 1 &&
+      local.spec.groesse == "XS" && local.shared_manifest.spec.groesse == "XS" && local.system_knoten == 2 &&
       local.spec.account == local.shared_manifest.spec.account && local.spec.region == local.shared_manifest.spec.region &&
       local.spec.factory == local.shared_manifest.spec.factory && length(local.spec.factory) > 0 &&
       local.spec.budgetDeckel.euroProMonat == local.shared_manifest.spec.budgetDeckel.euroProMonat &&
@@ -139,6 +139,6 @@ output "cell_identity" {
       !cidrcontains(local.shared_manifest.spec.netz.cidr, cidrhost(local.spec.netz.cidr, 0)),
       false
     )
-    error_message = "A disposable Cell requires a distinct permanent Build Cell in the same account, region, Factory, budget and access scope, a disjoint network, XS with one system node, synthetic connectivity-0 data and a finite date."
+    error_message = "A disposable Cell requires a distinct permanent Build Cell in the same account, region, Factory, budget and access scope, a disjoint network, XS with two system nodes, synthetic connectivity-0 data and a finite date."
   }
 }

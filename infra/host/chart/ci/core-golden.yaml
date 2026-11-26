@@ -68421,7 +68421,10 @@ spec:
           - labelSelector:
               matchLabels:
                 gateway.networking.k8s.io/gateway-name: entry
+            matchLabelKeys:
+            - pod-template-hash
             maxSkew: 1
+            minDomains: 2
             nodeTaintsPolicy: Honor
             topologyKey: kubernetes.io/hostname
             whenUnsatisfiable: DoNotSchedule
@@ -69881,6 +69884,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingAdmissionPolicy
 metadata:
   annotations:
+    argocd.argoproj.io/sync-options: Prune=true
     argocd.argoproj.io/sync-wave: "-1"
   labels:
     fabrik.example.org/installation: nordwind
@@ -69904,15 +69908,17 @@ spec:
   - applyConfiguration:
       expression: |-
         variables.knoten ? Object{spec: Object.spec{
-            nodeSelector: {"eks.amazonaws.com/nodegroup": "system-ondemand"},
+            nodeSelector: {"eks.amazonaws.com/nodegroup":"system-ondemand"},
             topologySpreadConstraints: [Object.spec.topologySpreadConstraints{
               maxSkew: 1,
               topologyKey: "kubernetes.io/hostname",
               whenUnsatisfiable: "DoNotSchedule",
               nodeTaintsPolicy: "Honor",
+              minDomains: 2,
+              matchLabelKeys: ["pod-template-hash"],
               labelSelector: Object.spec.topologySpreadConstraints.labelSelector{
                 matchLabels: {"app.kubernetes.io/name": "nexus-kernel", "app.kubernetes.io/component": "node"}}}]}}
-        : Object{spec: Object.spec{nodeSelector: {"eks.amazonaws.com/nodegroup": "system-ondemand"}}}
+        : Object{spec: Object.spec{nodeSelector: {"eks.amazonaws.com/nodegroup":"system-ondemand"}}}
     patchType: ApplyConfiguration
   reinvocationPolicy: IfNeeded
   variables:
@@ -69927,6 +69933,7 @@ apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingAdmissionPolicyBinding
 metadata:
   annotations:
+    argocd.argoproj.io/sync-options: Prune=true
     argocd.argoproj.io/sync-wave: "-1"
   labels:
     fabrik.example.org/installation: nordwind

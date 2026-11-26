@@ -45,6 +45,8 @@
         "admissionregistration.k8s.io"
       ],
       "resources": [
+        "mutatingadmissionpolicies",
+        "mutatingadmissionpolicybindings",
         "validatingadmissionpolicies",
         "validatingadmissionpolicybindings"
       ],
@@ -63,8 +65,6 @@
         "admissionregistration.k8s.io"
       ],
       "resources": [
-        "mutatingadmissionpolicies",
-        "mutatingadmissionpolicybindings",
         "validatingwebhookconfigurations"
       ],
       "verbs": [

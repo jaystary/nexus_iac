@@ -83,13 +83,17 @@ spec:
       serviceAccountName: keycloak
       automountServiceAccountToken: false
       nodeSelector: {{ include "zentrale.basis" . }}
-      # One replica per system node while there are two (SPEC 4.1); with one node both run there. Zones as a preference
+      # One replica per system node (SPEC 4.1); with one node Ready the second waits Pending. Zones as a preference
       # only (SPEC 6.1): a zone that has no room may never leave a pod unscheduled, and today's host has one zone.
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
           whenUnsatisfiable: DoNotSchedule
           nodeTaintsPolicy: Honor
+          # Counts only the pods of one ReplicaSet (a Deployment), so a rollout cannot leave both on one node; with one
+          # node the second waits Pending.
+          minDomains: 2
+          matchLabelKeys: [pod-template-hash]
           labelSelector:
             matchLabels: {app.kubernetes.io/name: keycloak}
         - maxSkew: 1

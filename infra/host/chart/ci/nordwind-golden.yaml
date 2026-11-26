@@ -67584,7 +67584,10 @@ spec:
           - labelSelector:
               matchLabels:
                 gateway.networking.k8s.io/gateway-name: entry
+            matchLabelKeys:
+            - pod-template-hash
             maxSkew: 1
+            minDomains: 2
             nodeTaintsPolicy: Honor
             topologyKey: kubernetes.io/hostname
             whenUnsatisfiable: DoNotSchedule

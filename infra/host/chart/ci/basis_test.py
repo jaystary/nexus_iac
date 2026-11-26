@@ -5,12 +5,13 @@ Every base workload that is not a DaemonSet selects the managed node group syste
 nodes, and a Stream's pod cannot select that node group. Checked on the renders: the host chart (standalone and spec.core
 goldens), the zentrale chart, the charts the host chart's Applications install (paths given as arguments, written by
 tools/ausrollen/children.py and make pre-ci), and the layer's boundary chart at its pin (layer-contract/) with the
-installation.yaml this base generates. The writers OpenTofu renders at plan (Argo CD, ESO, Cilium, the EKS add-ons, the
-workspace controller's Application) are read as text: their values must name the same selector.
+installation.yaml this base generates. The writers OpenTofu renders at plan are read as text: every aws_eks_addon of
+infra/cell and every helm_release of infra/cell-addons is classified below (WRITERS), a new one fails until it is.
 
 Usage: basis_test.py [CHILD_RENDER...]
 """
 
+import json
 import pathlib
 import re
 import sys
@@ -21,6 +22,7 @@ import yaml
 
 from apps_login_contract_test import INSTALLATION_GOLDEN, helm_template, layer_render
 from connect_test import ROOT, extract_tf_block
+from core_test import kernel_values, materialize_pinned_kernel_chart, render_helm
 
 HERE = pathlib.Path(__file__).resolve().parent
 KEY, VALUE = "eks.amazonaws.com/nodegroup", "system-ondemand"
@@ -29,6 +31,25 @@ WORKLOADS = ("Deployment", "StatefulSet", "Job", "CronJob", "Pod")
 # Two-replica services: one replica per system node while there are two (topology spread over hostnames, DoNotSchedule).
 SPREAD = {("zentrale", "keycloak")}
 CHILDREN = []
+# Every add-on of infra/cell and Helm release of infra/cell-addons: ("selector", n) names n nodeSelector fields set to
+# local.basis in its own block or in the locals the block reads; ("daemonset", reason) and ("no pod", reason) set none.
+WRITERS = {
+    ("infra/cell", "aws_eks_addon", "coredns"): ("selector", 1),
+    ("infra/cell", "aws_eks_addon", "ebs"): ("selector", 1),  # the controller; the node plugin is a DaemonSet
+    ("infra/cell", "aws_eks_addon", "snapshot_controller"): ("selector", 1),
+    ("infra/cell", "aws_eks_addon", "cert_manager"): ("selector", 3),  # controller, cainjector, webhook
+    ("infra/cell", "aws_eks_addon", "vpc_cni"): ("daemonset", "aws-node runs on every node"),
+    ("infra/cell", "aws_eks_addon", "kube_proxy"): ("daemonset", "kube-proxy runs on every node"),
+    ("infra/cell", "aws_eks_addon", "pod_identity"): ("daemonset", "the Pod Identity agent runs on every node"),
+    ("infra/cell-addons", "helm_release", "argocd"): ("selector", 1),  # global.nodeSelector, every pod
+    ("infra/cell-addons", "helm_release", "external_secrets"): ("selector", 3),  # controller, webhook, cert controller
+    ("infra/cell-addons", "helm_release", "cilium"): ("selector", 1),  # the operator; agent and Envoy are DaemonSets
+    ("infra/cell-addons", "helm_release", "installation"): ("selector", 1),  # controller.nodeSelector
+    ("infra/cell-addons", "helm_release", "host"): ("no pod", "the Application host; its chart's pods are checked on the goldens"),
+    ("infra/cell-addons", "helm_release", "argocd_registry"): ("no pod", "Argo CD's registry access: ServiceAccount, Role, ExternalSecret"),
+    ("infra/cell-addons", "helm_release", "project"): ("no pod", "the AppProject default"),
+}
+SELECTS = re.compile(r"\bnodeSelector\s*=\s*(?:local\.basis\b|merge\([^\n]*local\.basis\))")
 
 
 def docs_of(path):
@@ -44,10 +65,44 @@ def pod_spec(doc):
     return spec["template"]["spec"]
 
 
+def pod_template_labels(doc):
+    spec = doc.get("spec") or {}
+    template = spec["jobTemplate"]["spec"]["template"] if doc["kind"] == "CronJob" else spec.get("template", doc)
+    return (template.get("metadata") or {}).get("labels") or {}
+
+
 def hostname_spread(spec):
+    # One replica per system node, counted per ReplicaSet so a rollout cannot leave both on one node (docs/SPEC.md 4.1).
     return any(c.get("topologyKey") == "kubernetes.io/hostname" and c.get("whenUnsatisfiable") == "DoNotSchedule"
-               and c.get("maxSkew") == 1 and c.get("nodeTaintsPolicy") == "Honor"
+               and c.get("maxSkew") == 1 and c.get("nodeTaintsPolicy") == "Honor" and c.get("minDomains") == 2
+               and c.get("matchLabelKeys") == ["pod-template-hash"]
                for c in spec.get("topologySpreadConstraints") or [])
+
+
+def tf_locals(root):
+    """{name: text} of every local of an OpenTofu root, from its locals blocks (two-space indented assignments)."""
+    out = {}
+    for path in sorted((ROOT / root).glob("*.tf")):
+        text = path.read_text(encoding="utf-8")
+        for m in re.finditer(r"(?m)^locals \{", text):
+            block = extract_tf_block(text[m.start():], r"^locals \{")
+            for d in re.finditer(r"(?ms)^  (\w+)\s*=(.*?)(?=^  \w+\s*=|^\}\Z|\Z)", block):
+                out[d.group(1)] = d.group(2)
+    return out
+
+
+def tf_writers():
+    """{(root, type, name): block text plus the locals it reads} of every aws_eks_addon and helm_release."""
+    out = {}
+    for root in ("infra/cell", "infra/cell-addons"):
+        defined = tf_locals(root)
+        for path in sorted((ROOT / root).glob("*.tf")):
+            text = path.read_text(encoding="utf-8")
+            for m in re.finditer(r'(?m)^resource "(aws_eks_addon|helm_release)" "(\w+)" \{', text):
+                block = extract_tf_block(text, rf'^resource "{m.group(1)}" "{m.group(2)}" \{{')
+                read = sorted(set(re.findall(r"\blocal\.(\w+)", block)) - {"basis"})
+                out[(root, m.group(1), m.group(2))] = block + "".join(defined.get(n, "") for n in read)
+    return out
 
 
 def zentrale_render():
@@ -114,28 +169,50 @@ class BaseWorkloads(unittest.TestCase):
         self.assertEqual(p["matchConstraints"]["namespaceSelector"], {"matchLabels": {"kubernetes.io/metadata.name": "core"}})
         self.assertEqual(p["matchConstraints"]["resourceRules"][0]["resources"], ["pods"])
         expr = p["mutations"][0]["applyConfiguration"]["expression"]
-        self.assertEqual(expr.count(f'nodeSelector: {{"{KEY}": "{VALUE}"}}'), 2, "both branches place the pod")
-        self.assertIn('whenUnsatisfiable: "DoNotSchedule"', expr)
+        self.assertEqual(expr.count("nodeSelector: " + json.dumps(BASIS, separators=(",", ":"))), 2, "both branches place the pod")
+        for field in ('whenUnsatisfiable: "DoNotSchedule"', "minDomains: 2", 'matchLabelKeys: ["pod-template-hash"]'):
+            self.assertIn(field, expr)
         bindings = [d for d in core if d["kind"] == "MutatingAdmissionPolicyBinding"]
         self.assertEqual([b["spec"]["policyName"] for b in bindings], ["basis-platz-core"])
+        # Removing the template removes both objects: the Application host syncs with Prune=false.
+        for d in policies + bindings:
+            self.assertEqual(d["metadata"]["annotations"]["argocd.argoproj.io/sync-options"], "Prune=true", d["kind"])
         self.assertFalse([d for d in docs_of(HERE / "nordwind-golden.yaml") if d["kind"].startswith("MutatingAdmissionPolicy")])
 
-    def test_writers_rendered_at_plan_name_the_selector(self):
+    def test_the_pinned_kernel_chart_labels_what_the_policy_selects(self):
+        # The policy picks the kernel's node pods by two labels and its namespace; a change of either in the kernel's chart
+        # would leave its pods unspread or unplaced, so it fails here.
+        core = docs_of(HERE / "core-golden.yaml")
+        policy = next(d for d in core if d["kind"] == "MutatingAdmissionPolicy")["spec"]
+        selects = dict(re.findall(r'object\.metadata\.labels\["([^"]+)"\] == "([^"]+)"', policy["variables"][0]["expression"]))
+        self.assertEqual(selects, {"app.kubernetes.io/name": "nexus-kernel", "app.kubernetes.io/component": "node"})
+        spread = json.loads(re.search(r"matchLabels: (\{[^}]*\})", policy["mutations"][0]["applyConfiguration"]["expression"]).group(1))
+        app = next(d for d in core if d["kind"] == "Application" and d["metadata"]["name"] == "kernel")
+        self.assertEqual(app["spec"]["destination"]["namespace"],
+                         policy["matchConstraints"]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"])
+        with tempfile.TemporaryDirectory() as tmp:
+            chart, _ = materialize_pinned_kernel_chart(tmp)
+            values = pathlib.Path(tmp) / "kernel-values.yaml"
+            values.write_text(yaml.safe_dump(kernel_values(app)), encoding="utf-8")
+            pods = {d["metadata"]["name"]: (d["kind"], pod_template_labels(d)) for d in render_helm(chart, "core", values)
+                    if d["kind"] in WORKLOADS}
+        node = [labels for kind, labels in pods.values() if kind == "Deployment"]
+        self.assertEqual(len(node), 1, pods)
+        self.assertLessEqual(selects.items(), node[0].items())
+        self.assertLessEqual(spread.items(), node[0].items())
+        migrate = [labels for kind, labels in pods.values() if kind == "Job"]
+        self.assertEqual(len(migrate), 1, pods)
+        self.assertEqual(migrate[0].get("app.kubernetes.io/component"), "migrate")
+        self.assertFalse(selects.items() <= migrate[0].items(), "the migration Job gets the selector only, no spread")
+
+    def test_every_writer_rendered_at_plan_is_classified(self):
         for root in ("infra/cell/eks.tf", "infra/cell-addons/main.tf"):
             self.assertRegex((ROOT / root).read_text(encoding="utf-8"), r"\bbasis\s+=\s+\{ \"" + re.escape(KEY) + r"\" = \"" + VALUE + r"\" \}", root)
-        cell = (ROOT / "infra/cell/eks.tf").read_text(encoding="utf-8")
-        self.assertIn("nodeSelector = local.basis", extract_tf_block(cell, r'^resource "aws_eks_addon" "coredns" \{'))
-        speicher = (ROOT / "infra/cell/speicher.tf").read_text(encoding="utf-8")
-        self.assertIn("nodeSelector    = local.basis", extract_tf_block(speicher, r'^resource "aws_eks_addon" "ebs" \{'))
-        self.assertIn("nodeSelector = local.basis", extract_tf_block(speicher, r'^resource "aws_eks_addon" "snapshot_controller" \{'))
-        cert = extract_tf_block((ROOT / "infra/cell/cert-manager.tf").read_text(encoding="utf-8"), r'^resource "aws_eks_addon" "cert_manager" \{')
-        self.assertEqual(cert.count("nodeSelector"), 3)
-        addons = (ROOT / "infra/cell-addons/main.tf").read_text(encoding="utf-8")
-        self.assertIn('nodeSelector    = merge({ "kubernetes.io/os" = "linux", "kubernetes.io/arch" = "arm64" }, local.basis)', addons)
-        eso = addons[addons.index("eso_values = ["):]
-        self.assertEqual(eso[:eso.index("processClusterStore")].count("nodeSelector = local.basis"), 3, "ESO controller, webhook, cert controller")
-        self.assertIn("nodeSelector = local.basis", (ROOT / "infra/cell-addons/cilium.tf").read_text(encoding="utf-8"))
-        self.assertIn("nodeSelector = local.basis", (ROOT / "infra/cell-addons/installation.tf").read_text(encoding="utf-8"))
+        found = tf_writers()
+        self.assertEqual(sorted(found), sorted(WRITERS), "an add-on or Helm release without its class in WRITERS")
+        for key, (kind, want) in WRITERS.items():
+            count = len(SELECTS.findall(found[key]))
+            self.assertEqual(count, want if kind == "selector" else 0, f"{key}: {count} nodeSelector = local.basis ({kind})")
         # The kernel's placement needs the policy API, served from 1.36.
         self.assertIn('spec.core needs spec.kubernetes.minor 1.36', (ROOT / "infra/installationen/check.py").read_text(encoding="utf-8"))
 
