@@ -57,6 +57,7 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) -m unittest discover -s tools/guard
 	$(PYTHON) infra/cell/no_name_literals_test.py
 	$(PYTHON) infra/cell/karpenter_policy_test.py
+	$(PYTHON) infra/cell/steuerung_taint_test.py
 	$(PYTHON) infra/zentrale/wurzel/keycloak_proxy_test.py
 	$(PYTHON) infra/zentrale/wurzel/kern_db_wait_test.py
 	$(PYTHON) infra/zentrale/keycloak/wait_ready_test.py

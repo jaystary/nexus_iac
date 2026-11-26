@@ -6,6 +6,7 @@
 from datetime import date
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -540,6 +541,61 @@ class Publisher(unittest.TestCase):
             self.assertEqual(store["cm"]["metadata"]["annotations"]["fabrik.example.org/checked-at"], "2026-12-01T07:15:00+00:00")
             # S3 _stable_doc still treats mtd1 and mtd1_next_run as identical to prevent S3 version bloat.
             self.assertEqual(publish._stable_doc(mtd1), publish._stable_doc(mtd1_next_run))
+
+    def test_glue_iam_views_match_cloud_run_and_dbt_models(self):
+        # Drift guard: ledger/aws/main.tf local.views (both aws_iam_policy.publisher and its permissions_boundary)
+        # must stay identical to ledger/cloud_run.py VIEWS and ledger/models/*.sql (Refs #106, #108).
+        ledger_dir = Path(__file__).resolve().parent
+        tf_text = (ledger_dir / "aws" / "main.tf").read_text(encoding="utf-8")
+        # Strip HCL comments (#, //, /* ... */) outside quoted strings before matching local.views.
+        code_lines, in_block = [], False
+        for line in tf_text.splitlines():
+            if in_block:
+                if "*/" not in line:
+                    continue
+                line, in_block = line.split("*/", 1)[1], False
+            out, in_str, i = [], False, 0
+            while i < len(line):
+                ch = line[i]
+                if in_str:
+                    out.append(ch)
+                    if ch == "\\" and i + 1 < len(line):
+                        out.append(line[i + 1])
+                        i += 2
+                        continue
+                    if ch == '"':
+                        in_str = False
+                elif ch == '"':
+                    in_str = True
+                    out.append(ch)
+                elif ch == "#" or line.startswith("//", i):
+                    break
+                elif line.startswith("/*", i):
+                    end = line.find("*/", i + 2)
+                    if end == -1:
+                        in_block = True
+                        break
+                    i = end + 2
+                    continue
+                else:
+                    out.append(ch)
+                i += 1
+            code_lines.append("".join(out))
+        stripped = "\n".join(code_lines)
+        match = re.search(r"\bviews\s*=\s*\[(.*?)\]", stripped, re.S)
+        self.assertIsNotNone(match, "local.views list not found in ledger/aws/main.tf")
+        tf_views = re.findall(r'"([^"]+)"', match.group(1))
+        self.assertEqual(len(tf_views), len(set(tf_views)), f"duplicate view(s) in ledger/aws/main.tf: {tf_views}")
+        self.assertEqual(set(tf_views), ledger.VIEWS)
+
+        dbt_models = {p.stem for p in (ledger_dir / "models").glob("*.sql")}
+        self.assertEqual(dbt_models, ledger.VIEWS)
+
+        # Ensure local.views feeds view_glue, both GlueLesen and Views statements, and the publisher role's permissions_boundary.
+        self.assertRegex(stripped, r'view_glue\s*=\s*concat\(.*for\s+v\s+in\s+local\.views\s*:\s*"\$\{local\.glue\}:table/\$\{local\.view_schema\}/\$\{v\}"')
+        self.assertRegex(stripped, r'Sid\s*=\s*"GlueLesen"[^\n]*Resource\s*=\s*distinct\(concat\(local\.raw_glue,\s*local\.view_glue\)\)')
+        self.assertRegex(stripped, r'Sid\s*=\s*"Views"[^\n]*Resource\s*=\s*local\.view_glue')
+        self.assertRegex(stripped, r'permissions_boundary\s*=\s*aws_iam_policy\.publisher\.arn')
 
 
 if __name__ == "__main__":
