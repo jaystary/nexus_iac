@@ -212,6 +212,7 @@ class ConnectHostAndKeycloakGuards(unittest.TestCase):
         self.assertIn('resource "keycloak_openid_client" "kernel_audience"', bleibt)
         self.assertIn('resource "keycloak_group_admin_permissions" "stream_lead"', bleibt)
         self.assertIn('resource "keycloak_group_admin_permissions" "factory_view"', bleibt)
+        self.assertIn('resource "keycloak_generic_role_mapper" "admin_api_lead"', bleibt)
         self.assertNotIn('resource "aws_secretsmanager_secret_version"', bleibt)
 
     def test_installation_tf_wires_mirrored_oauth2_proxy_sidecar_pin(self):
