@@ -64,24 +64,18 @@ locals {
   spiegel_eigene  = [for r in ["nexus-workspaces", "nexus-v2", "nexus-iac"] : "${local.spiegel_ecr}spiegel/${r}/*"]
   spiegel_ecr_tun = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage"]
   # The rest of the role's rights, in the form of the CodeBuild guide (Using identity-based policies for AWS CodeBuild,
-  # "Allow CodeBuild access to AWS services required to create a VPC network interface" and the fleet example's
-  # resource-level CreateNetworkInterface, read 2026-11-26), narrowed to this installation's VPC.
+  # "Allow CodeBuild access to AWS services required to create a VPC network interface", read 2026-11-26). CodeBuild checks
+  # the role before it creates an interface, so creating and deleting interfaces cannot be scoped to a resource or a
+  # condition; only this project takes the role, and its build calls no EC2 API (docs/SPEC.md 4.9).
   # Lists over the resources' splat, so nothing here is read where the installation has no project.
   spiegel_statements = [
     { Effect = "Allow", Action = ["ecr:GetAuthorizationToken"], Resource = "*" },
     { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = [for a in aws_cloudwatch_log_group.spiegel[*].arn : "${a}:*"] },
     {
       Effect   = "Allow"
-      Action   = ["ec2:CreateNetworkInterface"]
-      Resource = concat(local.spiegel_subnetze, aws_security_group.spiegel[*].arn, ["arn:aws:ec2:${local.spec.region}:${local.spec.account}:network-interface/*"])
+      Action   = ["ec2:CreateNetworkInterface", "ec2:DeleteNetworkInterface", "ec2:DescribeDhcpOptions", "ec2:DescribeNetworkInterfaces", "ec2:DescribeSecurityGroups", "ec2:DescribeSubnets", "ec2:DescribeVpcs"]
+      Resource = "*"
     },
-    {
-      Effect    = "Allow"
-      Action    = ["ec2:DeleteNetworkInterface"]
-      Resource  = "arn:aws:ec2:${local.spec.region}:${local.spec.account}:network-interface/*"
-      Condition = { ArnEquals = { "ec2:Vpc" = aws_vpc.cell.arn } }
-    },
-    { Effect = "Allow", Action = ["ec2:DescribeDhcpOptions", "ec2:DescribeNetworkInterfaces", "ec2:DescribeSecurityGroups", "ec2:DescribeSubnets", "ec2:DescribeVpcs"], Resource = "*" },
     {
       Effect    = "Allow"
       Action    = ["ec2:CreateNetworkInterfacePermission"]
