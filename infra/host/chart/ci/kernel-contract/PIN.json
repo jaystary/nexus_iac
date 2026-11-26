@@ -1,17 +1,17 @@
 {
   "repo": "nexus_v2",
-  "commit": "60f28c5c4b04dd9a89e27edf3c68471c289cec51",
-  "imageDigest": "sha256:c22e2b918bfffa9f087630df6f3c4c1cb92ca2a355ec7524b3a33205fab2b8f2",
+  "commit": "84a131fefdb4e421f5f71ba495c3fcd6a28383c1",
+  "imageDigest": "sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236",
   "path": "kernel/deploy",
   "files": {
-    "Chart.yaml.pinned": "3e2214131f5e7957cf89ffb32045577c275f3b3733779c44309b81f1ae40adf6",
-    "values.yaml": "5cd105e9bb95a1398bab6fa4d0a351082df65faf748ec6e08da6ddbf77f9ea77",
-    "values.schema.json": "69e3c92eba8005122a3539603a344070b0f489ee79e1ef34c9b42b858fd70a7f",
-    "templates/_helpers.tpl": "10187480656a917c2f2f69ee07d0df53c9e42ac3a96b80f52ef71a121cd58ce1",
-    "templates/_input.tpl": "9907297c8fbc72de12ceb06553d85b2f3331c3b4c0ca79edcca407e41e702859",
-    "templates/input.yaml": "3dc2112180bb8f00365c744d0900232acfc48bf31894491e8a49864643613406",
-    "templates/migrate.yaml": "c28ad74ad31d3831a1ca392f27c389306e2fc78da25d645c48cd3b099bcab71d",
-    "templates/node.yaml": "3674465803873128ced08e97515f366b9bc987380281b2797992e7c2c4728d2b",
+    "Chart.yaml.pinned": "c6cf880f2aea232d5f713d8fa65d87100b112a8b025e836ca0dbb5939536d524",
+    "values.yaml": "9376a2dca65c169cd848acba1f699171a2972717805af9ff24c1f7ccfd17de92",
+    "values.schema.json": "8302921e8b74bbb48c053c908d115e83782651b85bc4ad78d66c598462d46b39",
+    "templates/_helpers.tpl": "518ebbf36717708938a9ff27cfe1a80b89770ef2b7087a0eb637c9b65022f27b",
+    "templates/_input.tpl": "a4b8e4db37abfa8653d42dfd3c960ced250aabe51b41e9cc547c3d19d056511a",
+    "templates/input.yaml": "022fa5d92e876edc5e3e3472835034bb1e7d01a5e40d1f01d21dbd29ae0b25c3",
+    "templates/migrate.yaml": "197da11ba5afb26720a35f53ca572039ab17f172327936072d172ab2082c3f18",
+    "templates/node.yaml": "acbaf2fae0f318070ecfa96af653cf43a648cda5d2d87d87608581d1fa7315da",
     "templates/service.yaml": "b3fc4b35a4032ef0f2bd7e61f8249c03e0b089eaa404e1cda79f05671c7a1b4d"
   }
 }

@@ -192,6 +192,9 @@ class ConnectHostAndKeycloakGuards(unittest.TestCase):
         self.assertIsNone(re.search(r"(?m)^\s*secret_string\s*=", tf))
         self.assertNotIn('data "keycloak_openid_client" "admin_permissions"', tf)
         self.assertIn('data "keycloak_saml_client" "admin_permissions"', tf)
+        connect_client = extract_tf_block(tf, r'resource\s+"keycloak_openid_client"\s+"connect"\s*\{')
+        self.assertIsNotNone(connect_client)
+        self.assertIn('valid_post_logout_redirect_uris = ["${local.connect_origin}/"]', connect_client)
 
         # FGAP v2 per-Stream lead-group role: strictly read-only (never manage-* / view-users / query-users, and factory_view never grants view-members).
         for forbidden in ("view-users", "query-users", "manage-users", "view-realm", "manage-realm", "manage-members", "manage-membership", "impersonate-members"):

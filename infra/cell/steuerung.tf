@@ -24,11 +24,38 @@ locals {
     --BOUNDARY--
   EOT
   )
+  # steuerung-ondemand runs no EKS add-ons of infra/cell, so registering it with node.cilium.io/agent-not-ready
+  # alongside the pool taint never deadlocks initial bring-up and prevents vCluster wake races before Cilium chains aws-cni (issue #89).
+  steuerung_user_data = base64encode(<<-EOT
+    MIME-Version: 1.0
+    Content-Type: multipart/mixed; boundary="BOUNDARY"
+
+    --BOUNDARY
+    Content-Type: application/node.eks.aws
+
+    # No maxPods here: EKS writes it for a managed node group and follows the VPC CNI's prefix delegation (infra/cell/eks.tf).
+    apiVersion: node.eks.aws/v1alpha1
+    kind: NodeConfig
+    spec:
+      kubelet:
+        config:
+          podPidsLimit: ${try(local.spec.knoten.podPidsLimit, 4096)}
+          registerWithTaints:
+            - key: ${local.pool_label}
+              value: steuerung
+              effect: NoSchedule
+            - key: node.cilium.io/agent-not-ready
+              value: "true"
+              effect: NoSchedule
+
+    --BOUNDARY--
+  EOT
+  )
 }
 
 resource "aws_launch_template" "steuerung" {
   name_prefix = "${local.name}-steuerung-"
-  user_data   = local.node_user_data
+  user_data   = local.steuerung_user_data
 
   block_device_mappings {
     device_name = "/dev/xvda"

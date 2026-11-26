@@ -573,22 +573,23 @@ ephemeral "aws_secretsmanager_secret_version" "connect" {
 }
 
 resource "keycloak_openid_client" "connect" {
-  count                        = local.connect == null ? 0 : 1
-  client_secret_wo             = jsondecode(ephemeral.aws_secretsmanager_secret_version.connect[0].secret_string)["client-secret"]
-  client_secret_wo_version     = tostring(local.connect_secret_version)
-  realm_id                     = keycloak_realm.realm.id
-  client_id                    = local.connect.clientId
-  enabled                      = true
-  access_type                  = "CONFIDENTIAL"
-  standard_flow_enabled        = true
-  implicit_flow_enabled        = false
-  direct_access_grants_enabled = false
-  service_accounts_enabled     = false
-  full_scope_allowed           = false
-  consent_required             = false
-  pkce_code_challenge_method   = "S256"
-  valid_redirect_uris          = [local.connect_redirect_uri]
-  web_origins                  = [local.connect_origin]
+  count                           = local.connect == null ? 0 : 1
+  client_secret_wo                = jsondecode(ephemeral.aws_secretsmanager_secret_version.connect[0].secret_string)["client-secret"]
+  client_secret_wo_version        = tostring(local.connect_secret_version)
+  realm_id                        = keycloak_realm.realm.id
+  client_id                       = local.connect.clientId
+  enabled                         = true
+  access_type                     = "CONFIDENTIAL"
+  standard_flow_enabled           = true
+  implicit_flow_enabled           = false
+  direct_access_grants_enabled    = false
+  service_accounts_enabled        = false
+  full_scope_allowed              = false
+  consent_required                = false
+  pkce_code_challenge_method      = "S256"
+  valid_redirect_uris             = [local.connect_redirect_uri]
+  valid_post_logout_redirect_uris = ["${local.connect_origin}/"]
+  web_origins                     = [local.connect_origin]
 }
 
 resource "keycloak_openid_client_default_scopes" "connect" {

@@ -1,5 +1,12 @@
 {{- /* Feature: N56c. The node input as a file of a ConfigMap, the JSON text of _input.tpl;
-Feature: N56b, or the file of the value `input`. */ -}}
+Feature: N56b, or the file of the value `input`. When the JSON-quoted text exceeds the chunk
+threshold (`nexus-kernel.input-chunk`), it is split into raw byte chunks in `binaryData` across
+`<release>-input-0..N-1` beside `<release>-input`'s `manifest.json`, keeping every ConfigMap
+below 256 KiB (safe for client-side `kubectl apply` annotations as well as Kubernetes' 1 MiB
+ConfigMap limit) and preserving arbitrary UTF-8 across chunk boundaries (#249). */ -}}
+{{- $input := include "nexus-kernel.input-file" . -}}
+{{- $chunk := int (include "nexus-kernel.input-chunk" .) -}}
+{{- if le (len ($input | toJson)) $chunk }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -7,4 +14,33 @@ metadata:
   labels:
     {{- include "nexus-kernel.labels" . | nindent 4 }}
 data:
-  input.json: {{ include "nexus-kernel.input-file" . | toJson }}
+  input.json: {{ $input | toJson }}
+{{- else }}
+{{- $len := len $input -}}
+{{- $parts := int (div (add $len (sub $chunk 1)) $chunk) -}}
+{{- if gt $parts 1024 -}}
+{{- fail (printf "input requires %d ConfigMap parts, above the 1024-part bound" $parts) -}}
+{{- end -}}
+{{- $manifest := dict "digest" (printf "sha256:%s" ($input | sha256sum)) "parts" $parts -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-input
+  labels:
+    {{- include "nexus-kernel.labels" . | nindent 4 }}
+data:
+  manifest.json: {{ $manifest | toJson | toJson }}
+{{- range $i := until $parts }}
+{{- $start := int (mul $i $chunk) }}
+{{- $end := int (min (add $start $chunk) $len) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-input-%d" $.Release.Name $i }}
+  labels:
+    {{- include "nexus-kernel.labels" $ | nindent 4 }}
+binaryData:
+  {{ printf "part-%04d" $i }}: {{ substr $start $end $input | b64enc }}
+{{- end }}
+{{- end }}

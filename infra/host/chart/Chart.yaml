@@ -2,4 +2,4 @@ apiVersion: v2
 name: host-chart
 description: Objects of an installation's host cluster that belong to no Stream, rendered from the installation manifest
 type: application
-version: 0.1.29
+version: 0.1.30

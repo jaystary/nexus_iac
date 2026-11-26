@@ -331,8 +331,8 @@ def sample_core():
             "storage": {"name": "workspace-storage", "unit": "gib-h"},
             "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
         },
-        "kernelChart": {"commit": check.kernel_pin_commit(), "version": "0.2.0", "digest": "sha256:" + "a" * 64},
-        "kernelImage": {"tag": "0.2.0-60f28c5", "digest": "sha256:" + "b" * 64},
+        "kernelChart": {"commit": check.kernel_pin_commit(), "version": "0.2.2", "digest": "sha256:" + "a" * 64},
+        "kernelImage": {"tag": "0.2.2-84a131f", "digest": "sha256:" + "b" * 64},
         "keyList": {
             "digest": "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4",
             "list": {
@@ -1280,12 +1280,13 @@ class CoreKeys(unittest.TestCase):
             spec["core"] = sample_core()
         one(self, add_core_rebuild, "has no spec.core")
 
-    def test_spec_core_needs_the_minor_that_serves_mutating_admission_policies(self):
-        def core_on_old_minor(spec):
+    def test_spec_core_admits_1_35_after_native_kernel_placement(self):
+        # nexus-kernel 0.2.2 places pods natively without MutatingAdmissionPolicy, so Kubernetes 1.35 is admitted again.
+        def core_on_1_35(spec):
             spec["core"] = sample_core()
             spec["kubernetes"]["minor"] = "1.35"
             spec["kubernetes"]["nodeRelease"] = "1.35.9-20261112"
-        one(self, core_on_old_minor, "spec.core needs spec.kubernetes.minor 1.36")
+        self.assertEqual(findings(core_on_1_35), [])
 
     def test_models_auth_and_external_secrets_dual_writer_enforced(self):
         import shutil

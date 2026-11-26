@@ -53,6 +53,13 @@ LAYER = [
     ("argoproj.io", "applicationsets", "ApplicationSet", False),
     ("monitoring.coreos.com", "prometheusrules", "PrometheusRule", False),
 ]
+# Retired host-chart kinds kept for one release (host chart 0.1.30) with delete permission so Argo CD declaratively
+# prunes MutatingAdmissionPolicy/basis-platz-core (Prune=true) on standing installations upgraded from <= 0.1.29
+# after nexus-kernel 0.2.2 native placement (#248) replaced vorlagen/core/platz.yaml.
+RETIRED_PRUNE = [
+    ("admissionregistration.k8s.io", "mutatingadmissionpolicies", "MutatingAdmissionPolicy", True),
+    ("admissionregistration.k8s.io", "mutatingadmissionpolicybindings", "MutatingAdmissionPolicyBinding", True),
+]
 # Built-in kinds without a namespace; a CRD in a render tells its own scope.
 CLUSTER = {
     ("", "Namespace"), ("", "PersistentVolume"), ("apiextensions.k8s.io", "CustomResourceDefinition"),
@@ -124,7 +131,7 @@ def main(children):
     want = {(g, r): WRITE | ({"bind", "escalate"} if (g, r) in ROLES else set()) | ({"delete"} if (g, r) in force_delete else set())
             for g, r, _ in rendered}
     scope = {(g, k): c for (g, _, k), c in rendered.items()}
-    for g, r, k, c in LAYER:
+    for g, r, k, c in LAYER + RETIRED_PRUNE:
         want[(g, r)] = want.get((g, r), WRITE) | {"delete"}
         scope[(g, k)] = c
 

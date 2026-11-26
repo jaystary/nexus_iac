@@ -68755,6 +68755,7 @@ spec:
       valueFiles:
       - $declaration/kernel/enterprise.generated.yaml
       valuesObject:
+        affinity: {}
         callers:
         - namespaceSelector:
             matchLabels:
@@ -68927,7 +68928,7 @@ spec:
           repositories:
           - nordwind/declarations
           roots: kern-forge-roots
-        image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/kernel-node@sha256:c22e2b918bfffa9f087630df6f3c4c1cb92ca2a355ec7524b3a33205fab2b8f2
+        image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/kernel-node@sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236
         imagePullPolicy: IfNotPresent
         input: ""
         installation:
@@ -68946,6 +68947,8 @@ spec:
         migration:
           deadlineSeconds: 300
           role: kern_node
+        nodeSelector:
+          eks.amazonaws.com/nodegroup: system-ondemand
         objectStore:
           bucket: nordwind-999988887777-kern-blobs
           endpoint: https://s3.eu-central-1.amazonaws.com
@@ -68983,6 +68986,19 @@ spec:
           socket: spire-agent.sock
         telemetry:
           endpoint: http://otel-collector.observability.svc.cluster.local:4320
+        tolerations: []
+        topologySpreadConstraints:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/component: node
+              app.kubernetes.io/name: nexus-kernel
+          matchLabelKeys:
+          - pod-template-hash
+          maxSkew: 1
+          minDomains: 2
+          nodeTaintsPolicy: Honor
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
     path: .
     repoURL: oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/charts/nexus-kernel
     targetRevision: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -70049,72 +70065,6 @@ spec:
     secretName: entry-ca
 ---
 # Source: host-chart/templates/host.yaml
----
-apiVersion: admissionregistration.k8s.io/v1
-kind: MutatingAdmissionPolicy
-metadata:
-  annotations:
-    argocd.argoproj.io/sync-options: Prune=true
-    argocd.argoproj.io/sync-wave: "-1"
-  labels:
-    fabrik.example.org/installation: nordwind
-  name: basis-platz-core
-spec:
-  failurePolicy: Fail
-  matchConstraints:
-    namespaceSelector:
-      matchLabels:
-        kubernetes.io/metadata.name: core
-    resourceRules:
-    - apiGroups:
-      - ""
-      apiVersions:
-      - v1
-      operations:
-      - CREATE
-      resources:
-      - pods
-  mutations:
-  - jsonPatch:
-      expression: |-
-        variables.knoten ? [
-            JSONPatch{op: "add", path: "/spec/nodeSelector", value: {"eks.amazonaws.com/nodegroup":"system-ondemand"}},
-            JSONPatch{op: "add", path: "/spec/topologySpreadConstraints", value: [Object.spec.topologySpreadConstraints{
-              maxSkew: 1,
-              topologyKey: "kubernetes.io/hostname",
-              whenUnsatisfiable: "DoNotSchedule",
-              nodeTaintsPolicy: "Honor",
-              minDomains: 2,
-              matchLabelKeys: ["pod-template-hash"],
-              labelSelector: Object.spec.topologySpreadConstraints.labelSelector{
-                matchLabels: {"app.kubernetes.io/name": "nexus-kernel", "app.kubernetes.io/component": "node"}}}]}
-          ]
-        : [
-            JSONPatch{op: "add", path: "/spec/nodeSelector", value: {"eks.amazonaws.com/nodegroup":"system-ondemand"}}
-          ]
-    patchType: JSONPatch
-  reinvocationPolicy: IfNeeded
-  variables:
-  - expression: has(object.metadata.labels) && "app.kubernetes.io/name" in object.metadata.labels
-      && object.metadata.labels["app.kubernetes.io/name"] == "nexus-kernel" && "app.kubernetes.io/component"
-      in object.metadata.labels && object.metadata.labels["app.kubernetes.io/component"]
-      == "node"
-    name: knoten
----
-# Source: host-chart/templates/host.yaml
-apiVersion: admissionregistration.k8s.io/v1
-kind: MutatingAdmissionPolicyBinding
-metadata:
-  annotations:
-    argocd.argoproj.io/sync-options: Prune=true
-    argocd.argoproj.io/sync-wave: "-1"
-  labels:
-    fabrik.example.org/installation: nordwind
-  name: basis-platz-core
-spec:
-  policyName: basis-platz-core
----
-# Source: host-chart/templates/host.yaml
 apiVersion: karpenter.sh/v1
 kind: NodePool
 metadata:
@@ -70162,6 +70112,10 @@ spec:
         - large
         - xlarge
         - 2xlarge
+      startupTaints:
+      - effect: NoSchedule
+        key: node.cilium.io/agent-not-ready
+        value: "true"
       terminationGracePeriod: 10m
 ---
 # Source: host-chart/templates/host.yaml

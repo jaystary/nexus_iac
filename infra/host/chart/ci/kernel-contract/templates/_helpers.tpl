@@ -11,6 +11,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
+{{- /* Feature: N56b (#249). Largest JSON-quoted single ConfigMap entry and raw byte size of each
+binaryData part when the input exceeds it (128 KiB: base64 <= ~171 KiB, keeping every rendered
+ConfigMap well under both Kubernetes' 1 MiB object limit and its 256 KiB metadata.annotations
+ceiling for client-side apply) *(Vorschlag)*. */ -}}
+{{- define "nexus-kernel.input-chunk" -}}131072{{- end -}}
+
 {{- /* The node input the ConfigMap holds: the file of the values, or the rendered one.
 Feature: N59a. Neither signs with, nor trusts, an example key of key-stand-in: anyone can derive
 it from its id. */ -}}

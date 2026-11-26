@@ -17,6 +17,13 @@ deployment").
 {{- $helper := list "/spiffe-helper" "-config" "/etc/spiffe-helper/helper.conf" -}}
 {{- /* The drain bound rounded up to whole seconds. */ -}}
 {{- $grace := add (int64 .Values.shutdown.preStopSeconds) (div (add (int64 .Values.shutdown.drainMs) 999) 1000) 5 -}}
+{{- $input := include "nexus-kernel.input-file" . -}}
+{{- $chunk := int (include "nexus-kernel.input-chunk" .) -}}
+{{- $split := gt (len ($input | toJson)) $chunk -}}
+{{- $parts := 0 -}}
+{{- if $split -}}
+{{- $parts = int (div (add (len $input) (sub $chunk 1)) $chunk) -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,7 +46,7 @@ spec:
         {{- include "nexus-kernel.selector" . | nindent 8 }}
       annotations:
         # A changed input is a new rollout.
-        checksum/input: {{ include "nexus-kernel.input-file" . | sha256sum }}
+        checksum/input: {{ $input | sha256sum }}
     spec:
       {{- with .Values.serviceAccount }}
       {{- /* The account a role of the pod's identity is associated with; still no API token. */}}
@@ -56,6 +63,18 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- else }}
       # Found in review: the replicas on two hosts where the cluster has them.
       affinity:
         podAntiAffinity:
@@ -66,6 +85,11 @@ spec:
                 labelSelector:
                   matchLabels:
                     {{- include "nexus-kernel.selector" . | nindent 20 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       initContainers:
         {{- if .Values.spire.helper }}
         # The SVID from the Workload API: written once, so the node starts with it, then kept.
@@ -119,7 +143,11 @@ spec:
           ports:
             - {name: api, containerPort: {{ .Values.port }}}
           env:
+            {{- if $split }}
+            - {name: NEXUS_NODE_INPUT, value: /etc/nexus/input}
+            {{- else }}
             - {name: NEXUS_NODE_INPUT, value: /etc/nexus/input/input.json}
+            {{- end }}
             - {name: NEXUS_NODE_LISTEN, value: "0.0.0.0:{{ .Values.port }}"}
             - {name: NEXUS_NODE_SHUTDOWN_MS, value: {{ printf "%d" (int64 .Values.shutdown.drainMs) | quote }}}
             {{- include "nexus-kernel.database" (dict "root" . "secret" .Values.secrets.database) | nindent 12 }}
@@ -190,8 +218,18 @@ spec:
             - {name: object-store-roots, mountPath: /etc/nexus/object-store, readOnly: true}
             {{- end }}
       volumes:
+        {{- if $split }}
+        - name: input
+          projected:
+            sources:
+              - configMap: {name: {{ printf "%s-input" .Release.Name | quote }}}
+              {{- range $i := until $parts }}
+              - configMap: {name: {{ printf "%s-input-%d" $.Release.Name $i | quote }}}
+              {{- end }}
+        {{- else }}
         - name: input
           configMap: {name: {{ printf "%s-input" .Release.Name | quote }}}
+        {{- end }}
         {{- if .Values.spire.helper }}
         - name: svid
           emptyDir: {medium: Memory, sizeLimit: 1Mi}
