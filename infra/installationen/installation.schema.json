@@ -1446,7 +1446,7 @@
                             "type": "array",
                             "minItems": 1,
                             "uniqueItems": true,
-                            "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement"]}
+                            "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement", "rule-release"]}
                           },
                           "from": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                           "until": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"}

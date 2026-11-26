@@ -55,14 +55,15 @@ data "terraform_remote_state" "cell" {
 }
 
 locals {
-  has_core          = local.standalone && try(local.spec.core, null) != null
-  kernel_ready      = local.has_core && try(local.spec.core.kernelReady, false)
-  kernel_signer_kms = local.has_core && try(local.spec.core.signer.kms, false)
-  kernel_chart      = try(local.spec.core.kernelChart, null)
-  kernel_image      = try(local.spec.core.kernelImage, null)
-  kernel_pin_commit = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
-  kernel_chart_repo = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
-  kernel_image_repo = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
+  has_core           = local.standalone && try(local.spec.core, null) != null
+  kernel_ready       = local.has_core && try(local.spec.core.kernelReady, false)
+  kernel_signer_kms  = local.has_core && try(local.spec.core.signer.kms, false)
+  kernel_chart       = try(local.spec.core.kernelChart, null)
+  kernel_image       = try(local.spec.core.kernelImage, null)
+  kernel_pin_commit  = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
+  kernel_pin_version = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
+  kernel_chart_repo  = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
+  kernel_image_repo  = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
   kernel_pin_valid = !local.has_core ? true : (
     can(regex("^[0-9a-f]{40}$", local.kernel_chart.commit)) &&
     can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", local.kernel_chart.version)) &&
@@ -335,6 +336,10 @@ resource "helm_release" "host" {
     precondition {
       condition     = !local.has_core || try(local.kernel_chart.commit == local.kernel_pin_commit, false)
       error_message = "spec.core.kernelChart.commit must equal infra/host/chart/ci/kernel-contract/PIN.json commit so the deployed nexus-kernel chart matches the pinned contract."
+    }
+    precondition {
+      condition     = !local.has_core || try(local.kernel_chart.version == local.kernel_pin_version, false)
+      error_message = "spec.core.kernelChart.version must equal infra/host/chart/ci/kernel-contract/Chart.yaml.pinned version so the deployed nexus-kernel chart matches the pinned contract."
     }
     precondition {
       condition     = !local.kernel_ready || (local.kernel_pin_valid && try(data.aws_ecr_image.kernel_chart[0].image_digest == local.kernel_chart.digest, false) && try(data.aws_ecr_image.kernel_image[0].image_digest == local.kernel_image.digest, false))

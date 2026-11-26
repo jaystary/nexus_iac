@@ -595,7 +595,9 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertIn("local.declaration_repo_url", source_repos_block)
         self.assertIn('oci://${local.registry}/nexus-v2/charts/nexus-kernel', source_repos_block)
         self.assertIn('jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit', host_tf)
+        self.assertIn('yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version', host_tf)
         self.assertIn("try(local.kernel_chart.commit == local.kernel_pin_commit, false)", host_tf)
+        self.assertIn("try(local.kernel_chart.version == local.kernel_pin_version, false)", host_tf)
         pin_doc = json.loads((KERNEL_CONTRACT_DIR / "PIN.json").read_text(encoding="utf-8"))
         pin_commit = pin_doc["commit"]
         pin_image_digest = pin_doc["imageDigest"]
@@ -1864,8 +1866,10 @@ class CoreHostChartTest(unittest.TestCase):
             ("modules-dup-tpl", ("duplicates ConfigMap name",), True, lambda c: c["spec"]["core"].update(modules={"configMaps": ["mod-a", "mod-a"]})),
             ("modules-bad-name-schema", ("/spec/core/modules/configMaps/0",), False, lambda c: c["spec"]["core"].update(modules={"configMaps": ["Bad_Name"]})),
             ("modules-bad-name-tpl", ("invalid ConfigMap name",), True, lambda c: c["spec"]["core"].update(modules={"configMaps": ["Bad_Name"]})),
+            ("modules-map-tpl", ("must be a list",), True, lambda c: c["spec"]["core"].update(modules={"configMaps": {"wrong": "mod-a"}})),
             ("modules-extra-key", ("additional properties 'extra' not allowed",), False, lambda c: c["spec"]["core"].update(modules={"configMaps": [], "extra": 1})),
             ("modules-missing-key", ("missing property 'configMaps'",), False, lambda c: c["spec"]["core"].update(modules={})),
+            ("signer-rule-release-refused", ("/spec/core/signer/kinds/3",), False, lambda c: c["spec"]["core"]["signer"].update(kinds=["gate", "checkpoint", "report", "rule-release"])),
         ):
             bad = copy.deepcopy(base_core)
             mutate(bad)
@@ -1881,6 +1885,33 @@ class CoreHostChartTest(unittest.TestCase):
             combined = proc.stdout + proc.stderr
             for part in expected_parts:
                 self.assertIn(part, combined, f"{label}: missing {part!r} in {combined}")
+
+        # rule-release static verification key in spec.core.keyList propagates to BOTH Application/kernel and ConfigMap/nexus-cell-key-list.
+        rr_overlay = copy.deepcopy(base_core)
+        rr_list = {
+            "keys": [{
+                "id": "rule-release-2026",
+                "scheme": "ed25519",
+                "public": "2" * 64,
+                "kinds": ["rule-release"],
+                "from": "2026-01-01T00:00:00Z",
+            }],
+        }
+        rr_digest = "sha256:" + hashlib.sha256(
+            json.dumps(rr_list, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        rr_overlay["spec"]["core"]["keyList"] = {"digest": rr_digest, "list": rr_list}
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump(rr_overlay, f)
+            f.flush()
+            rr_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
+        rr_app = rr_docs[("Application", "argocd", "kernel")]
+        rr_decl_keys = rr_app["spec"]["sources"][1]["helm"]["valuesObject"]["declarations"]["keys"]["list"]["keys"]
+        rr_cm_keys = json.loads(rr_docs[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"])["keys"]
+        for rendered_keys in (rr_decl_keys, rr_cm_keys):
+            rr_matches = [k for k in rendered_keys if k["id"] == "rule-release-2026"]
+            self.assertEqual(len(rr_matches), 1, rendered_keys)
+            self.assertEqual(rr_matches[0]["kinds"], ["rule-release"])
 
     def test_no_secret_holds_private_or_credential_material(self):
         secrets = [d for d in self.core if d["kind"] == "Secret"]

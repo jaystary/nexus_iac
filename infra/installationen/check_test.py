@@ -371,6 +371,11 @@ class CoreKeys(unittest.TestCase):
             spec["core"]["kernelChart"]["commit"] = "60f28c5"
         one(self, short_commit, "$.spec.core.kernelChart.commit")
 
+        def wrong_version(spec):
+            spec["core"] = sample_core()
+            spec["core"]["kernelChart"]["version"] = "0.2.2"
+        one(self, wrong_version, "spec.core.kernelChart.version")
+
     def test_kernel_modules_configmaps_validated(self):
         def empty_modules(spec):
             spec["core"] = sample_core()
@@ -464,6 +469,28 @@ class CoreKeys(unittest.TestCase):
             spec["core"]["keyList"]["list"]["keys"][0]["kinds"] = ["unknown"]
             redigest(spec["core"])
         one(self, bad_kind, "$.spec.core.keyList.list.keys[0].kinds[0]")
+
+        def valid_rule_release_key(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"].append({
+                "id": "rule-release-2026",
+                "scheme": "ed25519",
+                "public": "2" * 64,
+                "kinds": ["rule-release"],
+                "from": "2026-01-01T00:00:00Z",
+            })
+            redigest(spec["core"])
+        self.assertEqual(findings(valid_rule_release_key), [])
+
+        def signer_cannot_hold_rule_release(spec):
+            spec["core"] = sample_core()
+            spec["core"].pop("keyList", None)
+            spec["core"]["signer"] = {
+                "kms": True,
+                "key": "kms-2026",
+                "kinds": ["gate", "checkpoint", "report", "rule-release"],
+            }
+        one(self, signer_cannot_hold_rule_release, "$.spec.core.signer.kinds[3]")
 
         def dup_id(spec):
             spec["core"] = sample_core()

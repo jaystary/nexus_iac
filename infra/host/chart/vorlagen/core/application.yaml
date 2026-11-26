@@ -47,7 +47,11 @@
 {{- end }}
 {{- $moduleConfigMaps := list }}
 {{- $seenModuleConfigMaps := dict }}
-{{- range $cm := (dig "modules" "configMaps" (list) $core) }}
+{{- $rawModuleConfigMaps := dig "modules" "configMaps" (list) $core }}
+{{- if not (kindIs "slice" $rawModuleConfigMaps) }}
+{{- fail "spec.core.modules.configMaps must be a list" }}
+{{- end }}
+{{- range $cm := $rawModuleConfigMaps }}
 {{- if or (not (kindIs "string" $cm)) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $cm)) (gt (len $cm) 253) }}
 {{- fail (printf "spec.core.modules.configMaps contains invalid ConfigMap name %q" $cm) }}
 {{- end }}
