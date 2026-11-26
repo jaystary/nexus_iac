@@ -567,6 +567,9 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
     disposable = "wiederaufbauVon" in spec
     if disposable and "core" in spec:
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) has no spec.core")
+    # The kernel's chart has no scheduling field; a MutatingAdmissionPolicy places its pods, GA from 1.36 (docs/SPEC.md 4.1).
+    if "core" in spec and dig(spec, "kubernetes", "minor") in ("1.34", "1.35"):
+        out.append(f"{name}: spec.core needs spec.kubernetes.minor 1.36: the kernel is placed on the system nodes by a MutatingAdmissionPolicy")
     if disposable and spec.get("betrieb") not in (None, "wach"):
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) stays wach, as infra/cell/identity.tf requires")
     if disposable and ("namen" in spec or "registry" in spec):

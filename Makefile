@@ -149,6 +149,7 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) infra/host/chart/ci/core_test.py
 	$(PYTHON) infra/host/chart/ci/connect_test.py
 	$(PYTHON) infra/host/chart/ci/apps_login_contract_test.py
+	$(PYTHON) infra/host/chart/ci/basis_test.py "$(WORK)"/children/*.yaml "$(WORK)/core-observability.yaml"
 	$(PYTHON) infra/host/chart/ci/kata_test.py
 	$(PYTHON) infra/cell-addons/declaration_url_test.py
 	$(PYTHON) infra/cell-addons/helm_template_plan_test.py

@@ -161,6 +161,7 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       restartPolicy: OnFailure
+      nodeSelector: {{ include "zentrale.basis" . }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000

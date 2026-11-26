@@ -11,7 +11,8 @@ spec:
   typ: bau
   trustDomain: harbor.example
   groesse: XS
-  systemKnoten: 1
+  # Two system nodes hold the base, one replica of each two-replica service on each (docs/SPEC.md 4.1).
+  systemKnoten: 2
   natTyp: t4g.nano
   kubernetes:
     minor: "1.36"
@@ -36,7 +37,7 @@ spec:
     podPidsLimit: 4096
     shared:
       limits:
-        cpu: "10"
+        cpu: "8"
         memory: 64Gi
     # Proposal: x86_64 nested virtualization on m7i (m7i.xlarge, 4 vCPU) instead of .metal.
     sandboxed:
@@ -125,10 +126,10 @@ spec:
   factory: harbor
   host:
     chart:
-      version: 0.1.26
+      version: 0.1.27
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     observability:
-      version: 0.1.4
+      version: 0.1.5
       digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
   # Issue A5: database, identity service and Git of the Zentrale.
   datenbank:

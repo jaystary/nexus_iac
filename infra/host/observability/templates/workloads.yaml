@@ -44,6 +44,8 @@ spec:
       nodeSelector:
         kubernetes.io/os: linux
         kubernetes.io/arch: arm64
+        # With the base on the system nodes, never on a node of a Stream (docs/SPEC.md 4.1).
+        eks.amazonaws.com/nodegroup: system-ondemand
       securityContext:
         runAsNonRoot: true
         runAsUser: {{ $spec.uid }}
@@ -178,6 +180,8 @@ spec:
       nodeSelector:
         kubernetes.io/os: linux
         kubernetes.io/arch: arm64
+        # With the base on the system nodes, never on a node of a Stream (docs/SPEC.md 4.1).
+        eks.amazonaws.com/nodegroup: system-ondemand
       securityContext:
         runAsNonRoot: true
         runAsUser: 65534

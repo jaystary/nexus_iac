@@ -41,7 +41,7 @@ class CapacityLimits(unittest.TestCase):
         self.manifest = MANIFEST_SRC.read_text(encoding="utf-8")
 
     def test_example_passes_and_relative_path_from_konten_works(self):
-        # nordwind: 6 managed vCPU (system 2 + steuerung 2 + nat 2) + 10 shared = 16 <= vcpuGesamt 16.
+        # nordwind: 8 managed vCPU (system 2 x 2 + steuerung 2 + nat 2) + 8 shared = 16 <= vcpuGesamt 16.
         res = run_check(self.account, self.manifest)
         self.assertEqual(res.returncode, 0, res.stderr)
         rel = run_check(self.account, self.manifest, relative_from_konten=True)
@@ -54,65 +54,65 @@ class CapacityLimits(unittest.TestCase):
         self.assertIn("cannot read", res.stderr)
 
     def test_managed_plus_shared_cpu_exceeding_vcpu_gesamt_exits_1(self):
-        # 6 managed + 11 shared = 17 > vcpuGesamt 16 (refused by infra/cell/kapazitaet).
-        over = self.manifest.replace('cpu: "10"', 'cpu: "11"', 1)
+        # 8 managed + 9 shared = 17 > vcpuGesamt 16 (refused by infra/cell/kapazitaet).
+        over = self.manifest.replace('cpu: "8"', 'cpu: "9"', 1)
         self.assertNotEqual(over, self.manifest)
         res = run_check(self.account, over)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("exceeds spec.kapazitaet.vcpuGesamt", res.stderr)
-        self.assertIn("shared=11", res.stderr)
+        self.assertIn("shared=9", res.stderr)
 
-        # Raising managed compute (systemKnoten: 2 -> 8 managed + 10 shared = 18 > 16) also fails the one sum.
-        more_managed = self.manifest.replace("systemKnoten: 1", "systemKnoten: 2", 1)
+        # Raising managed compute (systemKnoten: 3 -> 10 managed + 8 shared = 18 > 16) also fails the one sum.
+        more_managed = self.manifest.replace("systemKnoten: 2", "systemKnoten: 3", 1)
         res = run_check(self.account, more_managed)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("exceeds spec.kapazitaet.vcpuGesamt", res.stderr)
 
     def test_millicore_decimal_and_unquoted_float_cpu_limits(self):
-        at_bound = self.manifest.replace('cpu: "10"', 'cpu: "10000m"', 1)
+        at_bound = self.manifest.replace('cpu: "8"', 'cpu: "8000m"', 1)
         self.assertEqual(run_check(self.account, at_bound).returncode, 0)
 
-        over_milli = self.manifest.replace('cpu: "10"', 'cpu: "10001m"', 1)
+        over_milli = self.manifest.replace('cpu: "8"', 'cpu: "8001m"', 1)
         res = run_check(self.account, over_milli)
         self.assertEqual(res.returncode, 1)
         self.assertIn("exceeds spec.kapazitaet.vcpuGesamt", res.stderr)
 
-        over_dec = self.manifest.replace('cpu: "10"', 'cpu: "10.5"', 1)
+        over_dec = self.manifest.replace('cpu: "8"', 'cpu: "8.5"', 1)
         res = run_check(self.account, over_dec)
         self.assertEqual(res.returncode, 1)
         self.assertIn("exceeds spec.kapazitaet.vcpuGesamt", res.stderr)
 
-        valid_float = self.manifest.replace('cpu: "10"', 'cpu: 1.5', 1)
+        valid_float = self.manifest.replace('cpu: "8"', 'cpu: 1.5', 1)
         self.assertEqual(run_check(self.account, valid_float).returncode, 0)
 
-        over_float = self.manifest.replace('cpu: "10"', 'cpu: 10.5', 1)
+        over_float = self.manifest.replace('cpu: "8"', 'cpu: 8.5', 1)
         res = run_check(self.account, over_float)
         self.assertEqual(res.returncode, 1)
         self.assertIn("exceeds spec.kapazitaet.vcpuGesamt", res.stderr)
 
-        bad_qty = self.manifest.replace('cpu: "10"', 'cpu: "0"', 1)
+        bad_qty = self.manifest.replace('cpu: "8"', 'cpu: "0"', 1)
         res = run_check(self.account, bad_qty)
         self.assertEqual(res.returncode, 1)
         self.assertIn("not a positive CPU quantity", res.stderr)
 
     def test_sum_of_managed_and_multiple_karpenter_pools(self):
-        # 6 managed + 6 shared + 4 sandboxed = 16 <= 16 passes; + 5 sandboxed = 17 > 16 fails.
+        # 8 managed + 6 shared + 2 sandboxed = 16 <= 16 passes; + 3 sandboxed = 17 > 16 fails.
         fits = self.manifest.replace(
-            '      limits:\n        cpu: "10"\n        memory: 64Gi',
+            '      limits:\n        cpu: "8"\n        memory: 64Gi',
             '      limits:\n        cpu: "6"\n        memory: 32Gi',
             1,
         ).replace(
             "      nestedVirtualization: true",
-            '      limits:\n        cpu: "4"\n        memory: 16Gi\n      nestedVirtualization: true',
+            '      limits:\n        cpu: "2"\n        memory: 16Gi\n      nestedVirtualization: true',
             1,
         )
         self.assertEqual(run_check(self.account, fits).returncode, 0)
 
-        over = fits.replace('cpu: "4"', 'cpu: "5"', 1)
+        over = fits.replace('cpu: "2"', 'cpu: "3"', 1)
         res = run_check(self.account, over)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("exceeds spec.kapazitaet.vcpuGesamt", res.stderr)
-        self.assertIn("sandboxed=5", res.stderr)
+        self.assertIn("sandboxed=3", res.stderr)
 
     def test_vorhanden_account_enforces_unified_capacity(self):
         vorhanden = (
@@ -136,7 +136,7 @@ class CapacityLimits(unittest.TestCase):
             '      m7i.xlarge: 4\n'
         )
         self.assertEqual(run_check(vorhanden, self.manifest).returncode, 0)
-        over = self.manifest.replace('cpu: "10"', 'cpu: "11"', 1)
+        over = self.manifest.replace('cpu: "8"', 'cpu: "9"', 1)
         res = run_check(vorhanden, over)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("exceeds spec.kapazitaet.vcpuGesamt", res.stderr)
@@ -242,7 +242,7 @@ class CapacityLimits(unittest.TestCase):
         self.assertIn("must be a mapping", res.stderr)
 
     def test_other_account_installation_does_not_affect_this_account(self):
-        other = self.manifest.replace('999988887777', '1' * 12, 1).replace('cpu: "10"', 'cpu: "64"', 1)
+        other = self.manifest.replace('999988887777', '1' * 12, 1).replace('cpu: "8"', 'cpu: "64"', 1)
         res = run_check(self.account, self.manifest, extra_manifests={"other.yaml": other})
         self.assertEqual(res.returncode, 0, res.stderr)
 

@@ -4,13 +4,19 @@ fabrik.example.org/stream: {{ required "stream is required" .Values.stream | quo
 fabrik.example.org/task: {{ required "task is required" .Values.task | quote }}
 fabrik.example.org/agent: {{ required "agent is required" .Values.agent | quote }}
 {{- end -}}
-{{- /* The pod that holds forgejo-data chooses and tolerates the data pool. */ -}}
+{{- /* The pod that holds forgejo-data chooses and tolerates the data pool; without one it runs where the base runs. */ -}}
 {{- define "zentrale.datenPool" -}}
 {{- with .Values.datenPool -}}
 nodeSelector: {fabrik.example.org/node-pool: {{ . | quote }}}
 tolerations:
   - {key: fabrik.example.org/node-pool, operator: Equal, value: {{ . | quote }}, effect: NoSchedule}
+{{- else -}}
+nodeSelector: {{ include "zentrale.basis" . }}
 {{- end -}}
+{{- end -}}
+{{- /* The base runs on the managed node group system-ondemand, never on a node of a Stream (docs/SPEC.md 4.1). */ -}}
+{{- define "zentrale.basis" -}}
+{eks.amazonaws.com/nodegroup: system-ondemand}
 {{- end -}}
 {{- define "zentrale.image" -}}
 {{- $registry := required "registry is required" .root.Values.registry -}}

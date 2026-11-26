@@ -178,7 +178,7 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       restartPolicy: Never
-      nodeSelector: {kubernetes.io/arch: arm64}
+      nodeSelector: {kubernetes.io/arch: arm64, eks.amazonaws.com/nodegroup: system-ondemand}
       securityContext:
         runAsNonRoot: true
         runAsUser: 26

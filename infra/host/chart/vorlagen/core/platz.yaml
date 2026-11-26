@@ -1,0 +1,55 @@
+{{- /* The kernel's chart (nexus-kernel 0.2.0) has no nodeSelector, toleration or spread field, so this policy places every
+     pod of the namespace core on the system nodes, and the kernel's node pods one per system node while there are two
+     (docs/SPEC.md 4.1, "Placement of the base"). Evaluated in the API server, no pod; served from Kubernetes 1.36, which
+     infra/installationen/check.py requires with spec.core.
+     shortcut: a second writer of the kernel's placement beside its chart; remove it once the chart takes these fields. */ -}}
+{{- if .Values.spec.core }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: basis-platz-core
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  # A pod this policy cannot place is refused, never started on a node of a Stream.
+  failurePolicy: Fail
+  reinvocationPolicy: IfNeeded
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: core}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  variables:
+    - name: knoten
+      expression: >-
+        has(object.metadata.labels) &&
+        "app.kubernetes.io/name" in object.metadata.labels && object.metadata.labels["app.kubernetes.io/name"] == "nexus-kernel" &&
+        "app.kubernetes.io/component" in object.metadata.labels && object.metadata.labels["app.kubernetes.io/component"] == "node"
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          variables.knoten
+          ? Object{spec: Object.spec{
+              nodeSelector: {"eks.amazonaws.com/nodegroup": "system-ondemand"},
+              topologySpreadConstraints: [Object.spec.topologySpreadConstraints{
+                maxSkew: 1,
+                topologyKey: "kubernetes.io/hostname",
+                whenUnsatisfiable: "DoNotSchedule",
+                nodeTaintsPolicy: "Honor",
+                labelSelector: Object.spec.topologySpreadConstraints.labelSelector{
+                  matchLabels: {"app.kubernetes.io/name": "nexus-kernel", "app.kubernetes.io/component": "node"}}}]}}
+          : Object{spec: Object.spec{nodeSelector: {"eks.amazonaws.com/nodegroup": "system-ondemand"}}}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: basis-platz-core
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  policyName: basis-platz-core
+{{- end }}

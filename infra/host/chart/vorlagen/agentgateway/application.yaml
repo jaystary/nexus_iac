@@ -27,6 +27,9 @@ spec:
           image: {registry: {{ $mirror }}, repository: controller@sha256, tag: 87c1363bf0cbc7fdb375866e592294114c8763097d2d0c9fc45fcb1fe00a4ab8}
         # Pod Security restricted: the chart sets everything but the seccomp profile.
         podSecurityContext: {seccompProfile: {type: RuntimeDefault}}
+        # The controller runs with the base on the system nodes (docs/SPEC.md 4.1); its proxies by their parameters.
+        nodeSelector:
+          {{ include "host.basis" . }}
         {{- if .Values.spec.core }}
         # Core gateway declared (SPEC 4.11, Issue #13): enable AgentgatewayModel CRD handling.
         agentgatewayModels: {enabled: true}

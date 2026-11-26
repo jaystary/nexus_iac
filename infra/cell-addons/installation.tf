@@ -108,6 +108,8 @@ resource "helm_release" "installation" {
                   tag        = try(local.controller_image.tag, "")
                   digest     = try(local.controller_image.digest, "")
                 }
+                # The controller's two replicas prefer two hosts (the chart's anti-affinity); both on the system nodes.
+                nodeSelector = local.basis
                 caBundles = merge(
                   { gitConfigMap = "git-ca" },
                   local.has_core ? { metricsConfigMap = "metrics-ca" } : {},

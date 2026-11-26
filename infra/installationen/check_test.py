@@ -1250,6 +1250,13 @@ class CoreKeys(unittest.TestCase):
             spec["core"] = sample_core()
         one(self, add_core_rebuild, "has no spec.core")
 
+    def test_spec_core_needs_the_minor_that_serves_mutating_admission_policies(self):
+        def core_on_old_minor(spec):
+            spec["core"] = sample_core()
+            spec["kubernetes"]["minor"] = "1.35"
+            spec["kubernetes"]["nodeRelease"] = "1.35.9-20261112"
+        one(self, core_on_old_minor, "spec.core needs spec.kubernetes.minor 1.36")
+
 
 class HarborExample(unittest.TestCase):
     def test_harbor_and_nordwind_pass_together_and_keep_distinct_data_classes(self):

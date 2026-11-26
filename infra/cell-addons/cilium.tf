@@ -41,9 +41,11 @@ locals {
         useDigest     = true
       }
       # shortcut: one operator, because the chart's two need two untainted nodes and the smallest installation has one; raise it with a second system node.
-      replicas    = 1
-      podLabels   = local.labels
-      rollOutPods = true
+      replicas = 1
+      # With the base on the system nodes (docs/SPEC.md 4.1); the chart's own selector (linux) stays beside it.
+      nodeSelector = local.basis
+      podLabels    = local.labels
+      rollOutPods  = true
     }
     # Hubble would add a certificate Helm generates anew on every upgrade; drops and DNS verdicts are read with cilium-dbg monitor.
     hubble = { enabled = false }
