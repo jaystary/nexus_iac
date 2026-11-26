@@ -289,7 +289,7 @@ class Render(unittest.TestCase):
             cms = [d for d in with_ent if kind_name(d)[0] == "ConfigMap" and kind_name(d)[1] == kind_name(jobs[0])[1]]
             self.assertEqual(len(cms), 1, name)
             self.assertIn("bootstrap-enterprise.sql:", cms[0])
-            self.assertIn("CREATE EXTENSION IF NOT EXISTS btree_gist;", cms[0])
+            self.assertIn("CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;", cms[0])
 
             # Negative: enterpriseDbEnabled without coreEnabled or with non-adapter prefix fails closed.
             bad_no_core = dict(v_ent, coreEnabled=False)

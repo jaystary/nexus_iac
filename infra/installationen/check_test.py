@@ -1700,8 +1700,13 @@ class CoreKeys(unittest.TestCase):
 
                 def traversal_schema_file(spec):
                     add_rds_adapter(spec)
-                    spec["core"]["adapters"][0]["rds"]["schemaFile"] = ".."
+                    spec["core"]["adapters"][0]["rds"]["schemaFile"] = "..data"
                 one(self, traversal_schema_file, "$.spec.core.adapters[0].rds.schemaFile")
+
+                def oversized_seal_key_ver(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0]["rds"]["sealKeyVersion"] = 9007199254740992
+                one(self, oversized_seal_key_ver, "$.spec.core.adapters[0].rds.sealKeyVersion")
 
                 # M2: external-secrets/eingabe/<inst>.yaml must declare adapter-<name> in namensraeume, ALL three DB
                 # secrets in uebernahme (and never in namensraeume/erzeugen), and never declare enterprise-seal-key.

@@ -55,11 +55,12 @@ locals {
 
   chart = "${path.module}/.."
   # cert-manager and gp3 come before Forgejo without Argo CD (infra/installationen/installation.schema.json).
-  grundlage_vor_forgejo   = try(local.spec.grundlageVorForgejo, false)
-  has_core                = try(local.spec.core, null) != null
-  enterprise_rds_adapters = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
-  has_enterprise_db       = length(local.enterprise_rds_adapters) > 0
-  enterprise_rds_adapter  = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
+  grundlage_vor_forgejo    = try(local.spec.grundlageVorForgejo, false)
+  has_core                 = try(local.spec.core, null) != null
+  core_adapters_list_valid = !contains(keys(try(local.spec.core, {})), "adapters") || try(local.spec.core.adapters, null) == null || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  enterprise_rds_adapters  = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
+  has_enterprise_db        = length(local.enterprise_rds_adapters) > 0
+  enterprise_rds_adapter   = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
   # The provider does not see a change inside a local chart; the hash in the release description turns one into a plan.
   chart_sha256 = sha256(join("", [for f in sort(fileset(local.chart, "{Chart.yaml,values.yaml,values.schema.json,templates/*}")) : "${f}=${filesha256("${local.chart}/${f}")}\n" if !endswith(f, ".terragrunt-source-manifest")]))
 
@@ -500,6 +501,10 @@ resource "helm_release" "zentrale" {
     precondition {
       condition     = !var.abbau
       error_message = "abbau=true is allowed only on throw-away teardown (destroy), never on apply."
+    }
+    precondition {
+      condition     = local.core_adapters_list_valid
+      error_message = "spec.core.adapters must be a list when present."
     }
   }
 }

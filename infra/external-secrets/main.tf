@@ -64,6 +64,7 @@ locals {
   # -zentrale-, so no other installation's instance has such a name.
   rds_master                   = try(local.eingabe.rdsMaster, false)
   has_core                     = try(local.spec.core, null) != null
+  core_adapters_list_valid     = !contains(keys(try(local.spec.core, {})), "adapters") || try(local.spec.core.adapters, null) == null || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
   enterprise_rds_adapters      = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
   has_enterprise_db            = length(local.enterprise_rds_adapters) > 0
   layer_supports_schema_pg_rds = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
@@ -169,6 +170,10 @@ data "aws_eks_cluster" "cell" {
         ])
       )
       error_message = "With spec.core.models auth.secretName declared, namensraeume must include core-gateway and must not duplicate model secret names in namensraeume, uebernahme, or erzeugen (containers owned declaratively by this root)."
+    }
+    precondition {
+      condition     = local.core_adapters_list_valid
+      error_message = "spec.core.adapters must be a list when present."
     }
     precondition {
       condition     = length(local.enterprise_rds_adapters) <= 1

@@ -44,9 +44,10 @@ locals {
   kern_blobs_role_arn  = "arn:aws:iam::${local.spec.account}:role/${local.kern_blobs_role_name}"
   # Fourth logical database enterprise on the installation's RDS instance when a spec.core.adapters entry declares
   # kind: schema-pg-rds (SPEC 4.11, 6.7, Issue #119); bootstrapped by zentrale's datenbank-rollen Job.
-  enterprise_rds_adapters = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
-  has_enterprise_db       = length(local.enterprise_rds_adapters) > 0
-  enterprise_rds_adapter  = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
+  core_adapters_list_valid = !contains(keys(try(local.spec.core, {})), "adapters") || try(local.spec.core.adapters, null) == null || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  enterprise_rds_adapters  = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
+  has_enterprise_db        = length(local.enterprise_rds_adapters) > 0
+  enterprise_rds_adapter   = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
 }
 
 provider "aws" {
@@ -80,6 +81,10 @@ data "aws_vpc" "cell" {
     precondition {
       condition     = local.tage >= 1 && local.tage <= 35
       error_message = "spec.datenbank.sicherungTage is 1 to 35 days."
+    }
+    precondition {
+      condition     = local.core_adapters_list_valid
+      error_message = "spec.core.adapters must be a list when present."
     }
     precondition {
       condition     = length(local.enterprise_rds_adapters) <= 1

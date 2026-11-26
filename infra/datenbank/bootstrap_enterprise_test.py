@@ -47,15 +47,24 @@ def _replace_db_and_creds(base_url, dbname, user=None, password=None):
     u = user if user is not None else parsed.username
     p = password if password is not None else parsed.password
     host = parsed.hostname or "127.0.0.1"
+    host_fmt = f"[{host}]" if ":" in host else host
     port = f":{parsed.port}" if parsed.port else ""
     auth = f"{u}:{p}@" if p is not None else (f"{u}@" if u else "")
-    return urlunparse((parsed.scheme, f"{auth}{host}{port}", f"/{dbname}", "", parsed.query, ""))
+    return urlunparse((parsed.scheme, f"{auth}{host_fmt}{port}", f"/{dbname}", "", parsed.query, ""))
 
 
 def _run_psql(url, *, sql_file=None, sql_cmd=None, stdin_text=None):
+    # M3: strip all PG* libpq environment variables so ambient PGHOST/PGHOSTADDR/PGSERVICE/PGPASSFILE
+    # can never silently redirect connections away from the validated loopback target URL.
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
     container = os.environ.get("NIAC1_PG18_CONTAINER")
     if container:
-        cmd = ["docker", "exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-At", url]
+        cmd = [
+            "docker", "exec", "-i", container,
+            "env", "-u", "PGHOST", "-u", "PGHOSTADDR", "-u", "PGPORT", "-u", "PGDATABASE",
+            "-u", "PGUSER", "-u", "PGPASSWORD", "-u", "PGSERVICE", "-u", "PGSERVICEFILE", "-u", "PGPASSFILE",
+            "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-At", url,
+        ]
         if sql_file is not None:
             rel = pathlib.Path(sql_file).resolve().relative_to(ROOT).as_posix()
             cmd += ["-f", f"/work/{rel}"]
@@ -65,7 +74,7 @@ def _run_psql(url, *, sql_file=None, sql_cmd=None, stdin_text=None):
             cmd += ["-f", str(sql_file)]
     if sql_cmd is not None:
         cmd += ["-c", sql_cmd]
-    return subprocess.run(cmd, input=stdin_text, text=True, capture_output=True, check=False)
+    return subprocess.run(cmd, input=stdin_text, text=True, capture_output=True, check=False, env=clean_env)
 
 
 class EnterpriseBootstrapOfflineTest(unittest.TestCase):
@@ -123,6 +132,8 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
             "FROM pg_default_acl d",
             "WHERE mem.rolname IN ('enterprise_api', 'catalog_writer', 'siegel_eigner')",
             "WHERE mem.rolname = 'enterprise_owner' AND r.rolname <> 'siegel_eigner'",
+            "WHERE r.rolname IN ('enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner')",
+            "AND mem.rolname <> CURRENT_USER",
             "has_table_privilege(r.rolname, c.oid, 'DELETE')",
             "has_table_privilege(r.rolname, c.oid, 'TRUNCATE')",
             "AND m.admin_option",
@@ -323,9 +334,51 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
             )
             self.assertIn("Unsupported attribute", con_bad.stderr)
 
+            # M5 guard: verify core_adapters_list_valid across all 4 roots rejects non-list adapters (false, string, map)
+            # while admitting omitted, null, empty list, and heterogeneous tuples.
+            for rel_tf in (
+                "infra/datenbank/main.tf",
+                "infra/external-secrets/main.tf",
+                "infra/zentrale/wurzel/main.tf",
+                "infra/cell-addons/host.tf",
+            ):
+                tf_text = (ROOT / rel_tf).read_text(encoding="utf-8")
+                m_valid = re.search(r"(?m)^\s*core_adapters_list_valid\s*=\s*(.+)$", tf_text)
+                self.assertIsNotNone(m_valid, f"{rel_tf}: missing local.core_adapters_list_valid")
+                self.assertIn("local.core_adapters_list_valid", tf_text, f"{rel_tf}: missing precondition")
+            valid_expr = re.search(
+                r"(?m)^\s*core_adapters_list_valid\s*=\s*(.+)$",
+                (ROOT / "infra/datenbank/main.tf").read_text(encoding="utf-8"),
+            ).group(1)
+            for case_label, adapters_yaml, want_bool in (
+                ("bool-false", "    adapters: false\n", "false"),
+                ("string-bad", "    adapters: broken\n", "false"),
+                ("map-bad", "    adapters:\n      foo: bar\n", "false"),
+                ("null-ok", "    adapters: null\n", "true"),
+                ("omitted-ok", "", "true"),
+                ("mixed-ok", "    adapters:\n      - name: a\n        port: 8444\n      - name: b\n        port: 8443\n        kind: schema-pg-rds\n", "true"),
+            ):
+                c_dir = tmp_path / f"adapters-valid-{case_label}"
+                c_dir.mkdir()
+                m_file = c_dir / "m.yaml"
+                m_file.write_text("spec:\n  core:\n    kernelReady: false\n" + adapters_yaml, encoding="utf-8")
+                (c_dir / "main.tf").write_text(
+                    f'locals {{\n  spec = yamldecode(file("{m_file.as_posix()}")).spec\n  ok = {valid_expr}\n}}\n',
+                    encoding="utf-8",
+                )
+                c_res = subprocess.run(
+                    [tofu, f"-chdir={c_dir}", "console", "-no-color"],
+                    input="local.ok\n", capture_output=True, text=True,
+                )
+                self.assertEqual(c_res.returncode, 0, f"{case_label}: {c_res.stdout}{c_res.stderr}")
+                self.assertEqual(c_res.stdout.strip(), want_bool, f"{case_label}: {c_res.stdout!r}")
+
     def test_live_target_url_safety_guard_rejects_remote_and_libpq_overrides(self):
-        """M5 offline guard: non-loopback hosts and libpq query overrides (?host=/hostaddr=/service=) fail closed
-        even when NIAC1_PG18_CONTAINER is set."""
+        """M5 offline guard + SF3 IPv6 brackets: non-loopback hosts and libpq query overrides fail closed."""
+        self.assertEqual(
+            _replace_db_and_creds("postgresql://u:p@[::1]:5432/postgres", "enterprise", "enterprise_api", "pw"),
+            "postgresql://enterprise_api:pw@[::1]:5432/enterprise",
+        )
         for bad_url in (
             "postgresql://u:p@prod.rds.example.com:5432/postgres",
             "postgresql://u:p@127.0.0.1:5432/postgres?host=prod.rds.example.com",
@@ -372,7 +425,12 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
         )
         existing_roles = _run_psql(
             base_url,
-            sql_cmd="SELECT rolname FROM pg_roles WHERE rolname IN ('enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner') ORDER BY rolname;",
+            sql_cmd=(
+                "SELECT rolname FROM pg_roles WHERE rolname IN ("
+                "'keycloak', 'forgejo', 'kern_owner', 'kern_node', "
+                "'enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner'"
+                ") ORDER BY rolname;"
+            ),
         )
         self.assertEqual(existing_roles.returncode, 0, existing_roles.stderr)
         self.assertEqual(
@@ -683,6 +741,20 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
             self.assertEqual(_run_psql(ent_owner_url, sql_cmd="SELECT 1;").returncode, 0)
         finally:
             _run_psql(base_url, sql_cmd="REVOKE niac1_ext_drift FROM enterprise_api; DROP ROLE IF EXISTS niac1_ext_drift;")
+
+        # M2 bidirectional membership audit: an unrelated role granted membership IN siegel_eigner must also fail closed!
+        rogue_mem_res = _run_psql(
+            base_url,
+            sql_cmd="CREATE ROLE niac1_rogue_member NOLOGIN; GRANT siegel_eigner TO niac1_rogue_member;",
+        )
+        self.assertEqual(rogue_mem_res.returncode, 0, rogue_mem_res.stderr)
+        try:
+            fail_rogue = _run_psql(base_url, sql_file=SQL_FILE, stdin_text=pw_ent_alt)
+            self.assertNotEqual(fail_rogue.returncode, 0, "rogue member granted siegel_eigner must fail bootstrap-enterprise.sql")
+            self.assertIn("not as declared", fail_rogue.stderr)
+            self.assertEqual(_run_psql(ent_owner_url, sql_cmd="SELECT 1;").returncode, 0)
+        finally:
+            _run_psql(base_url, sql_cmd="REVOKE siegel_eigner FROM niac1_rogue_member; DROP ROLE IF EXISTS niac1_rogue_member;")
 
         # 11. Clean up probe schemas explicitly and confirm final idempotent rerun succeeds cleanly.
         _drop_probe_schemas()

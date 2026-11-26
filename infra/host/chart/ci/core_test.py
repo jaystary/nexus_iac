@@ -2303,13 +2303,17 @@ class CoreHostChartTest(unittest.TestCase):
                 adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
                 adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": True, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "catalogConfigMap": "c", "catalogSyncDeadlineSeconds": 0}}],
             )),
-            ("seal-key-ver-zero-tpl", "sealKeyVersion must be an integer >= 1", True, lambda c: c["spec"]["core"].update(
+            ("seal-key-ver-zero-tpl", "sealKeyVersion must be an integer in 1..9007199254740991", True, lambda c: c["spec"]["core"].update(
                 adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
                 adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "sealKeyVersion": 0}}],
             )),
+            ("seal-key-ver-overflow-tpl", "sealKeyVersion must be an integer in 1..9007199254740991", True, lambda c: c["spec"]["core"].update(
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "sealKeyVersion": 9007199254740992}}],
+            )),
             ("schema-file-traversal-tpl", "rds.schemaFile", True, lambda c: c["spec"]["core"].update(
                 adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
-                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "schemaFile": ".."}}],
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "schemaFile": "..data"}}],
             )),
             ("catalog-file-slash-tpl", "rds.catalogFile", True, lambda c: c["spec"]["core"].update(
                 adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},

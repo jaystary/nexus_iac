@@ -90,6 +90,15 @@ BEGIN
            JOIN pg_roles mem ON mem.oid = m.member
            WHERE mem.rolname = 'enterprise_owner' AND r.rolname <> 'siegel_eigner'
        )
+       OR EXISTS (
+           SELECT 1
+           FROM pg_auth_members m
+           JOIN pg_roles r ON r.oid = m.roleid
+           JOIN pg_roles mem ON mem.oid = m.member
+           WHERE r.rolname IN ('enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner')
+             AND mem.rolname <> CURRENT_USER
+             AND NOT (r.rolname = 'siegel_eigner' AND mem.rolname = 'enterprise_owner')
+       )
        OR has_database_privilege('public', 'enterprise', 'CONNECT')
        OR EXISTS (
            SELECT 1

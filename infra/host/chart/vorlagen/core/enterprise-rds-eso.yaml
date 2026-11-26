@@ -47,11 +47,11 @@
 {{- $sealKeyVer := 1 }}
 {{- if hasKey $rds "sealKeyVersion" }}
 {{- if not (or (kindIs "int" $rds.sealKeyVersion) (kindIs "int64" $rds.sealKeyVersion) (kindIs "float64" $rds.sealKeyVersion)) }}
-{{- fail (printf "spec.core.adapters[%s].rds.sealKeyVersion must be an integer >= 1" $adapter.name) }}
+{{- fail (printf "spec.core.adapters[%s].rds.sealKeyVersion must be an integer in 1..9007199254740991" $adapter.name) }}
 {{- end }}
-{{- $sealKeyVer = int $rds.sealKeyVersion }}
-{{- if or (ne (float64 $sealKeyVer) (float64 $rds.sealKeyVersion)) (lt $sealKeyVer 1) }}
-{{- fail (printf "spec.core.adapters[%s].rds.sealKeyVersion must be an integer >= 1" $adapter.name) }}
+{{- $sealKeyVer = int64 $rds.sealKeyVersion }}
+{{- if or (ne (float64 $sealKeyVer) (float64 $rds.sealKeyVersion)) (lt $sealKeyVer 1) (gt $sealKeyVer 9007199254740991) }}
+{{- fail (printf "spec.core.adapters[%s].rds.sealKeyVersion must be an integer in 1..9007199254740991" $adapter.name) }}
 {{- end }}
 {{- end }}
 {{- $rdsReady := false }}
@@ -73,16 +73,16 @@
 {{- end }}
 {{- $schemaFile := "schema-bundle.json" }}
 {{- if hasKey $rds "schemaFile" }}
-{{- if or (not (kindIs "string" $rds.schemaFile)) (not (regexMatch "^[A-Za-z0-9._-]{1,128}$" $rds.schemaFile)) (eq $rds.schemaFile ".") (eq $rds.schemaFile "..") }}
-{{- fail (printf "spec.core.adapters[%s].rds.schemaFile %v must match ^[A-Za-z0-9._-]{1,128}$ and must not be '.' or '..'" $adapter.name $rds.schemaFile) }}
+{{- if or (not (kindIs "string" $rds.schemaFile)) (not (regexMatch "^[A-Za-z0-9._-]{1,128}$" $rds.schemaFile)) (eq $rds.schemaFile ".") (hasPrefix ".." $rds.schemaFile) }}
+{{- fail (printf "spec.core.adapters[%s].rds.schemaFile %v must match ^[A-Za-z0-9._-]{1,128}$ and must not be '.' or start with '..'" $adapter.name $rds.schemaFile) }}
 {{- end }}
 {{- $schemaFile = $rds.schemaFile }}
 {{- end }}
 {{- $catalogCm := $rds.catalogConfigMap | default "" }}
 {{- $catalogFile := "catalog.json" }}
 {{- if hasKey $rds "catalogFile" }}
-{{- if or (not (kindIs "string" $rds.catalogFile)) (not (regexMatch "^[A-Za-z0-9._-]{1,128}$" $rds.catalogFile)) (eq $rds.catalogFile ".") (eq $rds.catalogFile "..") }}
-{{- fail (printf "spec.core.adapters[%s].rds.catalogFile %v must match ^[A-Za-z0-9._-]{1,128}$ and must not be '.' or '..'" $adapter.name $rds.catalogFile) }}
+{{- if or (not (kindIs "string" $rds.catalogFile)) (not (regexMatch "^[A-Za-z0-9._-]{1,128}$" $rds.catalogFile)) (eq $rds.catalogFile ".") (hasPrefix ".." $rds.catalogFile) }}
+{{- fail (printf "spec.core.adapters[%s].rds.catalogFile %v must match ^[A-Za-z0-9._-]{1,128}$ and must not be '.' or start with '..'" $adapter.name $rds.catalogFile) }}
 {{- end }}
 {{- $catalogFile = $rds.catalogFile }}
 {{- end }}

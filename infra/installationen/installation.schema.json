@@ -1748,10 +1748,10 @@
                         "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
                       },
                       "schemaFile": {
-                        "description": "Filename inside schemaConfigMap passed as the positional bundle file argument to schema-migrate and catalog-sync (default schema-bundle.json).",
+                        "description": "Filename inside schemaConfigMap passed as the positional bundle file argument to schema-migrate and catalog-sync (default schema-bundle.json; must not be '.' or start with '..').",
                         "type": "string",
                         "pattern": "^[A-Za-z0-9._-]{1,128}$",
-                        "not": {"enum": [".", ".."]},
+                        "not": {"anyOf": [{"const": "."}, {"pattern": "^\\.\\."}]},
                         "default": "schema-bundle.json",
                         "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                       },
@@ -1764,10 +1764,10 @@
                         "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                       },
                       "catalogFile": {
-                        "description": "Filename inside catalogConfigMap passed as the second positional argument to catalog-sync (default catalog.json).",
+                        "description": "Filename inside catalogConfigMap passed as the second positional argument to catalog-sync (default catalog.json; must not be '.' or start with '..').",
                         "type": "string",
                         "pattern": "^[A-Za-z0-9._-]{1,128}$",
-                        "not": {"enum": [".", ".."]},
+                        "not": {"anyOf": [{"const": "."}, {"pattern": "^\\.\\."}]},
                         "default": "catalog.json",
                         "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                       },
@@ -1779,9 +1779,10 @@
                         "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                       },
                       "sealKeyVersion": {
-                        "description": "Write-only rotation counter for the enterprise adapter transaction seal key in Secrets Manager (fabrik/<factory>/<installation>/adapter-<name>/enterprise-seal-key, 64 lowercase hex digits encrypted under ebs_key_arn; ADAPTER_SEAL_KEY_FILE). Increment by 1 and apply infra/external-secrets to rotate without storing any secret in state.",
+                        "description": "Write-only rotation counter for the enterprise adapter transaction seal key in Secrets Manager (fabrik/<factory>/<installation>/adapter-<name>/enterprise-seal-key, 64 lowercase hex digits encrypted under ebs_key_arn; ADAPTER_SEAL_KEY_FILE). Increment by 1 and apply infra/external-secrets to rotate without storing any secret in state (bounded to safe JSON integer <= 9007199254740991).",
                         "type": "integer",
                         "minimum": 1,
+                        "maximum": 9007199254740991,
                         "default": 1,
                         "x-wirkung": {"kosten": "0.40 USD/month for one Secrets Manager secret plus KMS Decrypt calls", "riskClass": 2, "aenderbar": "jederzeit"}
                       },
