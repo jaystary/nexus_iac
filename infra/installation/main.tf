@@ -194,7 +194,37 @@ locals {
     }
   )
 
-  # Optional core block (SPEC.md 4.11, 5, 6.10, Issues #13, #49): emitted only when spec.core is declared.
+  # Optional dedicated non-stream scheduler runtime slot (SPEC.md 4.11, 5, Issue #120, nexus-workspaces SPEC.md §8.6):
+  # emitted only when spec.core is declared AND spec.core.schedulerChart (or non-empty spec.core.schedulers) is configured.
+  # Uses var.system_selector (eks.amazonaws.com/nodegroup=system-ondemand, matching core.adapters, controller, and kernel;
+  # system-ondemand carries zero <labelPrefix>/pool labels so no Stream pool can ever select it, basis_test.py).
+  installation_core_scheduler_runtime = var.core == null ? {} : (
+    var.core.schedulerChart == null && length(coalesce(var.core.schedulers, [])) == 0 ? {} : {
+      schedulerRuntime = {
+        schedulerChart     = "oci://${local.spiegel_base}/nexus-workspaces/charts/scheduler:${var.core.schedulerChart.version}@${var.core.schedulerChart.digest}"
+        spiffeHelperImage  = "${local.spiegel_base}/${local.mirror_by_tag["ghcr.io/spiffe/spiffe-helper:0.12.3"]}"
+        podSecurityVersion = "v${var.kubernetes_minor}"
+        nodeSelector       = var.system_selector
+      }
+    }
+  )
+  installation_core_schedulers = var.core == null ? {} : (
+    length(coalesce(var.core.schedulers, [])) == 0 ? {} : {
+      schedulers = [
+        for s in var.core.schedulers : merge(
+          {
+            name              = s.name
+            bindings          = s.bindings
+            startCapabilities = s.startCapabilities
+            adapters          = [for sa in s.adapters : { name = sa.name, port = sa.port }]
+          },
+          s.lifecycle != null ? { lifecycle = s.lifecycle } : {},
+        )
+      ]
+    }
+  )
+
+  # Optional core block (SPEC.md 4.11, 5, 6.10, Issues #13, #49, #120): emitted only when spec.core is declared.
   # workspace-controller queries core.metricsQuery directly with ?query=..., so /api/v1/query is appended to metrics_query_url.
   installation_core = var.core == null ? {} : {
     core = merge({
@@ -234,7 +264,7 @@ locals {
       spiffeTrustBundleConfigMap = var.spiffe_bundle_configmap
       metricsQuery               = "${trimsuffix(var.metrics_query_url, "/")}/api/v1/query"
       usageKinds                 = var.core.usageKinds
-    }, local.installation_core_adapters)
+    }, local.installation_core_adapters, local.installation_core_scheduler_runtime, local.installation_core_schedulers)
   }
 
   # Optional monthly epic budget enforcement switch (SPEC.md 6.12, workspace layer SPEC.md 9.8, nexus-workspaces#137).

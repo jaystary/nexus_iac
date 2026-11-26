@@ -98,6 +98,16 @@ inputs = {
     usageKinds     = local.spec.core.usageKinds
     adapterChart   = try(local.spec.core.adapterChart, null)
     adapters       = [for a in try([for x in local.spec.core.adapters : x], []) : { name = a.name, port = a.port }]
+    schedulerChart = try(local.spec.core.schedulerChart, null)
+    schedulers = [
+      for s in try([for x in local.spec.core.schedulers : x], []) : {
+        name              = s.name
+        lifecycle         = try(s.lifecycle, null)
+        bindings          = s.bindings
+        startCapabilities = s.startCapabilities
+        adapters          = [for sa in s.adapters : { name = sa.name, port = sa.port }]
+      }
+    ]
   } : null
   registry                 = dependency.cell.outputs.registry
   steuerung_selector       = dependency.cell.outputs.steuerung_selector

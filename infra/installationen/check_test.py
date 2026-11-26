@@ -1780,6 +1780,135 @@ class CoreKeys(unittest.TestCase):
                     )
                     self.assertEqual(check.manifest_findings([base / "installationen" / "harbor.yaml"], SCHEMA), [])
 
+    def test_non_stream_schedulers_pin_gates_and_validation(self):
+        """Verify spec.core.schedulers[] and spec.core.schedulerChart fail-closed pin gates (layer schema +
+        kernel installationAuthority) and all manifest/collision/adapter/Gate guards (NIAC-2 / C3, Issue #120)."""
+        import hashlib
+        import tempfile
+        from unittest import mock
+
+        self.assertEqual(check.schema_findings(SCHEMA), [])
+        # Current pinned schemas predate WS#154 core.schedulers and nexus-kernel installationAuthority.
+        self.assertFalse(check.layer_schema_supports_core_schedulers())
+        self.assertFalse(check.kernel_schema_supports_installation_authority())
+
+        def add_scheduler(spec, lifecycle="active"):
+            spec["core"] = sample_core()
+            spec["core"]["adapterChart"] = {"version": "0.1.0", "digest": "sha256:" + "d" * 64}
+            spec["core"]["adapters"] = [{"name": "enterprise-store", "port": 8443}]
+            spec["core"]["schedulerChart"] = {"version": "0.1.0", "digest": "sha256:" + "c" * 64}
+            spec["core"]["schedulers"] = [{
+                "name": "schedule-ticker",
+                "lifecycle": lifecycle,
+                "bindings": ["zeitplan-tick"],
+                "startCapabilities": ["vertragsfrist"],
+                "adapters": [{"name": "enterprise-store", "port": 8443}],
+            }]
+
+        # Against current pins, BOTH layer schema gate and kernel installationAuthority gate fire fail-closed.
+        raw_findings = findings(add_scheduler)
+        joined = "\n".join(raw_findings)
+        self.assertIn("defines installation.core.schedulers and installation.core.schedulerRuntime", joined)
+        self.assertIn("defines top-level installationAuthority", joined)
+
+        # Extend layer schema only: disabled scheduler passes layer gate while active scheduler still fails kernel gate.
+        layer_ext = json.loads(check.LAYER_SCHEMA.read_text(encoding="utf-8"))
+        layer_core_props = layer_ext["properties"]["installation"]["properties"]["core"]["properties"]
+        layer_core_props["schedulerRuntime"] = {"type": "object"}
+        layer_core_props["schedulers"] = {"type": "array"}
+
+        kernel_ext = json.loads(check.KERNEL_SCHEMA.read_text(encoding="utf-8"))
+        kernel_ext["properties"]["installationAuthority"] = {"type": "object"}
+
+        with tempfile.TemporaryDirectory(prefix="nw-sched-gates-") as td:
+            td_path = pathlib.Path(td)
+            layer_path = td_path / "layer.schema.json"
+            layer_path.write_text(json.dumps(layer_ext), encoding="utf-8")
+            kernel_path = td_path / "kernel.schema.json"
+            kernel_path.write_text(json.dumps(kernel_ext), encoding="utf-8")
+
+            with mock.patch.object(check, "LAYER_SCHEMA", layer_path):
+                self.assertTrue(check.layer_schema_supports_core_schedulers())
+                self.assertFalse(check.kernel_schema_supports_installation_authority())
+                self.assertEqual(findings(lambda s: add_scheduler(s, lifecycle="disabled")), [])
+                one(self, add_scheduler, "defines top-level installationAuthority")
+
+                with mock.patch.object(check, "KERNEL_SCHEMA", kernel_path):
+                    self.assertTrue(check.kernel_schema_supports_installation_authority())
+                    self.assertEqual(findings(add_scheduler), [])
+
+                    def missing_chart(spec):
+                        add_scheduler(spec)
+                        spec["core"].pop("schedulerChart")
+                    one(self, missing_chart, "spec.core.schedulerChart is required when spec.core.schedulers is non-empty")
+
+                    def dup_name(spec):
+                        add_scheduler(spec)
+                        spec["core"]["schedulers"].append(copy.deepcopy(spec["core"]["schedulers"][0]))
+                    self.assertTrue(any("unique" in f or "duplicated" in f for f in findings(dup_name)))
+
+                    def reserved_name(spec):
+                        add_scheduler(spec)
+                        spec["core"]["schedulers"][0]["name"] = "core"
+                    one(self, reserved_name, "collides with a reserved host namespace")
+
+                    def stream_collision(spec):
+                        add_scheduler(spec)
+                        spec["core"]["schedulers"][0]["name"] = "alpha"
+                    one(self, stream_collision, "collides with Stream")
+
+                    def adapter_collision(spec):
+                        add_scheduler(spec)
+                        spec["core"]["schedulers"][0]["name"] = "enterprise-store"
+                    one(self, adapter_collision, "collides with binding adapter")
+
+                    def undeclared_adapter(spec):
+                        add_scheduler(spec)
+                        spec["core"]["schedulers"][0]["adapters"] = [{"name": "missing-adapter", "port": 8443}]
+                    one(self, undeclared_adapter, "targets undeclared adapter")
+
+                    def mismatched_port(spec):
+                        add_scheduler(spec)
+                        spec["core"]["schedulers"][0]["adapters"] = [{"name": "enterprise-store", "port": 9443}]
+                    one(self, mismatched_port, "mismatches declared port")
+
+                    def reserved_spiffe_path(spec):
+                        add_scheduler(spec)
+                        spec["core"]["kernelPath"] = "scheduler/kernel"
+                    one(self, reserved_spiffe_path, "reserved scheduler/ SPIFFE path")
+
+                    def ctrl_ns_scheduler_prefix(spec):
+                        add_scheduler(spec)
+                        spec["workspaces"]["controller"]["namespace"] = "scheduler-ctrl"
+                    self.assertTrue(any("$.spec.workspaces.controller.namespace" in f for f in findings(ctrl_ns_scheduler_prefix)))
+
+                    def weakened_gate_class(spec):
+                        add_scheduler(spec)
+                        bundle = {
+                            "classes": {
+                                "adapters/*/adapter.yaml": 3,
+                                "adapters/*/binding.json": 2,
+                                "adapters/*/keys.json": 2,
+                                "budgets.yaml": 3,
+                                "enterprise/*": 3,
+                                "installation.yaml": 3,
+                                "kernel/enterprise.generated.yaml": 2,
+                                "schedulers/*/scheduler.yaml": 2,
+                                "tombstones.yaml": 3,
+                            },
+                            "names": {"evidenz.befugnis.grant": "int", "evidenz.code.approved": "int"},
+                            "required": {"authority": ["authority-no-grant"], "code": ["code-peer-approvals"]},
+                            "rules": [
+                                {"name": "code-peer-approvals", "gilt": 'art == "code"', "regel": "evidenz.code.approved >= 1", "meldung": "ok"},
+                                {"name": "authority-no-grant", "gilt": 'art == "authority"', "regel": "evidenz.befugnis.grant == 0", "meldung": "ok"},
+                            ],
+                        }
+                        spec["core"]["gate"] = {
+                            "digest": "sha256:" + hashlib.sha256(check._canonical_json_bytes(bundle)).hexdigest(),
+                            "rules": bundle,
+                        }
+                    one(self, weakened_gate_class, "schedulers/*/scheduler.yaml")
+
 
 class HarborExample(unittest.TestCase):
     def test_harbor_and_nordwind_pass_together_and_keep_distinct_data_classes(self):

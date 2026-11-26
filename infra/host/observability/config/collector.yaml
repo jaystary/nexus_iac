@@ -304,7 +304,7 @@ processors:
     logs:
       log_record:
         - 'resource.attributes["k8s.namespace.name"] != "core-gateway"'
-        - 'resource.attributes["gateway.name"] != "model-gateway"'
+        - 'resource.attributes["gateway.name"] != "model-gateway" and resource.attributes["gateway.name"] != "model-gateway-internal"'
         - 'attributes["stream"] == nil or not IsMatch(attributes["stream"], "^[a-z][a-z0-9-]{0,62}$")'
   transform/model_usage:
     error_mode: propagate
@@ -314,10 +314,14 @@ processors:
           - 'set(body, {})'
           - 'set(body["factory"], {{ .Values.factory | quote }})'
           - 'set(body["cell"], {{ .Values.installation | required "installation is the name of the installation" | quote }})'
+          - 'set(body["gateway"], resource.attributes["gateway.name"])'
           - 'set(body["stream"], attributes["stream"])'
           - 'set(body["invocation_id"], UUID())'
           - 'set(body["occurred_at"], attributes["occurred_at"]) where attributes["occurred_at"] != nil and attributes["occurred_at"] != ""'
           - 'set(body["occurred_at"], FormatTime(time, "%Y-%m-%dT%H:%M:%SZ")) where body["occurred_at"] == nil or body["occurred_at"] == ""'
+          - 'set(body["task"], attributes["task"]) where IsString(attributes["task"]) and IsMatch(attributes["task"], "^[A-Za-z0-9._:/#-]{1,128}$")'
+          - 'set(body["epic"], attributes["epic"]) where IsString(attributes["epic"]) and IsMatch(attributes["epic"], "^[A-Za-z0-9._:/#-]{1,128}$")'
+          - 'set(body["data_class"], attributes["data_class"]) where IsString(attributes["data_class"]) and IsMatch(attributes["data_class"], "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")'
           - 'set(body["provider"], attributes["provider"]) where attributes["provider"] != nil'
           - 'set(body["backend"], attributes["backend"]) where attributes["backend"] != nil'
           - 'set(body["model"], attributes["model"]) where attributes["model"] != nil'
@@ -329,7 +333,10 @@ processors:
           - 'set(body["tokens"], attributes["tokens"]) where attributes["tokens"] != nil'
           - 'set(body["streaming"], attributes["streaming"]) where attributes["streaming"] != nil'
           - 'set(body["http_status"], attributes["http_status"]) where attributes["http_status"] != nil'
-          - 'keep_keys(attributes, ["occurred_at", "stream", "provider", "backend", "model", "response_model", "input_tokens", "input_inclusive_tokens", "cached_input_tokens", "output_tokens", "tokens", "streaming", "http_status"])'
+          - 'delete_key(attributes, "task") where body["task"] == nil'
+          - 'delete_key(attributes, "epic") where body["epic"] == nil'
+          - 'delete_key(attributes, "data_class") where body["data_class"] == nil'
+          - 'keep_keys(attributes, ["occurred_at", "stream", "task", "epic", "data_class", "provider", "backend", "model", "response_model", "input_tokens", "input_inclusive_tokens", "cached_input_tokens", "output_tokens", "tokens", "streaming", "http_status"])'
       - context: resource
         statements:
           - 'keep_keys(attributes, ["k8s.namespace.name", "gateway.name"])'

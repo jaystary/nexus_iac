@@ -10,6 +10,7 @@ locals {
   installation_rings = try(local.spec.workspaces.rings, {})
   adapter_chart      = try(local.spec.core.adapterChart, null)
   core_adapters      = [for a in try([for x in local.spec.core.adapters : x], []) : { name = a.name, port = a.port }]
+  scheduler_chart    = try(local.spec.core.schedulerChart, null)
   connect_cfg        = try(local.spec.workspaces.connect, null)
   connect_secret     = local.connect_cfg == null ? null : coalesce(try(local.connect_cfg.credentialsSecretName, null), "workspace-connect-oauth2")
   app_domain         = try(local.spec.eintritt.appDomain, null)
@@ -24,6 +25,17 @@ locals {
       can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", local.adapter_chart.version)) &&
       can(regex("^sha256:[0-9a-f]{64}$", local.adapter_chart.digest)) &&
       local.adapter_chart.digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    )
+  )
+
+  scheduler_pin_valid = !local.core_schedulers_list_valid ? false : (
+    length(local.core_schedulers) == 0 && local.scheduler_chart == null
+    ? true
+    : (
+      local.scheduler_chart != null &&
+      can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", local.scheduler_chart.version)) &&
+      can(regex("^sha256:[0-9a-f]{64}$", local.scheduler_chart.digest)) &&
+      local.scheduler_chart.digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000"
     )
   )
 
@@ -44,6 +56,7 @@ locals {
   installation_chart_repo = "${local.ecr_pfad}spiegel/nexus-workspaces/charts/installation"
   boundary_chart_repo     = "${local.ecr_pfad}spiegel/nexus-workspaces/charts/boundary"
   adapter_chart_repo      = "${local.ecr_pfad}spiegel/nexus-workspaces/charts/adapter"
+  scheduler_chart_repo    = "${local.ecr_pfad}spiegel/nexus-workspaces/charts/scheduler"
   controller_image_repo   = "${local.ecr_pfad}spiegel/nexus-workspaces/workspace-controller"
   installation_ecr_check  = local.installation_ready && local.forgejo_ca != null && local.installation_pin_valid
 }
@@ -70,6 +83,12 @@ data "aws_ecr_image" "adapter_chart" {
   count           = local.installation_ecr_check && local.adapter_chart != null && local.adapter_pin_valid ? 1 : 0
   repository_name = local.adapter_chart_repo
   image_tag       = local.adapter_chart.version
+}
+
+data "aws_ecr_image" "scheduler_chart" {
+  count           = local.installation_ecr_check && local.scheduler_chart != null && local.scheduler_pin_valid ? 1 : 0
+  repository_name = local.scheduler_chart_repo
+  image_tag       = local.scheduler_chart.version
 }
 
 resource "helm_release" "installation" {
@@ -226,6 +245,14 @@ resource "helm_release" "installation" {
     precondition {
       condition     = local.adapter_chart == null || try(data.aws_ecr_image.adapter_chart[0].image_digest == local.adapter_chart.digest, false)
       error_message = "spec.core.adapterChart.digest does not match the digest stored in ECR under spiegel/nexus-workspaces/charts/adapter for that version."
+    }
+    precondition {
+      condition     = local.scheduler_pin_valid
+      error_message = "spec.core.schedulerChart {version, non-zero digest} is required and must be well-formed whenever spec.core.schedulers is non-empty or spec.core.schedulerChart is set."
+    }
+    precondition {
+      condition     = local.scheduler_chart == null || try(data.aws_ecr_image.scheduler_chart[0].image_digest == local.scheduler_chart.digest, false)
+      error_message = "spec.core.schedulerChart.digest does not match the digest stored in ECR under spiegel/nexus-workspaces/charts/scheduler for that version."
     }
   }
 

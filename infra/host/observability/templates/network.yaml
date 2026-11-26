@@ -62,12 +62,16 @@ spec:
               - {key: vcluster.loft.sh/managed-by, operator: Exists}
       ports: [{protocol: TCP, port: 4320}]
     {{- if .Values.costBucket }}
-    # Dedicated OTLP/HTTP port for model usage logs: admits ONLY core-gateway/model-gateway (never Stream pods, Issue #106).
+    # Dedicated OTLP/HTTP port for model usage logs: admits ONLY core-gateway/{model-gateway,model-gateway-internal} (never Stream pods, Issues #106, #120).
     - from:
         - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: core-gateway}
           podSelector:
             matchLabels: {gateway.networking.k8s.io/gateway-name: model-gateway}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: core-gateway}
+          podSelector:
+            matchLabels: {gateway.networking.k8s.io/gateway-name: model-gateway-internal}
       ports: [{protocol: TCP, port: 4321}]
     {{- end }}
     {{- else }}

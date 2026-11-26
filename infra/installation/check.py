@@ -685,6 +685,150 @@ class InstallationRootTests(unittest.TestCase):
             self.assertNotEqual(rc_b, 0, f"expected OpenTofu validation failure for {label}")
             self.assertIn(expected, err_b, f"{label}: missing {expected!r} in {err_b}")
 
+    def _ws154_scheduler_extended_schema(self, tmp_dir: pathlib.Path) -> pathlib.Path:
+        """Return a Draft 2020-12 copy of the pinned schema extended with WS#154 core.schedulerRuntime and core.schedulers."""
+        schema = copy.deepcopy(json.loads(SCHEMA_FILE.read_text(encoding="utf-8")))
+        schema["$defs"]["schedulerName"] = {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 45,
+            "pattern": r"^[a-z](?:[a-z0-9-]{0,43}[a-z0-9])?$",
+        }
+        schema["$defs"]["coreSchedulerRuntime"] = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["schedulerChart", "spiffeHelperImage", "podSecurityVersion", "nodeSelector"],
+            "properties": {
+                "schedulerChart": {"$ref": "#/$defs/ociChartRef", "not": {"pattern": "@sha256:0{64}$"}},
+                "spiffeHelperImage": {"$ref": "#/$defs/pinnedImageRef", "not": {"pattern": "@sha256:0{64}$"}},
+                "podSecurityVersion": {"type": "string", "pattern": r"^v1\.(?:29|[3-9][0-9])$"},
+                "nodeSelector": {"$ref": "#/$defs/k8sLabelMap"},
+            },
+        }
+        schema["$defs"]["coreScheduler"] = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["name", "bindings", "startCapabilities", "adapters"],
+            "properties": {
+                "name": {"$ref": "#/$defs/schedulerName"},
+                "lifecycle": {"type": "string", "enum": ["active", "disabled"]},
+                "bindings": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "uniqueItems": True,
+                    "items": {"$ref": "#/$defs/dnsLabel"},
+                },
+                "startCapabilities": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "uniqueItems": True,
+                    "items": {"$ref": "#/$defs/dnsLabel"},
+                },
+                "adapters": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 32,
+                    "uniqueItems": True,
+                    "items": {"$ref": "#/$defs/coreAdapterDeclared"},
+                },
+            },
+        }
+        core_props = schema["properties"]["installation"]["properties"]["core"]["properties"]
+        core_props["schedulerRuntime"] = {"$ref": "#/$defs/coreSchedulerRuntime"}
+        core_props["schedulers"] = {
+            "type": "array",
+            "maxItems": 64,
+            "items": {"$ref": "#/$defs/coreScheduler"},
+        }
+        out_path = tmp_dir / "installation-ws154.schema.json"
+        out_path.write_text(json.dumps(schema), encoding="utf-8")
+        return out_path
+
+    def test_non_stream_schedulers_render_disjoint_node_selector_and_parity(self):
+        """Verify installation.core.{schedulerRuntime,schedulers} emission, mathematical nodeSelector disjointness
+        against pools.{shared,controlPlane} (matching infra/cell/eks.tf labels), pinned-schema refusal, and
+        OpenTofu validation guards (NIAC-2 / C3, Issue #120)."""
+        manifest = second_installation_manifest()
+        manifest["spec"]["core"] = {
+            "kernelReady": True,
+            "kernelAudience": "nexus-kernel",
+            "kernelPath": "core/kernel",
+            "controllerPath": "core/workspace-controller",
+            "tokenProxyPath": "/oidc/token",
+            "usageKinds": {
+                "cpu": {"name": "workspace-cpu", "unit": "mcpu-s"},
+                "memory": {"name": "workspace-memory", "unit": "mib-s"},
+                "storage": {"name": "workspace-storage", "unit": "gib-h"},
+                "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
+            },
+            "kernelChart": {
+                "commit": "e91d8e064203493dc288b13484c86234a773a49c",
+                "version": "0.2.3",
+                "digest": "sha256:" + "a" * 64,
+            },
+            "kernelImage": {"tag": "0.2.3-e91d8e0", "digest": "sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236"},
+            "signer": {"kms": True, "key": "node-1"},
+            "adapterChart": {"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+            "adapters": [{"name": "enterprise-store", "port": 8443}],
+            "schedulerChart": {"version": "0.1.0", "digest": "sha256:" + "c" * 64},
+            "schedulers": [
+                {
+                    "name": "schedule-ticker",
+                    "lifecycle": "active",
+                    "bindings": ["zeitplan-tick"],
+                    "startCapabilities": ["vertragsfrist"],
+                    "adapters": [{"name": "enterprise-store", "port": 8443}],
+                }
+            ],
+        }
+        inputs = self._render_manifest_inputs(manifest)
+        rc, rendered, err = render_with_tofu(self.tofu, inputs)
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("nordwind", rendered)
+
+        with tempfile.TemporaryDirectory(prefix="nw-inst-sched-") as tmp:
+            tmp_path = pathlib.Path(tmp)
+            # Current pinned schema refuses core.schedulerRuntime / core.schedulers fail-closed.
+            jv_pin_rc, jv_pin_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+            self.assertNotEqual(jv_pin_rc, 0)
+            self.assertIn("scheduler", jv_pin_out)
+
+            ws154_schema = self._ws154_scheduler_extended_schema(tmp_path)
+            jv_rc, jv_out = jv_validate(self.jv, ws154_schema, rendered)
+            self.assertEqual(jv_rc, 0, jv_out)
+
+            inst = yaml.safe_load(rendered)["installation"]
+            rt = inst["core"]["schedulerRuntime"]
+            self.assertEqual(
+                rt["schedulerChart"],
+                "oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/spiegel/nexus-workspaces/charts/scheduler:0.1.0@sha256:" + "c" * 64,
+            )
+            self.assertEqual(rt["podSecurityVersion"], "v1.36")
+            self.assertEqual(rt["nodeSelector"], {"eks.amazonaws.com/nodegroup": "system-ondemand"})
+            self.assertNotEqual(rt["nodeSelector"], inst["pools"]["shared"]["nodeSelector"])
+            self.assertNotEqual(rt["nodeSelector"], inst["pools"]["controlPlane"]["nodeSelector"])
+            self.assertNotIn(f"{inst['labelPrefix']}/pool", rt["nodeSelector"])
+            self.assertEqual(inst["core"]["schedulers"], manifest["spec"]["core"]["schedulers"])
+
+        # Negative OpenTofu variable validation guards for core.schedulers.
+        for label, mutate in (
+            ("missing-scheduler-chart", lambda inp: inp["core"].update(schedulerChart=None)),
+            ("zero-scheduler-chart-digest", lambda inp: inp["core"].update(schedulerChart={"version": "0.1.0", "digest": "sha256:" + "0" * 64})),
+            ("dup-scheduler-name", lambda inp: inp["core"]["schedulers"].append(copy.deepcopy(inp["core"]["schedulers"][0]))),
+            ("undeclared-adapter", lambda inp: inp["core"]["schedulers"][0].update(adapters=[{"name": "ghost", "port": 8443}])),
+            ("mismatched-adapter-port", lambda inp: inp["core"]["schedulers"][0].update(adapters=[{"name": "enterprise-store", "port": 9999}])),
+            ("adapter-name-collision", lambda inp: inp["core"]["schedulers"][0].update(name="enterprise-store")),
+            ("stream-name-collision", lambda inp: inp["core"]["schedulers"][0].update(name="versand")),
+            ("invalid-lifecycle", lambda inp: inp["core"]["schedulers"][0].update(lifecycle="paused")),
+        ):
+            bad_inputs = copy.deepcopy(inputs)
+            mutate(bad_inputs)
+            rc_b, _, err_b = render_with_tofu(self.tofu, bad_inputs)
+            self.assertNotEqual(rc_b, 0, f"expected OpenTofu validation failure for {label}")
+            self.assertIn("core.schedulers", err_b, f"{label}: missing core.schedulers in {err_b}")
+
     def test_negative_removed_core_key_fails_naming_key(self):
         main_tf = (ROOT_DIR / "main.tf").read_text(encoding="utf-8")
         mutated = re.sub(r'(?m)^\s*metricsQuery\s*=.*\n', "", main_tf)

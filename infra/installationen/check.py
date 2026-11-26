@@ -28,6 +28,7 @@ LAYER_PIN = HERE.parent / "installation" / "schema" / "PIN.json"
 LAYER_SCHEMA = HERE.parent / "installation" / "schema" / "installation.schema.json"
 KERNEL_PIN = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "PIN.json"
 KERNEL_CHART = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "Chart.yaml.pinned"
+KERNEL_SCHEMA = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "values.schema.json"
 AENDERBAR = ("jederzeit", "mit-neuaufbau", "nie")
 # shortcut: a throw-away Cell is rolled out at most 14 days before its end (Vorschlag), until the owner sets the longest proof run.
 ENDE_TAGE = 14
@@ -429,6 +430,9 @@ W1_ADAPTER_GATE_CLASS_FLOORS = (
     ("adapters/*/binding.json", 2),
     ("adapters/*/keys.json", 2),
 )
+W3_SCHEDULER_GATE_CLASS_FLOORS = (
+    ("schedulers/*/scheduler.yaml", 3),
+)
 
 
 def _validate_operator_call(name, idx, entry, ctrl_spiffe, stream_prefix, stream_pattern, factory):
@@ -571,6 +575,22 @@ def layer_schema_supports_gateway_appproject(schema_path=None):
     path = LAYER_SCHEMA if schema_path is None else pathlib.Path(schema_path)
     schema = json.loads(path.read_text(encoding="utf-8"))
     return isinstance(dig(schema, "properties", "installation", "properties", "budgets"), dict)
+
+
+def layer_schema_supports_core_schedulers(schema_path=None):
+    """True once the pinned layer schema defines installation.core.schedulers and installation.core.schedulerRuntime
+    (landing alongside WS-ENT-3 / nexus-workspaces#150)."""
+    path = LAYER_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    core_props = dig(schema, "properties", "installation", "properties", "core", "properties")
+    return isinstance(dig(core_props, "schedulers"), dict) and isinstance(dig(core_props, "schedulerRuntime"), dict)
+
+
+def kernel_schema_supports_installation_authority(schema_path=None):
+    """True once the pinned nexus-kernel values.schema.json defines top-level installationAuthority."""
+    path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    return isinstance(dig(schema, "properties", "installationAuthority"), dict)
 
 
 def kernel_pin_commit():
@@ -808,6 +828,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(f"{name}: spec.core.{field_name} {sp_path!r} must not use reserved stream/ SPIFFE path")
                 if sp_path == "adapter" or sp_path.startswith("adapter/"):
                     out.append(f"{name}: spec.core.{field_name} {sp_path!r} must not use reserved adapter/ SPIFFE path")
+                if sp_path == "scheduler" or sp_path.startswith("scheduler/"):
+                    out.append(f"{name}: spec.core.{field_name} {sp_path!r} must not use reserved scheduler/ SPIFFE path")
                 if ".." in sp_path.split("/"):
                     out.append(f"{name}: spec.core.{field_name} {sp_path!r} must not contain '..' segments")
         if isinstance(k_path, str) and isinstance(c_path, str) and k_path == c_path:
@@ -1142,6 +1164,90 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(
                         f"{name}: spec.core.gate.rules.classes[{cls_key!r}] must be >= {min_cls} "
                         "when W1 binding adapters (spec.core.adapters / spec.core.adapterChart) are enabled"
+                    )
+        schedulers = core.get("schedulers")
+        scheduler_chart = core.get("schedulerChart")
+        has_schedulers_slot = isinstance(scheduler_chart, dict) or (isinstance(schedulers, list) and len(schedulers) > 0)
+        if not layer_schema_supports_core_schedulers():
+            pin_commit = layer_pin_commit()
+            if scheduler_chart is not None:
+                out.append(
+                    f"{name}: spec.core.schedulerChart is refused until the pinned layer schema "
+                    f"(infra/installation/schema/installation.schema.json, commit {pin_commit}) defines "
+                    "installation.core.schedulers and installation.core.schedulerRuntime"
+                )
+            if isinstance(schedulers, list) and len(schedulers) > 0:
+                out.append(
+                    f"{name}: spec.core.schedulers is refused until the pinned layer schema "
+                    f"(infra/installation/schema/installation.schema.json, commit {pin_commit}) defines "
+                    "installation.core.schedulers and installation.core.schedulerRuntime"
+                )
+        declared_streams = set(s for s in (dig(spec, "identity", "streams") or []) if isinstance(s, str))
+        declared_adapters_by_name = {
+            a["name"]: a["port"]
+            for a in (adapters if isinstance(adapters, list) else [])
+            if isinstance(a, dict) and isinstance(a.get("name"), str) and isinstance(a.get("port"), int) and not isinstance(a.get("port"), bool)
+        }
+        if isinstance(schedulers, list):
+            if schedulers and not isinstance(scheduler_chart, dict):
+                out.append(f"{name}: spec.core.schedulerChart is required when spec.core.schedulers is non-empty")
+            seen_scheduler_names = set()
+            has_active_scheduler = False
+            for idx, entry in enumerate(schedulers):
+                if not isinstance(entry, dict):
+                    continue
+                s_name = entry.get("name")
+                s_lifecycle = entry.get("lifecycle", "active")
+                if s_lifecycle == "active":
+                    has_active_scheduler = True
+                if isinstance(s_name, str):
+                    if s_name in seen_scheduler_names:
+                        out.append(f"{name}: spec.core.schedulers[{idx}].name {s_name!r} is duplicated")
+                    seen_scheduler_names.add(s_name)
+                    if s_name in RESERVED_HOST_NAMESPACES or (isinstance(ctrl_ns, str) and s_name == ctrl_ns):
+                        out.append(f"{name}: spec.core.schedulers[{idx}].name {s_name!r} collides with a reserved host namespace")
+                    if s_name in declared_streams:
+                        out.append(f"{name}: spec.core.schedulers[{idx}].name {s_name!r} collides with Stream {s_name!r} in spec.identity.streams")
+                    if s_name in declared_adapters_by_name:
+                        out.append(f"{name}: spec.core.schedulers[{idx}].name {s_name!r} collides with binding adapter {s_name!r} in spec.core.adapters")
+                s_adapters = entry.get("adapters")
+                if isinstance(s_adapters, list):
+                    seen_sa_names = set()
+                    for sa_idx, sa in enumerate(s_adapters):
+                        if not isinstance(sa, dict):
+                            continue
+                        sa_name = sa.get("name")
+                        sa_port = sa.get("port")
+                        if isinstance(sa_name, str):
+                            if sa_name in seen_sa_names:
+                                out.append(f"{name}: spec.core.schedulers[{idx}].adapters[{sa_idx}].name {sa_name!r} is duplicated")
+                            seen_sa_names.add(sa_name)
+                            if sa_name not in declared_adapters_by_name:
+                                out.append(
+                                    f"{name}: spec.core.schedulers[{idx}].adapters[{sa_idx}] targets undeclared adapter "
+                                    f"{sa_name!r} not in spec.core.adapters"
+                                )
+                            elif isinstance(sa_port, int) and not isinstance(sa_port, bool) and sa_port != declared_adapters_by_name[sa_name]:
+                                out.append(
+                                    f"{name}: spec.core.schedulers[{idx}].adapters[{sa_idx}] port {sa_port} mismatches "
+                                    f"declared port {declared_adapters_by_name[sa_name]} for adapter {sa_name!r}"
+                                )
+            if has_active_scheduler and not kernel_schema_supports_installation_authority():
+                k_commit = kernel_pin_commit()
+                k_ver = kernel_pin_version()
+                out.append(
+                    f"{name}: active spec.core.schedulers is refused until the pinned nexus-kernel schema "
+                    f"(infra/host/chart/ci/kernel-contract/values.schema.json, chart {k_ver} @ {k_commit[:7]}) "
+                    "defines top-level installationAuthority"
+                )
+        if has_schedulers_slot and isinstance(gate, dict) and isinstance(gate.get("rules"), dict):
+            cls_map = gate["rules"].get("classes")
+            for cls_key, min_cls in W3_SCHEDULER_GATE_CLASS_FLOORS:
+                got_cls = cls_map.get(cls_key) if isinstance(cls_map, dict) else None
+                if not isinstance(got_cls, int) or isinstance(got_cls, bool) or got_cls < min_cls:
+                    out.append(
+                        f"{name}: spec.core.gate.rules.classes[{cls_key!r}] must be >= {min_cls} "
+                        "when non-stream schedulers (spec.core.schedulers / spec.core.schedulerChart) are enabled"
                     )
     kosten = spec.get("kosten")
     if isinstance(kosten, dict):

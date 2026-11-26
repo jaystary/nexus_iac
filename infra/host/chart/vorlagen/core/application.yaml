@@ -11,8 +11,8 @@
 {{- if .Values.spec.core }}
 {{- $core := .Values.spec.core }}
 {{- $ctrlNs := dig "workspaces" "controller" "namespace" "workspace-controller" .Values.spec }}
-{{- if or (eq $ctrlNs "core") (eq $ctrlNs "core-gateway") (hasPrefix "stream-" $ctrlNs) (hasPrefix "adapter-" $ctrlNs) }}
-{{- fail (printf "spec.workspaces.controller.namespace %q must not collide with reserved host/stream/adapter namespaces" $ctrlNs) }}
+{{- if or (eq $ctrlNs "core") (eq $ctrlNs "core-gateway") (hasPrefix "stream-" $ctrlNs) (hasPrefix "adapter-" $ctrlNs) (hasPrefix "scheduler-" $ctrlNs) }}
+{{- fail (printf "spec.workspaces.controller.namespace %q must not collide with reserved host/stream/adapter/scheduler namespaces" $ctrlNs) }}
 {{- end }}
 {{- range $pathField := list (list "kernelPath" $core.kernelPath) (list "controllerPath" $core.controllerPath) }}
 {{- $pfName := index $pathField 0 }}
@@ -23,6 +23,9 @@
 {{- if or (eq $pfVal "adapter") (hasPrefix "adapter/" $pfVal) }}
 {{- fail (printf "spec.core.%s %q must not use reserved adapter/ SPIFFE path" $pfName $pfVal) }}
 {{- end }}
+{{- if or (eq $pfVal "scheduler") (hasPrefix "scheduler/" $pfVal) }}
+{{- fail (printf "spec.core.%s %q must not use reserved scheduler/ SPIFFE path" $pfName $pfVal) }}
+{{- end }}
 {{- end }}
 {{- $adapters := $core.adapters | default list }}
 {{- $hasAdaptersSlot := or (gt (len $adapters) 0) (not (empty $core.adapterChart)) }}
@@ -32,12 +35,14 @@
 {{- $reservedNamespaces := list "agentgateway-system" "argocd" "cert-manager" "core" "core-gateway" "default" "external-secrets" "karpenter" "kata-system" "kube-node-lease" "kube-public" "kube-system" "observability" "spire" "zentrale" }}
 {{- $declaredStreams := dig "identity" "streams" (list) .Values.spec }}
 {{- $seenAdapters := dict }}
+{{- $adapterPorts := dict }}
 {{- range $adapter := $adapters }}
 {{- $aName := $adapter.name }}
 {{- if hasKey $seenAdapters $aName }}
 {{- fail (printf "spec.core.adapters duplicates adapter name %q" $aName) }}
 {{- end }}
 {{- $_ := set $seenAdapters $aName true }}
+{{- $_ := set $adapterPorts $aName (int $adapter.port) }}
 {{- if or (has $aName $reservedNamespaces) (eq $aName $ctrlNs) }}
 {{- fail (printf "spec.core.adapters name %q collides with a reserved host namespace" $aName) }}
 {{- end }}
@@ -45,6 +50,127 @@
 {{- fail (printf "spec.core.adapters name %q collides with Stream %q in spec.identity.streams" $aName $aName) }}
 {{- end }}
 {{- end }}
+{{- $rawSchedulers := list }}
+{{- if hasKey $core "schedulers" }}
+{{- if not (kindIs "slice" $core.schedulers) }}
+{{- fail "spec.core.schedulers must be a list" }}
+{{- end }}
+{{- $rawSchedulers = $core.schedulers }}
+{{- end }}
+{{- if gt (len $rawSchedulers) 64 }}
+{{- fail (printf "spec.core.schedulers exceeds maximum 64 entries (got %d)" (len $rawSchedulers)) }}
+{{- end }}
+{{- $hasSchedulerChart := and (hasKey $core "schedulerChart") (not (kindIs "invalid" $core.schedulerChart)) }}
+{{- if $hasSchedulerChart }}
+{{- if not (kindIs "map" $core.schedulerChart) }}
+{{- fail "spec.core.schedulerChart must be a mapping" }}
+{{- end }}
+{{- $scVer := toString ($core.schedulerChart.version | default "") }}
+{{- $scDig := toString ($core.schedulerChart.digest | default "") }}
+{{- if not (regexMatch "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$" $scVer) }}
+{{- fail (printf "spec.core.schedulerChart.version %q is not a valid semver version" $scVer) }}
+{{- end }}
+{{- if or (not (regexMatch "^sha256:[0-9a-f]{64}$" $scDig)) (eq $scDig "sha256:0000000000000000000000000000000000000000000000000000000000000000") }}
+{{- fail (printf "spec.core.schedulerChart.digest %q must be a non-zero sha256 digest" $scDig) }}
+{{- end }}
+{{- end }}
+{{- $hasSchedulersSlot := or (gt (len $rawSchedulers) 0) $hasSchedulerChart }}
+{{- if and (gt (len $rawSchedulers) 0) (not $hasSchedulerChart) }}
+{{- fail "spec.core.schedulerChart is required when spec.core.schedulers is non-empty" }}
+{{- end }}
+{{- $seenSchedulers := dict }}
+{{- $activeSchedulerNames := list }}
+{{- $activeSchedulersByName := dict }}
+{{- range $sIdx, $sc := $rawSchedulers }}
+{{- if not (kindIs "map" $sc) }}
+{{- fail (printf "spec.core.schedulers[%d] must be a mapping" $sIdx) }}
+{{- end }}
+{{- $sName := $sc.name }}
+{{- if or (not (kindIs "string" $sName)) (not (regexMatch "^[a-z]([a-z0-9-]{0,43}[a-z0-9])?$" $sName)) }}
+{{- fail (printf "spec.core.schedulers[%d].name %q must be a 1..=45 char RFC 1035 label" $sIdx $sName) }}
+{{- end }}
+{{- if hasKey $seenSchedulers $sName }}
+{{- fail (printf "spec.core.schedulers duplicates scheduler name %q" $sName) }}
+{{- end }}
+{{- $_ := set $seenSchedulers $sName true }}
+{{- if or (has $sName $reservedNamespaces) (eq $sName $ctrlNs) }}
+{{- fail (printf "spec.core.schedulers name %q collides with a reserved host namespace" $sName) }}
+{{- end }}
+{{- if has $sName $declaredStreams }}
+{{- fail (printf "spec.core.schedulers name %q collides with Stream %q in spec.identity.streams" $sName $sName) }}
+{{- end }}
+{{- if hasKey $seenAdapters $sName }}
+{{- fail (printf "spec.core.schedulers name %q collides with binding adapter %q in spec.core.adapters" $sName $sName) }}
+{{- end }}
+{{- $sLifecycle := "active" }}
+{{- if hasKey $sc "lifecycle" }}
+{{- if not (kindIs "string" $sc.lifecycle) }}
+{{- fail (printf "spec.core.schedulers[%d].lifecycle must be a string" $sIdx) }}
+{{- end }}
+{{- $sLifecycle = $sc.lifecycle }}
+{{- end }}
+{{- if not (has $sLifecycle (list "active" "disabled")) }}
+{{- fail (printf "spec.core.schedulers[%d].lifecycle %q must be active or disabled" $sIdx $sLifecycle) }}
+{{- end }}
+{{- if or (not (hasKey $sc "bindings")) (not (kindIs "slice" $sc.bindings)) (eq (len $sc.bindings) 0) (gt (len $sc.bindings) 64) }}
+{{- fail (printf "spec.core.schedulers[%d].bindings must be a non-empty list of 1..=64 DNS labels" $sIdx) }}
+{{- end }}
+{{- $seenBindings := dict }}
+{{- range $bIdx, $b := $sc.bindings }}
+{{- if or (not (kindIs "string" $b)) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $b)) }}
+{{- fail (printf "spec.core.schedulers[%d].bindings[%d] %q must be a valid DNS label" $sIdx $bIdx $b) }}
+{{- end }}
+{{- if hasKey $seenBindings $b }}
+{{- fail (printf "spec.core.schedulers[%d].bindings duplicates %q" $sIdx $b) }}
+{{- end }}
+{{- $_ := set $seenBindings $b true }}
+{{- end }}
+{{- if or (not (hasKey $sc "startCapabilities")) (not (kindIs "slice" $sc.startCapabilities)) (eq (len $sc.startCapabilities) 0) (gt (len $sc.startCapabilities) 64) }}
+{{- fail (printf "spec.core.schedulers[%d].startCapabilities must be a non-empty list of 1..=64 DNS labels" $sIdx) }}
+{{- end }}
+{{- $seenCaps := dict }}
+{{- range $cIdx, $c := $sc.startCapabilities }}
+{{- if or (not (kindIs "string" $c)) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $c)) }}
+{{- fail (printf "spec.core.schedulers[%d].startCapabilities[%d] %q must be a valid DNS label" $sIdx $cIdx $c) }}
+{{- end }}
+{{- if hasKey $seenCaps $c }}
+{{- fail (printf "spec.core.schedulers[%d].startCapabilities duplicates %q" $sIdx $c) }}
+{{- end }}
+{{- $_ := set $seenCaps $c true }}
+{{- end }}
+{{- if or (not (hasKey $sc "adapters")) (not (kindIs "slice" $sc.adapters)) (eq (len $sc.adapters) 0) (gt (len $sc.adapters) 32) }}
+{{- fail (printf "spec.core.schedulers[%d].adapters must be a non-empty list of 1..=32 declared adapters" $sIdx) }}
+{{- end }}
+{{- $seenSchedAdapters := dict }}
+{{- range $saIdx, $sa := $sc.adapters }}
+{{- if not (kindIs "map" $sa) }}
+{{- fail (printf "spec.core.schedulers[%d].adapters[%d] must be a mapping" $sIdx $saIdx) }}
+{{- end }}
+{{- $saName := $sa.name }}
+{{- if or (not (kindIs "string" $saName)) (not (hasKey $adapterPorts $saName)) }}
+{{- fail (printf "spec.core.schedulers[%d].adapters[%d] targets undeclared adapter %q not in spec.core.adapters" $sIdx $saIdx $saName) }}
+{{- end }}
+{{- if hasKey $seenSchedAdapters $saName }}
+{{- fail (printf "spec.core.schedulers[%d].adapters duplicates adapter %q" $sIdx $saName) }}
+{{- end }}
+{{- $_ := set $seenSchedAdapters $saName true }}
+{{- if or (not (hasKey $sa "port")) (kindIs "bool" $sa.port) (kindIs "string" $sa.port) (kindIs "invalid" $sa.port) }}
+{{- fail (printf "spec.core.schedulers[%d].adapters[%d].port must be an integer" $sIdx $saIdx) }}
+{{- end }}
+{{- $saPort := int $sa.port }}
+{{- if ne (float64 $saPort) (float64 $sa.port) }}
+{{- fail (printf "spec.core.schedulers[%d].adapters[%d].port must be an integer" $sIdx $saIdx) }}
+{{- end }}
+{{- if ne $saPort (index $adapterPorts $saName) }}
+{{- fail (printf "spec.core.schedulers[%d].adapters[%d] port %d mismatches declared port %d for adapter %q" $sIdx $saIdx $saPort (index $adapterPorts $saName) $saName) }}
+{{- end }}
+{{- end }}
+{{- if eq $sLifecycle "active" }}
+{{- $activeSchedulerNames = append $activeSchedulerNames $sName }}
+{{- $_ := set $activeSchedulersByName $sName $sc }}
+{{- end }}
+{{- end }}
+{{- $activeSchedulerNames = $activeSchedulerNames | sortAlpha }}
 {{- $moduleConfigMaps := list }}
 {{- $seenModuleConfigMaps := dict }}
 {{- $rawModuleConfigMaps := dig "modules" "configMaps" (list) $core }}
@@ -105,6 +231,7 @@
         "enterprise/*" 3
         "installation.yaml" 3
         "kernel/enterprise.generated.yaml" 2
+        "schedulers/*/scheduler.yaml" 3
         "tombstones.yaml" 3)
       "names" (dict
         "evidenz.befugnis.grant" "int"
@@ -204,6 +331,12 @@
 {{- if or (not (hasKey $cls $k)) (lt (int (index $cls $k)) $min) }}
 {{- fail (printf "spec.core.gate.rules.classes[%q] must be >= %d when W1 binding adapters are enabled" $k $min) }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- if $hasSchedulersSlot }}
+{{- $sClsKey := "schedulers/*/scheduler.yaml" }}
+{{- if or (not (hasKey $cls $sClsKey)) (lt (int (index $cls $sClsKey)) 3) }}
+{{- fail (printf "spec.core.gate.rules.classes[%q] must be >= 3 when non-stream schedulers are enabled" $sClsKey) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -307,6 +440,25 @@
 {{- end }}
 {{- $_ := set $seenInstCalls $itemKey true }}
 {{- $instCalls = append $instCalls $item }}
+{{- end }}
+{{- /* Active non-stream schedulers (SPEC 4.11, Issue #120, nexus-workspaces SPEC.md §8.6): deterministic Layer-2
+       installationCalls (call: inbound) and installationAuthority.start[] (no kind key); disabled revokes immediately. */ -}}
+{{- $instAuthStart := list }}
+{{- range $sName := $activeSchedulerNames }}
+{{- $sc := index $activeSchedulersByName $sName }}
+{{- $sSpiffe := printf "spiffe://%s/scheduler/%s" $td $sName }}
+{{- range $b := ($sc.bindings | sortAlpha) }}
+{{- $item := dict "subject" $sSpiffe "call" "inbound" "capability" "" "object_type" $b }}
+{{- $itemKey := $item | toJson }}
+{{- if hasKey $seenInstCalls $itemKey }}
+{{- fail (printf "spec.core.schedulers duplicates installationCalls entry (%q, inbound, %q)" $sSpiffe $b) }}
+{{- end }}
+{{- $_ := set $seenInstCalls $itemKey true }}
+{{- $instCalls = append $instCalls $item }}
+{{- end }}
+{{- range $cap := ($sc.startCapabilities | sortAlpha) }}
+{{- $instAuthStart = append $instAuthStart (dict "subject" $sSpiffe "capability" $cap) }}
+{{- end }}
 {{- end }}
 # core-guards: rds={{ $rdsHost }} ca={{ if contains "<<rueck:" $caGuard }}{{ $caGuard }}{{ else }}ready{{ end }} signer={{ if $isKms }}{{ if or (contains "<<rueck:" $signerRegion) (contains "<<rueck:" $signerServiceKey) (contains "<<rueck:" $keyListJson) }}<<rueck:kernSigner>>{{ else }}kms-ready{{ end }}{{ else }}{{ if contains "<<rueck:" $signerEndpoint }}{{ $signerEndpoint }}{{ else }}ready{{ end }}{{ end }}
 apiVersion: argoproj.io/v1alpha1
@@ -468,6 +620,11 @@ spec:
           {{- else }}
           installationCalls: []
           {{- end }}
+          {{- if $instAuthStart }}
+          installationAuthority:
+            start:
+{{- toYaml $instAuthStart | nindent 14 }}
+          {{- end }}
           callers:
             - namespaceSelector:
                 matchLabels:
@@ -488,6 +645,21 @@ spec:
                 matchExpressions:
                   - key: vcluster.loft.sh/managed-by
                     operator: Exists
+            {{- range $sName := $activeSchedulerNames }}
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: {{ printf "scheduler-%s" $sName | quote }}
+                  {{ printf "%s/installation" $.Values.installation.labelPrefix | quote }}: {{ $.Values.installation.name | quote }}
+                  {{ printf "%s/scheduler" $.Values.installation.labelPrefix | quote }}: {{ $sName | quote }}
+                  {{ printf "%s/role" $.Values.installation.labelPrefix | quote }}: scheduler
+              podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: scheduler
+                  app.kubernetes.io/instance: {{ $sName | quote }}
+                  app.kubernetes.io/component: scheduler
+                  {{ printf "%s/installation" $.Values.installation.labelPrefix | quote }}: {{ $.Values.installation.name | quote }}
+                  {{ printf "%s/scheduler" $.Values.installation.labelPrefix | quote }}: {{ $sName | quote }}
+            {{- end }}
           egress:
             database:
               - to:

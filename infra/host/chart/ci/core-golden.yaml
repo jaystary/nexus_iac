@@ -406,6 +406,23 @@ spec:
         matchLabels:
           app.kubernetes.io/name: agentgateway
   - ports:
+    - port: 8081
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: gateway-ratelimit
+  - ports:
+    - port: 4321
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: observability
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector
+  - ports:
     - port: 53
       protocol: UDP
     - port: 53
@@ -474,6 +491,9 @@ spec:
     - podSelector:
         matchLabels:
           gateway.networking.k8s.io/gateway-name: model-gateway
+    - podSelector:
+        matchLabels:
+          gateway.networking.k8s.io/gateway-name: model-gateway-internal
     ports:
     - port: 8081
       protocol: TCP
@@ -68778,7 +68798,7 @@ spec:
               operator: Exists
         declarations:
           gate:
-            digest: sha256:dd2aade7029cbabe9851aff64e6d9fbec78fb0bf8524bdfd04be59bdc728b1b5
+            digest: sha256:4253812f0ed906f9943b065d62800db69c84e67fa13b6cdecfec0f882ea149cc
             rules:
               classes:
                 adapters/*/adapter.yaml: 3
@@ -68788,6 +68808,7 @@ spec:
                 enterprise/*: 3
                 installation.yaml: 3
                 kernel/enterprise.generated.yaml: 2
+                schedulers/*/scheduler.yaml: 3
                 tombstones.yaml: 3
               names:
                 evidenz.befugnis.grant: int
