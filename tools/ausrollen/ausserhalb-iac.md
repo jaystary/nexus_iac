@@ -201,24 +201,30 @@ TG_FILTER=./infra/cell-addons make ausrollen-plan INSTALLATION="$I"
 TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"
 ```
 
-The plan shows `helm_release.host[0]` updated in place: the Application's `targetRevision` (the new digest) and, in its values, only `spec.host.chart` `{version, digest}` (and `spec.eintritt.appDomain` where it is set now; then also that input's own steps, issue #91). Anything else, stop. Then wait until `kubectl --context "$I" -n argocd get application host -o jsonpath='{.status.sync.status}/{.status.health.status}'` prints `Synced/Healthy` and `kubectl --context "$I" -n "$NS" get certificate entry-ca -o jsonpath='{.spec.nameConstraints}{"\n"}'` prints the constraint (`"critical":true`, the domains, the two IP ranges). The Secret is untouched: `kubectl --context "$I" -n "$NS" get secret entry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -noout -fingerprint -sha256` still prints `$OLD`, and `openssl x509 -in /tmp/entry-ca-old.pem -noout -text | grep -c 'Name Constraints'` prints `0` on the first run.
+The plan shows `helm_release.host[0]` updated in place: the Application's `targetRevision` (the new digest) and, in its values, only `spec.host.chart` `{version, digest}` (and `spec.eintritt.appDomain` where it is set now; then also that input's own steps, issue #91). Anything else, stop. Then wait until `kubectl --context "$I" -n argocd get application host -o jsonpath='{.status.sync.status}/{.status.health.status}'` prints `Synced/Healthy` and `kubectl --context "$I" -n "$NS" get certificate entry-ca -o jsonpath='{.spec.nameConstraints}{"\n"}'` prints the constraint (`"critical":true`, the domains, the two IP ranges). The Secret is untouched *(unverified: read in cert-manager's code, not yet run)*: `kubectl --context "$I" -n "$NS" get secret entry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -noout -fingerprint -sha256` still prints `$OLD`, and `openssl x509 -in /tmp/entry-ca-old.pem -noout -text | grep -c 'Name Constraints'` prints `0` on the first run.
 
 **3. A new CA, then the leaves.** Deleting the Secret makes cert-manager issue `Certificate/entry-ca` again with a new key and the declared constraints; the leaves follow from it:
 
 ```sh
-kubectl --context "$I" -n "$NS" delete secret entry-ca
-i=0; until NEW=$(kubectl --context "$I" -n "$NS" get secret entry-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null | base64 -d | openssl x509 -noout -fingerprint -sha256 2>/dev/null) && [ -n "$NEW" ] && [ "$NEW" != "$OLD" ]; do
-  i=$((i + 1)); [ "$i" -lt 60 ] || { echo "entry-ca was not issued again" >&2; break; }; sleep 2; done; echo "$NEW"
-kubectl --context "$I" -n "$NS" get secret entry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > /tmp/entry-ca.pem
-for c in entry-connect-tls entry-apps-tls; do
-  kubectl --context "$I" -n "$NS" get certificate "$c" >/dev/null 2>&1 || continue
-  kubectl --context "$I" -n "$NS" delete secret "$c"
-  i=0; until kubectl --context "$I" -n "$NS" get secret "$c" -o jsonpath='{.data.tls\.crt}' 2>/dev/null | base64 -d > "/tmp/$c.pem" && openssl verify -CAfile /tmp/entry-ca.pem "/tmp/$c.pem"; do
-    i=$((i + 1)); [ "$i" -lt 60 ] || { echo "$c was not issued from the new CA" >&2; break; }; sleep 2; done
-done
+(
+  set -eu
+  : "${I:?}" "${NS:?step 1 sets NS}" "${OLD:?step 1 sets OLD}"
+  kubectl --context "$I" -n "$NS" delete secret entry-ca
+  i=0; NEW=
+  until NEW=$(kubectl --context "$I" -n "$NS" get secret entry-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null | base64 -d | openssl x509 -noout -fingerprint -sha256 2>/dev/null) && [ -n "$NEW" ] && [ "$NEW" != "$OLD" ]; do
+    i=$((i + 1)); [ "$i" -lt 60 ] || { echo "STOP: entry-ca was not issued again; the leaves are left alone" >&2; exit 1; }; sleep 2; done
+  echo "$NEW"
+  kubectl --context "$I" -n "$NS" get secret entry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > /tmp/entry-ca.pem
+  for c in entry-connect-tls entry-apps-tls; do
+    kubectl --context "$I" -n "$NS" get certificate "$c" >/dev/null 2>&1 || continue
+    kubectl --context "$I" -n "$NS" delete secret "$c"
+    i=0; until kubectl --context "$I" -n "$NS" get secret "$c" -o jsonpath='{.data.tls\.crt}' 2>/dev/null | base64 -d > "/tmp/$c.pem" && openssl verify -CAfile /tmp/entry-ca.pem "/tmp/$c.pem"; do
+      i=$((i + 1)); [ "$i" -lt 60 ] || { echo "STOP: $c was not issued from the new CA" >&2; exit 1; }; sleep 2; done
+  done
+)
 ```
 
-Expected: a fingerprint other than `$OLD`, no `was not issued` line, and `/tmp/entry-connect-tls.pem: OK` (with `spec.workspaces.connect`) and `/tmp/entry-apps-tls.pem: OK` (with `appDomain`). The listeners serve the new leaves without a restart.
+The block stops at the first failed check: without `NS` and `OLD` from step 1 it deletes nothing, and when `entry-ca` is not issued again it deletes no leaf. Between deleting a leaf Secret and its re-issue, its listener (`connect` or `apps`) has no certificate, up to the loop's 2 minutes. Expected: a fingerprint other than `$OLD`, no `STOP` line, and `/tmp/entry-connect-tls.pem: OK` (with `spec.workspaces.connect`) and `/tmp/entry-apps-tls.pem: OK` (with `appDomain`). The listeners serve the new leaves without a restart *(unverified: not yet run)*.
 
 **4. The constraint and a name outside it.**
 
@@ -240,9 +246,9 @@ openssl verify -CAfile /tmp/entry-ca.pem /tmp/entry-ca-probe.pem; echo "verify e
 kubectl --context "$I" -n "$NS" delete certificate entry-ca-probe && kubectl --context "$I" -n "$NS" delete secret entry-ca-probe
 ```
 
-Expected: `X509v3 Name Constraints: critical`, under `Permitted:` the lines `DNS:<domain>` and (with `appDomain`) `DNS:<appDomain>`, under `Excluded:` the two ranges `0.0.0.0/0` and `::/0` (OpenSSL prints them as address/mask). cert-manager signs the probe (its CA issuer does not check the constraint, `docs/SPEC.md` 4.4), and the client refuses it: `error 47 at 0 depth lookup: permitted subtree violation` and `verify exit 2`. A `Ready` that never comes, with the `CertificateRequest` refused, is the other accepted outcome; delete the probe all the same.
+Expected: `X509v3 Name Constraints: critical`, under `Permitted:` the lines `DNS:<domain>` and (with `appDomain`) `DNS:<appDomain>`, under `Excluded:` the two ranges `0.0.0.0/0` and `::/0` (OpenSSL prints them as address/mask). cert-manager signs the probe (its CA issuer does not check the constraint, `docs/SPEC.md` 4.4), and the client refuses it: `error 47 at 0 depth lookup: permitted subtree violation` and `verify exit 2` *(unverified: not yet run; macOS's default `openssl` is LibreSSL, whose message text can differ)*. A `Ready` that never comes, with the `CertificateRequest` refused, is the other accepted outcome; delete the probe all the same.
 
-**5. Each person, in the browser.** Remove the old `<installation>-entry-ca` from the trust store (same name as the new one: tell them apart by the SHA-256 fingerprint `$OLD`), fetch the new one by Issue #5 row 6 and trust it, then open `https://<connectHost>:9443` and `https://<stream>.<appDomain>:9443` through the entry port-forward: both open without a certificate warning. Every script that pinned the old `ca.crt` fetches it again. Post the fingerprints, the `grep` output of step 4 and its `verify exit 2` at the issue.
+**5. Each person, in the browser.** Remove the old `<installation>-entry-ca` from the trust store (same name as the new one: tell them apart by the SHA-256 fingerprint `$OLD`), fetch the new one by Issue #5 row 6 and trust it, then open `https://<connectHost>:9443` (the connect page's `entryPort`) and, with the entry forwarded on local port 443 (the application's only redirect address has no port, step 7 of "Switching on the application entry on a standing installation"), `https://<stream>.<appDomain>/`: both open without a certificate warning. Every script that pinned the old `ca.crt` fetches it again. Post the fingerprints, the `grep` output of step 4 and its `verify exit 2` at the issue.
 
 ## Issue #7 (A6): `installation.yaml`, declaration repository, layer, and live proof
 
@@ -519,7 +525,7 @@ GATE=-; APPROVED=0
 if [ "$CORE" = yes ]; then
   for _ in $(seq 60); do
     GATE=$(st "<statusContext>/gate")
-    APPROVED=$(fapi "$U/pulls/$PR/reviews" | jq '[.[] | select(.state == "APPROVED" and .official and (.stale | not))] | length')
+    APPROVED=$(fapi "$U/pulls/$PR/reviews" | jq '[.[] | select(.state == "APPROVED" and .official and (.stale | not) and (.dismissed | not))] | length')
     [ "$GATE" = success ] && [ "$APPROVED" -ge 1 ] && break; sleep 10
   done
   echo "PR #$PR gate=$GATE approvals=$APPROVED"
@@ -555,7 +561,22 @@ TG_FILTER=./infra/zentrale/keycloak make ausrollen-plan INSTALLATION="$I" KEYCLO
 
 `KEYCLOAK_PROXY` must be set: without it the unit's `exclude` block (`infra/zentrale/keycloak/terragrunt.hcl`) leaves the unit out, Terragrunt reports it as `Excluded`, and the run still exits 0 having planned or applied nothing. A run whose output names no `keycloak_` address and no `No changes` did not reach the unit.
 
-Expected output: the namespace with the labels `probe` and `$I`. For ONE new Stream of a Factory that already has a Stream, as on the run of 2026-11-26, the first plan creates `keycloak_group.ebene2["<factory>/probe"]`, `keycloak_group.blatt["<factory>/probe/admin"]`, `["<factory>/probe/gitops"]` and `["<factory>/probe/lead"]`, `keycloak_group_roles.stream_lead["probe"]`, `keycloak_openid_client_group_policy.stream_lead["probe"]` and `keycloak_group_admin_permissions.stream_lead["probe"]`, and updates `keycloak_openid_client_group_policy.factory_leads["<factory>"]` in place: `Plan: 7 to add, 1 to change, 0 to destroy.` For the first Stream of a Factory (`local.ebene1` and the `factory_*` objects are keyed by the Factories that have a Stream, `infra/zentrale/keycloak/main.tf`) the plan instead also creates `keycloak_group.ebene1["<factory>"]` and `keycloak_group_admin_permissions.factory_view["<factory>"]` and creates `factory_leads["<factory>"]` rather than updating it, and for the installation's first Stream at all also `keycloak_generic_role_mapper.admin_api_lead[0]`. On a throw-away installation whose `spec.identity.probeUser.groups` names the new groups, `keycloak_user_groups.probe[0]` changes in place too. When `probe` is listed in `spec.identity.streams` all of these exist since A5.1 (2) and the plan shows `No changes`. Apply only that plan; it ends `Apply complete! Resources: 7 added, 1 changed, 0 destroyed.` (the same counts as the plan), and the second plan shows `No changes.` To read a group back, use the admin API of the B3 setup block (`token`, `kc`, `auth`): `T=$(token) && for r in admin gitops lead; do kc -H @<(auth) "$KC/admin/realms/$REALM/group-by-path/<factory>/probe/$r" | jq -er .path; done` prints the three paths *(unverified: not run)*.
+Expected output: the namespace with the labels `probe` and `$I`. For ONE new Stream of a Factory that already has a Stream, as on the run of 2026-11-26, the first plan creates `keycloak_group.ebene2["<factory>/probe"]`, `keycloak_group.blatt["<factory>/probe/admin"]`, `["<factory>/probe/gitops"]` and `["<factory>/probe/lead"]`, `keycloak_group_roles.stream_lead["probe"]`, `keycloak_openid_client_group_policy.stream_lead["probe"]` and `keycloak_group_admin_permissions.stream_lead["probe"]`, and updates `keycloak_openid_client_group_policy.factory_leads["<factory>"]` in place: `Plan: 7 to add, 1 to change, 0 to destroy.` For the first Stream of a Factory (`local.ebene1` and the `factory_*` objects are keyed by the Factories that have a Stream, `infra/zentrale/keycloak/main.tf`) the plan instead also creates `keycloak_group.ebene1["<factory>"]` and `keycloak_group_admin_permissions.factory_view["<factory>"]` and creates `factory_leads["<factory>"]` rather than updating it, and for the installation's first Stream at all also `keycloak_generic_role_mapper.admin_api_lead[0]`. On a throw-away installation whose `spec.identity.probeUser.groups` names the new groups, `keycloak_user_groups.probe[0]` changes in place too. When `probe` is listed in `spec.identity.streams` all of these exist since A5.1 (2) and the plan shows `No changes`. Apply only that plan; it ends `Apply complete! Resources: 7 added, 1 changed, 0 destroyed.` (the same counts as the plan), and the second plan shows `No changes.` To read the groups back, in a subshell of its own, so that nothing of it changes the `CA` and `fapi` of A6.3 (the B3 setup block sets `CA` to PEM text and `pipefail`):
+
+```sh
+(
+  set -euo pipefail
+  P=fabrik/<factory>/<installation>; REALM=<realm>; KC=https://keycloak.zentrale.svc.cluster.local:8443
+  KCCA=$(cd infra/zentrale/keycloak && INSTALLATION=$I terragrunt output -raw issuer_ca_pem)
+  kc() { curl -sSf --cacert <(printf '%s\n' "$KCCA") "$@"; }
+  T=$(aws secretsmanager --region "$R" get-secret-value --secret-id "$P/zentrale/keycloak-bootstrap" --output json | jq -er '.SecretString // (.SecretBinary | @base64d)' \
+    | jq -r '"grant_type=password&client_id=admin-cli&username=\(.username|@uri)&password=\(.password|@uri)"' \
+    | kc -d @- "$KC/realms/master/protocol/openid-connect/token" | jq -er .access_token)
+  for r in admin gitops lead; do kc -H @<(printf 'Authorization: Bearer %s\n' "$T") "$KC/admin/realms/$REALM/group-by-path/<factory>/probe/$r" | jq -er .path; done
+)
+```
+
+It prints the three paths `/<factory>/probe/admin`, `/gitops` and `/lead` *(unverified: not run)*.
 
 **3. Human login (`kubectl oidc-login`), `auth whoami`, and `get ns` through `svc/entry`:**
 
@@ -3656,9 +3677,9 @@ Expected, one line each, as on the run of 2026-11-26: `success Declaration check
 
 For an installation that runs without `spec.eintritt.appDomain` and gets it: the entry's listener `apps` for `*.<appDomain>`, then a Stream's applications behind its login proxy (`docs/SPEC.md` 4.4, layer `SPEC.md` 5.9). Every step runs from the root of this repository at `main`, with the tunnel, the Forgejo port-forward, `keycloak_proxy.py` with its port `<port>` and the A6.3 setup (`I`, `R`, `F`, `REPO`, `CTRL_NS`, `CA`, `TOK`, `fapi`) as in "Raising the workspace layer on a standing installation". Steps 1 to 5 ran on 2026-11-26 from `main` `cd76841` with the layer at `e9a60f4`.
 
-**With "Replacing the entry CA".** Setting `appDomain` changes the names `entry-ca` permits (host chart `0.1.25` and newer), and cert-manager does not issue the CA again for that alone. Order when both are due: steps 1 to 3 here (the chart raise and `appDomain` in one manifest change, which is that section's steps 1 and 2 as well), then steps 3 to 5 of "Replacing the entry CA" (a new CA that permits `<appDomain>`), then steps 4 to 7 here. Before that replacement a browser that trusts the old CA refuses `*.<appDomain>`, although `Certificate/entry-apps-tls` is `Ready`.
+**With "Replacing the entry CA".** Setting `appDomain` changes the names `entry-ca` permits (host chart `0.1.25` and newer), and cert-manager does not issue the CA again for that alone. Order when both are due, in one shell: first the record block of step 1 of "Replacing the entry CA" (`NS`, `/tmp/entry-ca-old.pem`, `OLD`), before anything is rolled out; then steps 1 to 3 here (the chart raise and `appDomain` in one manifest change, which is that section's steps 1 and 2 as well); then steps 3 to 5 of "Replacing the entry CA" (a new CA that permits `<appDomain>`); then steps 4 to 7 here. Where the old CA already carries constraints (host chart `0.1.25` or newer), a browser that trusts it refuses `*.<appDomain>` until that replacement, although `Certificate/entry-apps-tls` is `Ready`; coming from `0.1.24` the old CA has no constraints and accepts the new leaf, and the replacement is due all the same.
 
-**1. The manifest.** In `infra/installationen/<installation>.yaml` (not committed): `spec.eintritt.appDomain` (neither `spec.eintritt.domain` nor a parent or child of it), `spec.host.chart` `{version, digest}` of a host chart with the listener `apps` (`0.1.24` or newer), with the digest `make spiegel INSTALLATION="$I"` printed, and `spec.workspaces.capacity` only where a further Stream is to fit. `python3 infra/installationen/check.py infra/installationen/<installation>.yaml` prints `1 manifest(s), 0 finding(s)`.
+**1. The manifest.** In `infra/installationen/<installation>.yaml` (not committed): `spec.eintritt.appDomain` (neither `spec.eintritt.domain` nor a parent or child of it), `spec.host.chart` `{version, digest}` of a host chart with the listener `apps` and the constrained CA, `0.1.25` or newer (the run of 2026-11-26 used `0.1.24`, which has the listener without the constraints), with the digest `make spiegel INSTALLATION="$I"` printed, and `spec.workspaces.capacity` only where a further Stream is to fit. `python3 infra/installationen/check.py infra/installationen/<installation>.yaml` prints `1 manifest(s), 0 finding(s)`.
 
 **2. The host chart.**
 
@@ -3691,10 +3712,14 @@ S=<stream>
 kubectl --context "$I" get pods -A -l app=vcluster -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,START:.metadata.creationTimestamp --no-headers > /tmp/vc-before.txt
 U="https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO"; P="streams/$S.yaml"
 J=$(fapi "$U/contents/$P?ref=main"); FS=$(printf '%s' "$J" | jq -er .sha)
-C=$(printf '%s' "$J" | jq -er .content | base64 -d | awk '{print} /^stream:[[:space:]]*(#.*)?$/ {
-  print "  applications:"; print "    - {namespace: web, service: echo, port: 8080, path: /}"; print "  applicationRoles: [admin]"}' | base64 | tr -d '\n')
-SHA=$(fapi -X PUT -d "$(jq -nc --arg s "$FS" --arg c "$C" '{sha:$s,branch:"main",new_branch:"app-echo",message:"feat: open the application echo",content:$c}')" "$U/contents/$P" | jq -er .commit.sha)
-PR=$(fapi -X POST -d '{"title":"Open the application echo","head":"app-echo","base":"main"}' "$U/pulls" | jq -er '.number')
+if printf '%s' "$J" | jq -er .content | base64 -d | grep -qE '^  (applications|applicationRoles):'; then
+  echo "STOP: $P declares applications already; add the entry to its lists by hand"
+else
+  C=$(printf '%s' "$J" | jq -er .content | base64 -d | awk '{print} /^stream:[[:space:]]*(#.*)?$/ {
+    print "  applications:"; print "    - {namespace: web, service: echo, port: 8080, path: /}"; print "  applicationRoles: [admin]"}' | base64 | tr -d '\n')
+  SHA=$(fapi -X PUT -d "$(jq -nc --arg s "$FS" --arg c "$C" '{sha:$s,branch:"main",new_branch:"app-echo",message:"feat: open the application echo",content:$c}')" "$U/contents/$P" | jq -er .commit.sha)
+  PR=$(fapi -X POST -d '{"title":"Open the application echo","head":"app-echo","base":"main"}' "$U/pulls" | jq -er '.number')
+fi
 ```
 
 Then wait and merge as A6.6 step 1 from its `st()` line on (`U`, `SHA`, `PR` and `CORE` set; one approval, the file is Class 2). The application itself is the Stream's own workload: a Service `echo` in namespace `web` of the virtual cluster, port `8080`. After the merge the layer renders in `stream-<stream>`: `Deployment/apps-login`, `Service/apps-login` (port 4180), `HTTPRoute/apps-login` (parent `Gateway/entry`, host `<stream>.<appDomain>`), the NetworkPolicies `allow-apps-login-ingress`, `allow-apps-login-egress` and `allow-app-echo`, `Service/app-echo` once the Service exists in the virtual cluster, and the namespace label `<labelPrefix>/applications: "true"`; the controller makes the client `stream-<stream>-apps` in the realm.
