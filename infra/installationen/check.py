@@ -643,6 +643,13 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                            "targets an in-cluster *.svc Service")
         elif target_port is not None:
             out.append(f"{name}: spec.observability.alertReceiverTargetPort requires an in-cluster spec.observability.alertReceiver")
+    app_domain, entry_domain = dig(spec, "eintritt", "appDomain"), dig(spec, "eintritt", "domain")
+    if isinstance(app_domain, str):
+        if not isinstance(entry_domain, str):
+            out.append(f"{name}: spec.eintritt.appDomain requires spec.eintritt.domain")
+        elif app_domain == entry_domain or app_domain.endswith(f".{entry_domain}") or entry_domain.endswith(f".{app_domain}"):
+            # The layer's app-domain-overlaps-entry-domain: <stream>.<appDomain> would meet a Stream's API host or the connect page.
+            out.append(f"{name}: spec.eintritt.appDomain {app_domain} must be neither spec.eintritt.domain nor a parent or child of it")
     ws = spec.get("workspaces")
     if isinstance(ws, dict):
         # git-token is reserved for the controller's Git API token Secret in controller.namespace (SPEC 4.8, U24 Option B).

@@ -147,6 +147,7 @@ def second_installation_manifest() -> dict:
     spec["namen"]["praefix"] = "suedsee"
     spec["registry"]["pfad"] = ""
     spec["eintritt"]["domain"] = "streams.suedsee.internal"
+    spec["eintritt"]["appDomain"] = "apps.suedsee.example"
     spec["identity"] = {
         "realm": "suedsee",
         "groupClaim": "realm_groups",
@@ -278,6 +279,8 @@ class InstallationRootTests(unittest.TestCase):
         self.assertEqual(inst["identity"]["tokenProxyPath"], "/identity/token")
         # Connect invariant: nordwind emits installation.connect with clientId only (IaC-only fields stay out).
         self.assertEqual(inst["connect"], {"clientId": "workspace-connect"})
+        # Without spec.eintritt.appDomain the entry carries no appDomain (no application of a Stream can be declared).
+        self.assertNotIn("appDomain", inst["entry"])
         # Sandboxed bridge invariant: nordwind forwards nestedVirtualization=true and instanceFamilies=[m7i].
         self.assertIs(inst["pools"]["own"]["sandboxedNestedVirtualization"], True)
         self.assertEqual(inst["pools"]["own"]["sandboxedInstanceFamilies"], ["m7i"])
@@ -673,6 +676,7 @@ class InstallationRootTests(unittest.TestCase):
         self.assertNotIn("nordwind", rendered)
         inst = yaml.safe_load(rendered)["installation"]
         self.assertEqual(inst["registry"]["url"], "oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/spiegel")
+        self.assertEqual(inst["entry"]["appDomain"], "apps.suedsee.example")
         self.assertEqual(sorted(inst["rings"].keys()), ["0", "1"])
         self.assertEqual(inst["runtimes"]["allowed"], ["runc", "kata-clh-runtime-rs"])
         self.assertEqual(len(inst["declassifications"]), 1)

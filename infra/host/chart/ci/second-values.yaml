@@ -28,6 +28,7 @@ spec:
     cidr: 10.62.0.0/16
   eintritt:
     domain: streams.suedwind.internal
+    appDomain: apps.suedwind.example
   git:
     declarationRepo: suedwind/declarations
 derived:

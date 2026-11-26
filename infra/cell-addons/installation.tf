@@ -12,6 +12,7 @@ locals {
   core_adapters      = coalesce(try(local.spec.core.adapters, null), [])
   connect_cfg        = try(local.spec.workspaces.connect, null)
   connect_secret     = local.connect_cfg == null ? null : coalesce(try(local.connect_cfg.credentialsSecretName, null), "workspace-connect-oauth2")
+  app_domain         = try(local.spec.eintritt.appDomain, null)
   layer_pin_commit   = jsondecode(file("${path.module}/../installation/schema/PIN.json")).commit
   installation_ready = local.standalone && try(local.spec.workspaces.installationReady, false)
 
@@ -139,20 +140,22 @@ resource "helm_release" "installation" {
                   }
                 }
               } : {})
-              }, local.connect_cfg != null ? {
-              connect = {
-                proxy = {
-                  gatewaySectionName = "connect"
+              # One oauth2-proxy pin, the mirrored path: the connect page and, with spec.eintritt.appDomain, every Stream's
+              # application login proxy (the layer's loginProxyImage), whose chart default path is not the mirror's.
+              }, local.connect_cfg != null || local.app_domain != null ? {
+              connect = merge({
+                proxy = merge(local.connect_cfg != null ? { gatewaySectionName = "connect" } : {}, {
                   image = {
                     repository = "${local.registry}/quay.io/oauth2-proxy/oauth2-proxy"
                     tag        = "v7.15.6"
                     digest     = "sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048"
                   }
-                }
+                })
+                }, local.connect_cfg != null ? {
                 credentialsSecret = {
                   name = local.connect_secret
                 }
-              }
+              } : {})
             } : {})
           }
         },

@@ -226,6 +226,17 @@ class WorkspacesKeys(unittest.TestCase):
         # Helm refuses a pre-release of digits only with a leading zero ("version segment starts with 0", helm 4.0.4).
         self.assertIsNone(re.fullmatch(r"0[0-9]{6}", pin7))
 
+    def test_app_domain_needs_the_entry_domain_and_stays_apart_from_it(self):
+        self.assertEqual(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example")), [])
+        for overlapping in ("streams.nordwind.internal", "a.streams.nordwind.internal", "nordwind.internal"):
+            with self.subTest(appDomain=overlapping):
+                one(self, lambda spec, d=overlapping: spec["eintritt"].update(appDomain=d), "spec.eintritt.appDomain")
+
+        def without_domain(spec):
+            spec["eintritt"].pop("domain")
+            spec["eintritt"]["appDomain"] = "apps.nordwind.example"
+        self.assertIn("spec.eintritt.appDomain requires spec.eintritt.domain", " ".join(findings(without_domain)))
+
     def test_workspaces_keys_are_required_when_spec_git_is_set(self):
         for keys in check.WORKSPACES_PFLICHT:
             def drop(spec, k=keys):

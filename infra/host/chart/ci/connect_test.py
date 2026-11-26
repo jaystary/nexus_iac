@@ -67,11 +67,11 @@ def extract_tf_block(text, header_re):
 
 
 class ConnectHostAndKeycloakGuards(unittest.TestCase):
-    def _assert_connect_host_render(self, docs, host, forwarded_host, ctrl_ns, secret_name, factory, inst_name):
+    def _assert_connect_host_render(self, docs, host, forwarded_host, ctrl_ns, secret_name, factory, inst_name, apps=False):
         idx = by_id(docs)
         gw = idx[("Gateway", "agentgateway-system", "entry")]
         listeners = {item["name"]: item for item in gw["spec"]["listeners"]}
-        self.assertEqual(set(listeners), {"streams", "connect"})
+        self.assertEqual(set(listeners), {"streams", "connect"} | ({"apps"} if apps else set()))
         conn = listeners["connect"]
         self.assertEqual(conn["protocol"], "HTTPS")
         self.assertEqual(conn["port"], 443)
@@ -119,7 +119,8 @@ class ConnectHostAndKeycloakGuards(unittest.TestCase):
         # Sidecar form: entry-proxy reaches workspace-controller pod on TCP 4180 (never a separate proxy Deployment).
         np = idx[("NetworkPolicy", "agentgateway-system", "entry-proxy")]
         egress_4180 = [r for r in np["spec"]["egress"] if {"protocol": "TCP", "port": 4180} in r.get("ports", [])]
-        self.assertEqual(len(egress_4180), 1)
+        self.assertEqual(len(egress_4180), 2 if apps else 1)
+        egress_4180 = [r for r in egress_4180 if "matchLabels" in r["to"][0]["namespaceSelector"]]  # apps-login's is by Stream label
         self.assertEqual(egress_4180[0]["to"], [{
             "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": ctrl_ns}},
             "podSelector": {"matchLabels": {"app.kubernetes.io/name": "workspace-controller"}},
@@ -151,6 +152,7 @@ class ConnectHostAndKeycloakGuards(unittest.TestCase):
             secret_name="suedwind-connect-oauth2",
             factory="halle",
             inst_name="suedwind",
+            apps=True,
         )
 
     def test_omitted_connect_renders_zero_connect_objects(self):
@@ -222,6 +224,108 @@ class ConnectHostAndKeycloakGuards(unittest.TestCase):
         self.assertIn(f'tag        = "{pin_m.group(1)}"', inst_tf)
         self.assertIn(f'digest     = "{pin_m.group(2)}"', inst_tf)
         self.assertIn('name = local.connect_secret', inst_tf)
+
+
+def selects(selector, labels):
+    """A Kubernetes label selector (matchLabels, matchExpressions In/NotIn/Exists/DoesNotExist) against labels."""
+    ok = all(labels.get(k) == v for k, v in (selector.get("matchLabels") or {}).items())
+    for e in selector.get("matchExpressions") or []:
+        have = e["key"] in labels
+        ok = ok and {"Exists": have, "DoesNotExist": not have, "In": have and labels.get(e["key"]) in e.get("values", []),
+                     "NotIn": not have or labels.get(e["key"]) not in e.get("values", [])}[e["operator"]]
+    return ok
+
+
+def admitting_listeners(gateway, namespace, ns_labels, hostname):
+    """Names of the listeners of gateway that admit an HTTPRoute for hostname from namespace (Gateway API allowedRoutes)."""
+    out = []
+    for listener in gateway["spec"]["listeners"]:
+        allowed = listener.get("allowedRoutes") or {}
+        kinds = allowed.get("kinds") or [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute"}]
+        if {"group": "gateway.networking.k8s.io", "kind": "HTTPRoute"} not in kinds:
+            continue
+        ns = allowed.get("namespaces") or {"from": "Same"}
+        if not {"All": True, "Same": namespace == gateway["metadata"]["namespace"],
+                "Selector": ns["from"] == "Selector" and selects(ns.get("selector") or {}, ns_labels)}[ns["from"]]:
+            continue
+        want = listener.get("hostname")
+        if want is None or want == hostname or (want.startswith("*.") and hostname.endswith(want[1:])):
+            out.append(listener["name"])
+    return out
+
+
+class StreamApplicationsEntry(unittest.TestCase):
+    """The entry side of the layer's applications in a Stream (layer SPEC.md 5.9, Issue #91)."""
+
+    def _render(self, app_domain, without_connect=False):
+        manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+        manifest["spec"]["eintritt"]["appDomain"] = app_domain
+        if without_connect:
+            manifest["spec"]["workspaces"].pop("connect")
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump(manifest, f)
+            f.flush()
+            return by_id(render_helm(f.name, HOST_VALUES))
+
+    def test_without_app_domain_the_goldens_hold_nothing_of_it(self):
+        # make pre-ci holds both goldens equal to a fresh render, so an installation without the input changes nothing.
+        for golden in (STANDALONE_GOLDEN, CORE_GOLDEN):
+            text = golden.read_text(encoding="utf-8")
+            for absent in ("entry-apps-tls", "entry-apps-headers", "apps-login", "name: apps\n"):
+                self.assertNotIn(absent, text, golden.name)
+
+    def test_listener_certificate_headers_and_entry_egress(self):
+        for without_connect in (False, True):
+            with self.subTest(without_connect=without_connect):
+                idx = self._render("apps.nordwind.example", without_connect)
+                gw = idx[("Gateway", "agentgateway-system", "entry")]
+                listeners = {item["name"]: item for item in gw["spec"]["listeners"]}
+                self.assertEqual(set(listeners), {"streams", "apps"} | (set() if without_connect else {"connect"}))
+                apps = listeners["apps"]
+                self.assertEqual((apps["protocol"], apps["port"], apps["hostname"]), ("HTTPS", 443, "*.apps.nordwind.example"))
+                self.assertEqual(apps["tls"], {"mode": "Terminate", "certificateRefs": [{"group": "", "kind": "Secret", "name": "entry-apps-tls"}]})
+                cert = idx[("Certificate", "agentgateway-system", "entry-apps-tls")]
+                self.assertEqual(cert["spec"]["dnsNames"], ["*.apps.nordwind.example"])
+                self.assertEqual(cert["spec"]["issuerRef"], {"name": "entry-ca", "kind": "Issuer"})
+                self.assertIn(("Issuer", "agentgateway-system", "entry-ca"), idx)
+                self.assertEqual(("Certificate", "agentgateway-system", "entry-connect-tls") in idx, not without_connect)
+
+                pol = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-headers")]
+                self.assertEqual(pol["spec"]["targetRefs"], [{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "entry", "sectionName": "apps"}])
+                req = pol["spec"]["traffic"]["transformation"]["request"]
+                self.assertEqual({i["name"]: i["value"] for i in req["set"]}, {
+                    "x-forwarded-for": "string(source.address)", "x-forwarded-host": "request.host", "x-forwarded-proto": '"https"'})
+                self.assertTrue({"forwarded", "x-forwarded-user", "x-forwarded-groups", "x-forwarded-email",
+                                 "x-forwarded-preferred-username", "x-real-ip"} <= set(req["remove"]))
+
+                np = idx[("NetworkPolicy", "agentgateway-system", "entry-proxy")]
+                to_login = [r for r in np["spec"]["egress"] if {"protocol": "TCP", "port": 4180} in r.get("ports", [])
+                            and "matchExpressions" in r["to"][0].get("namespaceSelector", {})]
+                self.assertEqual(len(to_login), 1)
+                self.assertEqual(to_login[0]["to"], [{
+                    "namespaceSelector": {"matchExpressions": [{"key": "ws.nordwind.example.org/stream", "operator": "Exists"}]},
+                    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "apps-login"},
+                                    "matchExpressions": [{"key": "vcluster.loft.sh/managed-by", "operator": "DoesNotExist"}]},
+                }])
+
+    def test_a_route_is_admitted_only_from_a_stream_namespace(self):
+        gw = self._render("apps.nordwind.example")[("Gateway", "agentgateway-system", "entry")]
+        host = "alpha.apps.nordwind.example"
+        stream_ns = {"kubernetes.io/metadata.name": "stream-alpha", "ws.nordwind.example.org/stream": "alpha"}
+        self.assertEqual(admitting_listeners(gw, "stream-alpha", stream_ns, host), ["apps"])
+        for ns, labels in (("ws-ctrl", {"kubernetes.io/metadata.name": "ws-ctrl"}),
+                           ("default", {"kubernetes.io/metadata.name": "default"}),
+                           ("stream-fake", {"kubernetes.io/metadata.name": "stream-fake", "ws.nordwind.example.org/streams": "x"})):
+            with self.subTest(namespace=ns):
+                self.assertEqual(admitting_listeners(gw, ns, labels, host), [])
+        # The connect page's route keeps its own listener and never reaches the applications' one.
+        self.assertEqual(admitting_listeners(gw, "ws-ctrl", {"kubernetes.io/metadata.name": "ws-ctrl"},
+                                             "connect.streams.nordwind.internal"), ["connect"])
+
+    def test_installation_tf_passes_the_mirrored_login_proxy_also_without_connect(self):
+        inst_tf = INSTALLATION_TF.read_text(encoding="utf-8")
+        self.assertIn("local.connect_cfg != null || local.app_domain != null ? {", inst_tf)
+        self.assertIn("app_domain         = try(local.spec.eintritt.appDomain, null)", inst_tf)
 
 
 if __name__ == "__main__":
