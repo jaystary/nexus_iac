@@ -315,8 +315,7 @@ processors:
           - 'set(body["factory"], {{ .Values.factory | quote }})'
           - 'set(body["cell"], {{ .Values.installation | required "installation is the name of the installation" | quote }})'
           - 'set(body["stream"], attributes["stream"])'
-          - 'set(body["invocation_id"], attributes["invocation_id"]) where attributes["invocation_id"] != nil and attributes["invocation_id"] != ""'
-          - 'set(body["invocation_id"], trace_id.string) where (body["invocation_id"] == nil or body["invocation_id"] == "") and trace_id.string != ""'
+          - 'set(body["invocation_id"], UUID())'
           - 'set(body["occurred_at"], attributes["occurred_at"]) where attributes["occurred_at"] != nil and attributes["occurred_at"] != ""'
           - 'set(body["occurred_at"], FormatTime(time, "%Y-%m-%dT%H:%M:%SZ")) where body["occurred_at"] == nil or body["occurred_at"] == ""'
           - 'set(body["provider"], attributes["provider"]) where attributes["provider"] != nil'
@@ -330,13 +329,14 @@ processors:
           - 'set(body["tokens"], attributes["tokens"]) where attributes["tokens"] != nil'
           - 'set(body["streaming"], attributes["streaming"]) where attributes["streaming"] != nil'
           - 'set(body["http_status"], attributes["http_status"]) where attributes["http_status"] != nil'
-          - 'keep_keys(attributes, ["invocation_id", "occurred_at", "stream", "provider", "backend", "model", "response_model", "input_tokens", "input_inclusive_tokens", "cached_input_tokens", "output_tokens", "tokens", "streaming", "http_status"])'
+          - 'keep_keys(attributes, ["occurred_at", "stream", "provider", "backend", "model", "response_model", "input_tokens", "input_inclusive_tokens", "cached_input_tokens", "output_tokens", "tokens", "streaming", "http_status"])'
       - context: resource
         statements:
           - 'keep_keys(attributes, ["k8s.namespace.name", "gateway.name"])'
   batch/model_usage:
     timeout: 15s
     send_batch_size: 200
+    send_batch_max_size: 200
 {{- end }}
 {{- end }}
 exporters:
@@ -377,6 +377,7 @@ exporters:
       s3_partition_format: "BILLING_PERIOD=%Y-%m"
       s3_partition_timezone: UTC
       file_prefix: gw-
+      compression: gzip
     marshaler: body
 {{- end }}
 {{- end }}

@@ -457,7 +457,7 @@ union all select 'own null-tagged row dropped' where not exists (select 1 from l
                     "cachedInputNano": 30,
                     "outputNano": 500,
                     "quelle": "fixture price list",
-                    "datum": "2026-11-01",
+                    "datum": "2026-10-01",
                 },
             },
         }
@@ -520,7 +520,11 @@ where table_schema = 'ledger' and table_name in ('model_aufrufe', 'kosten_bezug_
 """
         dbt.cases([
             case("gateway calls without task priced by table and joined by hour", "policy", gw_valid, True, verify_gw),
-            # Must-Fix #3: 0-token non-2xx rejected/aborted calls (bogus or empty model) do NOT DoS the monthly ledger.
+            # M5: response_model absent from price table falls back cleanly to requested model (e.g. dated provider snapshot).
+            case("gateway dated response_model falls back to requested model price", "policy",
+                 gw_valid + "; update ledger.model_usage set response_model = 'fixture-model-fast-2026-11-02' where invocation_id = 'gw-1'",
+                 True, verify_gw),
+            # M3 / Should-Fix: 0-token non-2xx rejected/aborted calls (bogus or empty model) stay auditable without tripping refusal.
             case("gateway 0-token non-2xx rejected/aborted calls admitted cleanly", "policy",
                  gw_valid + """;
 insert into ledger.model_usage
@@ -532,9 +536,9 @@ values
      '2026-11', 'hosted', 'hosted-models', 'bogus-unpriced-model', '', 0, 0, 0, 0, false, 400),
     ('gw-rej-429', '2026-11-20T10:32:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 0,
      '2026-11', 'hosted', 'hosted-models', '', '', 0, 0, 0, 0, false, 429)""",
-                 True, verify_gw),
-            # Must-Fix #3 negative: billable (>0 tokens) non-2xx OR 0-token 200/null-status unpriced model STILL fails closed.
-            case("gateway unpriced model with >0 tokens on 500 refused", "model",
+                 True, verify_gw + " union all select 'rejected leaked to refused' from ledger.model_refused_bezug_tag"),
+            # M5: unpriced billable/2xx gateway call emits per-Stream refused line (count+tokens, NEVER zero, NEVER bricks other Streams).
+            case("gateway unpriced model emits per-stream refused line without bricking other streams", "policy",
                  gw_valid + """;
 insert into ledger.model_usage
     (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
@@ -542,44 +546,88 @@ insert into ledger.model_usage
      cached_input_tokens, output_tokens, streaming, http_status)
 values
     ('gw-unpriced-500', '2026-11-20T10:33:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 50,
-     '2026-11', 'hosted', 'hosted-models', 'bogus-unpriced-model', '', 50, 50, 0, 0, false, 500)""",
-                 reasons="unpriced_model"),
-            case("gateway unpriced model with 0 tokens on 200 refused", "model",
+     '2026-11', 'hosted', 'hosted-models', 'bogus-unpriced-model', '', 50, 50, 0, 0, false, 500),
+    ('gw-unpriced-200', '2026-11-20T10:34:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 100,
+     '2026-11', 'hosted', 'hosted-models', 'bogus-unpriced-model', '', 100, 100, 0, 0, false, 200)""",
+                 True, verify_gw + """
+union all
+select 'refused line missing' where not exists (
+    select 1 from ledger.model_refused_bezug_tag
+    where tag = date '2026-11-20' and linie = 'board-item' and stream = 'alpha' and board_item = 17
+      and model = 'bogus-unpriced-model' and refused_calls = 2 and tokens = 150
+)
+union all
+select 'unpriced model leaked as priced zero' from ledger.kosten_bezug_tag where model = 'bogus-unpriced-model'"""),
+            # M6: cross-midnight previous-month spill (even >5 min, e.g. 23:40:00Z Oct 31 flushed into Nov) ignored cleanly by Nov.
+            case("gateway previous-month spill (>5 min) ignored cleanly by new month", "policy",
                  gw_valid + """;
 insert into ledger.model_usage
     (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
      billing_period, provider, backend, model, response_model, input_tokens, input_inclusive_tokens,
      cached_input_tokens, output_tokens, streaming, http_status)
 values
-    ('gw-unpriced-200', '2026-11-20T10:34:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 0,
-     '2026-11', 'hosted', 'hosted-models', 'bogus-unpriced-model', '', 0, 0, 0, 0, false, 200)""",
-                 reasons="unpriced_model"),
-            # Must-Fix #4: bounded 5-minute UTC month-boundary flush skew (23:59:55Z prev month flushed into next partition)
-            # does NOT brick November, while out-of-window prev-month rows (23:50:00Z) and next-month rows (12-01 00:00:00Z) fail closed.
-            case("gateway bounded 5-min prev-month flush skew ignored cleanly by new month", "policy",
-                 gw_valid + """;
-insert into ledger.model_usage
-    (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
-     billing_period, provider, backend, model, response_model, input_tokens, input_inclusive_tokens,
-     cached_input_tokens, output_tokens, streaming, http_status)
-values
-    ('gw-oct-tail', '2026-10-31T23:59:55Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 100000,
+    ('gw-oct-spill', '2026-10-31T23:40:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 100000,
      '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 100000, 100000, 0, 0, false, 200)""",
                  True, verify_gw),
-            case("gateway duplicate invocation_id refused", "model",
+            # Should-Fix: large token count does not trigger decimal overflow (500M input tokens * 300 nano = 150.00 USD).
+            case("gateway large token count avoids decimal overflow", "policy",
+                 gw_valid + """;
+insert into ledger.model_usage
+    (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
+     billing_period, provider, backend, model, response_model, input_tokens, input_inclusive_tokens,
+     cached_input_tokens, output_tokens, streaming, http_status)
+values
+    ('gw-big', '2026-11-20T10:35:00Z', null, 'fixture', 'cell-test', 'beta', null, null, null, 500000000,
+     '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 500000000, 500000000, 0, 0, false, 200)""",
+                 True, """
+select 'big token math wrong' where not exists (
+    select 1 from ledger.kosten_bezug_tag
+    where tag = date '2026-11-20' and stream = 'beta' and kosten_art = 'model' and not im_cur
+      and betrag = cast(150.04 as decimal(38, 12))
+)"""),
+            # Should-Fix: table-priced gateway model spend appears under betrag_geschaetzt in kosten_task_tag (CUR billed stays in betrag_abgerechnet).
+            case("gateway table-priced spend separated into betrag_geschaetzt in kosten_task_tag", "policy",
+                 gw_valid, True, """
+select 'gateway spend misclassified in kosten_task_tag' where not exists (
+    select 1 from ledger.kosten_task_tag
+    where tag = date '2026-11-20' and stream = 'alpha' and task = 'unzugeordnet'
+      and betrag_geschaetzt = cast(0.615 as decimal(38, 12))
+      and betrag_abgerechnet = cast(0.92 as decimal(38, 12))
+      and betrag = cast(1.535 as decimal(38, 12))
+)"""),
+            # Q1: exact byte-identical OTLP retry duplicate collapses to 1 call (counted once, zero refused).
+            case("gateway exact identical duplicate invocation_id collapses to single call", "policy",
                  gw_valid + "; insert into ledger.model_usage select * from ledger.model_usage where invocation_id = 'gw-1'",
-                 reasons="duplicate_model_request"),
-            case("gateway unpriced model refused (never priced at zero)", "model",
-                 gw_valid + "; update ledger.model_usage set model = 'unknown-model', response_model = 'unknown-model' where invocation_id = 'gw-1'",
-                 reasons="unpriced_model"),
+                 True, verify_gw + " union all select 'exact dup leaked to refused' from ledger.model_refused_bezug_tag"),
+            # Q1: conflicting duplicate (same invocation_id, different payload) quarantines affected epic only; other streams stay healthy.
+            case("gateway conflicting duplicate invocation_id quarantined per-stream without bricking others", "policy",
+                 gw_valid + """;
+insert into ledger.model_usage
+    (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
+     billing_period, provider, backend, model, response_model, input_tokens, input_inclusive_tokens,
+     cached_input_tokens, output_tokens, streaming, http_status)
+values
+    ('gw-1', '2026-11-20T10:30:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 2500000,
+     '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 1000000, 1500000, 500000, 999999, true, 200)""",
+                 True, """
+select 'conflicting dup not quarantined for alpha 17' where not exists (
+    select 1 from ledger.model_refused_bezug_tag
+    where tag = date '2026-11-20' and linie = 'board-item' and stream = 'alpha' and board_item = 17 and refused_calls = 2
+)
+union all
+select 'conflicting dup leaked into alpha 17 priced spend' from ledger.kosten_bezug_tag
+where tag = date '2026-11-20' and stream = 'alpha' and board_item = 17 and kosten_art = 'model'
+union all
+select 'unrelated beta affected by alpha conflicting dup' where not exists (
+    select 1 from ledger.kosten_bezug_tag
+    where tag = date '2026-11-20' and linie = 'unreferenced' and stream = 'beta' and kosten_art = 'model' and not im_cur
+      and betrag = cast(0.04 as decimal(38, 12))
+)"""),
             case("gateway missing stream refused", "model",
                  gw_valid + "; update ledger.model_usage set stream = '' where invocation_id = 'gw-1'",
                  reasons="invalid_model_record"),
             case("gateway unzugeordnet stream refused", "model",
                  gw_valid + "; update ledger.model_usage set stream = 'unzugeordnet' where invocation_id = 'gw-1'",
-                 reasons="invalid_model_record"),
-            case("gateway call outside 5-min prev-month flush skew refused", "model",
-                 gw_valid + "; update ledger.model_usage set occurred_at = '2026-10-31T23:50:00Z' where invocation_id = 'gw-1'",
                  reasons="invalid_model_record"),
             case("gateway call after month boundary (00:00:00Z next month) refused", "model",
                  gw_valid + "; update ledger.model_usage set occurred_at = '2026-12-01T00:00:00Z' where invocation_id = 'gw-1'",
@@ -592,26 +640,76 @@ values
                  reasons="invalid_model_record"),
         ])
 
-        # Verify October picks up the 2026-10-31T23:59:55Z flush-tail call stored in billing_period='2026-11' and attributes it to 2026-10-31.
+        # M6: Verify October picks up a >5 min cross-midnight call (23:40:00Z Oct 31) stored in billing_period='2026-11'.
         oct_dir = directory / "oct-tail"
         oct_dir.mkdir()
         oct_dbt = Dbt(oct_dir, {**BASE, "model_prices": prices})
         oct_dbt.build("fixture_expected", "cur_identity", "compute_corrections")
         oct_dbt.cases([
-            case("october build picks up 23:59:55Z flush-tail from november partition", "policy", """
+            case("october build picks up 23:40:00Z cross-midnight spill from november partition", "policy", """
 insert into ledger.model_usage
     (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
      billing_period, provider, backend, model, response_model, input_tokens, input_inclusive_tokens,
      cached_input_tokens, output_tokens, streaming, http_status)
 values
-    ('gw-oct-tail', '2026-10-31T23:59:55Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 1000000,
+    ('gw-oct-spill', '2026-10-31T23:40:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 1000000,
      '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 1000000, 1000000, 0, 0, false, 200)""",
                  True, """
-select 'oct flush-tail missing' where not exists (
+select 'oct spill missing' where not exists (
     select 1 from ledger.kosten_bezug_tag
     where tag = date '2026-10-31' and stream = 'alpha' and kosten_art = 'model' and not im_cur
       and betrag = cast(0.3 as decimal(38, 12)) and input_tokens = 1000000
 )"""),
+        ])
+
+        # M3 + M7: Effective-dated mid-month price update never rewrites prior days; var('today') excludes live today calls.
+        eff_dir = directory / "eff-prices"
+        eff_dir.mkdir()
+        eff_prices = {
+            "waehrung": "USD",
+            "modelle": {
+                "fixture-model-fast": [
+                    {"inputNano": 300, "cachedInputNano": 30, "outputNano": 500, "datum": "2026-11-10"},
+                    {"inputNano": 600, "cachedInputNano": 60, "outputNano": 1000, "datum": "2026-11-20"},
+                ],
+            },
+        }
+        eff_dbt = Dbt(eff_dir, {**LAYER, "stream_bezug": REFERENCES, "model_prices": eff_prices, "today": "2026-11-21"})
+        eff_dbt.build("fixture_expected", "cur_identity", "compute_corrections")
+        eff_dbt.cases([
+            case("effective-dated prices preserve history, refuse pre-effective calls, and exclude live today traffic", "policy", """
+insert into ledger.model_usage
+    (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
+     billing_period, provider, backend, model, response_model, input_tokens, input_inclusive_tokens,
+     cached_input_tokens, output_tokens, streaming, http_status)
+values
+    ('gw-before-eff', '2026-11-05T10:00:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 1000000,
+     '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 1000000, 1000000, 0, 0, false, 200),
+    ('gw-old-price', '2026-11-19T10:00:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 1000000,
+     '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 1000000, 1000000, 0, 0, false, 200),
+    ('gw-new-price', '2026-11-20T10:30:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 1000000,
+     '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 1000000, 1000000, 0, 0, false, 200),
+    ('gw-live-today', '2026-11-21T06:15:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 1000000,
+     '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 1000000, 1000000, 0, 0, false, 200)""",
+                 True, """
+select 'nov 19 rewritten by nov 20 price' where not exists (
+    select 1 from ledger.kosten_bezug_tag
+    where tag = date '2026-11-19' and stream = 'alpha' and kosten_art = 'model' and not im_cur
+      and betrag = cast(0.3 as decimal(38, 12))
+)
+union all
+select 'nov 20 did not use nov 20 price' where not exists (
+    select 1 from ledger.kosten_bezug_tag
+    where tag = date '2026-11-20' and stream = 'alpha' and kosten_art = 'model' and not im_cur
+      and betrag = cast(0.6 as decimal(38, 12))
+)
+union all
+select 'pre-effective nov 5 call not refused' where not exists (
+    select 1 from ledger.model_refused_bezug_tag
+    where tag = date '2026-11-05' and stream = 'alpha' and refused_calls = 1
+)
+union all
+select 'live today call leaked into model_aufrufe' from ledger.model_aufrufe where invocation_id = 'gw-live-today'"""),
         ])
         for bad_name, bad_prices in {
             "bad_currency": {"waehrung": "GBP", "modelle": prices["modelle"]},

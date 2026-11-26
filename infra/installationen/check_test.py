@@ -915,7 +915,7 @@ class CoreKeys(unittest.TestCase):
         # Installation-owned declarations.gate bundle (with W2 enterprise/* class and >=/&& CEL expressions).
         gate_rules = {
             "classes": {
-                "budgets.yaml": 2,
+                "budgets.yaml": 3,
                 "enterprise/*": 3,
                 "installation.yaml": 3,
                 "kernel/enterprise.generated.yaml": 2,
@@ -1161,7 +1161,7 @@ class CoreKeys(unittest.TestCase):
             "adapters/*/adapter.yaml": 3,
             "adapters/*/binding.json": 2,
             "adapters/*/keys.json": 2,
-            "budgets.yaml": 2,
+            "budgets.yaml": 3,
             "enterprise/*": 3,
             "installation.yaml": 3,
             "kernel/enterprise.generated.yaml": 2,
@@ -1193,7 +1193,7 @@ class CoreKeys(unittest.TestCase):
             ("tombstones.yaml", None),
             ("enterprise/*", 2),
             ("kernel/enterprise.generated.yaml", 1),
-            ("budgets.yaml", 1),
+            ("budgets.yaml", 2),
             ("budgets.yaml", None),
             ("adapters/*/adapter.yaml", None),
             ("adapters/*/adapter.yaml", 2),
@@ -1395,6 +1395,36 @@ class CoreKeys(unittest.TestCase):
             k["providerRechnungen"].append(copy.deepcopy(k["providerRechnungen"][0]))
             spec["kosten"] = k
         one(self, dup_provider_invoice, "duplicates (2026-11, hosted)")
+
+        # M7: effective-dated wechselkurs & preise schedules pass with distinct dates and fail on duplicate dates.
+        def effective_dated_schedules(spec):
+            k = copy.deepcopy(base_kosten)
+            k["wechselkurs"] = [
+                {"von": "USD", "nach": "EUR", "kurs": 0.90, "quelle": "ECB Nov 1", "datum": "2026-11-01"},
+                {"von": "USD", "nach": "EUR", "kurs": 0.95, "quelle": "ECB Nov 20", "datum": "2026-11-20"},
+            ]
+            k["preise"]["modelle"]["fixture-fast"] = [
+                {"inputNano": 300, "cachedInputNano": 6, "outputNano": 1200, "quelle": "p1", "datum": "2026-11-02"},
+                {"inputNano": 400, "cachedInputNano": 10, "outputNano": 1500, "quelle": "p2", "datum": "2026-11-20"},
+            ]
+            spec["kosten"] = k
+        self.assertEqual(findings(effective_dated_schedules), [])
+
+        def dup_price_date(spec):
+            k = copy.deepcopy(base_kosten)
+            k["preise"]["modelle"]["fixture-fast"] = [
+                {"inputNano": 300, "cachedInputNano": 6, "outputNano": 1200, "quelle": "p1", "datum": "2026-11-02"},
+                {"inputNano": 400, "cachedInputNano": 10, "outputNano": 1500, "quelle": "p2", "datum": "2026-11-02"},
+            ]
+            spec["kosten"] = k
+        one(self, dup_price_date, "duplicates effective date '2026-11-02'")
+
+        def external_tls_false_with_auth(spec):
+            spec["core"] = sample_core()
+            spec["core"]["models"] = {
+                "hosted": {"host": "api.models.example.org", "port": 443, "tls": False, "auth": {"secretName": "k"}},
+            }
+        one(self, external_tls_false_with_auth, "refuses tls=false with auth.secretName on external host")
 
 
 class HarborExample(unittest.TestCase):

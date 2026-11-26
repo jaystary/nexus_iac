@@ -21,7 +21,8 @@ INPUT_FIELDS = frozenset(("installation", "factory", "account", "region", "natTy
 OPTIONAL_INPUT_FIELDS = frozenset(("cur_exclusions", "waehrung", "wechselkurs", "preise", "provider_rechnungen"))
 NAME = re.compile(r"[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
 VIEWS = frozenset(("cur_zeilen", "scad_parent", "model_aufrufe", "model_zuordnung", "kosten_ereignis",
-                   "kosten_task_tag", "kosten_stream_tag", "abgleich_tag", "stream_bezug", "kosten_bezug_tag"))
+                   "kosten_task_tag", "kosten_stream_tag", "abgleich_tag", "stream_bezug", "kosten_bezug_tag",
+                   "model_refused_bezug_tag"))
 TERMINAL = frozenset(("SUCCEEDED", "FAILED", "CANCELLED"))
 MAX_QUERIES = 100
 MAX_MANIFEST = 8 << 20
@@ -54,23 +55,69 @@ def _check_source(value, field):
     return value
 
 
-def validate_fx(raw):
-    if raw is None:
-        return None
-    if not isinstance(raw, dict) or set(raw) != {"von", "nach", "kurs", "quelle", "datum"}:
-        raise ValueError("wechselkurs must have exactly von, nach, kurs, quelle and datum")
-    von, nach, kurs = raw["von"], raw["nach"], raw["kurs"]
+def _validate_fx_entry(entry, label="wechselkurs"):
+    if not isinstance(entry, dict) or set(entry) != {"von", "nach", "kurs", "quelle", "datum"}:
+        raise ValueError(f"{label} must have exactly von, nach, kurs, quelle and datum")
+    von, nach, kurs = entry["von"], entry["nach"], entry["kurs"]
     if von not in CURRENCIES or nach not in CURRENCIES or von == nach:
-        raise ValueError("wechselkurs von and nach must be distinct supported currencies")
+        raise ValueError(f"{label} von and nach must be distinct supported currencies")
     if isinstance(kurs, bool) or not isinstance(kurs, (int, float)) or not (0 < kurs < 1e9):
-        raise ValueError("wechselkurs kurs must be a positive finite number")
+        raise ValueError(f"{label} kurs must be a positive finite number")
     return {
         "von": von,
         "nach": nach,
         "kurs": kurs,
-        "quelle": _check_source(raw["quelle"], "wechselkurs.quelle"),
-        "datum": _check_date(raw["datum"], "wechselkurs.datum"),
+        "quelle": _check_source(entry["quelle"], f"{label}.quelle"),
+        "datum": _check_date(entry["datum"], f"{label}.datum"),
     }
+
+
+def validate_fx(raw):
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        entries = [_validate_fx_entry(raw)]
+    elif isinstance(raw, list) and raw:
+        entries = [_validate_fx_entry(e, f"wechselkurs[{i}]") for i, e in enumerate(raw)]
+    else:
+        raise ValueError("wechselkurs must be an object or non-empty list of objects")
+    pair = (entries[0]["von"], entries[0]["nach"])
+    seen_dates = set()
+    for e in entries:
+        if (e["von"], e["nach"]) != pair:
+            raise ValueError("wechselkurs entries must share the same (von, nach) currency pair")
+        if e["datum"] in seen_dates:
+            raise ValueError(f"wechselkurs duplicates effective date {e['datum']!r}")
+        seen_dates.add(e["datum"])
+    return sorted(entries, key=lambda e: e["datum"])
+
+
+def active_fx(fx, as_of_date=None):
+    """Returns the latest effective-dated FX entry with datum <= as_of_date (or latest if as_of_date is None)."""
+    if fx is None:
+        return None
+    entries = [fx] if isinstance(fx, dict) else list(fx)
+    if not entries:
+        return None
+    ordered = sorted(entries, key=lambda e: e["datum"])
+    if as_of_date is None:
+        return ordered[-1]
+    eligible = [e for e in ordered if e["datum"] <= as_of_date]
+    return eligible[-1] if eligible else None
+
+
+def _validate_price_entry(entry, label):
+    if not isinstance(entry, dict) or set(entry) != {"inputNano", "cachedInputNano", "outputNano", "quelle", "datum"}:
+        raise ValueError(f"{label} must have inputNano, cachedInputNano, outputNano, quelle and datum")
+    cleaned = {}
+    for k in ("inputNano", "cachedInputNano", "outputNano"):
+        v = entry[k]
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise ValueError(f"{label}.{k} must be a non-negative integer")
+        cleaned[k] = v
+    cleaned["quelle"] = _check_source(entry["quelle"], f"{label}.quelle")
+    cleaned["datum"] = _check_date(entry["datum"], f"{label}.datum")
+    return cleaned
 
 
 def validate_prices(raw, target_currency, fx):
@@ -83,24 +130,38 @@ def validate_prices(raw, target_currency, fx):
         raise ValueError("preise.waehrung must be USD or EUR")
     if not isinstance(models, dict) or not models:
         raise ValueError("preise.modelle must be a non-empty mapping")
-    if currency != target_currency and (fx is None or fx["von"] != currency or fx["nach"] != target_currency):
+    fx_latest = active_fx(fx)
+    if currency != target_currency and (fx_latest is None or fx_latest["von"] != currency or fx_latest["nach"] != target_currency):
         raise ValueError(f"preise.waehrung ({currency}) differs from target currency ({target_currency}) without a matching wechselkurs")
     out = {}
-    for model_name, entry in models.items():
+    for model_name, raw_entry in models.items():
         if not isinstance(model_name, str) or not MODEL_NAME.fullmatch(model_name):
             raise ValueError(f"preise.modelle key {model_name!r} is invalid")
-        if not isinstance(entry, dict) or set(entry) != {"inputNano", "cachedInputNano", "outputNano", "quelle", "datum"}:
-            raise ValueError(f"preise.modelle[{model_name!r}] must have inputNano, cachedInputNano, outputNano, quelle and datum")
-        cleaned = {}
-        for k in ("inputNano", "cachedInputNano", "outputNano"):
-            v = entry[k]
-            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
-                raise ValueError(f"preise.modelle[{model_name!r}].{k} must be a non-negative integer")
-            cleaned[k] = v
-        cleaned["quelle"] = _check_source(entry["quelle"], f"preise.modelle[{model_name!r}].quelle")
-        cleaned["datum"] = _check_date(entry["datum"], f"preise.modelle[{model_name!r}].datum")
-        out[model_name] = cleaned
+        if isinstance(raw_entry, dict):
+            versions = [_validate_price_entry(raw_entry, f"preise.modelle[{model_name!r}]")]
+        elif isinstance(raw_entry, list) and raw_entry:
+            versions = [_validate_price_entry(v, f"preise.modelle[{model_name!r}][{i}]") for i, v in enumerate(raw_entry)]
+        else:
+            raise ValueError(f"preise.modelle[{model_name!r}] must be an object or non-empty list")
+        seen_dates = set()
+        for v in versions:
+            if v["datum"] in seen_dates:
+                raise ValueError(f"preise.modelle[{model_name!r}] duplicates effective date {v['datum']!r}")
+            seen_dates.add(v["datum"])
+        out[model_name] = sorted(versions, key=lambda v: v["datum"])
     return {"waehrung": currency, "modelle": out}
+
+
+def active_model_price(entries, as_of_date=None):
+    """Returns the latest effective-dated price version with datum <= as_of_date (or latest if as_of_date is None)."""
+    versions = [entries] if isinstance(entries, dict) else list(entries)
+    if not versions:
+        return None
+    ordered = sorted(versions, key=lambda v: v["datum"])
+    if as_of_date is None:
+        return ordered[-1]
+    eligible = [v for v in ordered if v["datum"] <= as_of_date]
+    return eligible[-1] if eligible else None
 
 
 def validate_provider_invoices(raw):
@@ -289,7 +350,9 @@ def check_objects(s3, objects):
             raise ValueError("selected source object changed")
 
 
-MAX_USAGE_PAGES = 50
+USAGE_KEY = re.compile(r"model-usage/[A-Za-z0-9_./=-]+")
+USAGE_SUFFIXES = (".json", ".json.gz", ".txt", ".txt.gz")
+USAGE_FLUSH_MARGIN = timedelta(hours=2)
 
 
 def next_month(month):
@@ -297,22 +360,36 @@ def next_month(month):
     return f"{year + number // 12:04d}-{number % 12 + 1:02d}"
 
 
-def list_usage_objects(s3, month):
-    """Lists model-usage objects for month plus the first UTC hour of next_month (bounded flush tail)."""
+def list_usage_objects(s3, month, today=None):
+    """Lists model-usage objects for month (and next_month spill when past month end) bounded by LastModified < cutoff.
+
+    Paginates across all S3 pages (no 1,000-file wall). Bounding LastModified to min(today, next_month_start) + 2h
+    keeps current-month builds stable under live OTel traffic while capturing cross-midnight calls flushed after 00:00Z.
+    """
     nxt = next_month(month)
-    cutoff = datetime.strptime(f"{nxt}-01", "%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(hours=1)
+    next_start = datetime.strptime(f"{nxt}-01", "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    today_start = datetime.strptime(today, "%Y-%m-%d").replace(tzinfo=timezone.utc) if today else None
+    limit_start = min(today_start, next_start) if today_start is not None else next_start
+    cutoff = limit_start + USAGE_FLUSH_MARGIN
+    periods = [month]
+    if today_start is None or today_start >= next_start:
+        periods.append(nxt)
     items = []
-    for period, bounded in ((month, False), (nxt, True)):
+    for period in periods:
         token = None
-        for _ in range(MAX_USAGE_PAGES):
+        while True:
             params = {"Bucket": BUCKET, "Prefix": f"model-usage/BILLING_PERIOD={period}/",
                       "MaxKeys": 1000, "ExpectedBucketOwner": ACCOUNT}
             if token is not None:
                 params["ContinuationToken"] = token
             result = s3.list_objects_v2(**params)
             for item in result.get("Contents", []):
+                key = item["Key"]
+                if (len(key) > 512 or ".." in key or "//" in key
+                        or not USAGE_KEY.fullmatch(key) or not key.endswith(USAGE_SUFFIXES)):
+                    raise ValueError("model usage key outside the reader's contract")
                 modified = timestamp(item["LastModified"])
-                if bounded and datetime.fromisoformat(modified) >= cutoff:
+                if datetime.fromisoformat(modified) >= cutoff:
                     continue
                 items.append((item, modified))
             if not result.get("IsTruncated"):
@@ -320,16 +397,20 @@ def list_usage_objects(s3, month):
             token = result.get("NextContinuationToken")
             if not token:
                 raise ValueError("truncated S3 listing missing NextContinuationToken")
-        else:
-            raise ValueError("model usage exceeds this bounded run")
     items.sort(key=lambda pair: pair[0]["Key"])
     return items
 
 
-def usage_snapshot(s3, month):
-    rows = [(item["Key"], item["ETag"], item["Size"], modified)
-            for item, modified in list_usage_objects(s3, month)]
-    return {"objects": len(rows), "sha256": hashlib.sha256(json.dumps(rows).encode()).hexdigest()}
+def usage_snapshot(s3, month, today=None):
+    listed = list_usage_objects(s3, month, today=today)
+    rows = [(item["Key"], item["ETag"], item["Size"], modified) for item, modified in listed]
+    latest = max((modified for _, modified in listed), default=None)
+    return {
+        "prefix": f"model-usage/BILLING_PERIOD={month}/",
+        "objects": len(rows),
+        "sha256": hashlib.sha256(json.dumps(rows).encode()).hexdigest(),
+        "latest_modified": latest,
+    }
 
 
 def check_workgroup(athena):

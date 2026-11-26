@@ -1069,22 +1069,42 @@
               "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
             },
             "wechselkurs": {
-              "description": "Optional explicit currency conversion rate when the cloud bill or model price table uses a different currency than spec.kosten.waehrung (fail-closed if a currency differs without a matching declared rate; Issue #108).",
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["von", "nach", "kurs", "quelle", "datum"],
+              "description": "Optional explicit currency conversion rate (single entry or effective-dated list with distinct datum) when the cloud bill or model price table uses a different currency than spec.kosten.waehrung (fail-closed if a currency differs without a matching declared rate; Issue #108).",
               "x-optional": true,
-              "x-wirkung": {"kosten": "none; scales converted statement totals deterministically", "riskClass": 2, "aenderbar": "jederzeit"},
-              "properties": {
-                "von": {"description": "Source ISO-4217 currency code.", "type": "string", "enum": ["USD", "EUR"], "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                "nach": {"description": "Target ISO-4217 currency code (must differ from von).", "type": "string", "enum": ["USD", "EUR"], "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                "kurs": {"description": "Positive conversion factor multiplying source currency into target currency.", "type": "number", "exclusiveMinimum": 0, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                "quelle": {"description": "Declared provenance of the conversion rate (e.g. reference rate URL or policy note).", "type": "string", "pattern": "^[^\\r\\n\\t]{1,200}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                "datum": {"description": "Effective UTC calendar date YYYY-MM-DD of the declared rate.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
-              }
+              "x-wirkung": {"kosten": "none; scales converted statement totals deterministically without rewriting earlier effective dates", "riskClass": 2, "aenderbar": "jederzeit"},
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["von", "nach", "kurs", "quelle", "datum"],
+                  "properties": {
+                    "von": {"description": "Source ISO-4217 currency code.", "type": "string", "enum": ["USD", "EUR"], "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "nach": {"description": "Target ISO-4217 currency code (must differ from von).", "type": "string", "enum": ["USD", "EUR"], "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "kurs": {"description": "Positive conversion factor multiplying source currency into target currency.", "type": "number", "exclusiveMinimum": 0, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "quelle": {"description": "Declared provenance of the conversion rate (e.g. reference rate URL or policy note).", "type": "string", "pattern": "^[^\\r\\n\\t]{1,200}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "datum": {"description": "Effective UTC calendar date YYYY-MM-DD of the declared rate.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
+                  }
+                },
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["von", "nach", "kurs", "quelle", "datum"],
+                    "properties": {
+                      "von": {"type": "string", "enum": ["USD", "EUR"]},
+                      "nach": {"type": "string", "enum": ["USD", "EUR"]},
+                      "kurs": {"type": "number", "exclusiveMinimum": 0},
+                      "quelle": {"type": "string", "pattern": "^[^\\r\\n\\t]{1,200}$"},
+                      "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+                    }
+                  }
+                }
+              ]
             },
             "preise": {
-              "description": "Declared provider-neutral model price table (per model: inputNano, cachedInputNano, outputNano in nano-currency per token, plus source and date; Issue #108). A gateway call for a model absent from this table is refused rather than priced at zero.",
+              "description": "Declared provider-neutral model price table (per model: single entry or effective-dated list with distinct datum; inputNano, cachedInputNano, outputNano in nano-currency per token, plus source and date; Issue #108). Joined on latest datum <= call timestamp so mid-month updates never rewrite prior days.",
               "type": "object",
               "additionalProperties": false,
               "required": ["waehrung", "modelle"],
@@ -1093,21 +1113,41 @@
               "properties": {
                 "waehrung": {"description": "ISO-4217 currency code of the nano-unit model prices.", "type": "string", "enum": ["USD", "EUR"], "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                 "modelle": {
-                  "description": "Map of model identifier to integer nano-currency prices per token (10^-9 currency/token; e.g. 0.30 USD/1M tokens = 300).",
+                  "description": "Map of model identifier to integer nano-currency prices per token (10^-9 currency/token; e.g. 0.30 USD/1M tokens = 300), either a single version or an effective-dated array.",
                   "type": "object",
                   "minProperties": 1,
                   "propertyNames": {"type": "string", "pattern": "^[A-Za-z0-9._:/-]{1,128}$"},
                   "additionalProperties": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["inputNano", "cachedInputNano", "outputNano", "quelle", "datum"],
-                    "properties": {
-                      "inputNano": {"type": "integer", "minimum": 0},
-                      "cachedInputNano": {"type": "integer", "minimum": 0},
-                      "outputNano": {"type": "integer", "minimum": 0},
-                      "quelle": {"type": "string", "pattern": "^[^\\r\\n\\t]{1,200}$"},
-                      "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
-                    }
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["inputNano", "cachedInputNano", "outputNano", "quelle", "datum"],
+                        "properties": {
+                          "inputNano": {"type": "integer", "minimum": 0},
+                          "cachedInputNano": {"type": "integer", "minimum": 0},
+                          "outputNano": {"type": "integer", "minimum": 0},
+                          "quelle": {"type": "string", "pattern": "^[^\\r\\n\\t]{1,200}$"},
+                          "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+                        }
+                      },
+                      {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["inputNano", "cachedInputNano", "outputNano", "quelle", "datum"],
+                          "properties": {
+                            "inputNano": {"type": "integer", "minimum": 0},
+                            "cachedInputNano": {"type": "integer", "minimum": 0},
+                            "outputNano": {"type": "integer", "minimum": 0},
+                            "quelle": {"type": "string", "pattern": "^[^\\r\\n\\t]{1,200}$"},
+                            "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+                          }
+                        }
+                      }
+                    ]
                   },
                   "x-wirkung": {"kosten": "none on the host", "riskClass": 2, "aenderbar": "jederzeit"}
                 }

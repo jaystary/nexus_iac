@@ -1196,6 +1196,11 @@ class ObservabilityRenderTest(unittest.TestCase):
         self.assertEqual(s3_exp["s3uploader"]["s3_partition_format"], "BILLING_PERIOD=%Y-%m")
         self.assertEqual(s3_exp["s3uploader"]["s3_partition_timezone"], "UTC")
         self.assertEqual(s3_exp["s3uploader"]["file_prefix"], "gw-")
+        self.assertEqual(s3_exp["s3uploader"]["compression"], "gzip")
+        self.assertEqual(cfg["processors"]["batch/model_usage"]["send_batch_max_size"], 200)
+        log_stmts = cfg["processors"]["transform/model_usage"]["log_statements"][0]["statements"]
+        self.assertIn('set(body["invocation_id"], UUID())', log_stmts)
+        self.assertFalse(any("trace_id" in s for s in log_stmts))
         # Negative gate: costBucket without costRegion fails template render.
         bad = try_render_observability({"coreEnabled": True, "costBucket": "nordwind-999988887777-kosten", "costRegion": ""})
         self.assertNotEqual(bad.returncode, 0)

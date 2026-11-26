@@ -208,6 +208,10 @@ spec:
 {{- if hasKey $hosted "tls" }}{{- $hostedTls = $hosted.tls }}{{- end }}
 {{- $hostedAuth := $hosted.auth | default dict }}
 {{- $hostedHasAuth := not (empty $hostedAuth.secretName) }}
+{{- $hostedInCluster := or (hasSuffix ".svc" $hostedHost) (hasSuffix ".svc.cluster.local" $hostedHost) }}
+{{- if and $hostedHasAuth (not $hostedTls) (not $hostedInCluster) }}
+{{- fail (printf "spec.core.models.hosted refuses tls=false with auth.secretName on external host %q" $hostedHost) }}
+{{- end }}
 {{- $hostedHasAi := hasKey $hosted "maxTokens" }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayBackend
@@ -267,6 +271,10 @@ spec:
 {{- if hasKey $selfHosted "tls" }}{{- $selfTls = $selfHosted.tls }}{{- end }}
 {{- $selfAuth := $selfHosted.auth | default dict }}
 {{- $selfHasAuth := not (empty $selfAuth.secretName) }}
+{{- $selfInCluster := or (hasSuffix ".svc" $selfHost) (hasSuffix ".svc.cluster.local" $selfHost) }}
+{{- if and $selfHasAuth (not $selfTls) (not $selfInCluster) }}
+{{- fail (printf "spec.core.models.selfHosted refuses tls=false with auth.secretName on external host %q" $selfHost) }}
+{{- end }}
 {{- $selfHasAi := hasKey $selfHosted "maxTokens" }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayBackend
@@ -381,8 +389,6 @@ spec:
               expression: "has(llm.streaming) ? llm.streaming : false"
             - name: http_status
               expression: "has(response.code) ? response.code : 0"
-            - name: invocation_id
-              expression: "has(request.id) && size(request.id) > 0 ? request.id : (has(trace.id) ? trace.id : '')"
             - name: occurred_at
               expression: "has(request.startTime) ? string(request.startTime) : ''"
 {{- end }}

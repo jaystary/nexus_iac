@@ -150,12 +150,13 @@ def app_received(seen, stream, client, roles, group_claim="groups"):
         miss.append(f"no aud stream-{stream}, came {tok.get('aud')}")
     if tok.get("human") is not True:
         miss.append("human true")
-    if tok.get(group_claim):
+    if tok.get(group_claim) or group_claim in (tok.get("claims") or []):
         miss.append("no group in the access token")
     if not mine:
         miss.append(f"a group /…/{stream}/<one of {roles}> in X-Forwarded-Groups, came {groups}")
+    groups_in_tok = bool(tok.get(group_claim) or group_claim in (tok.get("claims") or []))
     facts = (f"token present azp={tok.get('azp')} aud={tok.get('aud')} human={tok.get('human')} lifetime={tok.get('lifetime')}s "
-             f"groups-in-token={'yes' if tok.get(group_claim) else 'no'}; user={'present' if seen.get('user') else 'absent'} "
+             f"groups-in-token={'yes' if groups_in_tok else 'no'}; user={'present' if seen.get('user') else 'absent'} "
              f"X-Forwarded-Groups={groups} X-Forwarded-Preferred-Username={'present' if 'x-forwarded-preferred-username' in hdr else 'absent'}")
     return {"missing": miss, "facts": facts}
 
@@ -599,7 +600,12 @@ class Walk:
                 raise Fail(f"expected 200 with an id_token from {client}, came HTTP {status}")
             c = claims(id_token)
             aud, groups = as_list(c.get("aud")), as_list(c.get(a.group_claim))
-            mine = [g for g in groups if f"/{a.stream}/" in g]
+            grp_re = (
+                re.compile(rf"^/{re.escape(a.factory)}/{re.escape(a.stream)}/[^/]+$")
+                if a.factory
+                else re.compile(rf"^/[^/]+/{re.escape(a.stream)}/[^/]+$")
+            )
+            mine = [g for g in groups if isinstance(g, str) and grp_re.fullmatch(g)]
             if f"stream-{a.stream}" not in aud:
                 raise Fail(f"expected aud stream-{a.stream}, came {aud}")
             if member and not mine:
@@ -737,10 +743,14 @@ class Walk:
                 ("api-namespaces", api("/api/v1/namespaces", 200 if member else 403))]
             if member and a.apply:
                 steps += [("apply-manifest", apply_manifest), ("app-available", app_available)]
+            elif member:
+                print(f"SKIP {who}/apply-manifest: --apply not set", flush=True)
             if member and a.diagnose:
                 steps.append(("diagnose", member_diagnose))
             if a.app_domain:
                 steps += self.app_steps(jar, user, password, member)
+            else:
+                print(f"SKIP {who}/app-steps: --app-domain not set", flush=True)
         for name, fn in steps:
             if self.step(who, name, fn) is None:
                 print(f"FAIL {who}/rest: not run, {name} failed", flush=True)
@@ -849,6 +859,8 @@ class Walk:
                 if status != 403:
                     raise Fail(f"expected 403 for the members of --other-group-id, came {came(status)}")
                 facts.append("members of --other-group-id 403")
+            else:
+                print("SKIP lead/other-group-id: --other-group-id not set", flush=True)
             status, _ = admin(f"/groups/{st['factory_id']}/members?{page}")
             if status != 403:
                 raise Fail(f"expected 403 for the members of /{a.factory}, came {came(status)}")
@@ -859,21 +871,24 @@ class Walk:
             facts.append("user list 403")
             return ("; ".join(facts),)
 
-        def write():
-            free = [r for r in roles if r not in st["member_roles"]]
-            if not free or not st.get("member_id"):
-                raise Fail(f"expected a group of {a.stream} the member is not in, the member is in all of {list(roles)}")
-            path = f"/users/{st['member_id']}/groups/{st['leaf'][free[0]]['id']}"
-            status, _ = admin(path, "PUT")
-            if status in (200, 201, 204):
-                undo, _ = admin(path, "DELETE")
-                raise Fail(f"expected 403 for adding the member to /{a.factory}/{a.stream}/{free[0]}, it was written (undo: {came(undo)})")
-            if status != 403:
-                raise Fail(f"expected 403 for adding the member to /{a.factory}/{a.stream}/{free[0]}, came {came(status)}")
-            return (f"403 for adding the member to /{a.factory}/{a.stream}/{free[0]}",)
+        def read_only_access():
+            # Strictly read-only Keycloak check (Issue #111, SPEC 4.4): verify via GET /groups/{id} access flags
+            # that the lead has neither manage nor manageMembership on any Stream leaf group (zero mutating requests).
+            checked = []
+            for r in roles:
+                status, grp = admin(f"/groups/{st['leaf'][r]['id']}?briefRepresentation=false")
+                if status != 200 or not isinstance(grp, dict):
+                    raise Fail(f"expected 200 with group representation for /{a.factory}/{a.stream}/{r}, came {came(status)}")
+                acc = grp.get("access")
+                if not isinstance(acc, dict):
+                    raise Fail(f"expected access map on /{a.factory}/{a.stream}/{r}, came {acc!r}")
+                if acc.get("manage") is not False or acc.get("manageMembership") is not False or acc.get("manageMembers") is True:
+                    raise Fail(f"expected read-only access (manage=false, manageMembership=false) on /{a.factory}/{a.stream}/{r}, came {acc!r}")
+                checked.append(f"{r}(manage={acc.get('manage')},manageMembership={acc.get('manageMembership')})")
+            return ("read-only group access verified via GET: " + ", ".join(checked),)
 
         return ([("console-token", console_token)] + ([("diagnose", diagnose)] if a.diagnose else [])
-                + [("admin-entry", admin_entry), ("own-groups", own_groups), ("refusals", refusals), ("write", write)])
+                + [("admin-entry", admin_entry), ("own-groups", own_groups), ("refusals", refusals), ("read-only-access", read_only_access)])
 
     def app_steps(self, jar, user, password, member):
         """Walk a person through https://<stream>.<appDomain><path> behind the entry apps listener and Stream login proxy."""
@@ -1055,6 +1070,8 @@ def main(argv):
     w.person("outsider", a.outsider, a.outsider_password_env, "outsider")
     if a.lead:
         w.person("lead", a.lead, a.lead_password_env, "lead")
+    else:
+        print("SKIP lead/*: --lead not set", flush=True)
     print("ok all steps" if w.ok else "FAIL at least one step", flush=True)
     return 0 if w.ok else 1
 

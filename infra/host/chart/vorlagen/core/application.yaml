@@ -85,7 +85,7 @@
         "adapters/*/adapter.yaml" 3
         "adapters/*/binding.json" 2
         "adapters/*/keys.json" 2
-        "budgets.yaml" 2
+        "budgets.yaml" 3
         "enterprise/*" 3
         "installation.yaml" 3
         "kernel/enterprise.generated.yaml" 2
@@ -174,7 +174,7 @@
 {{- end }}
 {{- end }}
 {{- $cls := $gateRules.classes | default dict }}
-{{- range $reqCls := list (list "installation.yaml" 3) (list "tombstones.yaml" 3) (list "enterprise/*" 3) (list "kernel/enterprise.generated.yaml" 2) (list "budgets.yaml" 2) }}
+{{- range $reqCls := list (list "installation.yaml" 3) (list "tombstones.yaml" 3) (list "enterprise/*" 3) (list "kernel/enterprise.generated.yaml" 2) (list "budgets.yaml" 3) }}
 {{- $k := index $reqCls 0 }}
 {{- $min := index $reqCls 1 }}
 {{- if or (not (hasKey $cls $k)) (lt (int (index $cls $k)) $min) }}

@@ -68666,9 +68666,6 @@ spec:
             name: streaming
           - expression: 'has(response.code) ? response.code : 0'
             name: http_status
-          - expression: 'has(request.id) && size(request.id) > 0 ? request.id : (has(trace.id)
-              ? trace.id : '''')'
-            name: invocation_id
           - expression: 'has(request.startTime) ? string(request.startTime) : '''''
             name: occurred_at
           remove:
@@ -68778,13 +68775,13 @@ spec:
               operator: Exists
         declarations:
           gate:
-            digest: sha256:102e5fc83123f9aa2f49812642533c526b72019c0516f3a143135be359fa7bec
+            digest: sha256:dd2aade7029cbabe9851aff64e6d9fbec78fb0bf8524bdfd04be59bdc728b1b5
             rules:
               classes:
                 adapters/*/adapter.yaml: 3
                 adapters/*/binding.json: 2
                 adapters/*/keys.json: 2
-                budgets.yaml: 2
+                budgets.yaml: 3
                 enterprise/*: 3
                 installation.yaml: 3
                 kernel/enterprise.generated.yaml: 2

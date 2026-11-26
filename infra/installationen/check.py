@@ -251,7 +251,13 @@ def schema_findings(schema, path="$"):
         p = f"{path}.{name}"
         if not f.get("description"):
             out.append(f"{p}: description missing")
-        if not (any(k in f for k in WERTE) or f.get("type") in ("object", "array", "boolean")):
+        one_of = f.get("oneOf")
+        one_of_ok = (
+            isinstance(one_of, list)
+            and bool(one_of)
+            and all(isinstance(b, dict) and (any(k in b for k in WERTE) or b.get("type") in ("object", "array", "boolean")) for b in one_of)
+        )
+        if not (any(k in f for k in WERTE) or f.get("type") in ("object", "array", "boolean") or one_of_ok):
             out.append(f"{p}: no allowed values (enum, const, pattern, minimum, maximum, format)")
         if not (name in schema.get("required", []) or "default" in f or f.get("x-optional")):
             out.append(f"{p}: neither required, default nor x-optional")
@@ -411,7 +417,7 @@ D21_W2_GATE_CLASS_FLOORS = (
     ("tombstones.yaml", 3),
     ("enterprise/*", 3),
     ("kernel/enterprise.generated.yaml", 2),
-    ("budgets.yaml", 2),
+    ("budgets.yaml", 3),
 )
 W1_ADAPTER_GATE_CLASS_FLOORS = (
     ("adapters/*/adapter.yaml", 3),
@@ -961,11 +967,18 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
         models = core.get("models")
         if isinstance(models, dict):
             for m_key in ("hosted", "selfHosted"):
-                m_host = dig(models, m_key, "host")
-                if isinstance(m_host, str) and (m_host.endswith(".svc") or m_host.endswith(".svc.cluster.local")):
+                m_cfg = models.get(m_key)
+                if not isinstance(m_cfg, dict):
+                    continue
+                m_host = m_cfg.get("host")
+                in_cluster = isinstance(m_host, str) and (m_host.endswith(".svc") or m_host.endswith(".svc.cluster.local"))
+                if in_cluster:
                     m_parts = m_host.split(".")
                     if not ((len(m_parts) == 3 and m_parts[2] == "svc") or (len(m_parts) == 5 and m_parts[2:] == ["svc", "cluster", "local"])):
                         out.append(f"{name}: spec.core.models.{m_key}.host {m_host!r} must target <service>.<namespace>.svc[.cluster.local]")
+                m_auth = m_cfg.get("auth")
+                if not in_cluster and m_cfg.get("tls") is False and isinstance(m_auth, dict) and m_auth.get("secretName"):
+                    out.append(f"{name}: spec.core.models.{m_key} refuses tls=false with auth.secretName on external host {m_host!r}")
         ctrl_ns = dig(spec, "workspaces", "controller", "namespace")
         if ctrl_ns in ("core", "core-gateway"):
             out.append(f"{name}: spec.workspaces.controller.namespace {ctrl_ns!r} collides with reserved core namespaces")
@@ -1014,35 +1027,59 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
     kosten = spec.get("kosten")
     if isinstance(kosten, dict):
         target_ccy = kosten.get("waehrung", "USD")
-        fx = kosten.get("wechselkurs")
-        if isinstance(fx, dict):
-            if isinstance(fx.get("von"), str) and isinstance(fx.get("nach"), str) and fx["von"] == fx["nach"]:
-                out.append(f"{name}: spec.kosten.wechselkurs.von and nach must differ ({fx['von']!r})")
-            if isinstance(fx.get("datum"), str):
+        fx_raw = kosten.get("wechselkurs")
+        fx_list = [fx_raw] if isinstance(fx_raw, dict) else (fx_raw if isinstance(fx_raw, list) else [])
+        fx_pair = None
+        seen_fx_dates = set()
+        for idx, fx in enumerate(fx_list):
+            if not isinstance(fx, dict):
+                continue
+            von, nach = fx.get("von"), fx.get("nach")
+            if isinstance(von, str) and isinstance(nach, str):
+                if von == nach:
+                    out.append(f"{name}: spec.kosten.wechselkurs.von and nach must differ ({von!r})")
+                if fx_pair is None:
+                    fx_pair = (von, nach)
+                elif (von, nach) != fx_pair:
+                    out.append(f"{name}: spec.kosten.wechselkurs[{idx}] currency pair {(von, nach)} differs from {fx_pair}")
+            fx_date = fx.get("datum")
+            if isinstance(fx_date, str):
                 try:
-                    _parse_calendar_date(fx["datum"])
+                    _parse_calendar_date(fx_date)
                 except ValueError:
-                    out.append(f"{name}: spec.kosten.wechselkurs.datum ({fx['datum']!r}) is not a valid calendar date")
+                    out.append(f"{name}: spec.kosten.wechselkurs.datum ({fx_date!r}) is not a valid calendar date")
+                if fx_date in seen_fx_dates:
+                    out.append(f"{name}: spec.kosten.wechselkurs duplicates effective date {fx_date!r}")
+                seen_fx_dates.add(fx_date)
         preise = kosten.get("preise")
         if isinstance(preise, dict):
             price_ccy = preise.get("waehrung")
             if isinstance(price_ccy, str) and isinstance(target_ccy, str) and price_ccy != target_ccy:
-                if not (isinstance(fx, dict) and fx.get("von") == price_ccy and fx.get("nach") == target_ccy):
+                if fx_pair != (price_ccy, target_ccy):
                     out.append(
                         f"{name}: spec.kosten.preise.waehrung ({price_ccy}) differs from spec.kosten.waehrung ({target_ccy}) "
                         f"without matching spec.kosten.wechselkurs (von: {price_ccy}, nach: {target_ccy})"
                     )
             modelle = preise.get("modelle")
             if isinstance(modelle, dict):
-                for m_name, m_entry in modelle.items():
-                    if isinstance(m_entry, dict) and isinstance(m_entry.get("datum"), str):
-                        try:
-                            _parse_calendar_date(m_entry["datum"])
-                        except ValueError:
-                            out.append(
-                                f"{name}: spec.kosten.preise.modelle[{m_name!r}].datum ({m_entry['datum']!r}) "
-                                "is not a valid calendar date"
-                            )
+                for m_name, m_raw in modelle.items():
+                    m_entries = [m_raw] if isinstance(m_raw, dict) else (m_raw if isinstance(m_raw, list) else [])
+                    seen_m_dates = set()
+                    for m_entry in m_entries:
+                        if isinstance(m_entry, dict) and isinstance(m_entry.get("datum"), str):
+                            m_date = m_entry["datum"]
+                            try:
+                                _parse_calendar_date(m_date)
+                            except ValueError:
+                                out.append(
+                                    f"{name}: spec.kosten.preise.modelle[{m_name!r}].datum ({m_date!r}) "
+                                    "is not a valid calendar date"
+                                )
+                            if m_date in seen_m_dates:
+                                out.append(
+                                    f"{name}: spec.kosten.preise.modelle[{m_name!r}] duplicates effective date {m_date!r}"
+                                )
+                            seen_m_dates.add(m_date)
         invoices = kosten.get("providerRechnungen")
         if isinstance(invoices, list):
             seen_inv = set()

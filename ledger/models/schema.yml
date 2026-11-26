@@ -33,6 +33,20 @@ models:
         data_tests: [not_null]
       - name: betrag
         data_tests: [not_null]
+  - name: model_refused_bezug_tag
+    columns:
+      - name: tag
+        data_tests: [not_null]
+      - name: linie
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['board-item', 'unreferenced']
+      - name: stream
+        data_tests: [not_null]
+      - name: refused_calls
+        data_tests: [not_null]
 seeds:
   - name: cur_rows
     config:

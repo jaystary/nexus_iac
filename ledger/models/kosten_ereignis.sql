@@ -125,4 +125,4 @@ select concat({{ literal(var('snapshot_id')) }}, ':gateway|', invocation_id),
     input_tokens, cached_input_tokens, output_tokens, tokens,
     model_key, 'model', cast(null as varchar)
 from {{ ref('model_aufrufe') }}
-where is_gateway and is_priced and not is_zero_token_rejected and not is_prev_month_flush_tail
+where is_gateway and is_priced and not is_refused and not is_zero_token_rejected and not is_prev_month_spill
