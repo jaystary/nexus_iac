@@ -233,7 +233,7 @@
               "x-wirkung": {"kosten": "ECR storage of the chart, a few MB", "riskClass": 2, "aenderbar": "jederzeit"},
               "properties": {
                 "commit": {"description": "Full 40-hex commit SHA of nexus-workspaces from which the layer's installation chart, boundary chart, and controller image were built; must equal infra/installation/schema/PIN.json commit.", "type": "string", "pattern": "^[0-9a-f]{40}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                "version": {"description": "Chart version tag in ECR.", "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                "version": {"description": "Tag in ECR: the chart's Chart.yaml version and the first 7 hex of commit, <version>-<commit7>, the tag A6.1 packages and pushes it under.", "type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)-[0-9a-f]{7}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                 "digest": {"description": "Immutable OCI manifest digest Argo CD pulls.", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
               }
             },
@@ -256,7 +256,7 @@
                   "x-optional": true,
                   "x-wirkung": {"kosten": "ECR image storage", "riskClass": 2, "aenderbar": "jederzeit"},
                   "properties": {
-                    "tag": {"description": "Image tag in ECR.", "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "tag": {"description": "Image tag in ECR: equal to installationChart.version, <installation chart version>-<commit7>.", "type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)-[0-9a-f]{7}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "digest": {"description": "Immutable OCI image digest.", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
                   }
                 }
@@ -893,6 +893,7 @@
           },
           "properties": {
             "domain": {"description": "DNS name under which each Stream's API server is addressed: the entry's listener takes *.<domain>, a Stream is <stream>.<domain>. No zone holds it; a client sends it as the TLS server name. Lowercase labels, at least two.", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "maxLength": 200, "x-optional": true, "x-wirkung": {"kosten": "keine", "riskClass": 2, "aenderbar": "mit-neuaufbau"}},
+            "appDomain": {"description": "Optional DNS name under which a Stream's applications open in a browser at https://<stream>.<appDomain> (layer SPEC.md 5.9), passed as installation.entry.appDomain: the entry gains an HTTPS listener for *.<appDomain> with a certificate of the entry's CA and admits HTTPRoutes from Stream namespaces. Requires domain and must be neither domain nor a parent or child of it. Absent: no listener, no certificate, and the layer refuses every declared application.", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "maxLength": 214, "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
             "identityHost": {
               "description": "Host name of the identity service: KC_HOSTNAME is https://<identityHost>:8443, the certificate keycloak-tls carries it, and every token's issuer starts with it. It must be keycloak.zentrale.svc.cluster.local, the Service's own name, which the cluster resolves without a rewrite; infra/installationen/check.py refuses any other, as the CoreDNS rewrite is not built. A person reaches it by a port-forward and a hosts line for 127.0.0.1 and ::1.",
               "type": "string",

@@ -41,6 +41,8 @@ The workspace is the installation's name; every value comes from its manifest
   carry no `prevent_destroy`, so a line retired from the mirror list is an ordinary plan and apply. An installation
   with an end deletes them with their images (`force_delete`); for a permanent one AWS refuses to delete a repository
   that still holds images, which a person deletes first ([A1 step 8](../../tools/ausrollen/ausserhalb-iac.md)).
+  Beside them the CodeBuild project `<installation>-spiegel`, its role, log group and security group: `make spiegel`
+  starts it, and it copies the lines of the list inside AWS, out through the NAT instance (`docs/SPEC.md` 4.9).
 - **Cost export** (`kosten.tf`): a CUR 2.0 export of this installation's lines into its own bucket; none in an account
   whose file says `kontoObjekte: vorhanden`, where the cost report belongs to another repository.
 

@@ -130,13 +130,14 @@ in "Change the system nodes", steps 2 and 3:
 
 ## Sleep and wake
 
-**Not yet run on an installation of this repository.** `schlaf.py` still reads the CloudNativePG clusters
-(`clusters.postgresql.cnpg.io`) of the starting material, which an installation does not have, so `schlaf.py vorher`
-and `schlaf.py wach` stop with a failed read until that read is removed.
+**Not yet run on an installation of this repository.** `schlaf.py` reads what an installation has: the instances in
+its VPC, the Argo CD Applications, the PodDisruptionBudgets, the bound claims, the Deployments and StatefulSets, and the
+RDS instance of `infra/datenbank` (`<installation>-zentrale`, or `spec.datenbank.endpunkt` after a restore).
+`schlaf_test.py` (in `make pre-ci`) holds `vorher` and `wach` to those objects.
 
 `spec.betrieb: schlaf` puts a permanent installation to sleep: the node groups `system-ondemand` and
-`steuerung-ondemand` run with 0 nodes, the NAT instance is stopped. Control plane, EBS volumes, S3, KMS keys, ECR and
-state stay; nothing is deleted. Waking is `betrieb: wach`. The checks of `schlaf.py` only read, and no step needs a
+`steuerung-ondemand` run with 0 nodes, the NAT instance is stopped. Control plane, EBS volumes, S3, KMS keys, ECR,
+the RDS instance (it keeps running and costing) and state stay; nothing is deleted. Waking is `betrieb: wach`. The checks of `schlaf.py` only read, and no step needs a
 model. Durations are not measured yet.
 
 While it sleeps, `infra/tunnel.sh` ("no running system node"), every port-forward, `kubectl`, Forgejo, Keycloak and
@@ -198,8 +199,8 @@ everything through them fail.
    python3 infra/installationen/schlaf.py wach "$INSTALLATION" "$stand" "$start"
    ```
 
-   Expected: `wach: alles zurück, …`. Until then it names what is missing (`nat`, `knoten`, `kubectl`, `volume`,
-   `workload`, `argocd`). `volume: …` means a claim is bound to another volume: stop, never delete a claim.
+   Expected: `wach: alles zurück, …`. Until then it names what is missing (`nat`, `knoten`, `datenbank`, `kubectl`,
+   `volume`, `workload`, `argocd`); `datenbank` means the RDS instance, available before the sleep, is not `available`. `volume: …` means a claim is bound to another volume: stop, never delete a claim.
 
 Never in the path: `kubectl delete`, `scale` or `annotate`, `tofu state rm`, `-target`, a deleted or new NAT instance.
 

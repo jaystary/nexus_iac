@@ -67,6 +67,16 @@ spec:
           podSelector: {matchLabels: {app.kubernetes.io/name: workspace-controller}}
       ports: [{protocol: TCP, port: 4180}]
     {{- end }}
+    {{- if (.Values.spec.eintritt | default dict).appDomain }}
+    # Each Stream's application login proxy, Deployment/apps-login of the layer's boundary chart, on TCP 4180 (layer SPEC.md 5.9).
+    - to:
+        - namespaceSelector:
+            matchExpressions: [{key: {{ .Values.installation.labelPrefix }}/stream, operator: Exists}]
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: apps-login}
+            matchExpressions: [{key: vcluster.loft.sh/managed-by, operator: DoesNotExist}]
+      ports: [{protocol: TCP, port: 4180}]
+    {{- end }}
     - to:
         - ipBlock: {cidr: {{ .Values.installation.kubeDns }}/32}
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}

@@ -84,6 +84,7 @@ inputs = {
   installation       = local.installation
   factory            = local.spec.factory
   entry_domain       = try(local.spec.eintritt.domain, null)
+  entry_app_domain   = try(local.spec.eintritt.appDomain, null)
   identity           = try(local.spec.identity, null)
   git_status_context = try(local.spec.git.statusContext, null)
   kubernetes_minor   = local.spec.kubernetes.minor

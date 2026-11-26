@@ -643,6 +643,13 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                            "targets an in-cluster *.svc Service")
         elif target_port is not None:
             out.append(f"{name}: spec.observability.alertReceiverTargetPort requires an in-cluster spec.observability.alertReceiver")
+    app_domain, entry_domain = dig(spec, "eintritt", "appDomain"), dig(spec, "eintritt", "domain")
+    if isinstance(app_domain, str):
+        if not isinstance(entry_domain, str):
+            out.append(f"{name}: spec.eintritt.appDomain requires spec.eintritt.domain")
+        elif app_domain == entry_domain or app_domain.endswith(f".{entry_domain}") or entry_domain.endswith(f".{app_domain}"):
+            # The layer's app-domain-overlaps-entry-domain: <stream>.<appDomain> would meet a Stream's API host or the connect page.
+            out.append(f"{name}: spec.eintritt.appDomain {app_domain} must be neither spec.eintritt.domain nor a parent or child of it")
     ws = spec.get("workspaces")
     if isinstance(ws, dict):
         # git-token is reserved for the controller's Git API token Secret in controller.namespace (SPEC 4.8, U24 Option B).
@@ -663,6 +670,16 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
             if chart_commit != pin_commit:
                 out.append(f"{name}: spec.workspaces.installationChart.commit {chart_commit} does not match "
                            f"infra/installation/schema/PIN.json ({pin_commit})")
+            # A6.1 pushes the layer's charts and image under <chart version>-<commit7>, so a changed chart never meets an
+            # existing immutable tag; the controller image carries the installation chart's tag.
+            chart_version = dig(ws, "installationChart", "version")
+            if isinstance(chart_version, str) and not chart_version.endswith(f"-{pin_commit[:7]}"):
+                out.append(f"{name}: spec.workspaces.installationChart.version {chart_version} must end with "
+                           f"-{pin_commit[:7]}, the pinned commit A6.1 pushes it under")
+            ctrl_tag = dig(ws, "controller", "image", "tag")
+            if isinstance(ctrl_tag, str) and isinstance(chart_version, str) and ctrl_tag != chart_version:
+                out.append(f"{name}: spec.workspaces.controller.image.tag {ctrl_tag} must equal "
+                           f"spec.workspaces.installationChart.version {chart_version}")
         if ws.get("installationReady") is True:
             for req in (("workspaces", "installationChart"), ("workspaces", "controller", "image"), ("git", "declarationRepo")):
                 if dig(spec, *req) is None:

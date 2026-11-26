@@ -53,7 +53,7 @@ case $2 in
 esac
 name=${source##*/}
 
-# The age and pin gate reads the whole catalog first, as spiegel.sh does.
+# The age and pin gate reads the whole catalog first, as make spiegel does.
 catalog=$(python3 "$here/age.py" "$here/images.txt")
 digest=
 dst="$registry/paket/$source:$version"

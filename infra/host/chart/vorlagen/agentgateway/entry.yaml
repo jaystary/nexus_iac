@@ -1,6 +1,8 @@
 {{- /* Without spec.eintritt.domain the installation has no entry. */}}
 {{- if (.Values.spec.eintritt | default dict).domain }}
 {{- $connect := (.Values.spec.workspaces | default dict).connect }}
+{{- $appDomain := .Values.spec.eintritt.appDomain | default "" }}
+{{- $headers := list }}
 {{- $connectHost := "" }}
 {{- $connectForwardedHost := "" }}
 {{- $ctrlNs := "" }}
@@ -9,6 +11,13 @@
 {{- $connectPort := int ($connect.entryPort | default 443) }}
 {{- $connectForwardedHost = ternary $connectHost (printf "%s:%d" $connectHost $connectPort) (eq $connectPort 443) }}
 {{- $ctrlNs = required "spec.workspaces.controller.namespace is required with spec.workspaces.connect" ((.Values.spec.workspaces.controller | default dict).namespace) }}
+{{- $headers = append $headers (dict "section" "connect" "host" (printf "%q" $connectForwardedHost)) }}
+{{- end }}
+{{- if $appDomain }}
+{{- /* A Stream's application host is <stream>.<appDomain> (layer SPEC.md 5.9): the request's own host, set by the entry. */}}
+{{- $headers = append $headers (dict "section" "apps" "host" "request.host") }}
+{{- end }}
+{{- if $headers }}
 # Installation-local CA and leaf TLS certificate for the optional connect page HTTPS listener (SPEC 4.4, Issue #59).
 apiVersion: cert-manager.io/v1
 kind: Issuer
@@ -45,6 +54,7 @@ metadata:
 spec:
   ca: {secretName: entry-ca}
 ---
+{{- if $connect }}
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
@@ -67,6 +77,32 @@ spec:
     name: entry-ca
     kind: Issuer
 ---
+{{- end }}
+{{- if $appDomain }}
+# The wildcard certificate of the Streams' applications, from the same installation-local CA as the connect page.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: entry-apps-tls
+  namespace: agentgateway-system
+spec:
+  secretName: entry-apps-tls
+  duration: 2160h
+  renewBefore: 360h
+  dnsNames:
+    - {{ printf "*.%s" $appDomain | quote }}
+  usages:
+    - digital signature
+    - server auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: entry-ca
+    kind: Issuer
+---
+{{- end }}
 {{- end }}
 # The entry: one Gateway that passes TLS through by server name to each Stream's API server, and optionally terminates TLS
 # for the self-service Stream connect page (spec.workspaces.connect). No load balancer: the parameters make its Service a
@@ -156,19 +192,44 @@ spec:
           selector:
             matchLabels:
               kubernetes.io/metadata.name: {{ $ctrlNs | quote }}
+{{- end }}
+{{- if $appDomain }}
+    # The Streams' applications: each Stream's HTTPRoute for <stream>.<appDomain>, admitted only from a Stream namespace.
+    - name: apps
+      protocol: HTTPS
+      port: 443
+      hostname: {{ printf "*.%s" $appDomain | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: entry-apps-tls
+      allowedRoutes:
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: {{ .Values.installation.labelPrefix }}/stream
+                operator: Exists
+{{- end }}
+{{- range $h := $headers }}
 ---
 # Strip client-supplied identity/forwarding headers and overwrite X-Forwarded-{For,Host,Proto} before routing to oauth2-proxy.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
-  name: entry-connect-headers
+  name: entry-{{ $h.section }}-headers
   namespace: agentgateway-system
 spec:
   targetRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway
       name: entry
-      sectionName: connect
+      sectionName: {{ $h.section }}
   traffic:
     phase: PreRouting
     transformation:
@@ -177,7 +238,7 @@ spec:
           - name: x-forwarded-for
             value: "string(source.address)"
           - name: x-forwarded-host
-            value: {{ printf "%q" $connectForwardedHost | quote }}
+            value: {{ $h.host | quote }}
           - name: x-forwarded-proto
             value: '"https"'
         remove:

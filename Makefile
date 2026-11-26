@@ -42,13 +42,15 @@ toolchain:
 	$(PYTHON) tools/toolchain/fetch.py
 	mkdir -p "$(TF_PLUGIN_CACHE_DIR)"
 
-# Built aside and renamed, so a broken install never counts as the cache; pip comes from the toolchain (PYTHONPATH).
-$(LEDGER_VENV): ledger/requirements-test.txt | toolchain
-	rm -rf $@.tmp
-	$(PYTHON) -m venv --without-pip $@.tmp
-	$@.tmp/bin/python -m pip install --quiet --disable-pip-version-check --no-deps --require-hashes --only-binary :all: \
-	  -r ledger/requirements-test.txt
-	mv $@.tmp $@
+# The key is the lock's hash, so an existing directory is the right one. Each build goes to its own directory and only a
+# complete one is renamed into place: rename(2) never moves into an existing directory, and a checkout that loses the
+# race to another drops its copy. pip comes from the toolchain (PYTHONPATH).
+$(LEDGER_VENV): | toolchain
+	@set -e; tmp=$$(mktemp -d "$@.XXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
+	  $(PYTHON) -m venv --without-pip "$$tmp"; \
+	  "$$tmp/bin/python" -m pip install --quiet --disable-pip-version-check --no-deps --require-hashes --only-binary :all: \
+	    -r ledger/requirements-test.txt; \
+	  $(PYTHON) -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$$tmp" "$@" 2>/dev/null || test -x "$@/bin/python"
 
 pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) tools/guard/guard.py
@@ -64,6 +66,7 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) infra/installationen/check.py
 	$(PYTHON) infra/konten/check.py
 	$(PYTHON) infra/installationen/check_test.py
+	$(PYTHON) infra/installationen/schlaf_test.py
 	$(PYTHON) infra/installation/check.py
 	$(PYTHON) infra/konten/vorhanden_test.py
 	$(PYTHON) infra/konten/check_test.py
@@ -218,12 +221,29 @@ abbauen: toolchain
 	  "last) are NOT destroyed and still cost money. Fix the cause, run make abbauen again, then count what is left with" \
 	  "tools/ausrollen/ausserhalb-iac.md, Teardown of an installation, step 6." >&2; exit 1; }
 
-# Copies the charts without OCI upstream, this checkout's host and observability charts and the images of
-# infra/spiegel/images.txt into the installation's registry, after infra/cell is applied. The digests printed for
-# paket/host-chart and paket/observability are spec.host.chart.digest and spec.host.observability.digest.
+# Copies the charts without OCI upstream and this checkout's host and observability charts into the installation's
+# registry, then starts the CodeBuild project of infra/cell, which copies the images of infra/spiegel/images.txt inside
+# AWS, and prints its log; after infra/cell is applied from this checkout. The digests printed for paket/host-chart and
+# paket/observability are spec.host.chart.digest and spec.host.observability.digest.
 spiegel: toolchain
 	@test -n "$(INSTALLATION)" || { echo "usage: make $@ INSTALLATION=<installation>" >&2; exit 2; }
-	@set -eu; registry=$$(cd infra/cell && terragrunt output -raw registry); \
+	@set -eu; projekt=$$(cd infra/cell && terragrunt output -json spiegel_projekt 2>/dev/null) || { echo "make spiegel: infra/cell has no output" \
+	  "spiegel_projekt to read: apply it from this checkout first (TG_FILTER=./infra/cell make ausrollen INSTALLATION=$(INSTALLATION))," \
+	  "or log in to AWS" >&2; exit 1; }; \
+	  [ "$$projekt" != null ] || { echo "make spiegel: $(INSTALLATION) has no mirror project, its registry is not its own" \
+	  "(spec.registry.art is not eigen, or a rebuild uses its owner's): run make spiegel for the installation that owns it" >&2; exit 1; }; \
+	  projekt=$$(printf '%s' "$$projekt" | tr -d '"'); registry=$$(cd infra/cell && terragrunt output -raw registry); \
 	  region=$$($(PYTHON) -c 'import sys; sys.path.insert(0, "infra/installationen"); import check; print(check.parse_yaml(open(sys.argv[1]).read())["spec"]["region"])' "infra/installationen/$(INSTALLATION).yaml"); \
+	  $(PYTHON) infra/spiegel/age.py infra/spiegel/images.txt >/dev/null; \
 	  for chart in vcluster spire host observability; do infra/spiegel/chart-oci.sh "$$registry" $$chart; done; \
-	  infra/spiegel.sh "$$registry" "$$region"
+	  liste=$$($(PYTHON) -c 'import hashlib, json, sys; l = [x.strip() for x in open(sys.argv[1]).read().split("\n")]; \
+	    c = [t for t in json.load(open(sys.argv[2]))["tools"] if t["name"] == "crane"][0]["platforms"]["linux_arm64"]; \
+	    s = "\n".join([" ".join(x for x in l if x and not x.startswith("#")), c["url"], c["sha256"]]) + "\n"; \
+	    print(hashlib.sha256(s.encode()).hexdigest())' infra/spiegel/images.txt tools/toolchain/versions.json); \
+	  id=$$(aws codebuild start-build --region "$$region" --project-name "$$projekt" --query build.id --output text \
+	    --environment-variables-override "name=ERWARTET,value=$$liste,type=PLAINTEXT"); \
+	  echo "spiegel: build $$id started $$(date -u +%H:%M:%S)"; \
+	  while :; do status=$$(aws codebuild batch-get-builds --region "$$region" --ids "$$id" --query 'builds[0].buildStatus' --output text); \
+	    [ "$$status" != IN_PROGRESS ] && break; sleep 20; done; \
+	  aws logs tail --region "$$region" "/aws/codebuild/$$projekt" --log-stream-names "$${id#*:}" --since 1d --format short; \
+	  echo "spiegel: build $$status $$(date -u +%H:%M:%S)"; [ "$$status" = SUCCEEDED ]

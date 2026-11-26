@@ -85,6 +85,9 @@ class Forgejo:
             raise SystemExit("crash")
         teile = path.split("/")
         if method == "GET":
+            if len(teile) == 4 and teile[1] == "users" and teile[3] == "tokens":  # Forgejo 15 lists a user's tokens to an admin
+                return 200, [{"id": i, "name": f"t{i}", "token_last_eight": tok[-8:], "scopes": list(scopes)}
+                             for i, (tok, (user, scopes)) in enumerate(self.tokens.items()) if user == teile[2]]
             if len(teile) == 6 and teile[1] == "repos" and teile[4] == "hooks" and teile[5].isdigit():
                 base = "/".join(teile[:-1])
                 hit = next((h for h in self.listen.get(base, []) if h["id"] == int(teile[5])), None)
@@ -155,6 +158,12 @@ class Forgejo:
                     hook[k] = copy.deepcopy(body[k])
             hook["config"] = cfg
             return 200, copy.deepcopy(hook)
+        elif method == "POST" and len(teile) == 5 and teile[1] == "repos" and teile[4] == "labels":
+            labels = self.listen.setdefault(path, [])
+            labels.append(dict(body, id=len(labels) + 1, color=body["color"].lstrip("#")))  # Forgejo answers without #
+        elif method == "PATCH" and len(teile) == 6 and teile[1] == "repos" and teile[4] == "labels":
+            label = next(x for x in self.listen["/".join(teile[:-1])] if x["id"] == int(teile[5]))
+            label.update(body, color=body["color"].lstrip("#"))
         elif path.endswith("/teams") and teile[1] == "orgs":
             self.listen.setdefault(path, []).append(dict(body, id=7))
         elif teile[1] == "repos" and teile[4] == "teams":
@@ -363,6 +372,10 @@ class Schicht(unittest.TestCase):
             self.assertEqual(base64.b64decode(api.writes[seed[0]][2]["content"]), b"schema: workspaces/v1\ntombstones: []\n")
             self.assertTrue(api.da[f"/repos/{repo}"]["private"])
             self.assertLessEqual(bootstrap.MERGE.items(), api.da[f"/repos/{repo}"].items())
+            self.assertTrue(api.da[f"/repos/{repo}"]["has_issues"])
+            labels = {x["name"]: x for x in api.listen[f"/repos/{repo}/labels"]}
+            self.assertEqual(sorted(labels), ["kind/epic", "kind/task"])
+            self.assertTrue(all(x["exclusive"] for x in labels.values()))
             regel = api.da[f"/repos/{repo}/branch_protections/main"]
             self.assertTrue(regel["apply_to_admins"] and not regel["enable_push"])
             self.assertTrue(regel["enable_merge_whitelist"])
@@ -377,7 +390,8 @@ class Schicht(unittest.TestCase):
             self.assertNotIn("secret", hook["config"])  # Forgejo 15 ToHook omits secret
             self.assertEqual(api.hook_secrets[hook["id"]], "k" * 40)
             self.assertTrue(umgebung.asked[1].endswith(f"/{spec['workspaces']['controller']['webhookSecretName']}"))
-            self.assertEqual(api.listen[f"/orgs/{repo.split('/')[0]}/teams"][0]["units_map"], {"repo.code": "write", "repo.pulls": "write"})
+            self.assertEqual(api.listen[f"/orgs/{repo.split('/')[0]}/teams"][0]["units_map"],
+                             {"repo.code": "write", "repo.pulls": "write", "repo.issues": "write"})
             accounts = technical_accounts(name, spec)
             self.assertEqual(umgebung.scopes, {konto: scopes for konto, _, scopes, _ in accounts})
             if spec.get("core") is None:
@@ -392,6 +406,43 @@ class Schicht(unittest.TestCase):
             self.assertEqual(lauf(name, api, umgebung), 0)
             self.assertEqual(api.writes[written:], [])
             self.assertEqual(umgebung.ausgestellt, issued)
+
+    def test_a_token_whose_scopes_differ_is_replaced_and_no_other(self):
+        for name in NAMES:
+            spec, api, umgebung = bootstrap.installation(name), Forgejo(), Umgebung()
+            lauf(name, api, umgebung)
+            ns = spec["workspaces"]["controller"]["namespace"]
+            git_token = f"fabrik/{spec['factory']}/{name}/{ns}/git-token"
+            before = dict(umgebung.abgelegt)
+            # A token issued before read:issue was declared: it still reads the repository, so only its scopes tell.
+            alt = umgebung.abgelegt[git_token]
+            api.tokens[alt] = ("workspace-controller-git", ("write:repository",))
+            written = len(api.writes)
+            rc, out, _ = lauf(name, api, umgebung, capture=True)
+            self.assertEqual(rc, 0)
+            self.assertIn("token of workspace-controller-git: scopes differ", out)
+            deleted = [w[1] for w in api.writes[written:] if w[0] == "DELETE"]
+            self.assertEqual(deleted, ["/admin/users/workspace-controller-git"])
+            self.assertNotEqual(umgebung.abgelegt[git_token], alt)
+            self.assertEqual(api.tokens[umgebung.abgelegt[git_token]], ("workspace-controller-git", ("write:repository", "read:issue")))
+            self.assertEqual({k: v for k, v in umgebung.abgelegt.items() if k != git_token},
+                             {k: v for k, v in before.items() if k != git_token})
+            written = len(api.writes)
+            self.assertEqual(lauf(name, api, umgebung), 0)
+            self.assertEqual(api.writes[written:], [])
+
+    def test_a_drifted_board_label_is_repaired(self):
+        name = NAMES[0]
+        spec, api, umgebung = bootstrap.installation(name), Forgejo(), Umgebung()
+        lauf(name, api, umgebung)
+        repo = spec["git"]["declarationRepo"]
+        task = next(x for x in api.listen[f"/repos/{repo}/labels"] if x["name"] == "kind/task")
+        task["exclusive"] = False
+        api.listen[f"/repos/{repo}/labels"].append({"id": 9, "name": "bug", "color": "ee0701", "exclusive": False})
+        written = len(api.writes)
+        self.assertEqual(lauf(name, api, umgebung), 0)
+        self.assertEqual([(w[0], w[1]) for w in api.writes[written:]], [("PATCH", f"/repos/{repo}/labels/{task['id']}")])
+        self.assertTrue(task["exclusive"])
 
     def test_installation_yaml_on_main_adds_the_status(self):
         for name in NAMES:

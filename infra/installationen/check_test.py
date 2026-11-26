@@ -3,6 +3,7 @@
 import copy
 import json
 import pathlib
+import re
 import unittest
 
 import check
@@ -211,6 +212,30 @@ class WorkspacesKeys(unittest.TestCase):
             lambda spec: spec["workspaces"]["installationChart"].pop("commit"),
             "missing property 'commit'",
         )
+
+    def test_layer_tags_carry_the_pinned_commit(self):
+        # A chart pushed again at an unchanged Chart.yaml version gets a new tag from the new commit (immutable ECR tags).
+        pin7 = check.layer_pin_commit()[:7]
+        def other_commit(spec):
+            spec["workspaces"]["installationChart"]["version"] = "0.1.5-abcdef0"
+            spec["workspaces"]["controller"]["image"]["tag"] = "0.1.5-abcdef0"
+        one(self, other_commit, f"must end with -{pin7}")
+        self.assertIn("does not match pattern", findings(lambda spec: spec["workspaces"]["installationChart"].update(version="0.1.5"))[0])
+        one(self, lambda spec: spec["workspaces"]["controller"]["image"].update(tag="0.1.5-0000000"),
+            "spec.workspaces.controller.image.tag")
+        # Helm refuses a pre-release of digits only with a leading zero ("version segment starts with 0", helm 4.0.4).
+        self.assertIsNone(re.fullmatch(r"0[0-9]{6}", pin7))
+
+    def test_app_domain_needs_the_entry_domain_and_stays_apart_from_it(self):
+        self.assertEqual(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example")), [])
+        for overlapping in ("streams.nordwind.internal", "a.streams.nordwind.internal", "nordwind.internal"):
+            with self.subTest(appDomain=overlapping):
+                one(self, lambda spec, d=overlapping: spec["eintritt"].update(appDomain=d), "spec.eintritt.appDomain")
+
+        def without_domain(spec):
+            spec["eintritt"].pop("domain")
+            spec["eintritt"]["appDomain"] = "apps.nordwind.example"
+        self.assertIn("spec.eintritt.appDomain requires spec.eintritt.domain", " ".join(findings(without_domain)))
 
     def test_workspaces_keys_are_required_when_spec_git_is_set(self):
         for keys in check.WORKSPACES_PFLICHT:
@@ -1024,7 +1049,7 @@ class CoreKeys(unittest.TestCase):
                 with self.subTest(field=field, path=bad_path):
                     one(self, bad_spiffe_path, "reserved adapter/ SPIFFE path")
 
-        # The pinned layer schema (nexus-workspaces PR #113 + #112 / 98c65f4) defines installation.core.adapters, so every
+        # The pinned layer schema (nexus-workspaces PR #113 + #112, since 98c65f4) defines installation.core.adapters, so every
         # W1 adapter & Gate class-floor check applies directly against it.
         self.assertTrue(check.layer_schema_supports_core_adapters())
         self.assertEqual(findings(with_adapters), [])

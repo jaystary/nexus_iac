@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The runbook names only what exists: every `make <target>` in a command of tools/ausrollen/ausserhalb-iac.md is a
 target of the Makefile it reads, and every repository path in one of its commands (a fenced block, or an inline code span with a space in it)
-is a file or directory of this checkout. A placeholder `<...>` stands for any name, `{a,b}` for each of its parts."""
+is a file or directory of this checkout. A placeholder `<...>` stands for any name, `{a,b}` for each of its parts. A6.1 tags
+every layer artifact with the pinned commit."""
 
 import itertools
 import pathlib
@@ -91,6 +92,21 @@ class RunbookTest(unittest.TestCase):
                                                "make pruefen: no such target in infra/a/Makefile",
                                                "infra/a/check.py: no such file or directory",
                                                "infra/b: no such file or directory"], 4, 4))
+
+    def test_a61_pushes_every_layer_artifact_under_the_pinned_commit(self):
+        # ECR's layer repositories are immutable and the layer keeps a chart's version while its content changes, so each
+        # tag carries the pin's commit: a changed chart can never meet an existing tag (docs/SPEC.md 4.6).
+        text = (ROOT / RUNBOOK).read_text(encoding="utf-8")
+        block = text.split("### A6.1 ", 1)[1].split("\n```sh\n", 1)[1].split("\n```\n", 1)[0]
+        self.assertIn("LAYER_COMMIT=$(jq -r .commit infra/installation/schema/PIN.json)", block)
+        self.assertIn("C7=$(printf '%s' \"$LAYER_COMMIT\" | cut -c1-7)", block)
+        self.assertIn('CTRL_TAG="$INST_VER"', block)
+        for chart, var in (("installation", "INST_VER"), ("boundary", "BND_VER"), ("adapter", "ADP_VER")):
+            with self.subTest(chart=chart):
+                self.assertRegex(block, rf'{var}="\$\(awk [^\n]*charts/{chart}/Chart\.yaml"\)-\$C7"')
+                self.assertIn(f'helm package "$LAYER_DIR/charts/{chart}" --version "${var}"', block)
+                self.assertIn(f'"$WORK/charts/{chart}-${var}.tgz"', block)
+        self.assertEqual(block.count("helm package "), 3)
 
 
 if __name__ == "__main__":

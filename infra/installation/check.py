@@ -147,6 +147,7 @@ def second_installation_manifest() -> dict:
     spec["namen"]["praefix"] = "suedsee"
     spec["registry"]["pfad"] = ""
     spec["eintritt"]["domain"] = "streams.suedsee.internal"
+    spec["eintritt"]["appDomain"] = "apps.suedsee.example"
     spec["identity"] = {
         "realm": "suedsee",
         "groupClaim": "realm_groups",
@@ -163,14 +164,14 @@ def second_installation_manifest() -> dict:
         "installationReady": False,
         "installationChart": {
             "commit": pin["commit"],
-            "version": "0.1.5",
+            "version": f"0.1.5-{pin['commit'][:7]}",
             "digest": "sha256:" + "7" * 64,
         },
         "controller": {
             "namespace": "ctrl-suedsee",
             "serviceAccount": "suedsee-ctrl-sa",
             "webhookSecretName": "suedsee-webhook-hmac",
-            "image": {"tag": "0.1.0", "digest": "sha256:" + "8" * 64},
+            "image": {"tag": f"0.1.5-{pin['commit'][:7]}", "digest": "sha256:" + "8" * 64},
         },
         "connect": {
             "clientId": "suedsee-connect",
@@ -200,7 +201,7 @@ def second_installation_manifest() -> dict:
         "rings": {
             "0": {
                 "vclusterVersion": "0.38.0",
-                "boundaryChart": {"version": "0.1.0", "digest": "sha256:" + "5" * 64},
+                "boundaryChart": {"version": f"0.1.0-{pin['commit'][:7]}", "digest": "sha256:" + "5" * 64},
                 "kubernetesVersion": "1.35.10",
                 "corednsVersion": "1.15.0",
             },
@@ -278,6 +279,8 @@ class InstallationRootTests(unittest.TestCase):
         self.assertEqual(inst["identity"]["tokenProxyPath"], "/identity/token")
         # Connect invariant: nordwind emits installation.connect with clientId only (IaC-only fields stay out).
         self.assertEqual(inst["connect"], {"clientId": "workspace-connect"})
+        # Without spec.eintritt.appDomain the entry carries no appDomain (no application of a Stream can be declared).
+        self.assertNotIn("appDomain", inst["entry"])
         # Sandboxed bridge invariant: nordwind forwards nestedVirtualization=true and instanceFamilies=[m7i].
         self.assertIs(inst["pools"]["own"]["sandboxedNestedVirtualization"], True)
         self.assertEqual(inst["pools"]["own"]["sandboxedInstanceFamilies"], ["m7i"])
@@ -673,6 +676,7 @@ class InstallationRootTests(unittest.TestCase):
         self.assertNotIn("nordwind", rendered)
         inst = yaml.safe_load(rendered)["installation"]
         self.assertEqual(inst["registry"]["url"], "oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/spiegel")
+        self.assertEqual(inst["entry"]["appDomain"], "apps.suedsee.example")
         self.assertEqual(sorted(inst["rings"].keys()), ["0", "1"])
         self.assertEqual(inst["runtimes"]["allowed"], ["runc", "kata-clh-runtime-rs"])
         self.assertEqual(len(inst["declassifications"]), 1)

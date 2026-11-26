@@ -5,11 +5,13 @@
 
 INSTALLATION is a standalone installation of infra/installationen whose manifest has spec.git. Through the Forgejo REST API
 it writes the organisation and the private repository of spec.git.declarationRepo with the first commit tombstones.yaml,
-the team the Keycloak group /forgejo maps to (and, for a throw-away probe whose spec.identity.probeUser carries /forgejo,
+its issues unit and the board's labels kind/epic and kind/task, the team the Keycloak group /forgejo maps to (write on code,
+pull requests and issues; and, for a throw-away probe whose spec.identity.probeUser carries /forgejo,
 creates that non-admin user in Forgejo and adds it to team deklaration so headless probes can merge pull requests), then the
 protection of main (no push; merge restricted to that team; the status <spec.git.statusContext>/check once main holds
 installation.yaml), Argo CD's read-only account and the controller's Git status account (write on this repository only, scope
-write:repository; decision 18) with their tokens in Secrets Manager, and the webhook for push, pull request and review to the
+write:repository and read:issue; decision 18) with their tokens in Secrets Manager, a token whose scopes differ from the
+declared ones replaced by the next run, and the webhook for push, pull request and review to the
 layer's controller Service (WEBHOOK), signed with the key infra/external-secrets generated in Secrets Manager. A missing
 container or an unreadable value there fails the run; a second run changes nothing.
 --rotate (docs/SPEC.md 6.8) first replaces the webhook with the key from Secrets Manager (requiring the controller's
@@ -67,6 +69,11 @@ SCHICHT_CONTROLLER = "workspace-controller-git"
 MERGE = {"allow_merge_commits": True, "allow_squash_merge": True, "allow_rebase": False, "allow_rebase_explicit": False,
          "allow_fast_forward_only_merge": False, "default_merge_style": "merge"}
 SCHICHT_KERN = "nexus-kernel-git"
+# The board (layer SPEC.md 4.2, D23): the declaration repository's issues, typed by the layer's default labels of
+# installation.board, which infra/installation does not set. One exclusive scope kind/, so Forgejo keeps one of them per issue
+# (U29, unverified); the colours are (proposal).
+BOARD_LABELS = {"kind/epic": {"color": "#5319e7", "exclusive": True, "description": "An epic of the board a Stream may name"},
+                "kind/task": {"color": "#0075ca", "exclusive": True, "description": "A task of the board a Stream may name"}}
 NAME = re.compile(r"^[a-z][a-z0-9-]{1,38}$")
 TASK, AGENT = "t-1107-forgejo-bau", "forgejo-bau"
 TOKEN = re.compile(r"^[0-9a-f]{40}$")
@@ -570,7 +577,7 @@ class Bootstrap:
 
     def token(self, name, k, besteht=False, u=None, repo=None):
         a = k["ablage"]
-        if self.umg.ablage_da(a) and not self.rotate and self.gilt(name, a):
+        if self.umg.ablage_da(a) and not self.rotate and self.gilt(name, a, k["scopes"]):
             return
         if not self.umg.ablage_bereit(a):  # a token without a place to go would be lost, it is shown only once
             self.offen.append(name)
@@ -594,15 +601,24 @@ class Bootstrap:
         except Fehler as err:
             raise Fehler(f"{err}; open: the token of {name} named in the output is valid in Forgejo and stored nowhere, revoke it there")
 
-    def gilt(self, name, a):
+    def gilt(self, name, a, scopes):
         """The stored token reads the declaration repository with the scopes it carries (Forgejo 15 refuses GET /user for
-        repository-scoped tokens without read:user). It fails after an account deletion or token revocation, so a plain
-        rerun recreates the account and issues a single working token."""
+        repository-scoped tokens without read:user) and carries exactly the declared scopes. It fails after an account deletion,
+        a token revocation or a change of the declared scopes, so a plain rerun recreates that account alone and issues a single
+        working token."""
         wert = self.umg.wert(a)
         if not wert:
             return False
         status, repo = self.api.request("GET", f"/repos/{self.org}/{self.repo}", token=wert)
-        return status == 200 and isinstance(repo, dict)
+        if status != 200 or not isinstance(repo, dict):
+            return False
+        # Forgejo 15 lists an account's tokens to an admin without basic auth (GET /users/{username}/tokens, reqSelfOrAdmin),
+        # each with its last eight characters and its scopes; the value itself is never returned.
+        token = [x for x in self.liste(f"/users/{name}/tokens") if x.get("token_last_eight") == wert[-8:]]
+        gleich_ = len(token) == 1 and sorted(token[0].get("scopes") or []) == sorted(scopes)
+        if not gleich_:
+            print(f"token of {name}: scopes differ from {','.join(sorted(scopes))}; the account is made again with a new token")
+        return gleich_
 
     def vorpruefung(self):
         """--rotate checks everything it needs before writing anything: every Secrets Manager container exists, no technical
@@ -636,7 +652,7 @@ class Bootstrap:
             r = {"private": True}
         # Merge commits and squash merges only: a first-parent commit's committer time is then its merge's, which the cost
         # ledger reads as the hour a board reference starts (docs/SPEC.md 6.12, layer SPEC.md B8).
-        want = {"private": True, **MERGE}
+        want = {"private": True, "has_issues": True, **MERGE}
         if any(r.get(k) != v for k, v in want.items()):
             self.schreibe("PATCH", f"/repos/{repo}", {k: v for k, v in want.items() if r.get(k) != v})
         # Seed, then lock: the first commit is the layer's empty tombstones.yaml, written while main has no rule yet.
@@ -644,6 +660,7 @@ class Bootstrap:
             self.schreibe("POST", f"/repos/{repo}/contents/tombstones.yaml", {
                 "message": f"chore: first state of {repo}\n\nTask: {e['factory']}/{TASK}\nAgent: {AGENT}\n",
                 "content": base64.b64encode(TOMBSTONES).decode()})
+        self.board_labels(repo)
         # Team before branch protection: Forgejo drops a merge-whitelist team that does not exist yet on the repository.
         self.schicht_team(repo)
         # Nobody pushes to main, admins included; only SCHICHT_TEAM may merge pull requests (blocking SCHICHT_CONTROLLER
@@ -673,12 +690,24 @@ class Bootstrap:
             self.konten()
             self.schicht_hook(repo)
 
+    def board_labels(self, repo):
+        """The two labels of the board on the declaration repository; other labels are left alone."""
+        have = {x["name"]: x for x in self.liste(f"/repos/{repo}/labels")}
+        for name, want in BOARD_LABELS.items():
+            cur = have.get(name)
+            if cur is None:
+                self.schreibe("POST", f"/repos/{repo}/labels", {"name": name, **want})
+            # Forgejo answers the colour without its leading # (unverified on 15.0.11).
+            elif any(str(cur.get(k)).lower().lstrip("#") != str(v).lower().lstrip("#") for k, v in want.items()):
+                self.schreibe("PATCH", f"/repos/{repo}/labels/{cur['id']}", want)
+
     def schicht_team(self, repo):
         """The team the Forgejo login maps the Keycloak group /forgejo to (templates/forgejo.yaml of infra/zentrale): write on
-        code and pull requests of the declaration repository and nothing else. Other teams of the organisation are left alone."""
+        code, pull requests and issues of the declaration repository and nothing else, so the people who change Streams read and
+        make the board items their Streams name. Other teams of the organisation are left alone."""
         name = SCHICHT_TEAM
         body = {"name": name, "description": MARKE + "/forgejo", "permission": "write", "includes_all_repositories": False,
-                "can_create_org_repo": False, "units_map": {"repo.code": "write", "repo.pulls": "write"}}
+                "can_create_org_repo": False, "units_map": {"repo.code": "write", "repo.pulls": "write", "repo.issues": "write"}}
         cur = {x["name"]: x for x in self.liste(f"/orgs/{self.org}/teams")}.get(name)
         if cur is None:
             self.schreibe("POST", f"/orgs/{self.org}/teams", body)

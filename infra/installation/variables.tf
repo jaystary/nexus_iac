@@ -13,6 +13,12 @@ variable "entry_domain" {
   description = "Entry TLS passthrough domain from spec.eintritt.domain."
 }
 
+variable "entry_app_domain" {
+  type        = string
+  default     = null
+  description = "Optional domain of the Streams' applications from spec.eintritt.appDomain (<stream>.<appDomain>, layer SPEC.md 5.9)."
+}
+
 variable "identity" {
   type = object({
     groupClaim         = string

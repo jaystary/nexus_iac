@@ -383,9 +383,13 @@ resource "keycloak_openid_client" "controller" {
   }
 }
 
-# Only a token the controller asks for with this scope opens the admin API, and only for clients and identity providers.
-# A token of the same client without it (as the Git service receives one) carries neither role. The scope is Keycloak's
-# own: every realm has it, and it puts the admin API's audience into the token; this root adds the two roles to it.
+# Keycloak's own scope for the admin API: every realm has it, it puts the admin API's audience into a token, and Keycloak
+# 26.8.2 refuses an admin REST call without it. It is shared, and its role mappings decide whose tokens carry it: a scope
+# with role mappings stays out of the token of a user who holds none of the mapped roles. manage-clients and
+# manage-identity-providers let it into the controller's token (asked for with this scope; a token of the same client
+# without it, as the Git service receives one, carries neither role). query-groups lets it into the admin console token
+# of a Stream's lead, the only holder of that role, so the lead's read of its Stream's groups reaches the permissions
+# below (SPEC 4.7). A mapping grants no role.
 data "keycloak_openid_client_scope" "admin_api" {
   realm_id = keycloak_realm.realm.id
   name     = "kc-admin-api"
@@ -451,6 +455,13 @@ data "keycloak_saml_client" "admin_permissions" {
   realm_id   = keycloak_realm.realm.id
   client_id  = "admin-permissions"
   depends_on = [keycloak_realm.realm]
+}
+
+resource "keycloak_generic_role_mapper" "admin_api_lead" {
+  count           = length(local.streams) > 0 ? 1 : 0
+  realm_id        = keycloak_realm.realm.id
+  client_scope_id = data.keycloak_openid_client_scope.admin_api.id
+  role_id         = data.keycloak_role.query_groups[0].id
 }
 
 resource "keycloak_group_roles" "stream_lead" {

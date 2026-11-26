@@ -101,12 +101,12 @@ locals {
     registry = {
       url = "oci://${local.spiegel_base}"
     }
-    entry = {
+    entry = merge({
       gateway            = "agentgateway-system/entry"
       dataPlaneNamespace = "agentgateway-system"
       podSelector        = { "gateway.networking.k8s.io/gateway-name" = "entry" }
       domain             = var.entry_domain
-    }
+    }, var.entry_app_domain != null ? { appDomain = var.entry_app_domain } : {})
     host = {
       apiServerEgress = "cniEntity"
       cniPolicyKind   = "CiliumNetworkPolicy"
