@@ -67538,6 +67538,7 @@ spec:
       dnsPolicy: Default
       nodeSelector:
         kubernetes.io/os: linux
+      priorityClassName: system-cluster-critical
       schedulerName: default-scheduler
       securityContext:
         fsGroup: 65532
@@ -68460,6 +68461,8 @@ spec:
 apiVersion: karpenter.sh/v1
 kind: NodePool
 metadata:
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
   labels:
     fabrik.example.org/installation: nordwind
   name: shared
@@ -68502,6 +68505,7 @@ spec:
         - large
         - xlarge
         - 2xlarge
+      terminationGracePeriod: 10m
 ---
 # Source: host-chart/templates/host.yaml
 apiVersion: generators.external-secrets.io/v1alpha1

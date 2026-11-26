@@ -77,6 +77,18 @@ class KataAndSandboxedRender(unittest.TestCase):
         self.assertEqual(shared["spec"]["limits"]["cpu"], "10")
         self.assertEqual(shared["spec"]["template"]["spec"]["nodeClassRef"]["name"], "default")
         self.assertEqual(shared["spec"]["template"]["metadata"]["labels"], {"ws.nordwind.example.org/pool": "shared"})
+        # Asleep Argo CD prunes it, and a drain blocked by a PodDisruptionBudget ends (docs/SPEC.md 7.1).
+        self.assertEqual(shared["metadata"]["annotations"]["argocd.argoproj.io/sync-options"], "Prune=true")
+        self.assertEqual(shared["spec"]["template"]["spec"]["terminationGracePeriod"], "10m")
+        karpenter = find_one(docs, "Deployment", "karpenter")
+        self.assertEqual(karpenter["spec"]["template"]["spec"]["priorityClassName"], "system-cluster-critical")
+
+    def test_asleep_renders_no_shared_pool_and_keeps_the_node_classes(self):
+        docs = render_host(MANIFEST, ("--set", "spec.betrieb=schlaf"))
+        self.assertEqual([d for d in docs if d["kind"] == "NodePool"], [])
+        find_one(docs, "EC2NodeClass", "default")
+        find_one(docs, "EC2NodeClass", "sandboxed")
+        self.assertEqual(len(docs), len(load_docs(GOLDEN.read_text(encoding="utf-8"))) - 1)
 
     def test_nested_virtualization_false_omits_cpu_options(self):
         docs = render_host(MANIFEST, ("--set", "spec.knoten.sandboxed.nestedVirtualization=false"))

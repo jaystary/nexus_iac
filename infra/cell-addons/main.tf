@@ -247,6 +247,8 @@ locals {
       logging         = { format = "json" }
       # Keeps the Kubernetes client off the older x/net HTTP/2 transport (infra/argocd/README.md); Redis ignores it.
       env = [{ name = "DISABLE_HTTP2", value = "true" }]
+      # After a sleep Argo CD must find room on the fresh system node to render NodePool shared again (docs/SPEC.md 7.1).
+      priorityClassName = "system-cluster-critical"
     }
     configs = merge({
       cm = merge({
@@ -463,6 +465,8 @@ locals {
     webhook        = { image = local.eso_image, resources = local.eso_small }
     certController = { image = local.eso_image, resources = local.eso_small }
     resources      = { requests = { cpu = "25m", memory = "64Mi" }, limits = { memory = "256Mi" } }
+    # After a sleep the controller refreshes Argo CD's registry token before the pools return (docs/SPEC.md 7.1).
+    priorityClassName = "system-cluster-critical"
     # A cluster-wide store could name any ServiceAccount and cross the per-namespace boundary. PushSecret is on only for the
     # takeover of running Secrets; the IAM role of a namespace may only create the named entries.
     processClusterStore          = false

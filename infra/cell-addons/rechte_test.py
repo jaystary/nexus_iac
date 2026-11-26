@@ -108,8 +108,9 @@ def main(children):
     assert core_host, f"{CORE_GOLDEN} holds no object"
     all_docs = host + core_host + [d for c in children for d in docs(Path(c))]
     rendered = needed(all_docs)
-    # Force=true deletes and recreates immutable objects (e.g. StorageClass), and hook-delete-policy deletes hook objects
-    # after execution, so Argo CD needs delete on those kinds even on permanent hosts.
+    # Force=true deletes and recreates immutable objects (e.g. StorageClass), Prune=true lets a sync delete an object that
+    # left the render (NodePool shared asleep), and hook-delete-policy deletes hook objects after execution, so Argo CD
+    # needs delete on those kinds even on permanent hosts.
     crds = {(d["spec"]["group"], d["spec"]["names"]["kind"]): d["spec"]["names"]["plural"]
             for d in all_docs if d["kind"] == "CustomResourceDefinition"}
     force_delete = set()
@@ -117,7 +118,7 @@ def main(children):
         anns = (d.get("metadata") or {}).get("annotations") or {}
         opts = anns.get("argocd.argoproj.io/sync-options", "")
         hook_del = (anns.get("argocd.argoproj.io/hook-delete-policy") or "").strip()
-        if "Force=true" in {o.strip() for o in opts.split(",")} or hook_del:
+        if {"Force=true", "Prune=true"} & {o.strip() for o in opts.split(",")} or hook_del:
             g, k = d["apiVersion"].rpartition("/")[0], d["kind"]
             force_delete.add((g, crds.get((g, k), plural(k))))
     want = {(g, r): WRITE | ({"bind", "escalate"} if (g, r) in ROLES else set()) | ({"delete"} if (g, r) in force_delete else set())

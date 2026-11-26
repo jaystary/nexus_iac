@@ -16,7 +16,7 @@ Options and effects are read there, not in code. Git ignores every manifest but 
 | `spec.groesse` | size class; XS is `t4g.large` on demand as system node, about 56 USD a month per node | only `XS` (S, M, L are not built) | with a rebuild |
 | `spec.systemKnoten` | number of nodes of the system pool `system-ondemand` (the Zentrale's services, the add-ons); about 56 USD a month per node | optional, 1 to 3; default 1; a disposable rebuild requires 1 | any time, without a rebuild |
 | `spec.natTyp` | instance type of the NAT instance (egress of every private subnet): 0.0048 USD/h (`t4g.nano`) to 0.0768 USD/h (`t4g.large`), base bandwidth 0.032 to 0.512 Gbit/s | optional, `t4g.nano` to `t4g.large`; default `t4g.nano` | any time, without a rebuild, but the instance stops and starts |
-| `spec.betrieb` | `wach`, or `schlaf` outside working hours: asleep, no node of `infra/cell` runs and the NAT instance is stopped; control plane, volumes and state stay | optional, `wach` or `schlaf`; default `wach`; a disposable rebuild stays `wach` | any time, without a rebuild, by "Sleep and wake" |
+| `spec.betrieb` | `wach`, or `schlaf` outside working hours: asleep, no node of NodePool `shared` or of `infra/cell` runs and the NAT instance is stopped; control plane, database, volumes and state stay | optional, `wach` or `schlaf`; default `wach`; a disposable rebuild stays `wach` | any time, without a rebuild, by "Sleep and wake" |
 | `spec.kubernetes.minor` | minor version of the EKS cluster; the values are the host versions the pinned vCluster release supports | `1.34`, `1.35`, `1.36`; required | any time, upward only |
 | `spec.kubernetes.addons.<add-on>` | version of an EKS add-on of `infra/cell`: `vpcCni`, `kubeProxy`, `coredns`, `podIdentity`, `ebsCsi`, `snapshotController`, `certManager`; read with `aws eks describe-addon-versions` ([`infra/cell/README.md`](../cell/README.md), "Versions") | optional, `v<x.y.z>-eksbuild.<n>`; absent, EKS installs its default for the minor | any time |
 | `spec.kubernetes.nodeRelease` | release of the AL2023 image of the managed node groups | optional, `<Kubernetes version>-<date>` of `minor`; absent, the newest at creation | any time; replaces the nodes one by one |
@@ -130,79 +130,24 @@ in "Change the system nodes", steps 2 and 3:
 
 ## Sleep and wake
 
-**Not yet run on an installation of this repository.** `schlaf.py` reads what an installation has: the instances in
-its VPC, the Argo CD Applications, the PodDisruptionBudgets, the bound claims, the Deployments and StatefulSets, and the
-RDS instance of `infra/datenbank` (`<installation>-zentrale`, or `spec.datenbank.endpunkt` after a restore).
-`schlaf_test.py` (in `make pre-ci`) holds `vorher` and `wach` to those objects.
+`spec.betrieb: schlaf` puts an installation to sleep, `wach` wakes it ([`docs/SPEC.md`](../../docs/SPEC.md) 7.1). Every
+installation may sleep except a disposable rebuild (`spec.wiederaufbauVon`), which stays `wach`; an installation with an
+end is woken before its teardown. Asleep, NodePool `shared` is not rendered (the host chart) and Karpenter removes its
+nodes; then the node groups `system-ondemand` and `steuerung-ondemand` run with 0 nodes and the NAT instance is stopped
+(`infra/cell`). The Streams sleep first, each by its own pull request. Nothing is deleted: state, KMS keys, the EBS
+volumes, the RDS instance (it keeps running and costing), S3, ECR and the data of Forgejo and Keycloak stay; the EKS
+control plane keeps running and costing too.
 
-`spec.betrieb: schlaf` puts a permanent installation to sleep: the node groups `system-ondemand` and
-`steuerung-ondemand` run with 0 nodes, the NAT instance is stopped. Control plane, EBS volumes, S3, KMS keys, ECR,
-the RDS instance (it keeps running and costing) and state stay; nothing is deleted. Waking is `betrieb: wach`. The checks of `schlaf.py` only read, and no step needs a
-model. Durations are not measured yet.
+`schlaf.py` only reads: the instances in the VPC, the NodePools and NodeClaims, the Stream namespaces and their pods,
+the Argo CD Applications, the PodDisruptionBudgets, the bound claims, the Deployments and StatefulSets, and the RDS
+instance of `infra/datenbank` (`<installation>-zentrale`, or `spec.datenbank.endpunkt` after a restore). `vorher` checks
+before the sleep and writes the stand, `leer` waits until no Karpenter node is left, `wach` waits until the stand is
+back. `schlaf_test.py` (in `make pre-ci`) holds the three to those objects. Every step, its expected plan and what to do
+on each refusal: runbook [`tools/ausrollen/ausserhalb-iac.md`](../../tools/ausrollen/ausserhalb-iac.md), "Sleeping and
+waking an installation".
 
 While it sleeps, `infra/tunnel.sh` ("no running system node"), every port-forward, `kubectl`, Forgejo, Keycloak and
 everything through them fail.
-
-**Fall asleep:**
-
-1. **Plan.** `betrieb: schlaf` under `spec:` in `infra/installationen/$INSTALLATION.yaml`, then
-   `python3 infra/installationen/check.py` and `TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION="$INSTALLATION"`.
-   Expected: `Plan: 0 to add, 3 to change, 0 to destroy.` with `aws_ec2_instance_state.nat[0]`,
-   `aws_eks_node_group.steuerung` and `aws_eks_node_group.system`, and the outputs `betrieb` and `cell_identity`.
-   Anything else is another change to `infra/cell`; it comes first, awake, with its own plan.
-2. **Check and apply** in one command, with the tunnel open, so nothing new starts between check and apply. The stand
-   lies outside `/tmp`, which a restart empties. The NAT instance stops first, then EKS drains the nodes; the tunnel
-   breaks.
-
-   ```sh
-   stand=".artifacts/schlaf/$INSTALLATION.json"
-   date -u +%H:%M:%S; python3 infra/installationen/schlaf.py vorher "$INSTALLATION" "$stand" && TG_FILTER=./infra/cell make ausrollen INSTALLATION="$INSTALLATION"; date -u +%H:%M:%S
-   ```
-
-   Expected: `Schlaf frei: …`, then the apply. Otherwise `Schlaf verweigert:` names each reason (`instanz`, `argocd`,
-   `pdb`, `lesen`) and nothing is applied: wait until the sync is done and Karpenter has emptied its nodes, then run the
-   same command again. Never delete or scale anything.
-
-3. **Readback**, AWS only:
-
-   ```sh
-   for group in system-ondemand steuerung-ondemand; do
-     aws eks describe-nodegroup --region <region> --cluster-name "$INSTALLATION" --nodegroup-name "$group" \
-       --query 'nodegroup.[nodegroupName,status,scalingConfig]' --output text
-   done
-   aws ec2 describe-instances --region <region> --filters "Name=tag:Name,Values=$INSTALLATION-nat" \
-     --query 'Reservations[].Instances[].State.Name' --output text
-   TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION="$INSTALLATION"
-   ```
-
-   Expected: both node groups `ACTIVE` with `desiredSize` and `minSize` 0 and `maxSize` unchanged; the NAT instance
-   `stopped`; the plan shows no change. An instance still in the VPC names its writer in its tags; a Karpenter node
-   (`karpenter.sh/nodepool`) has no controller without system nodes and stays: wake up, wait until `vorher` passes,
-   sleep again. Never end an instance by hand.
-
-**Wake up:**
-
-1. **Plan.** `betrieb: wach` in the manifest (or remove the line), then the plan as above. Expected: the same three
-   addresses and two outputs as when falling asleep.
-2. **Apply.** The NAT instance starts first, then the nodes:
-
-   ```sh
-   stand=".artifacts/schlaf/$INSTALLATION.json"
-   start=$(date -u +%s); TG_FILTER=./infra/cell make ausrollen INSTALLATION="$INSTALLATION"; date -u +%H:%M:%S
-   ```
-
-3. **Tunnel**, in a second terminal, once a system node runs: `infra/tunnel.sh "$INSTALLATION"`.
-4. **Check after waking**, read-only; it asks every 20 seconds and ends when all of the stand is back, at the latest 45
-   minutes after `start`:
-
-   ```sh
-   python3 infra/installationen/schlaf.py wach "$INSTALLATION" "$stand" "$start"
-   ```
-
-   Expected: `wach: alles zurück, …`. Until then it names what is missing (`nat`, `knoten`, `datenbank`, `kubectl`,
-   `volume`, `workload`, `argocd`); `datenbank` means the RDS instance, available before the sleep, is not `available`. `volume: …` means a claim is bound to another volume: stop, never delete a claim.
-
-Never in the path: `kubectl delete`, `scale` or `annotate`, `tofu state rm`, `-target`, a deleted or new NAT instance.
 
 ## Check
 

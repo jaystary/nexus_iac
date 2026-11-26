@@ -39,6 +39,101 @@ Only an installation with an end (`python3 infra/installationen/check.py --ende 
 | 6 | Nothing left | Coordinator | with `<filter>` = `Name=tag:fabrik.example.org/installation,Values=<installation>`: `aws ec2 describe-instances --region <region> --filters <filter> Name=instance-state-name,Values=pending,running,shutting-down,stopping,stopped --query 'length(Reservations[].Instances[])'`, and with the same filter `describe-volumes` (`length(Volumes)`), `describe-snapshots --owner-ids self` (`length(Snapshots)`), `describe-network-interfaces` (`length(NetworkInterfaces)`), `describe-vpcs` (`length(Vpcs)`); `aws rds describe-db-instances --region <region> --query "length(DBInstances[?starts_with(DBInstanceIdentifier, '<installation>-')])"`; `aws secretsmanager list-secrets --region <region> --include-planned-deletion --filters Key=name,Values=fabrik/<factory>/<installation>/ --query 'length(SecretList)'`; `aws s3api list-buckets --query "length(Buckets[?starts_with(Name, '<installation>-')])"`; A1 step 7; for what EKS leaves without the installation's tag, the same EC2 counts with `Name=tag:kubernetes.io/cluster/<installation>,Values=owned` plus `describe-launch-templates` (`length(LaunchTemplates)`), `aws ec2 describe-network-interfaces --region <region> --filters Name=tag:cluster.k8s.amazonaws.com/name,Values=<installation> --query 'length(NetworkInterfaces)'` and `aws ec2 describe-security-groups --region <region> --filters Name=tag:aws:eks:cluster-name,Values=<installation> --query 'length(SecurityGroups)'`. Every count is 0; `aws resourcegroupstaggingapi get-resources --region <region> --tag-filters Key=fabrik.example.org/installation,Values=<installation> --query 'ResourceTagMappingList[].ResourceARN'` names only KMS keys (its index lags for hours; the answer of EC2 counts) |
 | 7 | KMS keys | Coordinator, on the owner's go | per key of step 6 (the volume key of `infra/cell`; with `spec.core` also `kern_signer` of `infra/datenbank`): `aws kms schedule-key-deletion --key-id <id> --pending-window-in-days 7`; `aws kms cancel-key-deletion --key-id <id>` takes it back within the seven days. Before an installation of the same name is built on a scheduled kernel key, keep its public entry (B6, "Key rotation and replacement") |
 
+## Sleeping and waking an installation (issue #89)
+
+`docs/SPEC.md` 7.1 is the design. Any installation but a disposable rebuild (`spec.wiederaufbauVon`) may sleep; one with an end is woken before its teardown. Every command runs from the root of this repository at `main`. The plan lines below come from the code: `infra/cell-addons` passes the whole manifest as the values of `helm_release.host` (`host.tf`) and no other resource of that unit reads `spec.betrieb`; `infra/cell` reads it in `aws_ec2_instance_state.nat`, `aws_eks_node_group.system` and `aws_eks_node_group.steuerung`, and in the outputs `betrieb` and `cell_identity`. A plan that shows anything else holds another change: it comes first, awake, with its own plan. The times are not measured yet *(unverified)*. Never in the path: `kubectl delete`, `scale`, `drain`, `cordon` or `annotate`, an instance ended by hand, `tofu state rm`, `-target`.
+
+```sh
+export INSTALLATION=<installation>
+stand=".artifacts/schlaf/$INSTALLATION.json"   # outside /tmp, which a restart empties
+```
+
+**Fall asleep**
+
+1. **Streams.** A member of `deklaration` takes each Stream that is `active` to `sleeping` by its own pull request in the declaration repository, as B5 step 5 shows; a Stream with `usesKernel: true` goes through `draining` first and, once the kernel reports it quiesced, to `sleeping` (B6.2 steps 5a and 5b, then the pull request of step 5c with `lifecycle: sleeping` in place of `detached`). Done when each Stream namespace has no pod `app=vcluster` and no pod `vcluster.loft.sh/managed-by` (B5 step 5's two waits). The installation's sleep does not wait for this; step 3 refuses until it holds.
+2. **Plan both units**, with `bash infra/tunnel.sh "$INSTALLATION"` open: set `betrieb: schlaf` under `spec:` in `infra/installationen/$INSTALLATION.yaml`, then
+
+   ```sh
+   python3 infra/installationen/check.py
+   TG_FILTER=./infra/cell-addons make ausrollen-plan INSTALLATION="$INSTALLATION"
+   TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION="$INSTALLATION"
+   ```
+
+   Expected for `infra/cell-addons`: `Plan: 0 to add, 1 to change, 0 to destroy.`, only `helm_release.host[0]` updated in place, its `values` with `betrieb: schlaf`. For `infra/cell`: `Plan: 0 to add, 3 to change, 0 to destroy.` with `aws_ec2_instance_state.nat[0]` (`running` to `stopped`), `aws_eks_node_group.steuerung` and `aws_eks_node_group.system` (`desired_size` and `min_size` to 0), and the outputs `betrieb` and `cell_identity` (the line seen on the running installation on 2026-11-26).
+3. **Check, then take the pool away**, in one command, so nothing new starts between check and apply:
+
+   ```sh
+   date -u +%H:%M:%S; python3 infra/installationen/schlaf.py vorher "$INSTALLATION" "$stand" && start=$(date -u +%s) && TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$INSTALLATION"; date -u +%H:%M:%S
+   ```
+
+   Expected: `Schlaf frei: Stand mit … Streams in .artifacts/schlaf/<installation>.json`, then the apply of the plan of step 2. Argo CD prunes NodePool `shared` within `spec.argocd.reconciliationTimeout` (default 60 s); Karpenter drains its nodes. The installation's own workloads go Pending; the tunnel stays, it runs over a system node.
+4. **Wait for the pool to empty, then the node groups and the NAT instance**, in one command:
+
+   ```sh
+   python3 infra/installationen/schlaf.py leer "$INSTALLATION" "$start" && TG_FILTER=./infra/cell make ausrollen INSTALLATION="$INSTALLATION"; date -u +%H:%M:%S
+   ```
+
+   `leer` asks every 20 seconds and prints what still stands: `pool: NodePool shared besteht` until Argo CD prunes it, `wird gelöscht` while Karpenter drains, `nodeclaim: …` and `instanz: … Karpenter-Knoten des Pools shared` until the instance is terminated. A drain blocked by a PodDisruptionBudget ends after `terminationGracePeriod: 10m` of the pool. Expected: `leer: keine Karpenter-Knoten mehr, …`, then the apply of `infra/cell`'s plan of step 2. The NAT instance stops first, then EKS drains the system and control-plane nodes; the tunnel breaks.
+5. **Readback**, AWS only:
+
+   ```sh
+   for group in system-ondemand steuerung-ondemand; do
+     aws eks describe-nodegroup --region <region> --cluster-name "$INSTALLATION" --nodegroup-name "$group" \
+       --query 'nodegroup.[nodegroupName,status,scalingConfig]' --output text
+   done
+   aws ec2 describe-instances --region <region> --filters "Name=tag:fabrik.example.org/installation,Values=$INSTALLATION" \
+     "Name=instance-state-name,Values=pending,running,stopping,stopped" --query 'Reservations[].Instances[].[InstanceId,State.Name]' --output text
+   TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION="$INSTALLATION"
+   ```
+
+   Expected: both node groups `ACTIVE` with `desiredSize` and `minSize` 0 and `maxSize` unchanged; one instance, the NAT instance, `stopped`; the plan shows no change.
+
+**Wake up**
+
+1. **Node groups and the NAT instance.** Set `betrieb: wach` (or remove the line), then
+
+   ```sh
+   python3 infra/installationen/check.py
+   TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION="$INSTALLATION"
+   start=$(date -u +%s); TG_FILTER=./infra/cell make ausrollen INSTALLATION="$INSTALLATION"; date -u +%H:%M:%S
+   ```
+
+   Expected plan: the three addresses and two outputs of sleep step 2, back to `running` and the manifest's sizes. The NAT instance starts first, then the nodes.
+2. **Tunnel**, in a second terminal, once a system node runs: `bash infra/tunnel.sh "$INSTALLATION"`. Argo CD, the ESO controller and Karpenter's controller carry `system-cluster-critical` and take the system node first; the rest waits for `shared`.
+3. **The pool.**
+
+   ```sh
+   TG_FILTER=./infra/cell-addons make ausrollen-plan INSTALLATION="$INSTALLATION"
+   TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$INSTALLATION"
+   ```
+
+   Expected: `Plan: 0 to add, 1 to change, 0 to destroy.`, only `helm_release.host[0]`, its `values` with `betrieb: wach`. Argo CD renders NodePool `shared` again; Karpenter starts a node for the pods that wait.
+4. **Check after waking**, read-only; every 20 seconds, at the latest 45 minutes after `start`:
+
+   ```sh
+   python3 infra/installationen/schlaf.py wach "$INSTALLATION" "$stand" "$start"
+   ```
+
+   Expected: `wach: alles zurück, …`. Until then it names what is missing: `nat`, `knoten`, `kubectl` (no tunnel yet), `pool` (step 3 not applied or not synced), `datenbank`, `volume`, `workload` (the node of `shared` still starts), `argocd`, `stream`.
+5. **Streams.** The members wake the Streams they want awake by pull request, `sleeping` to `active`.
+
+**On a refusal or a line that stays**
+
+| Line | Meaning | Do |
+|---|---|---|
+| `stream: <s> ist active` (or `draining`) | the Stream is awake | sleep step 1, then step 3 again |
+| `stream: Pod stream-<s>/… läuft noch` | the Stream's control plane or workload still stops | wait, then step 3 again |
+| `instanz: … Karpenter-Knoten des Pools workspace-own-…` | a Stream's own node; it goes once its pool consolidates | wait, then step 3 again |
+| `instanz: … <other>` | an instance of another writer in the VPC; its tags name it | stop: that is another change |
+| `pool: NodePool shared fehlt` (`vorher`) | `infra/cell-addons` already applied `schlaf` | if `$stand` was written by this sleep, go on with step 4; otherwise wake step 3, then sleep again from step 3 |
+| `argocd: Application … synchronisiert gerade` | a sync runs | wait until it ends, then step 3 again |
+| `pdb: … erlaubt keine Unterbrechung` | a workload is short of ready replicas | find why (`kubectl --context "$INSTALLATION" get pdb -A`); do not sleep a degraded installation, its stand would record less |
+| `lesen: …` | a read failed (tunnel, login) | fix it, then the same command |
+| `leer` at its deadline | a NodeClaim does not go | read `kubectl --context "$INSTALLATION" get nodeclaims.karpenter.sh -o wide`, the NodeClaim's events (`kubectl --context "$INSTALLATION" describe nodeclaims.karpenter.sh <name>`) and Karpenter's log (`kubectl --context "$INSTALLATION" -n karpenter logs deploy/karpenter --since=30m`); never end it by hand; run step 4 again |
+| `wach`: `pool` stays | Argo CD does not sync | `kubectl --context "$INSTALLATION" -n argocd get pods`, `kubectl --context "$INSTALLATION" -n argocd get application host -o jsonpath='{.status.sync.status} {.status.operationState.message}'` |
+| `wach`: `workload` stays | a pod waits | `kubectl --context "$INSTALLATION" get pods -A --field-selector status.phase=Pending`, `kubectl --context "$INSTALLATION" get nodeclaims.karpenter.sh`; a pod of the base that the system node cannot hold gets room by `spec.systemKnoten: 2` ("Change the system nodes" in `infra/installationen/README.md`) *(proposal)* |
+| `wach`: `volume` or `stream: <s> fehlt` | a claim bound to another volume, or a Stream namespace gone | stop; never delete or recreate a claim or namespace by hand |
+
 ## A1 · Host roots for an installation (issue #2)
 
 What a person does by hand around `infra/cell`, in this order, before the first `TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION=<installation>`. Each command reads only; `<minor>` is `spec.kubernetes.minor`, `<region>` is `spec.region`.
