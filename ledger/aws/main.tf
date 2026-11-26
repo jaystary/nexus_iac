@@ -212,7 +212,7 @@ locals {
   arn_bucket = "arn:aws:s3:::${local.bucket}"
   export     = "cur/${var.installation}-kosten"
   glue       = "arn:aws:glue:${local.spec.region}:${local.spec.account}"
-  views      = ["cur_zeilen", "scad_parent", "model_aufrufe", "model_zuordnung", "kosten_ereignis", "kosten_task_tag", "kosten_stream_tag", "abgleich_tag", "stream_bezug", "kosten_bezug_tag"]
+  views      = ["cur_zeilen", "scad_parent", "model_aufrufe", "model_zuordnung", "kosten_ereignis", "kosten_task_tag", "kosten_stream_tag", "abgleich_tag", "stream_bezug", "kosten_bezug_tag", "model_refused_bezug_tag"]
   view_glue  = concat(["${local.glue}:catalog", "${local.glue}:database/${local.view_schema}"], [for v in local.views : "${local.glue}:table/${local.view_schema}/${v}"])
   raw_glue   = ["${local.glue}:catalog", "${local.glue}:database/${local.raw_schema}", "${local.glue}:table/${local.raw_schema}/cur_rows", "${local.glue}:table/${local.raw_schema}/model_usage"]
   publisher = {

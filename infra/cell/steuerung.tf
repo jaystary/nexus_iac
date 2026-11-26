@@ -26,6 +26,9 @@ locals {
   )
   # steuerung-ondemand runs no EKS add-ons of infra/cell, so registering it with node.cilium.io/agent-not-ready
   # alongside the pool taint never deadlocks initial bring-up and prevents vCluster wake races before Cilium chains aws-cni (issue #89).
+  # EKS MNG's taint {} emits --register-with-taints=<pool>=steuerung:NoSchedule as a kubelet CLI flag, which overrides
+  # KubeletConfiguration.registerWithTaints; setting both taints in spec.kubelet.flags appends after EKS's flag in nodeadm
+  # (mergeKubeletFlags) so kubelet's last-flag-wins RegisterWithTaintsVar registers both without recreating the node group.
   steuerung_user_data = base64encode(<<-EOT
     MIME-Version: 1.0
     Content-Type: multipart/mixed; boundary="BOUNDARY"
@@ -40,13 +43,8 @@ locals {
       kubelet:
         config:
           podPidsLimit: ${try(local.spec.knoten.podPidsLimit, 4096)}
-          registerWithTaints:
-            - key: ${local.pool_label}
-              value: steuerung
-              effect: NoSchedule
-            - key: node.cilium.io/agent-not-ready
-              value: "true"
-              effect: NoSchedule
+        flags:
+          - "--register-with-taints=${local.pool_label}=steuerung:NoSchedule,node.cilium.io/agent-not-ready=true:NoSchedule"
 
     --BOUNDARY--
   EOT
