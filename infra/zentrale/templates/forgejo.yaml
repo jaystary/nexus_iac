@@ -162,9 +162,7 @@ spec:
         app.kubernetes.io/name: forgejo
         {{- include "zentrale.labels" . | nindent 8 }}
     spec:
-      {{- with include "zentrale.datenPool" . }}
-      {{- . | nindent 6 }}
-      {{- end }}
+      nodeSelector: {{ include "zentrale.basis" . }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -218,10 +216,8 @@ spec:
             httpGet: {path: /api/healthz, port: https, scheme: HTTPS}
             initialDelaySeconds: 30
           resources:
-            # Measured 293 MiB and 71m idle (10.11.2026) and about 2 cores while 660 issue timelines were read (11.11.2026): 2 CPU on
-            # the data node. On the system pool the request stays at 100m: 250m left the pod unschedulable there (10.11., 20:22 UTC).
-            # No CPU limit, so it bursts.
-            requests: {cpu: {{ ternary "100m" "2" (empty .Values.datenPool) | quote }}, memory: 512Mi}
+            # Measured 293 MiB and 71m idle (10.11.2026); 100m request on the system nodes, no CPU limit so it bursts.
+            requests: {cpu: "100m", memory: 512Mi}
             limits: {memory: 1536Mi}
           securityContext:
             allowPrivilegeEscalation: false

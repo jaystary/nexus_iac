@@ -7,8 +7,6 @@ stream: plattform
 task: t-1031-zentrale
 agent: bootstrap
 storageClass: gp3
-# Node pool of Forgejo: the root sets it from datenknoten of its input. Empty leaves it on the system pool.
-datenPool: ""
 # true for an installation with an end (var.endet of the root): the claim forgejo-data then goes with the release.
 wegwerf: false
 # rotation of the root's input: a new number reruns the Job datenbank-rollen, then restarts Keycloak and Forgejo (SPEC 6.8).

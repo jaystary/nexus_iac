@@ -8,8 +8,8 @@ Verifies with the real pinned Terragrunt and OpenTofu 1.12 binaries (no AWS acce
 - infra/forgejo-sicherung destroy plan of the committed example (nordwind) succeeds with no matching EBS volume
   (both on empty state and with a stale data.aws_ebs_volume.forgejo state entry, plus -exclude=aws_kms_key.sicherung),
   while normal plan/apply with abbau = true is refused by precondition;
-- infra/zentrale/wurzel skips data.aws_db_instance.zentrale, data.helm_template.zentrale, data.terraform_remote_state.cell,
-  and data.kubernetes_resources.datenknoten under abbau = true and refuses normal apply with abbau = true;
+- infra/zentrale/wurzel skips data.aws_db_instance.zentrale, data.helm_template.zentrale, and
+  data.terraform_remote_state.cell under abbau = true and refuses normal apply with abbau = true;
 - infra/zentrale/keycloak tolerates absent Certificate/keycloak-tls + CertificateRequest and skips
   ephemeral.aws_secretsmanager_secret_version.keycloak_admin ONLY under abbau = true (keeping strict checks under
   abbau = false), refuses apply with abbau = true, and keycloak/keycloak 5.10.0 cleanly plans empty destroy with null
@@ -281,11 +281,10 @@ class TeardownRerunGuards(unittest.TestCase):
         """Guard that zentrale/wurzel skips RDS + helm_template under abbau=true, and zentrale/keycloak tolerates
         absent keycloak-tls + skips keycloak_admin ONLY under abbau=true while refusing apply with abbau=true."""
         wurzel = (ROOT / "infra/zentrale/wurzel/main.tf").read_text(encoding="utf-8")
-        lesen = (ROOT / "infra/zentrale/wurzel/lesen.tf").read_text(encoding="utf-8")
         self.assertRegex(wurzel, r'data\s+"aws_db_instance"\s+"zentrale"\s*\{\s*count\s*=\s*var\.abbau\s*\?\s*0\s*:\s*1')
         self.assertRegex(wurzel, r'data\s+"helm_template"\s+"zentrale"\s*\{\s*count\s*=\s*var\.abbau\s*\?\s*0\s*:\s*1')
         self.assertIn("count     = !var.abbau && local.grundlage_vor_forgejo ? 1 : 0", wurzel)
-        self.assertIn("count          = !var.abbau && try(local.eingabe.datenknoten, false) ? 1 : 0", lesen)
+        self.assertFalse((ROOT / "infra/zentrale/wurzel/lesen.tf").exists())
         self.assertIn("condition     = !var.abbau || var.endet", wurzel)
         self.assertIn("abbau=true is allowed only on throw-away teardown", wurzel)
 
