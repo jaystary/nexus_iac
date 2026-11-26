@@ -3690,6 +3690,16 @@ TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"
 
 The plan shows `Plan: 0 to add, 1 to change, 0 to destroy.`, only `helm_release.host[0]`, whose changed value lines are `+ "appDomain"`, the host chart's `{version, digest}`, the Application's `targetRevision`, and the capacity `{cpu, memory}` where step 1 changed it. `helm_release.installation[0]` does not change where `spec.workspaces.connect` was already set (it passes `connect.proxy.image` already); without `connect` it changes too and gains `connect.proxy.image` (`infra/cell-addons/installation.tf`) *(unverified: the run had `connect`)*. Anything else, stop. The apply ends `Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`
 
+**2a. The identity service admits the login proxies** (issue #103):
+
+```sh
+TG_FILTER=./infra/zentrale/wurzel make ausrollen-plan INSTALLATION="$I"
+TG_FILTER=./infra/zentrale/wurzel make ausrollen INSTALLATION="$I"
+kubectl --context "$I" -n zentrale get networkpolicy zentrale-keycloak -o jsonpath='{range .spec.ingress[0].from[*]}{.namespaceSelector}{" "}{.podSelector}{"\n"}{end}' | grep apps-login
+```
+
+The plan shows `Plan: 0 to add, 1 to change, 0 to destroy.`, only `helm_release.zentrale` updated in place: its values gain `applicationsEnabled: true` and its description carries the new chart hash *(unverified: not yet run)*. Anything else, stop. Keycloak and Forgejo do not restart, since only the NetworkPolicy changes. The last line prints the peer: namespaces with `<labelPrefix>/applications: "true"` and `<labelPrefix>/stream`, pods `apps-login`. Without this step a Stream's `apps-login` times out on the issuer's discovery and never becomes available. Once this commit is on `main`, the plan of `infra/zentrale/wurzel` shows the same update on every installation (the chart hash changes), there without `applicationsEnabled`.
+
 **3. Read-backs**, after about 75 s on the run of 2026-11-26:
 
 ```sh
@@ -3730,10 +3740,13 @@ kubectl --context "$I" -n "stream-$S" get httproute apps-login -o jsonpath='{ran
 kubectl --context "$I" -n agentgateway-system get gateway entry -o jsonpath='{range .status.listeners[?(@.name=="apps")]}{.name} attachedRoutes={.attachedRoutes}{"\n"}{end}'
 kubectl --context "$I" get namespace "stream-$S" -L '<labelPrefix>/applications'
 kubectl --context "$I" -n "stream-$S" get svc app-echo
+kubectl --context "$I" -n "stream-$S" rollout status deploy/apps-login --timeout=300s
+kubectl --context "$I" -n "stream-$S" get deploy apps-login -o jsonpath='Available={.status.conditions[?(@.type=="Available")].status}{"\n"}'
+kubectl --context "$I" -n argocd get application "stream-$S" -o jsonpath='{.status.sync.status}/{.status.health.status}{"\n"}'
 kubectl --context "$I" get pods -A -l app=vcluster -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,START:.metadata.creationTimestamp --no-headers | diff /tmp/vc-before.txt -
 ```
 
-Expected, as on the run of 2026-11-26: the six objects; `entry Accepted=True` and `["<stream>.<appDomain>"]`; `apps attachedRoutes=1`; the label `true`; `app-echo` once `echo` exists inside; and a diff of exactly the line of `stream-<stream>` `vc-<stream>-0`, which restarted once because the declaration adds a replicated Service to the virtual cluster's values; the other Streams' pods are unchanged.
+Expected, as on the run of 2026-11-26: the six objects; `entry Accepted=True` and `["<stream>.<appDomain>"]`; `apps attachedRoutes=1`; the label `true`; `app-echo` once `echo` exists inside; `deployment "apps-login" successfully rolled out`, `Available=True` and `Synced/Healthy` (these three need step 2a: without the identity service's peer the proxy times out on discovery, `CrashLoopBackOff`, and the Application stays `Synced/Progressing`) *(unverified: not yet run with step 2a)*; and a diff of exactly the line of `stream-<stream>` `vc-<stream>-0`, which restarted once because the declaration adds a replicated Service to the virtual cluster's values; the other Streams' pods are unchanged.
 
 **Fixed fault:** with the layer at `e9a60f4`, `apps-login` did not start on an installation whose identity service has its own CA, as every installation of this repository has (`infra/installation` sets `identity.certificateAuthority`), because the CA was mounted inside a read-only mount (nexus-workspaces issue #132); it is fixed from layer commit `7495077` on, the pin of `infra/installation/schema/PIN.json`, so an installation at `e9a60f4` first raises the layer ("Raising the workspace layer on a standing installation") before this step.
 
