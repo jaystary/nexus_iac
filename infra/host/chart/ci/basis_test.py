@@ -168,8 +168,14 @@ class BaseWorkloads(unittest.TestCase):
         self.assertEqual(p["failurePolicy"], "Fail")
         self.assertEqual(p["matchConstraints"]["namespaceSelector"], {"matchLabels": {"kubernetes.io/metadata.name": "core"}})
         self.assertEqual(p["matchConstraints"]["resourceRules"][0]["resources"], ["pods"])
-        expr = p["mutations"][0]["applyConfiguration"]["expression"]
-        self.assertEqual(expr.count("nodeSelector: " + json.dumps(BASIS, separators=(",", ":"))), 2, "both branches place the pod")
+        self.assertEqual(p["mutations"][0]["patchType"], "JSONPatch")
+        expr = p["mutations"][0]["jsonPatch"]["expression"]
+        self.assertEqual(
+            expr.count('JSONPatch{op: "add", path: "/spec/nodeSelector", value: ' + json.dumps(BASIS, separators=(",", ":")) + "}"),
+            2,
+            "both branches place the pod",
+        )
+        self.assertIn('JSONPatch{op: "add", path: "/spec/topologySpreadConstraints", value: [Object.spec.topologySpreadConstraints{', expr)
         for field in ('whenUnsatisfiable: "DoNotSchedule"', "minDomains: 2", 'matchLabelKeys: ["pod-template-hash"]'):
             self.assertIn(field, expr)
         bindings = [d for d in core if d["kind"] == "MutatingAdmissionPolicyBinding"]
@@ -186,7 +192,7 @@ class BaseWorkloads(unittest.TestCase):
         policy = next(d for d in core if d["kind"] == "MutatingAdmissionPolicy")["spec"]
         selects = dict(re.findall(r'object\.metadata\.labels\["([^"]+)"\] == "([^"]+)"', policy["variables"][0]["expression"]))
         self.assertEqual(selects, {"app.kubernetes.io/name": "nexus-kernel", "app.kubernetes.io/component": "node"})
-        spread = json.loads(re.search(r"matchLabels: (\{[^}]*\})", policy["mutations"][0]["applyConfiguration"]["expression"]).group(1))
+        spread = json.loads(re.search(r"matchLabels: (\{[^}]*\})", policy["mutations"][0]["jsonPatch"]["expression"]).group(1))
         app = next(d for d in core if d["kind"] == "Application" and d["metadata"]["name"] == "kernel")
         self.assertEqual(app["spec"]["destination"]["namespace"],
                          policy["matchConstraints"]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"])

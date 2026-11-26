@@ -69905,11 +69905,11 @@ spec:
       resources:
       - pods
   mutations:
-  - applyConfiguration:
+  - jsonPatch:
       expression: |-
-        variables.knoten ? Object{spec: Object.spec{
-            nodeSelector: {"eks.amazonaws.com/nodegroup":"system-ondemand"},
-            topologySpreadConstraints: [Object.spec.topologySpreadConstraints{
+        variables.knoten ? [
+            JSONPatch{op: "add", path: "/spec/nodeSelector", value: {"eks.amazonaws.com/nodegroup":"system-ondemand"}},
+            JSONPatch{op: "add", path: "/spec/topologySpreadConstraints", value: [Object.spec.topologySpreadConstraints{
               maxSkew: 1,
               topologyKey: "kubernetes.io/hostname",
               whenUnsatisfiable: "DoNotSchedule",
@@ -69917,9 +69917,12 @@ spec:
               minDomains: 2,
               matchLabelKeys: ["pod-template-hash"],
               labelSelector: Object.spec.topologySpreadConstraints.labelSelector{
-                matchLabels: {"app.kubernetes.io/name": "nexus-kernel", "app.kubernetes.io/component": "node"}}}]}}
-        : Object{spec: Object.spec{nodeSelector: {"eks.amazonaws.com/nodegroup":"system-ondemand"}}}
-    patchType: ApplyConfiguration
+                matchLabels: {"app.kubernetes.io/name": "nexus-kernel", "app.kubernetes.io/component": "node"}}}]}
+          ]
+        : [
+            JSONPatch{op: "add", path: "/spec/nodeSelector", value: {"eks.amazonaws.com/nodegroup":"system-ondemand"}}
+          ]
+    patchType: JSONPatch
   reinvocationPolicy: IfNeeded
   variables:
   - expression: has(object.metadata.labels) && "app.kubernetes.io/name" in object.metadata.labels
