@@ -55,7 +55,7 @@ def gut():
                   "dataFrom": [{"extract": {"key": PREFIX("zentrale") + "keycloak-db"}}],
                   "data": [{"secretKey": "m", "remoteRef": {"key": MASTER}}]}},
         {"kind": "PushSecret", "metadata": {"name": "p", "namespace": PUSH_NS},
-         "spec": {"secretStoreRefs": [ref], "data": [{"match": {"remoteRef": {"remoteKey": PREFIX(PUSH_NS) + E["uebernahme"][PUSH_NS][0]}}}]}}]
+         "spec": {"updatePolicy": "IfNotExists", "deletionPolicy": "None", "secretStoreRefs": [ref], "data": [{"match": {"remoteRef": {"remoteKey": PREFIX(PUSH_NS) + E["uebernahme"][PUSH_NS][0]}}}]}}]
 
 
 def render(docs):
@@ -89,8 +89,8 @@ class Root(unittest.TestCase):
                 "local.has_enterprise_db",
             ),
             "enterprise adapter namespace widened": TF.replace(
-                'enterprise_adapter_ns      = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null',
-                'enterprise_adapter_ns      = local.has_enterprise_db ? "*" : null',
+                'enterprise_adapter_ns        = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null',
+                'enterprise_adapter_ns        = local.has_enterprise_db ? "*" : null',
             ),
             "enterprise seal key KMS decrypt for every namespace": TF.replace(
                 "local.has_enterprise_db && each.key == local.enterprise_adapter_ns",
@@ -101,8 +101,8 @@ class Root(unittest.TestCase):
                 "",
             ),
             "enterprise seal key secret name moved out of adapter": TF.replace(
-                'enterprise_seal_key_name   = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-seal-key" : null',
-                'enterprise_seal_key_name   = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/zentrale/enterprise-seal-key" : null',
+                'enterprise_seal_key_name     = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-seal-key" : null',
+                'enterprise_seal_key_name     = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/zentrale/enterprise-seal-key" : null',
             ),
             "kern views key KMS decrypt for every namespace": TF.replace('local.has_core && each.key == "core"', "local.has_core"),
             "kern views key KMS decrypt widened to key/*": TF.replace(
@@ -122,8 +122,8 @@ class Root(unittest.TestCase):
                 "",
             ),
             "kern views key secret name moved out of core": TF.replace(
-                'kern_views_key_name        = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
-                'kern_views_key_name        = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
+                'kern_views_key_name          = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
+                'kern_views_key_name          = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
             ),
             "core-gateway model KMS decrypt for every namespace": TF.replace(
                 'length(local.core_gateway_model_secrets) > 0 && each.key == "core-gateway"',
@@ -185,6 +185,8 @@ class Render(unittest.TestCase):
             "RDS master of another region": an("ExternalSecret", "zentrale", lambda d: d["spec"]["data"][0]["remoteRef"].update(key=MASTER.replace(SPEC["region"], "us-east-1"))),
             "standing RDS master ExternalSecret in zentrale": an("ExternalSecret", "zentrale", lambda d: d["metadata"].pop("annotations")),
             "retained RDS master hook ExternalSecret in zentrale": an("ExternalSecret", "zentrale", lambda d: d["spec"]["target"].update(deletionPolicy="Retain")),
+            "PushSecret overwrites existing secret": an("PushSecret", PUSH_NS, lambda d: d["spec"].update(updatePolicy="Replace")),
+            "PushSecret deletes secret on permanent installation": an("PushSecret", PUSH_NS, lambda d: d["spec"].update(deletionPolicy="Delete")),
         }
         for was, docs in planted.items():
             self.assertTrue(render(docs), was)
@@ -214,7 +216,7 @@ class Render(unittest.TestCase):
             {"kind": "ExternalSecret", "metadata": {"name": "kern-views-key", "namespace": "core"},
              "spec": {"secretStoreRef": ref, "data": [{"secretKey": "key", "remoteRef": {"key": PREFIX("core") + "kern-views-key", "property": "key"}}]}},
             {"kind": "PushSecret", "metadata": {"name": "kern-node-db", "namespace": "core"},
-             "spec": {"secretStoreRefs": [ref], "dataTo": [{"remoteKey": PREFIX("core") + "kern-node-db"}]}},
+             "spec": {"updatePolicy": "IfNotExists", "deletionPolicy": "None", "secretStoreRefs": [ref], "dataTo": [{"remoteKey": PREFIX("core") + "kern-node-db"}]}},
             {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-kern-owner", "namespace": "zentrale", "annotations": hook_anns},
              "spec": {"secretStoreRef": ref, "target": copy.deepcopy(ephemeral_target), "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX("core") + "kern-migration-db"}}]}},
             {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-kern-node", "namespace": "zentrale", "annotations": hook_anns},
@@ -279,7 +281,7 @@ class Render(unittest.TestCase):
             {"kind": "ExternalSecret", "metadata": {"name": "enterprise-api-db", "namespace": adapter_ns},
              "spec": {"secretStoreRef": ref, "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX(adapter_ns) + "enterprise-api-db"}}]}},
             {"kind": "PushSecret", "metadata": {"name": "enterprise-api-db", "namespace": adapter_ns},
-             "spec": {"secretStoreRefs": [ref], "dataTo": [{"remoteKey": PREFIX(adapter_ns) + "enterprise-api-db"}]}},
+             "spec": {"updatePolicy": "IfNotExists", "deletionPolicy": "None", "secretStoreRefs": [ref], "dataTo": [{"remoteKey": PREFIX(adapter_ns) + "enterprise-api-db"}]}},
             {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-enterprise-owner", "namespace": "zentrale", "annotations": hook_anns},
              "spec": {"secretStoreRef": ref, "target": copy.deepcopy(ephemeral_target), "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX(adapter_ns) + "enterprise-owner-db"}}]}},
             {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-enterprise-api", "namespace": "zentrale", "annotations": hook_anns},

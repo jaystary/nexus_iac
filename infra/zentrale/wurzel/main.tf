@@ -57,7 +57,7 @@ locals {
   # cert-manager and gp3 come before Forgejo without Argo CD (infra/installationen/installation.schema.json).
   grundlage_vor_forgejo   = try(local.spec.grundlageVorForgejo, false)
   has_core                = try(local.spec.core, null) != null
-  enterprise_rds_adapters = try([for a in local.spec.core.adapters : a if try(a.kind, null) == "schema-pg-rds"], [])
+  enterprise_rds_adapters = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
   has_enterprise_db       = length(local.enterprise_rds_adapters) > 0
   enterprise_rds_adapter  = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
   # The provider does not see a change inside a local chart; the hash in the release description turns one into a plan.

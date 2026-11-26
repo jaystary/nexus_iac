@@ -55,20 +55,21 @@ data "terraform_remote_state" "cell" {
 }
 
 locals {
-  has_core                = local.standalone && try(local.spec.core, null) != null
-  kernel_ready            = local.has_core && try(local.spec.core.kernelReady, false)
-  kernel_signer_kms       = local.has_core && try(local.spec.core.signer.kms, false)
-  kernel_chart            = try(local.spec.core.kernelChart, null)
-  kernel_image            = try(local.spec.core.kernelImage, null)
-  kernel_pin_commit       = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
-  kernel_pin_version      = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
-  kernel_chart_repo       = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
-  kernel_image_repo       = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
-  enterprise_rds_adapters = try([for a in local.spec.core.adapters : a if local.standalone && try(a.kind, null) == "schema-pg-rds"], [])
-  has_enterprise_db       = length(local.enterprise_rds_adapters) > 0
-  enterprise_rds_adapter  = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
-  enterprise_rds_ready    = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.ready, false)
-  enterprise_adapter_repo = "${local.ecr_pfad}spiegel/nexus-v2/schema-pg-adapter"
+  has_core                     = local.standalone && try(local.spec.core, null) != null
+  kernel_ready                 = local.has_core && try(local.spec.core.kernelReady, false)
+  kernel_signer_kms            = local.has_core && try(local.spec.core.signer.kms, false)
+  kernel_chart                 = try(local.spec.core.kernelChart, null)
+  kernel_image                 = try(local.spec.core.kernelImage, null)
+  kernel_pin_commit            = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
+  kernel_pin_version           = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
+  kernel_chart_repo            = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
+  kernel_image_repo            = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
+  enterprise_rds_adapters      = [for a in try([for x in local.spec.core.adapters : x], []) : a if local.standalone && try(a.kind, null) == "schema-pg-rds"]
+  has_enterprise_db            = length(local.enterprise_rds_adapters) > 0
+  layer_supports_schema_pg_rds = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
+  enterprise_rds_adapter       = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
+  enterprise_rds_ready         = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.ready, false)
+  enterprise_adapter_repo      = "${local.ecr_pfad}spiegel/nexus-v2/schema-pg-adapter"
   enterprise_adapter_pin_valid = !local.has_enterprise_db ? true : (
     try(local.enterprise_rds_adapter.rds.image.tag, null) != null &&
     can(regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", local.enterprise_rds_adapter.rds.image.tag)) &&
@@ -364,6 +365,10 @@ resource "helm_release" "host" {
       error_message = "spec.core.kernelReady is true, but spec.core.kernelChart.digest or spec.core.kernelImage.digest does not match ECR under spiegel/nexus-v2/{charts/nexus-kernel,kernel-node}."
     }
     precondition {
+      condition     = !local.has_enterprise_db || local.layer_supports_schema_pg_rds
+      error_message = "kind: schema-pg-rds is refused until infra/installation/schema/installation.schema.json admits schema-pg-rds alongside NW-1 (charts/adapter, A9 admission policies, ResourceQuota)."
+    }
+    precondition {
       condition     = !local.enterprise_rds_ready || local.kernel_ready
       error_message = "spec.core.adapters[].rds.ready is true, but spec.core.kernelReady must also be true so RDS endpoint outputs are populated."
     }
@@ -372,8 +377,8 @@ resource "helm_release" "host" {
       error_message = "spec.core.adapters[].rds.ready is true, but rds.image.digest does not match ECR under spiegel/nexus-v2/schema-pg-adapter."
     }
     precondition {
-      condition     = !local.enterprise_rds_ready || try(local.datenbank_out.enterprise_database.name == "enterprise", false)
-      error_message = "spec.core.adapters[].rds.ready is true, but infra/datenbank output enterprise_database is missing; apply infra/datenbank and infra/zentrale/wurzel first."
+      condition     = !local.enterprise_rds_ready || (try(local.datenbank_out.enterprise_database.database == "enterprise", false) && try(local.datenbank_out.enterprise_database.adapter_name == local.enterprise_rds_adapter.name, false))
+      error_message = "spec.core.adapters[].rds.ready is true, but infra/datenbank output enterprise_database is missing or targets a different adapter; apply infra/datenbank and infra/zentrale/wurzel first."
     }
     precondition {
       condition     = !local.kernel_ready || (try(local.datenbank_out.kern_blobs.bucket, null) != null && local.rds_host != null)

@@ -62,16 +62,17 @@ locals {
   # instance restored from it to a minute, <installation>-zentrale-<YYYYMMDDHHMM> (spec.datenbank.endpunkt). IAM's ? matches
   # any character, so the pattern allows any twelve; infra/installationen/check.py refuses an installation name with
   # -zentrale-, so no other installation's instance has such a name.
-  rds_master                 = try(local.eingabe.rdsMaster, false)
-  has_core                   = try(local.spec.core, null) != null
-  enterprise_rds_adapters    = try([for a in local.spec.core.adapters : a if try(a.kind, null) == "schema-pg-rds"], [])
-  has_enterprise_db          = length(local.enterprise_rds_adapters) > 0
-  enterprise_adapter_ns      = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null
-  enterprise_db_secret_names = ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"]
-  enterprise_seal_key_name   = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-seal-key" : null
-  enterprise_seal_key_ver    = local.has_enterprise_db ? coalesce(try(local.enterprise_rds_adapters[0].rds.sealKeyVersion, null), 1) : 1
-  kern_views_key_name        = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
-  kern_views_key_version     = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
+  rds_master                   = try(local.eingabe.rdsMaster, false)
+  has_core                     = try(local.spec.core, null) != null
+  enterprise_rds_adapters      = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
+  has_enterprise_db            = length(local.enterprise_rds_adapters) > 0
+  layer_supports_schema_pg_rds = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
+  enterprise_adapter_ns        = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null
+  enterprise_db_secret_names   = ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"]
+  enterprise_seal_key_name     = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-seal-key" : null
+  enterprise_seal_key_ver      = local.has_enterprise_db ? coalesce(try(local.enterprise_rds_adapters[0].rds.sealKeyVersion, null), 1) : 1
+  kern_views_key_name          = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
+  kern_views_key_version       = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
   core_gateway_model_secrets = local.has_core ? toset(compact([
     try(local.spec.core.models.hosted.auth.secretName, ""),
     try(local.spec.core.models.selfHosted.auth.secretName, ""),
@@ -172,6 +173,10 @@ data "aws_eks_cluster" "cell" {
     precondition {
       condition     = length(local.enterprise_rds_adapters) <= 1
       error_message = "At most one spec.core.adapters entry may declare kind: schema-pg-rds for the shared RDS logical database enterprise."
+    }
+    precondition {
+      condition     = !local.has_enterprise_db || local.layer_supports_schema_pg_rds
+      error_message = "kind: schema-pg-rds is refused until infra/installation/schema/installation.schema.json admits schema-pg-rds alongside NW-1 (charts/adapter, A9 admission policies, ResourceQuota)."
     }
     precondition {
       condition = !local.has_enterprise_db || (

@@ -2011,8 +2011,17 @@ class CoreHostChartTest(unittest.TestCase):
                 es = docs[("ExternalSecret", adapter_ns, secret_name)]
                 self.assertEqual(es["spec"]["data"][0]["remoteRef"]["key"], f"fabrik/werk/nordwind/{adapter_ns}/{secret_name}")
                 url_tpl = es["spec"]["target"]["template"]["data"]["url"]
-                self.assertIn(f"postgresql://{pg_role}:{{{{ .password | urlquery }}}}@", url_tpl)
+                self.assertIn(f'postgresql://{pg_role}:{{{{ .password | urlquery | replace "+" "%20" }}}}@', url_tpl)
                 self.assertIn(":5432/enterprise?sslmode=verify-full", url_tpl)
+            # SF1 round-trip verification: urlquery + "+" -> "%20" preserves spaces and reserved URI chars cleanly.
+            from urllib.parse import quote_plus, unquote, urlparse
+            sample_pw = "p@ss w/rd#1%2?3+4"
+            rendered_url = (
+                "postgresql://enterprise_api:"
+                + quote_plus(sample_pw).replace("+", "%20")
+                + "@nordwind-zentrale.example.eu-central-1.rds.amazonaws.com:5432/enterprise?sslmode=verify-full"
+            )
+            self.assertEqual(unquote(urlparse(rendered_url).password), sample_pw)
 
             seal_es = docs[("ExternalSecret", adapter_ns, "enterprise-seal-key")]
             self.assertEqual(
@@ -2196,10 +2205,20 @@ class CoreHostChartTest(unittest.TestCase):
             manifest["core"] = rds_overlay["spec"]["core"]
             host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
             self.assertEqual(ac.render_findings(e, manifest, rendered + zentrale_ent, host_tf), [])
-            # M4d: host.tf verifies schema-pg-adapter ECR image digest and enterprise_database state output before enabling hooks.
+            # M1 + M4d + M6: verify producer-consumer parity between infra/datenbank/main.tf output "enterprise_database"
+            # and infra/cell-addons/host.tf preconditions, plus ECR digest check and rollout-path NW-1 layer schema gate.
+            db_tf = (ROOT / "infra/datenbank/main.tf").read_text(encoding="utf-8")
+            es_tf = (ROOT / "infra/external-secrets/main.tf").read_text(encoding="utf-8")
+            db_out_match = re.search(r'output\s+"enterprise_database"\s*\{(.*?)\n\}', db_tf, re.S)
+            self.assertIsNotNone(db_out_match, "infra/datenbank/main.tf missing output enterprise_database")
+            db_out_keys = set(re.findall(r"(?m)^\s+([a-z_]+)\s*=", db_out_match.group(1)))
+            self.assertTrue({"database", "adapter_name"} <= db_out_keys, db_out_keys)
             self.assertIn('data "aws_ecr_image" "enterprise_adapter"', host_tf)
             self.assertIn('data.aws_ecr_image.enterprise_adapter[0].image_digest == local.enterprise_rds_adapter.rds.image.digest', host_tf)
-            self.assertIn('try(local.datenbank_out.enterprise_database.name == "enterprise", false)', host_tf)
+            self.assertIn('try(local.datenbank_out.enterprise_database.database == "enterprise", false)', host_tf)
+            self.assertIn('try(local.datenbank_out.enterprise_database.adapter_name == local.enterprise_rds_adapter.name, false)', host_tf)
+            self.assertIn("!local.has_enterprise_db || local.layer_supports_schema_pg_rds", host_tf)
+            self.assertIn("!local.has_enterprise_db || local.layer_supports_schema_pg_rds", es_tf)
 
             # Omitting catalogConfigMap renders schema-migrate only (no catalog-sync Job or catalog-sync SA).
             no_cat = copy.deepcopy(rds_overlay)
@@ -2266,6 +2285,35 @@ class CoreHostChartTest(unittest.TestCase):
             ("deadline-sum-tpl", "exceeds 540s budget", True, lambda c: c["spec"]["core"].update(
                 adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
                 adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": True, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "catalogConfigMap": "c", "migrationDeadlineSeconds": 300, "catalogSyncDeadlineSeconds": 300}}],
+            )),
+            ("ready-string-false-tpl", "rds.ready must be a boolean", True, lambda c: c["spec"]["core"].update(
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": "false", "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s"}}],
+            )),
+            ("ready-without-kernel-ready-tpl", "rds.ready requires spec.core.kernelReady: true", True, lambda c: c["spec"]["core"].update(
+                kernelReady=False,
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": True, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s"}}],
+            )),
+            ("mig-deadline-zero-tpl", "migrationDeadlineSeconds (0) must be in 30..540", True, lambda c: c["spec"]["core"].update(
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": True, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "migrationDeadlineSeconds": 0}}],
+            )),
+            ("cat-deadline-zero-tpl", "catalogSyncDeadlineSeconds (0) must be in 30..540", True, lambda c: c["spec"]["core"].update(
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": True, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "catalogConfigMap": "c", "catalogSyncDeadlineSeconds": 0}}],
+            )),
+            ("seal-key-ver-zero-tpl", "sealKeyVersion must be an integer >= 1", True, lambda c: c["spec"]["core"].update(
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "sealKeyVersion": 0}}],
+            )),
+            ("schema-file-traversal-tpl", "rds.schemaFile", True, lambda c: c["spec"]["core"].update(
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "schemaFile": ".."}}],
+            )),
+            ("catalog-file-slash-tpl", "rds.catalogFile", True, lambda c: c["spec"]["core"].update(
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "catalogConfigMap": "c", "catalogFile": "../escape"}}],
             )),
         ):
             bad = copy.deepcopy(base_core)

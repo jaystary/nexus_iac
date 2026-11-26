@@ -33,7 +33,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import parse_qs, urlparse, urlunparse
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -78,13 +78,23 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
         self.assertNotRegex(text, r"(?i)\bPASSWORD\s+'")
 
         # Pre-login DO $verify$ must execute strictly BEFORE \password and ALTER ROLE ... LOGIN.
-        verify_pos = text.index("DO $verify$")
-        pw_pos = text.index("\\password enterprise_owner")
-        login_pos = text.index("ALTER ROLE enterprise_owner LOGIN")
-        post_verify_pos = text.index("DO $verify_logins$")
+        verify_pos = text.index("\nDO $verify$\n")
+        pw_pos = text.index("\n\\password enterprise_owner\n")
+        login_pos = text.index("\nALTER ROLE enterprise_owner LOGIN")
+        post_verify_pos = text.index("\nDO $verify_logins$\n")
         self.assertLess(verify_pos, pw_pos, "DO $verify$ must run before \\password")
         self.assertLess(pw_pos, login_pos, "\\password must run before ALTER ROLE ... LOGIN")
         self.assertLess(login_pos, post_verify_pos, "DO $verify_logins$ must run after ALTER ROLE ... LOGIN")
+
+        # Hardening order after \connect enterprise: lock search_path and REVOKE CREATE BEFORE CREATE EXTENSION.
+        conn_pos = text.index("\\connect enterprise")
+        sp_pos = text.index("SET search_path = pg_catalog, public;")
+        revoke_pub_pos = text.index("REVOKE CREATE ON SCHEMA public FROM PUBLIC, enterprise_api, catalog_writer;")
+        ext_pos = text.index("CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;")
+        self.assertLess(conn_pos, sp_pos)
+        self.assertLess(sp_pos, revoke_pub_pos)
+        self.assertLess(revoke_pub_pos, ext_pos)
+        self.assertLess(ext_pos, verify_pos)
 
         for required in (
             "\\set ON_ERROR_STOP on",
@@ -104,10 +114,15 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
             "GRANT CONNECT ON DATABASE enterprise TO enterprise_api, catalog_writer;",
             "REVOKE CONNECT ON DATABASE %I FROM enterprise_owner, enterprise_api, catalog_writer, siegel_eigner",
             "\\connect enterprise",
-            "CREATE EXTENSION IF NOT EXISTS btree_gist;",
+            "SET search_path = pg_catalog, public;",
             "REVOKE CREATE ON SCHEMA public FROM PUBLIC, enterprise_api, catalog_writer;",
+            "CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;",
             "AND NOT rolbypassrls",
             "has_database_privilege('public', 'enterprise', 'CONNECT')",
+            "WHERE e.extname = 'btree_gist' AND n.nspname = 'public'",
+            "FROM pg_default_acl d",
+            "WHERE mem.rolname IN ('enterprise_api', 'catalog_writer', 'siegel_eigner')",
+            "WHERE mem.rolname = 'enterprise_owner' AND r.rolname <> 'siegel_eigner'",
             "has_table_privilege(r.rolname, c.oid, 'DELETE')",
             "has_table_privilege(r.rolname, c.oid, 'TRUNCATE')",
             "AND m.admin_option",
@@ -284,33 +299,86 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
                 ["0"] * len(tf_expr_checks),
             )
 
+            # M6 guard: missing required `port` field in spec.core.adapters[] must fail loudly in
+            # infra/cell-addons/installation.tf (never silently collapsed to [] by an overly broad try()).
+            bad_manifest = tmp_path / "nordwind-missing-port.yaml"
+            bad_manifest.write_text(
+                (ROOT / "infra/installationen/nordwind.yaml").read_text(encoding="utf-8")
+                + "  core:\n    kernelReady: false\n    adapters:\n      - name: broken-adapter\n",
+                encoding="utf-8",
+            )
+            inst_tf = (ROOT / "infra/cell-addons/installation.tf").read_text(encoding="utf-8")
+            m_ca = re.search(r"(?m)^\s*core_adapters\s*=\s*(.+)$", inst_tf)
+            self.assertIsNotNone(m_ca)
+            bad_dir = tmp_path / "console-eval-bad"
+            bad_dir.mkdir()
+            (bad_dir / "main.tf").write_text(
+                f'locals {{\n  spec = yamldecode(file("{bad_manifest.as_posix()}")).spec\n  core_adapters = {m_ca.group(1)}\n}}\n',
+                encoding="utf-8",
+            )
+            con_bad = subprocess.run(
+                [tofu, f"-chdir={bad_dir}", "console", "-no-color"],
+                input="length(local.core_adapters)\n",
+                capture_output=True, text=True,
+            )
+            self.assertIn("Unsupported attribute", con_bad.stderr)
+
+    def test_live_target_url_safety_guard_rejects_remote_and_libpq_overrides(self):
+        """M5 offline guard: non-loopback hosts and libpq query overrides (?host=/hostaddr=/service=) fail closed
+        even when NIAC1_PG18_CONTAINER is set."""
+        for bad_url in (
+            "postgresql://u:p@prod.rds.example.com:5432/postgres",
+            "postgresql://u:p@127.0.0.1:5432/postgres?host=prod.rds.example.com",
+            "postgresql://u:p@localhost:5432/postgres?hostaddr=10.0.0.5",
+            "postgresql://u:p@127.0.0.1:5432/postgres?service=prod",
+            "postgresql://u:p@127.0.0.1:5432/postgres?HOST=10.0.0.5",
+        ):
+            with self.subTest(url=bad_url):
+                with self.assertRaises(AssertionError):
+                    _validate_ephemeral_pg_url(bad_url)
+
+
+def _validate_ephemeral_pg_url(base_url):
+    parsed = urlparse(base_url)
+    if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise AssertionError(f"refusing destructive PG18 bootstrap against non-loopback host {parsed.hostname!r}")
+    query_keys = {k.lower() for k in parse_qs(parsed.query, keep_blank_values=True)}
+    forbidden = query_keys & {"host", "hostaddr", "service", "passfile"}
+    if forbidden:
+        raise AssertionError(f"refusing libpq connection-target override query parameter(s): {sorted(forbidden)}")
+
 
 @unittest.skipUnless(os.environ.get("NIAC1_PG18_URL"), "set NIAC1_PG18_URL to run live PostgreSQL 18 bootstrap proof")
 class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
     def _assert_safe_ephemeral_target(self, base_url):
-        """M8 safety guard: refuse destructive live PG18 bootstrap against any non-ephemeral server."""
-        if os.environ.get("NIAC1_PG18_CONTAINER"):
-            return
-        self.assertEqual(
-            os.environ.get("NIAC1_PG18_ALLOW_DESTRUCTIVE"),
-            "1",
-            "direct NIAC1_PG18_URL without NIAC1_PG18_CONTAINER requires NIAC1_PG18_ALLOW_DESTRUCTIVE=1",
-        )
-        parsed = urlparse(base_url)
-        self.assertIn(
-            parsed.hostname,
-            ("127.0.0.1", "localhost", "::1"),
-            f"refusing destructive PG18 bootstrap against non-loopback host {parsed.hostname!r}",
-        )
-        existing = _run_psql(
+        """M5/M8 safety guard: ALWAYS enforce loopback-only URL (no libpq host/hostaddr/service overrides) and an
+        empty target cluster (no pre-existing app DBs or enterprise roles), even in NIAC1_PG18_CONTAINER mode."""
+        _validate_ephemeral_pg_url(base_url)
+        if not os.environ.get("NIAC1_PG18_CONTAINER"):
+            self.assertEqual(
+                os.environ.get("NIAC1_PG18_ALLOW_DESTRUCTIVE"),
+                "1",
+                "direct NIAC1_PG18_URL without NIAC1_PG18_CONTAINER requires NIAC1_PG18_ALLOW_DESTRUCTIVE=1",
+            )
+        existing_dbs = _run_psql(
             base_url,
             sql_cmd="SELECT datname FROM pg_database WHERE datname IN ('keycloak', 'forgejo', 'kern', 'enterprise') ORDER BY datname;",
         )
-        self.assertEqual(existing.returncode, 0, existing.stderr)
+        self.assertEqual(existing_dbs.returncode, 0, existing_dbs.stderr)
         self.assertEqual(
-            existing.stdout.strip(),
+            existing_dbs.stdout.strip(),
             "",
-            f"refusing destructive PG18 bootstrap against non-empty target with existing DBs: {existing.stdout.strip()}",
+            f"refusing destructive PG18 bootstrap against non-empty target with existing DBs: {existing_dbs.stdout.strip()}",
+        )
+        existing_roles = _run_psql(
+            base_url,
+            sql_cmd="SELECT rolname FROM pg_roles WHERE rolname IN ('enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner') ORDER BY rolname;",
+        )
+        self.assertEqual(existing_roles.returncode, 0, existing_roles.stderr)
+        self.assertEqual(
+            existing_roles.stdout.strip(),
+            "",
+            f"refusing destructive PG18 bootstrap against non-empty target with existing roles: {existing_roles.stdout.strip()}",
         )
 
     def test_live_pg18_bootstrap_idempotency_btree_gist_rls_drift_and_least_privilege(self):
@@ -585,7 +653,38 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
                     sql_cmd=f"REVOKE {grant_priv} ON niac1_probe.catalog_item FROM {target_role};",
                 )
 
-        # 10. Clean up probe schemas explicitly and confirm final idempotent rerun succeeds cleanly.
+        # 10. M4 fail-closed pre-login verification for drifted ALTER DEFAULT PRIVILEGES (pg_default_acl) and
+        #     unexpected external role membership on enterprise_api.
+        dacl_res = _run_psql(
+            ent_owner_url,
+            sql_cmd="ALTER DEFAULT PRIVILEGES FOR ROLE enterprise_owner GRANT DELETE ON TABLES TO enterprise_api;",
+        )
+        self.assertEqual(dacl_res.returncode, 0, dacl_res.stderr)
+        try:
+            fail_dacl = _run_psql(base_url, sql_file=SQL_FILE, stdin_text=pw_ent_alt)
+            self.assertNotEqual(fail_dacl.returncode, 0, "drifted pg_default_acl DELETE grant must fail bootstrap-enterprise.sql")
+            self.assertIn("not as declared", fail_dacl.stderr)
+            self.assertEqual(_run_psql(ent_owner_url, sql_cmd="SELECT 1;").returncode, 0)
+        finally:
+            _run_psql(
+                ent_owner_url,
+                sql_cmd="ALTER DEFAULT PRIVILEGES FOR ROLE enterprise_owner REVOKE DELETE ON TABLES FROM enterprise_api;",
+            )
+
+        ext_role_res = _run_psql(
+            base_url,
+            sql_cmd="CREATE ROLE niac1_ext_drift NOLOGIN; GRANT niac1_ext_drift TO enterprise_api;",
+        )
+        self.assertEqual(ext_role_res.returncode, 0, ext_role_res.stderr)
+        try:
+            fail_ext = _run_psql(base_url, sql_file=SQL_FILE, stdin_text=pw_ent_alt)
+            self.assertNotEqual(fail_ext.returncode, 0, "unexpected external role membership must fail bootstrap-enterprise.sql")
+            self.assertIn("not as declared", fail_ext.stderr)
+            self.assertEqual(_run_psql(ent_owner_url, sql_cmd="SELECT 1;").returncode, 0)
+        finally:
+            _run_psql(base_url, sql_cmd="REVOKE niac1_ext_drift FROM enterprise_api; DROP ROLE IF EXISTS niac1_ext_drift;")
+
+        # 11. Clean up probe schemas explicitly and confirm final idempotent rerun succeeds cleanly.
         _drop_probe_schemas()
         rerun = _run_psql(base_url, sql_file=SQL_FILE, stdin_text=pw_ent)
         self.assertEqual(rerun.returncode, 0, rerun.stderr)

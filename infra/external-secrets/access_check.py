@@ -201,6 +201,14 @@ def render_findings(e, spec, docs, host_tf=""):
                     out.append(f"{where}: reads {key} outside {prefix(ns)}")
         elif kind == "PushSecret":
             out += [f"{where}: writes through a {r['kind']}" for r in fremd(list(s.get("secretStoreRefs") or []) + [x.get("storeRef") for x in s.get("dataTo") or []])]
+            if s.get("updatePolicy") != "IfNotExists":
+                out.append(f"{where}: updatePolicy {s.get('updatePolicy')!r} must be 'IfNotExists' so PushSecret never overwrites existing secrets")
+            del_policy = s.get("deletionPolicy")
+            if spec.get("lebensdauer") == "dauerhaft" or "wiederaufbauVon" in spec:
+                if del_policy != "None":
+                    out.append(f"{where}: deletionPolicy {del_policy!r} must be 'None' on a permanent or rebuild installation")
+            elif del_policy not in ("None", "Delete"):
+                out.append(f"{where}: deletionPolicy {del_policy!r} must be 'None' or 'Delete'")
             keys = [x["remoteKey"] for x in s.get("dataTo") or []]
             keys += [x["match"]["remoteRef"]["remoteKey"] for x in s.get("data") or []]
             for key in keys:

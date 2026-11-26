@@ -46,25 +46,71 @@
 {{- if empty $schemaCm }}
 {{- fail (printf "spec.core.adapters[%s].rds.schemaConfigMap must be non-empty" $adapter.name) }}
 {{- end }}
-{{- $schemaFile := $rds.schemaFile | default "schema-bundle.json" }}
+{{- $schemaFile := "schema-bundle.json" }}
+{{- if hasKey $rds "schemaFile" }}
+{{- if or (not (kindIs "string" $rds.schemaFile)) (not (regexMatch "^[A-Za-z0-9._-]{1,128}$" $rds.schemaFile)) (eq $rds.schemaFile ".") (eq $rds.schemaFile "..") }}
+{{- fail (printf "spec.core.adapters[%s].rds.schemaFile %v must match ^[A-Za-z0-9._-]{1,128}$ and must not be '.' or '..'" $adapter.name $rds.schemaFile) }}
+{{- end }}
+{{- $schemaFile = $rds.schemaFile }}
+{{- end }}
 {{- $catalogCm := $rds.catalogConfigMap | default "" }}
-{{- $catalogFile := $rds.catalogFile | default "catalog.json" }}
-{{- $rdsReady := $rds.ready | default false }}
+{{- $catalogFile := "catalog.json" }}
+{{- if hasKey $rds "catalogFile" }}
+{{- if or (not (kindIs "string" $rds.catalogFile)) (not (regexMatch "^[A-Za-z0-9._-]{1,128}$" $rds.catalogFile)) (eq $rds.catalogFile ".") (eq $rds.catalogFile "..") }}
+{{- fail (printf "spec.core.adapters[%s].rds.catalogFile %v must match ^[A-Za-z0-9._-]{1,128}$ and must not be '.' or '..'" $adapter.name $rds.catalogFile) }}
+{{- end }}
+{{- $catalogFile = $rds.catalogFile }}
+{{- end }}
+{{- $rdsReady := false }}
+{{- if hasKey $rds "ready" }}
+{{- if not (kindIs "bool" $rds.ready) }}
+{{- fail (printf "spec.core.adapters[%s].rds.ready must be a boolean" $adapter.name) }}
+{{- end }}
+{{- $rdsReady = $rds.ready }}
+{{- end }}
+{{- $kernelReady := false }}
+{{- if hasKey .Values.spec.core "kernelReady" }}
+{{- if not (kindIs "bool" .Values.spec.core.kernelReady) }}
+{{- fail "spec.core.kernelReady must be a boolean" }}
+{{- end }}
+{{- $kernelReady = .Values.spec.core.kernelReady }}
+{{- end }}
+{{- if and $rdsReady (not $kernelReady) }}
+{{- fail (printf "spec.core.adapters[%s].rds.ready requires spec.core.kernelReady: true" $adapter.name) }}
+{{- end }}
 {{- $ns := printf "adapter-%s" $adapter.name }}
 {{- $prefix := .Values.installation.labelPrefix }}
 {{- $rdsHost := .Values.rueck.rdsHost | default "<<rueck:rdsHost>>" }}
-{{- $migDeadline := int ($rds.migrationDeadlineSeconds | default 240) }}
-{{- $catDeadline := int ($rds.catalogSyncDeadlineSeconds | default 240) }}
+{{- $migDeadline := 240 }}
+{{- if hasKey $rds "migrationDeadlineSeconds" }}
+{{- if not (or (kindIs "int" $rds.migrationDeadlineSeconds) (kindIs "int64" $rds.migrationDeadlineSeconds) (kindIs "float64" $rds.migrationDeadlineSeconds)) }}
+{{- fail (printf "spec.core.adapters[%s].rds.migrationDeadlineSeconds must be an integer in 30..540" $adapter.name) }}
+{{- end }}
+{{- $migDeadline = int $rds.migrationDeadlineSeconds }}
+{{- if ne (float64 $migDeadline) (float64 $rds.migrationDeadlineSeconds) }}
+{{- fail (printf "spec.core.adapters[%s].rds.migrationDeadlineSeconds must be an integer in 30..540" $adapter.name) }}
+{{- end }}
+{{- end }}
+{{- $catDeadline := 240 }}
+{{- if hasKey $rds "catalogSyncDeadlineSeconds" }}
+{{- if not (or (kindIs "int" $rds.catalogSyncDeadlineSeconds) (kindIs "int64" $rds.catalogSyncDeadlineSeconds) (kindIs "float64" $rds.catalogSyncDeadlineSeconds)) }}
+{{- fail (printf "spec.core.adapters[%s].rds.catalogSyncDeadlineSeconds must be an integer in 30..540" $adapter.name) }}
+{{- end }}
+{{- $catDeadline = int $rds.catalogSyncDeadlineSeconds }}
+{{- if ne (float64 $catDeadline) (float64 $rds.catalogSyncDeadlineSeconds) }}
+{{- fail (printf "spec.core.adapters[%s].rds.catalogSyncDeadlineSeconds must be an integer in 30..540" $adapter.name) }}
+{{- end }}
+{{- end }}
 {{- if or (lt $migDeadline 30) (gt $migDeadline 540) }}
 {{- fail (printf "spec.core.adapters[%s].rds.migrationDeadlineSeconds (%d) must be in 30..540" $adapter.name $migDeadline) }}
 {{- end }}
-{{- if $catalogCm }}
+{{- if or $catalogCm (hasKey $rds "catalogSyncDeadlineSeconds") }}
 {{- if or (lt $catDeadline 30) (gt $catDeadline 540) }}
 {{- fail (printf "spec.core.adapters[%s].rds.catalogSyncDeadlineSeconds (%d) must be in 30..540" $adapter.name $catDeadline) }}
 {{- end }}
-{{- if gt (add $migDeadline $catDeadline) 540 }}
-{{- fail (printf "spec.core.adapters[%s].rds migrationDeadlineSeconds (%d) + catalogSyncDeadlineSeconds (%d) exceeds 540s budget inside Argo CD 600s sync timeout" $adapter.name $migDeadline $catDeadline) }}
 {{- end }}
+{{- if and $catalogCm (gt (add $migDeadline $catDeadline) 540) }}
+{{- fail (printf "spec.core.adapters[%s].rds migrationDeadlineSeconds (%d) + catalogSyncDeadlineSeconds (%d) exceeds 540s budget inside Argo CD 600s sync timeout" $adapter.name $migDeadline $catDeadline) }}
 {{- end }}
 {{- $adapterImage := printf "%s/spiegel/nexus-v2/schema-pg-adapter@%s" .Values.installation.registry $imgDigest }}
 {{- $rawDnsNames := list
@@ -115,7 +161,7 @@ spec:
       data:
         username: {{ $role.user }}
         password: '{{ `{{ .password }}` }}'
-        url: 'postgresql://{{ $role.user }}:{{ `{{ .password | urlquery }}` }}@{{ $rdsHost }}:5432/enterprise?sslmode=verify-full'
+        url: 'postgresql://{{ $role.user }}:{{ `{{ .password | urlquery | replace "+" "%20" }}` }}@{{ $rdsHost }}:5432/enterprise?sslmode=verify-full'
   data:
     - secretKey: password
       remoteRef:

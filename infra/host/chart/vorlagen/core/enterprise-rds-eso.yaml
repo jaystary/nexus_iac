@@ -44,9 +44,47 @@
 {{- if empty $schemaCm }}
 {{- fail (printf "spec.core.adapters[%s].rds.schemaConfigMap must be non-empty" $adapter.name) }}
 {{- end }}
-{{- $sealKeyVer := int ($rds.sealKeyVersion | default 1) }}
-{{- if lt $sealKeyVer 1 }}
-{{- fail (printf "spec.core.adapters[%s].rds.sealKeyVersion must be >= 1" $adapter.name) }}
+{{- $sealKeyVer := 1 }}
+{{- if hasKey $rds "sealKeyVersion" }}
+{{- if not (or (kindIs "int" $rds.sealKeyVersion) (kindIs "int64" $rds.sealKeyVersion) (kindIs "float64" $rds.sealKeyVersion)) }}
+{{- fail (printf "spec.core.adapters[%s].rds.sealKeyVersion must be an integer >= 1" $adapter.name) }}
+{{- end }}
+{{- $sealKeyVer = int $rds.sealKeyVersion }}
+{{- if or (ne (float64 $sealKeyVer) (float64 $rds.sealKeyVersion)) (lt $sealKeyVer 1) }}
+{{- fail (printf "spec.core.adapters[%s].rds.sealKeyVersion must be an integer >= 1" $adapter.name) }}
+{{- end }}
+{{- end }}
+{{- $rdsReady := false }}
+{{- if hasKey $rds "ready" }}
+{{- if not (kindIs "bool" $rds.ready) }}
+{{- fail (printf "spec.core.adapters[%s].rds.ready must be a boolean" $adapter.name) }}
+{{- end }}
+{{- $rdsReady = $rds.ready }}
+{{- end }}
+{{- $kernelReady := false }}
+{{- if hasKey .Values.spec.core "kernelReady" }}
+{{- if not (kindIs "bool" .Values.spec.core.kernelReady) }}
+{{- fail "spec.core.kernelReady must be a boolean" }}
+{{- end }}
+{{- $kernelReady = .Values.spec.core.kernelReady }}
+{{- end }}
+{{- if and $rdsReady (not $kernelReady) }}
+{{- fail (printf "spec.core.adapters[%s].rds.ready requires spec.core.kernelReady: true" $adapter.name) }}
+{{- end }}
+{{- $schemaFile := "schema-bundle.json" }}
+{{- if hasKey $rds "schemaFile" }}
+{{- if or (not (kindIs "string" $rds.schemaFile)) (not (regexMatch "^[A-Za-z0-9._-]{1,128}$" $rds.schemaFile)) (eq $rds.schemaFile ".") (eq $rds.schemaFile "..") }}
+{{- fail (printf "spec.core.adapters[%s].rds.schemaFile %v must match ^[A-Za-z0-9._-]{1,128}$ and must not be '.' or '..'" $adapter.name $rds.schemaFile) }}
+{{- end }}
+{{- $schemaFile = $rds.schemaFile }}
+{{- end }}
+{{- $catalogCm := $rds.catalogConfigMap | default "" }}
+{{- $catalogFile := "catalog.json" }}
+{{- if hasKey $rds "catalogFile" }}
+{{- if or (not (kindIs "string" $rds.catalogFile)) (not (regexMatch "^[A-Za-z0-9._-]{1,128}$" $rds.catalogFile)) (eq $rds.catalogFile ".") (eq $rds.catalogFile "..") }}
+{{- fail (printf "spec.core.adapters[%s].rds.catalogFile %v must match ^[A-Za-z0-9._-]{1,128}$ and must not be '.' or '..'" $adapter.name $rds.catalogFile) }}
+{{- end }}
+{{- $catalogFile = $rds.catalogFile }}
 {{- end }}
 {{- $ns := printf "adapter-%s" $adapter.name }}
 {{- if gt (len $ns) 40 }}
@@ -57,10 +95,6 @@
 {{- fail (printf "ESO IAM role name %q exceeds AWS's 64-character limit" $esoRoleName) }}
 {{- end }}
 {{- $rdsCa := .Values.rueck.rdsCa | default "<<rueck:rdsCa>>" }}
-{{- $rdsReady := $rds.ready | default false }}
-{{- $schemaFile := $rds.schemaFile | default "schema-bundle.json" }}
-{{- $catalogCm := $rds.catalogConfigMap | default "" }}
-{{- $catalogFile := $rds.catalogFile | default "catalog.json" }}
 {{- $bundleRev := $rds.bundleRevision | default "" }}
 {{- $migRev := "pending" }}
 {{- if $rdsReady }}

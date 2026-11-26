@@ -46,14 +46,15 @@ SELECT format('REVOKE CONNECT ON DATABASE %I FROM enterprise_owner, enterprise_a
   FROM pg_database
   WHERE datname IN ('kern', 'keycloak', 'forgejo') \gexec
 
--- Switch into database enterprise so privileged extension installation (btree_gist for bitemporal GiST exclusions)
--- and schema hardening execute inside enterprise as the RDS master (rds_superuser).
+-- Switch into database enterprise, lock search_path and public schema CREATE before installing btree_gist
+-- (for bitemporal GiST exclusions) as the RDS master (rds_superuser).
 \connect enterprise
-CREATE EXTENSION IF NOT EXISTS btree_gist;
+SET search_path = pg_catalog, public;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, enterprise_api, catalog_writer;
+CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;
 
--- Pre-login fail-closed audit: reject any privilege, ownership, membership, extension, or table-grant drift
--- BEFORE writing passwords or enabling LOGIN on enterprise_owner, enterprise_api, and catalog_writer.
+-- Pre-login fail-closed audit: reject any privilege, ownership, membership, default-ACL, extension, or table-grant
+-- drift BEFORE writing passwords or enabling LOGIN on enterprise_owner, enterprise_api, and catalog_writer.
 DO $verify$
 BEGIN
     IF current_database() <> 'enterprise'
@@ -76,12 +77,19 @@ BEGIN
            JOIN pg_roles mem ON mem.oid = m.member
            WHERE r.rolname = 'siegel_eigner' AND mem.rolname = 'enterprise_owner' AND m.admin_option
        )
-       OR pg_has_role('enterprise_api', 'enterprise_owner', 'MEMBER')
-       OR pg_has_role('enterprise_api', 'siegel_eigner', 'MEMBER')
-       OR pg_has_role('enterprise_api', 'catalog_writer', 'MEMBER')
-       OR pg_has_role('catalog_writer', 'enterprise_owner', 'MEMBER')
-       OR pg_has_role('catalog_writer', 'siegel_eigner', 'MEMBER')
-       OR pg_has_role('catalog_writer', 'enterprise_api', 'MEMBER')
+       OR EXISTS (
+           SELECT 1
+           FROM pg_auth_members m
+           JOIN pg_roles mem ON mem.oid = m.member
+           WHERE mem.rolname IN ('enterprise_api', 'catalog_writer', 'siegel_eigner')
+       )
+       OR EXISTS (
+           SELECT 1
+           FROM pg_auth_members m
+           JOIN pg_roles r ON r.oid = m.roleid
+           JOIN pg_roles mem ON mem.oid = m.member
+           WHERE mem.rolname = 'enterprise_owner' AND r.rolname <> 'siegel_eigner'
+       )
        OR has_database_privilege('public', 'enterprise', 'CONNECT')
        OR EXISTS (
            SELECT 1
@@ -93,7 +101,21 @@ BEGIN
        OR has_schema_privilege('public', 'public', 'CREATE')
        OR has_schema_privilege('enterprise_api', 'public', 'CREATE')
        OR has_schema_privilege('catalog_writer', 'public', 'CREATE')
-       OR NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'btree_gist')
+       OR NOT EXISTS (
+           SELECT 1
+           FROM pg_extension e
+           JOIN pg_namespace n ON n.oid = e.extnamespace
+           WHERE e.extname = 'btree_gist' AND n.nspname = 'public'
+       )
+       OR EXISTS (
+           SELECT 1
+           FROM pg_default_acl d
+           CROSS JOIN LATERAL aclexplode(d.defaclacl) AS a
+           LEFT JOIN pg_roles g ON g.oid = a.grantee
+           WHERE d.defaclobjtype = 'r'
+             AND a.privilege_type IN ('DELETE', 'TRUNCATE')
+             AND (a.grantee = 0 OR g.rolname IN ('enterprise_api', 'catalog_writer'))
+       )
        OR EXISTS (
            SELECT 1
            FROM pg_class c

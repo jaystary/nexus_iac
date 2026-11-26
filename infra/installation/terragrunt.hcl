@@ -97,7 +97,7 @@ inputs = {
     tokenProxyPath = local.spec.core.tokenProxyPath
     usageKinds     = local.spec.core.usageKinds
     adapterChart   = try(local.spec.core.adapterChart, null)
-    adapters       = try([for a in local.spec.core.adapters : { name = a.name, port = a.port }], [])
+    adapters       = [for a in try([for x in local.spec.core.adapters : x], []) : { name = a.name, port = a.port }]
   } : null
   registry                 = dependency.cell.outputs.registry
   steuerung_selector       = dependency.cell.outputs.steuerung_selector

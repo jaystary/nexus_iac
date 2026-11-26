@@ -1772,7 +1772,7 @@
                         "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                       },
                       "bundleRevision": {
-                        "description": "Optional revision token (e.g. content SHA or release tag) hashed into tracked ConfigMap/enterprise-rds-ca annotation fabrik.example.org/migration-revision so in-place ConfigMap content updates always trigger Argo CD Sync hooks.",
+                        "description": "Optional revision token (e.g. content SHA or release tag) hashed into tracked ConfigMap/enterprise-rds-ca annotation fabrik.example.org/migration-revision; operators MUST bump bundleRevision (or use content-addressed ConfigMap names) on in-place schemaConfigMap/catalogConfigMap content updates so Application/host sees drift and triggers Argo CD Sync hooks.",
                         "type": "string",
                         "pattern": "^[A-Za-z0-9._:/-]{1,128}$",
                         "x-optional": true,
