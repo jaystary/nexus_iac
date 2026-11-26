@@ -152,7 +152,7 @@ the declarations never bring it, and empty none, so every such change closes. */
 {{- $_ := set $input "svid" $svid -}}
 {{- end -}}
 {{- $_ := required "declarations.keys is the key list of the Cell" .Values.declarations.keys -}}
-{{- $declared := list "adapters" "authority" "bindings" "capabilities" "duties" "flow" "four_eyes" "gate" "heal" "inbound" "keys" "new_runs" "obligations" "principles" "publish" "questions" "rule_sets" "tables" "views" "windows" -}}
+{{- $declared := list "adapters" "authority" "bindings" "capabilities" "duties" "flow" "four_eyes" "gate" "heal" "inbound" "keys" "new_runs" "obligations" "principles" "publish" "questions" "rule_sets" "rule_signatures" "tables" "views" "windows" -}}
 {{- range $member, $value := omit .Values.declarations "calls" -}}
 {{- if or (hasKey $input $member) (has $member (list "forge" "svid" "views_key")) -}}
 {{- fail (printf "declarations.%s is the chart's: it comes from the values of the installation" $member) -}}

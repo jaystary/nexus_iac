@@ -90,6 +90,15 @@ replicas: 2
 port: 8443
 resources: {}
 
+# Feature: N56b (#248). Pod placement for the node Deployment and the migration Job; empty keeps
+# today's defaults (preferred hostname anti-affinity on the nodes, none on the migration Job). A
+# non-empty `affinity` replaces the default anti-affinity on the nodes and sets `affinity` on the
+# migration Job.
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+
 # A node that stops waits `preStopSeconds` while its endpoints leave the Service, then drains for
 # at most `drainMs` (`NEXUS_NODE_SHUTDOWN_MS`) *(Vorschlag)*.
 shutdown:

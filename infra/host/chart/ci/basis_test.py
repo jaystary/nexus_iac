@@ -159,57 +159,33 @@ class BaseWorkloads(unittest.TestCase):
         self.assertEqual(apps["agentgateway"]["spec"]["source"]["helm"]["valuesObject"]["nodeSelector"], BASIS)
         self.assertEqual(apps["spire"]["spec"]["source"]["helm"]["valuesObject"]["spire-server"]["nodeSelector"], BASIS)
 
-    def test_kernel_is_placed_by_policy(self):
-        # nexus-kernel 0.2.0 renders no scheduling field: the policy is its placement (docs/SPEC.md 4.1).
+    def test_kernel_is_placed_natively_by_chart_without_mutating_policy(self):
+        # nexus-kernel 0.2.2 (#248) renders native nodeSelector and topologySpreadConstraints directly on Deployment
+        # and migration Job; MutatingAdmissionPolicy/basis-platz-core is retired from the host chart (docs/SPEC.md 4.1).
+        for golden in ("nordwind-golden.yaml", "core-golden.yaml"):
+            self.assertFalse(
+                [d for d in docs_of(HERE / golden) if d["kind"].startswith("MutatingAdmissionPolicy")],
+                f"{golden}: retired MutatingAdmissionPolicy still rendered",
+            )
         core = docs_of(HERE / "core-golden.yaml")
-        policies = [d for d in core if d["kind"] == "MutatingAdmissionPolicy"]
-        self.assertEqual([p["metadata"]["name"] for p in policies], ["basis-platz-core"])
-        p = policies[0]["spec"]
-        self.assertEqual(p["failurePolicy"], "Fail")
-        self.assertEqual(p["matchConstraints"]["namespaceSelector"], {"matchLabels": {"kubernetes.io/metadata.name": "core"}})
-        self.assertEqual(p["matchConstraints"]["resourceRules"][0]["resources"], ["pods"])
-        self.assertEqual(p["mutations"][0]["patchType"], "JSONPatch")
-        expr = p["mutations"][0]["jsonPatch"]["expression"]
-        self.assertEqual(
-            expr.count('JSONPatch{op: "add", path: "/spec/nodeSelector", value: ' + json.dumps(BASIS, separators=(",", ":")) + "}"),
-            2,
-            "both branches place the pod",
-        )
-        self.assertIn('JSONPatch{op: "add", path: "/spec/topologySpreadConstraints", value: [Object.spec.topologySpreadConstraints{', expr)
-        for field in ('whenUnsatisfiable: "DoNotSchedule"', "minDomains: 2", 'matchLabelKeys: ["pod-template-hash"]'):
-            self.assertIn(field, expr)
-        bindings = [d for d in core if d["kind"] == "MutatingAdmissionPolicyBinding"]
-        self.assertEqual([b["spec"]["policyName"] for b in bindings], ["basis-platz-core"])
-        # Removing the template removes both objects: the Application host syncs with Prune=false.
-        for d in policies + bindings:
-            self.assertEqual(d["metadata"]["annotations"]["argocd.argoproj.io/sync-options"], "Prune=true", d["kind"])
-        self.assertFalse([d for d in docs_of(HERE / "nordwind-golden.yaml") if d["kind"].startswith("MutatingAdmissionPolicy")])
-
-    def test_the_pinned_kernel_chart_labels_what_the_policy_selects(self):
-        # The policy picks the kernel's node pods by two labels and its namespace; a change of either in the kernel's chart
-        # would leave its pods unspread or unplaced, so it fails here.
-        core = docs_of(HERE / "core-golden.yaml")
-        policy = next(d for d in core if d["kind"] == "MutatingAdmissionPolicy")["spec"]
-        selects = dict(re.findall(r'object\.metadata\.labels\["([^"]+)"\] == "([^"]+)"', policy["variables"][0]["expression"]))
-        self.assertEqual(selects, {"app.kubernetes.io/name": "nexus-kernel", "app.kubernetes.io/component": "node"})
-        spread = json.loads(re.search(r"matchLabels: (\{[^}]*\})", policy["mutations"][0]["jsonPatch"]["expression"]).group(1))
         app = next(d for d in core if d["kind"] == "Application" and d["metadata"]["name"] == "kernel")
-        self.assertEqual(app["spec"]["destination"]["namespace"],
-                         policy["matchConstraints"]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"])
+        vals = kernel_values(app)
+        self.assertEqual(vals["nodeSelector"], BASIS)
+        self.assertEqual(vals["tolerations"], [])
+        self.assertEqual(vals["affinity"], {})
         with tempfile.TemporaryDirectory() as tmp:
             chart, _ = materialize_pinned_kernel_chart(tmp)
             values = pathlib.Path(tmp) / "kernel-values.yaml"
-            values.write_text(yaml.safe_dump(kernel_values(app)), encoding="utf-8")
-            pods = {d["metadata"]["name"]: (d["kind"], pod_template_labels(d)) for d in render_helm(chart, "core", values)
-                    if d["kind"] in WORKLOADS}
-        node = [labels for kind, labels in pods.values() if kind == "Deployment"]
-        self.assertEqual(len(node), 1, pods)
-        self.assertLessEqual(selects.items(), node[0].items())
-        self.assertLessEqual(spread.items(), node[0].items())
-        migrate = [labels for kind, labels in pods.values() if kind == "Job"]
-        self.assertEqual(len(migrate), 1, pods)
-        self.assertEqual(migrate[0].get("app.kubernetes.io/component"), "migrate")
-        self.assertFalse(selects.items() <= migrate[0].items(), "the migration Job gets the selector only, no spread")
+            values.write_text(yaml.safe_dump(vals), encoding="utf-8")
+            rendered = render_helm(chart, "core", values)
+        workloads = [d for d in rendered if d["kind"] in WORKLOADS]
+        self.assertEqual(sorted(d["kind"] for d in workloads), ["Deployment", "Job"])
+        self.assert_placed(workloads, "nexus-kernel 0.2.2")
+        node_doc = next(d for d in workloads if d["kind"] == "Deployment")
+        node_spec = pod_spec(node_doc)
+        self.assertTrue(hostname_spread(node_spec), "kernel node Deployment lacks hostname spread")
+        spread_labels = node_spec["topologySpreadConstraints"][0]["labelSelector"]["matchLabels"]
+        self.assertLessEqual(spread_labels.items(), pod_template_labels(node_doc).items())
 
     def test_every_writer_rendered_at_plan_is_classified(self):
         for root in ("infra/cell/eks.tf", "infra/cell-addons/main.tf"):
@@ -222,8 +198,9 @@ class BaseWorkloads(unittest.TestCase):
         # Cilium operator runs 2 replicas on the two system nodes with the chart's required hostname podAntiAffinity (issue #109).
         cilium_tf = (ROOT / "infra/cell-addons/cilium.tf").read_text(encoding="utf-8")
         self.assertRegex(cilium_tf, r"(?m)^\s*replicas\s*=\s*2\b")
-        # The kernel's placement needs the policy API, served from 1.36.
-        self.assertIn('spec.core needs spec.kubernetes.minor 1.36', (ROOT / "infra/installationen/check.py").read_text(encoding="utf-8"))
+        # steuerung-ondemand registers with node.cilium.io/agent-not-ready to prevent vCluster wake races (issue #89).
+        steuerung_tf = (ROOT / "infra/cell/steuerung.tf").read_text(encoding="utf-8")
+        self.assertIn("node.cilium.io/agent-not-ready", steuerung_tf)
 
 
 class StreamsCannotSelectTheBase(unittest.TestCase):

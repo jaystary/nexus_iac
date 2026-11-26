@@ -1,4 +1,4 @@
-{{- /* Argo CD Application for the kernel (nexus_v2 kernel/deploy @ 60f28c5, chart 0.2.0, N60 + N13h/N13i + N21a; SPEC 4.11, 6.11, Issues #13, #45, #46).
+{{- /* Argo CD Application for the kernel (nexus_v2 kernel/deploy @ 84a131f, chart 0.2.2, N60 + N13h/N13i + N21a + #248; SPEC 4.11, 6.11, Issues #13, #45, #46).
      Multi-source composition matching Application/installation and W2 SPEC.md 8.4:
        - Source 0 (ref: declaration): git.declarationRepo on main supplying optional $declaration/kernel/enterprise.generated.yaml
          (ignoreMissingValueFiles: true) as Layer 1 (enterprise declarations.* and streams.reads only).
@@ -336,6 +336,24 @@ spec:
             limits:
               cpu: 500m
               memory: 256Mi
+          # Native pod placement (nexus_v2#248, docs/SPEC.md 4.1): places node pods and migration Job on system-ondemand
+          # and spreads node replicas one per system node without a MutatingAdmissionPolicy.
+          nodeSelector:
+            {{ include "host.basis" . }}
+          tolerations: []
+          affinity: {}
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: DoNotSchedule
+              nodeTaintsPolicy: Honor
+              minDomains: 2
+              matchLabelKeys:
+                - pod-template-hash
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: nexus-kernel
+                  app.kubernetes.io/component: node
           # EKS Pod Identity ServiceAccount (nexus_v2@1dc0962+ N60, #45): zero static S3 or KMS signing keys.
           serviceAccount: nexus-kernel-node
           migration:

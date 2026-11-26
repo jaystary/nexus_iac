@@ -80,6 +80,10 @@ class KataAndSandboxedRender(unittest.TestCase):
         # Asleep Argo CD prunes it, and a drain blocked by a PodDisruptionBudget ends (docs/SPEC.md 7.1).
         self.assertEqual(shared["metadata"]["annotations"]["argocd.argoproj.io/sync-options"], "Prune=true")
         self.assertEqual(shared["spec"]["template"]["spec"]["terminationGracePeriod"], "10m")
+        self.assertEqual(
+            shared["spec"]["template"]["spec"]["startupTaints"],
+            [{"key": "node.cilium.io/agent-not-ready", "value": "true", "effect": "NoSchedule"}],
+        )
         karpenter = find_one(docs, "Deployment", "karpenter")
         self.assertEqual(karpenter["spec"]["template"]["spec"]["priorityClassName"], "system-cluster-critical")
 

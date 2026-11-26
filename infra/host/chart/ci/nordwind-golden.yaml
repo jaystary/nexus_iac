@@ -68519,6 +68519,10 @@ spec:
         - large
         - xlarge
         - 2xlarge
+      startupTaints:
+      - effect: NoSchedule
+        key: node.cilium.io/agent-not-ready
+        value: "true"
       terminationGracePeriod: 10m
 ---
 # Source: host-chart/templates/host.yaml

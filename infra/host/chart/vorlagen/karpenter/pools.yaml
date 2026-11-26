@@ -84,6 +84,11 @@ spec:
         group: karpenter.k8s.aws
         kind: EC2NodeClass
         name: default
+      # Hold non-system pods until Cilium chains aws-cni and removes this startup taint (issue #89).
+      startupTaints:
+      - key: node.cilium.io/agent-not-ready
+        value: "true"
+        effect: NoSchedule
       # (proposal) a drain blocked by a PodDisruptionBudget with nowhere to go ends after this time.
       terminationGracePeriod: 10m
       requirements:
