@@ -743,6 +743,23 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(f"{name}: spec.workspaces.connect.hostname label {label!r} collides with spec.identity.streams")
             elif c_host is None and "connect" in streams:
                 out.append(f"{name}: default connect hostname label 'connect' collides with spec.identity.streams; set spec.workspaces.connect.hostname")
+        budgets = ws.get("budgets")
+        if isinstance(budgets, dict):
+            spend_cm = budgets.get("spendConfigMap") if isinstance(budgets.get("spendConfigMap"), dict) else {}
+            cm_ns = spend_cm.get("namespace", "kosten")
+            cm_name = spend_cm.get("name", "workspace-epic-spend")
+            if cm_ns == "kosten" and cm_name == "workspace-epic-spend" and "kosten" not in spec:
+                out.append(
+                    f"{name}: spec.workspaces.budgets targets default ConfigMap kosten/workspace-epic-spend, "
+                    "which requires spec.kosten to populate mtd.json"
+                )
+        if "core" in spec:
+            tok_day = ws.get("modelTokensPerDay")
+            if isinstance(tok_day, int) and not isinstance(tok_day, bool) and tok_day > 4294967295:
+                out.append(
+                    f"{name}: spec.workspaces.modelTokensPerDay ({tok_day}) exceeds uint32 max 4294967295 "
+                    "required by core gateway rateLimit descriptors"
+                )
     if "unzugeordnet" in (dig(spec, "identity", "streams") or []):
         out.append(f"{name}: spec.identity.streams must not use reserved ledger sentinel 'unzugeordnet'")
     core = spec.get("core")

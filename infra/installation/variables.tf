@@ -126,6 +126,13 @@ variable "workspaces" {
       keep       = number
     })
     runtimesAllowed = list(string)
+    budgets = optional(object({
+      required = bool
+      spendConfigMap = optional(object({
+        namespace = optional(string)
+        name      = optional(string)
+      }))
+    }))
   })
   description = "Workspace layer settings from spec.workspaces."
 }

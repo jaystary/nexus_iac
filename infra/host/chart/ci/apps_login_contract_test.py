@@ -150,6 +150,10 @@ class ApplicationPathContract(unittest.TestCase):
     def test_the_contract_files_are_the_layer_pin(self):
         layer_pin = json.loads((ROOT / "infra/installation/schema/PIN.json").read_text(encoding="utf-8"))
         self.assertEqual(self.pin["commit"], layer_pin["commit"], "raise layer-contract/ with infra/installation/schema/PIN.json")
+        # charts/boundary 0.1.1 adds RP-Initiated Logout whitelist-domain matching installation.identity.issuer.
+        idx = by_id(self.layer)
+        args = idx[("Deployment", "stream-probe", "apps-login")]["spec"]["template"]["spec"]["containers"][0]["args"]
+        self.assertIn("--whitelist-domain=keycloak.zentrale.svc.cluster.local:8443", args)
 
     def test_every_hop_of_an_application_request_is_admitted_on_both_sides(self):
         docs, namespaces, pods = self.world()

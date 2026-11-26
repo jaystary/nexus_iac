@@ -164,14 +164,14 @@ def second_installation_manifest() -> dict:
         "installationReady": False,
         "installationChart": {
             "commit": pin["commit"],
-            "version": f"0.1.5-{pin['commit'][:7]}",
+            "version": f"0.1.6-{pin['commit'][:7]}",
             "digest": "sha256:" + "7" * 64,
         },
         "controller": {
             "namespace": "ctrl-suedsee",
             "serviceAccount": "suedsee-ctrl-sa",
             "webhookSecretName": "suedsee-webhook-hmac",
-            "image": {"tag": f"0.1.5-{pin['commit'][:7]}", "digest": "sha256:" + "8" * 64},
+            "image": {"tag": f"0.1.6-{pin['commit'][:7]}", "digest": "sha256:" + "8" * 64},
         },
         "connect": {
             "clientId": "suedsee-connect",
@@ -201,13 +201,13 @@ def second_installation_manifest() -> dict:
         "rings": {
             "0": {
                 "vclusterVersion": "0.38.0",
-                "boundaryChart": {"version": f"0.1.0-{pin['commit'][:7]}", "digest": "sha256:" + "5" * 64},
+                "boundaryChart": {"version": f"0.1.1-{pin['commit'][:7]}", "digest": "sha256:" + "5" * 64},
                 "kubernetesVersion": "1.35.10",
                 "corednsVersion": "1.15.0",
             },
             "1": {
                 "vclusterVersion": "0.38.0",
-                "boundaryChart": {"version": "0.1.0", "digest": "sha256:" + "6" * 64},
+                "boundaryChart": {"version": "0.1.1", "digest": "sha256:" + "6" * 64},
                 "kubernetesVersion": "1.36.6",
                 "corednsVersion": "1.15.0",
                 "rewriteHostsVersion": "3.24.2",
@@ -279,6 +279,8 @@ class InstallationRootTests(unittest.TestCase):
         self.assertEqual(inst["identity"]["tokenProxyPath"], "/identity/token")
         # Connect invariant: nordwind emits installation.connect with clientId only (IaC-only fields stay out).
         self.assertEqual(inst["connect"], {"clientId": "workspace-connect"})
+        # Budgets invariant: nordwind omits installation.budgets by default (zero drift).
+        self.assertNotIn("budgets", inst)
         # Without spec.eintritt.appDomain the entry carries no appDomain (no application of a Stream can be declared).
         self.assertNotIn("appDomain", inst["entry"])
         # Sandboxed bridge invariant: nordwind forwards nestedVirtualization=true and instanceFamilies=[m7i].
@@ -692,6 +694,30 @@ class InstallationRootTests(unittest.TestCase):
         self.assertEqual(
             inst["pools"]["controlPlane"]["tolerations"],
             [{"key": "ws.suedsee.example.org/pool", "operator": "Equal", "value": "steuerung", "effect": "NoSchedule"}],
+        )
+
+    def test_budgets_configuration_renders_and_validates_against_pinned_schema(self):
+        """Optional spec.workspaces.budgets emits installation.budgets cleanly and passes pinned 130b155 schema."""
+        manifest_min = second_installation_manifest()
+        manifest_min["spec"]["workspaces"]["budgets"] = {"required": True}
+        rc, rendered, err = render_with_tofu(self.tofu, self._render_manifest_inputs(manifest_min))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertEqual(yaml.safe_load(rendered)["installation"]["budgets"], {"required": True})
+
+        manifest_full = second_installation_manifest()
+        manifest_full["spec"]["workspaces"]["budgets"] = {
+            "required": False,
+            "spendConfigMap": {"namespace": "kosten", "name": "workspace-epic-spend"},
+        }
+        rc, rendered, err = render_with_tofu(self.tofu, self._render_manifest_inputs(manifest_full))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertEqual(
+            yaml.safe_load(rendered)["installation"]["budgets"],
+            {"required": False, "spendConfigMap": {"namespace": "kosten", "name": "workspace-epic-spend"}},
         )
 
     def test_negative_removed_volume_snapshot_class_fails_naming_key(self):

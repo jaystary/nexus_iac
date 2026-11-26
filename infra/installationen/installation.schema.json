@@ -480,6 +480,46 @@
               "x-optional": true,
               "items": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$", "maxLength": 253},
               "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+            },
+            "budgets": {
+              "description": "Optional budgets of installation.yaml: monthly epic budget enforcement switch and spend ConfigMap coordinates (SPEC.md 6.12, workspace layer SPEC.md 9.8, nexus-workspaces#137). Omitted by default with zero drift on existing installations.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["required"],
+              "x-optional": true,
+              "x-wirkung": {"kosten": "none on the host; activates controller budget enforcement against ConfigMap/kosten/workspace-epic-spend", "riskClass": 3, "aenderbar": "jederzeit"},
+              "properties": {
+                "required": {
+                  "description": "When true, workspace-controller check requires root budgets.yaml, requires every non-detached Stream to reference an epic (refusing taskLabel items), and requires a positive monthly budget and opaque allocationKey for that epic.",
+                  "type": "boolean",
+                  "x-wirkung": {"kosten": "none on the host; enforces monthly epic caps on active Streams", "riskClass": 3, "aenderbar": "jederzeit"}
+                },
+                "spendConfigMap": {
+                  "description": "Optional namespace/name of the installation-base-written ConfigMap carrying key mtd.json (workspace-epic-spend/v1). Defaults to namespace 'kosten', name 'workspace-epic-spend'.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "properties": {
+                    "namespace": {
+                      "description": "Kubernetes namespace of the MTD epic spend ConfigMap (default 'kosten').",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "maxLength": 63,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "name": {
+                      "description": "Kubernetes ConfigMap name carrying key mtd.json (default 'workspace-epic-spend').",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$",
+                      "maxLength": 253,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    }
+                  }
+                }
+              }
             }
           }
         },

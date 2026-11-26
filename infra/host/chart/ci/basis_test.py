@@ -201,6 +201,14 @@ class BaseWorkloads(unittest.TestCase):
         # steuerung-ondemand registers with node.cilium.io/agent-not-ready to prevent vCluster wake races (issue #89).
         steuerung_tf = (ROOT / "infra/cell/steuerung.tf").read_text(encoding="utf-8")
         self.assertIn("node.cilium.io/agent-not-ready", steuerung_tf)
+        # workspace-controller (charts/installation >= 0.1.6, nexus-workspaces#139) spreads across the two system nodes.
+        inst_tf = (ROOT / "infra/cell-addons/installation.tf").read_text(encoding="utf-8")
+        self.assertIn("topologySpreadConstraints", inst_tf)
+        self.assertIn('topologyKey       = "kubernetes.io/hostname"', inst_tf)
+        self.assertIn('whenUnsatisfiable = "DoNotSchedule"', inst_tf)
+        self.assertIn("minDomains        = 2", inst_tf)
+        self.assertIn('nodeTaintsPolicy  = "Honor"', inst_tf)
+        self.assertIn('matchLabelKeys    = ["pod-template-hash"]', inst_tf)
 
 
 class StreamsCannotSelectTheBase(unittest.TestCase):
