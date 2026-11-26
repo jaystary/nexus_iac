@@ -197,7 +197,7 @@ Steps outside OpenTofu for publishing the workspace layer's OCI artifacts, deliv
 
 ### A6.1 · Build and push the workspace layer's OCI artifacts (`linux/arm64`)
 
-Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,charts/boundary,workspace-controller}` repositories exist in ECR, plus `spiegel/nexus-workspaces/charts/adapter` when `spec.core` is declared). The layer's `deploy/throwaway-host/scripts/oci-push.py` is not reused because it only pushes unauthenticated to the local throwaway registry and does not cross-build `controller/Containerfile` for `linux/arm64` or authenticate to ECR. Host nodes are Graviton (`linux/arm64`), so `workspace-controller` is built with `docker buildx build --platform linux/arm64 --provenance=false --sbom=false` (before switching `DOCKER_CONFIG` so BuildKit keeps its configured builder), then pushed from its extracted OCI layout directory via toolchain `crane push`; the charts (`installation`, `boundary`, and `adapter` when `charts/adapter` exists in `$LAYER_DIR` and its ECR repository exists) are packaged and pushed via toolchain `helm` with an isolated `DOCKER_CONFIG`. The subshell keeps `set -euo pipefail`, `DOCKER_CONFIG`, and the `EXIT` trap isolated from your interactive shell.
+Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,charts/boundary,workspace-controller}` repositories exist in ECR, plus `spiegel/nexus-workspaces/charts/adapter` when `spec.core` is declared). The layer's `deploy/throwaway-host/scripts/oci-push.py` is not reused because it only pushes unauthenticated to the local throwaway registry and does not cross-build `controller/Containerfile` for `linux/arm64` or authenticate to ECR. Host nodes are Graviton (`linux/arm64`), so `workspace-controller` is built with `docker buildx build --platform linux/arm64 --provenance=false --sbom=false` (before switching `DOCKER_CONFIG` so BuildKit keeps its configured builder), then pushed from its extracted OCI layout directory via toolchain `crane push`; the charts (`installation`, `boundary`, and `adapter` when `charts/adapter` exists in `$LAYER_DIR` and its ECR repository exists) are packaged and pushed via toolchain `helm` with an isolated `DOCKER_CONFIG`. The subshell keeps `set -euo pipefail`, `DOCKER_CONFIG`, and the `EXIT` trap isolated from your interactive shell. Every artifact is tagged `<Chart.yaml version>-<commit7>` of the pinned commit (the charts by `helm package --version`): the repositories are immutable and the layer keeps a chart's version while its content changes between commits, so a new pin always pushes new tags (`docs/SPEC.md` 4.6, "Tags of the layer's artifacts"). Running the block twice for the same pin fails at the first push, whose tag exists.
 
 ```sh
 (
@@ -209,9 +209,10 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
   LAYER_COMMIT=$(jq -r .commit infra/installation/schema/PIN.json)
 
   git -C "$LAYER_DIR" checkout --detach "$LAYER_COMMIT"
-  INST_VER=$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/installation/Chart.yaml")
-  BND_VER=$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/boundary/Chart.yaml")
-  CTRL_TAG="${INST_VER}-$(printf '%s' "$LAYER_COMMIT" | cut -c1-7)"
+  C7=$(printf '%s' "$LAYER_COMMIT" | cut -c1-7)
+  INST_VER="$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/installation/Chart.yaml")-$C7"
+  BND_VER="$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/boundary/Chart.yaml")-$C7"
+  CTRL_TAG="$INST_VER"
   SOURCE_DATE_EPOCH=$(git -C "$LAYER_DIR" show -s --format=%ct "$LAYER_COMMIT")
 
   WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
@@ -229,8 +230,8 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
   aws ecr get-login-password --region "$R" | crane auth login "${REGISTRY%%/*}" -u AWS --password-stdin
   crane push "$WORK/ctrl-oci" "$REGISTRY/spiegel/nexus-workspaces/workspace-controller:$CTRL_TAG"
 
-  helm package "$LAYER_DIR/charts/installation" --destination "$WORK/charts"
-  helm package "$LAYER_DIR/charts/boundary" --destination "$WORK/charts"
+  helm package "$LAYER_DIR/charts/installation" --version "$INST_VER" --destination "$WORK/charts"
+  helm package "$LAYER_DIR/charts/boundary" --version "$BND_VER" --destination "$WORK/charts"
   helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/installation-$INST_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
   helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/boundary-$BND_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
 
@@ -238,8 +239,8 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
   ADAPTER_REPO="${ADAPTER_REF#*/}"
   ADP_VER=""; ADP_DIGEST=""
   if [ -f "$LAYER_DIR/charts/adapter/Chart.yaml" ] && aws ecr describe-repositories --region "$R" --repository-names "$ADAPTER_REPO" >/dev/null 2>&1; then
-    ADP_VER=$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/adapter/Chart.yaml")
-    helm package "$LAYER_DIR/charts/adapter" --destination "$WORK/charts"
+    ADP_VER="$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/adapter/Chart.yaml")-$C7"
+    helm package "$LAYER_DIR/charts/adapter" --version "$ADP_VER" --destination "$WORK/charts"
     helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/adapter-$ADP_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
     ADP_DIGEST=$(crane digest "$ADAPTER_REF:$ADP_VER")
   fi
@@ -257,7 +258,7 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
 )
 ```
 
-Expected output: three `sha256:<64 hex>` digests and `(linux/arm64)` for `controller.image` (plus `adapterChart: <ver>@<digest>` when `charts/adapter` exists in `$LAYER_DIR` and its ECR repository exists). **Set** these values in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest):
+Expected output: three `sha256:<64 hex>` digests, every version and tag ending in `-<commit7>` (the controller's tag equals the installation chart's version), and `(linux/arm64)` for `controller.image` (plus `adapterChart: <ver>@<digest>` when `charts/adapter` exists in `$LAYER_DIR` and its ECR repository exists). **Set** these values in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest):
 - `spec.workspaces.installationChart`: `{commit: <LAYER_COMMIT>, version: <INST_VER>, digest: <INST_DIGEST>}`
 - `spec.workspaces.controller.image`: `{tag: <CTRL_TAG>, digest: <CTRL_DIGEST>}`
 - `spec.workspaces.rings."0".boundaryChart`: `{version: <BND_VER>, digest: <BND_DIGEST>}`
@@ -299,7 +300,7 @@ Branch protection on `main` applies to admins and admits only team `deklaration`
 PROBE=<probeUser>
 TOK=$(kubectl --context "$I" -n zentrale exec deploy/forgejo -c forgejo -- \
   /app/gitea/forgejo-cli --config /etc/forgejo/app.ini admin user generate-access-token \
-  --username "$PROBE" --token-name "a6-init-$(date +%s)" --scopes write:repository --raw | tr -d '\r\n')
+  --username "$PROBE" --token-name "a6-init-$(date +%s)" --scopes write:repository,write:issue --raw | tr -d '\r\n')
 fapi() { curl -sSf --cacert "$CA" --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 \
   -H @<(printf 'Authorization: token %s\n' "$TOK") -H 'Content-Type: application/json' "$@"; }
 
@@ -410,9 +411,11 @@ Expected output: `discovery HTTP 200 issuer https://keycloak.zentrale.svc.cluste
 
 Needs: A6.4 (`host` and `installation` both `Synced/Healthy`), the logging-in user (`probeUser` with `/<factory>/probe/admin` among its groups, or a human a realm admin puts into that group after step 2a), `service/forgejo 8444:8444`, `service/entry 9443:443`, and `service/keycloak 8443:8443` port-forwards plus the `/etc/hosts` lines of Issue #5 step 3a, and `python3 infra/zentrale/wurzel/keycloak_proxy.py --context <installation>` running with its port `<port>` (A5.1 (2)). Reuse `$I`, `$R`, `$F`, `$REPO`, `$CA`, `$TOK`, and `fapi` from A6.3.
 
-**1. Open PR adding `streams/probe.yaml`, verify `<statusContext>/check`, and merge:**
+**1. Make the Stream's task, open PR adding `streams/probe.yaml` naming it as `boardItem`, verify `<statusContext>/check`, and merge.** Making the task is a person's step: in Form A a member of `deklaration` opens an issue on the declaration repository in the browser, gives it the label `kind/task`, and sets `ITEM` to its number; in Form B the first two lines do the same with `<probeUser>`'s token. A Stream without `boardItem`, or naming a pull request, an unlabelled or a closed issue, is refused (layer `SPEC.md` 4.3):
 
 ```sh
+TASK_LABEL=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/labels" | jq -er '.[] | select(.name == "kind/task") | .id')
+ITEM=$(fapi -X POST -d "$(jq -nc --argjson l "$TASK_LABEL" '{title:"Stream probe",labels:[$l]}')" "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/issues" | jq -er '.number')
 PROBE_YAML=$(cat <<'EOF'
 schema: workspaces/v1
 stream:
@@ -430,6 +433,7 @@ stream:
   ring: 0
 EOF
 )
+PROBE_YAML=$(printf '%s\n  boardItem: %s' "$PROBE_YAML" "$ITEM")
 SHA=$(fapi -X POST -d "$(jq -nc --arg c "$(printf '%s\n' "$PROBE_YAML" | base64 | tr -d '\n')" \
   '{branch:"main",new_branch:"a6-add-probe",message:"feat: add stream probe",content:$c}')" \
   "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/probe.yaml" | jq -er '.commit.sha')
@@ -1023,11 +1027,13 @@ Live AWS proof of Kata Containers (`kata-clh-runtime-rs`), `EC2NodeClass/sandbox
 
 Needs: a throw-away installation with A6.4 complete (`host` and `installation` both `Synced/Healthy`, `installation.yaml` on `main` carrying `pools.own.sandboxedNestedVirtualization: true` and `pools.own.sandboxedInstanceFamilies: [m7i]`), the logging-in user (`probeUser` or human) a member of `/<factory>/kata-probe/admin` after step 1a, `bash infra/tunnel.sh <installation>` running, the port-forwards (`service/forgejo 8444:8444`, `service/entry 9443:443`, `service/keycloak 8443:8443`) plus the `/etc/hosts` lines of Issue #5 step 3a, and `$I`, `$R`, `$F`, `$REPO`, `$CA`, `$TOK`, and `fapi` from A6.3.
 
-**1. Declare `kata-probe` (`pool: own`, `runtime: sandboxed`, `size: small`, `usesKernel: false`) via PR, merge, and verify `vc-kata-probe` and `NodePool/workspace-own-kata-probe`:**
+**1. Declare `kata-probe` (`pool: own`, `runtime: sandboxed`, `size: small`, `usesKernel: false`) via PR naming its task as `boardItem`, merge, and verify `vc-kata-probe` and `NodePool/workspace-own-kata-probe`.** Making the task is a person's step as in A6.6 step 1 (Form A in the browser with label `kind/task`; Form B the first two lines of the subshell):
 
 ```sh
 (
   set -eu
+  TASK_LABEL=$(fapi "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/labels" | jq -er '.[] | select(.name == "kind/task") | .id')
+  ITEM=$(fapi -X POST -d "$(jq -nc --argjson l "$TASK_LABEL" '{title:"Stream kata-probe",labels:[$l]}')" "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/issues" | jq -er '.number')
   KATA_YAML=$(cat <<'EOF'
 schema: workspaces/v1
 stream:
@@ -1045,6 +1051,7 @@ stream:
   ring: 0
 EOF
   )
+  KATA_YAML=$(printf '%s\n  boardItem: %s' "$KATA_YAML" "$ITEM")
   SHA=$(fapi -X POST -d "$(jq -nc --arg c "$(printf '%s\n' "$KATA_YAML" | base64 | tr -d '\n')" \
     '{branch:"main",new_branch:"b5-add-kata-probe",message:"feat: add stream kata-probe",content:$c}')" \
     "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO/contents/streams/kata-probe.yaml" | jq -er '.commit.sha')
@@ -3384,7 +3391,7 @@ For one installation, in an account of ours or of another owner; everything belo
 
 6. **Ledger objects.** `TG_FILTER=./ledger/aws make ausrollen-plan INSTALLATION=<installation>`: nine to add, nothing else: `aws_athena_workgroup.ledger` (`<installation>-kosten`), `aws_glue_catalog_database.ledger["<inst_>_kosten_roh"]` and `["<inst_>_kosten"]`, `aws_glue_catalog_table.raw["cur_rows"]` and `["model_usage"]`, `aws_iam_policy.publisher`, `aws_iam_role.publisher`, `aws_iam_role_policy_attachment.publisher`, `aws_eks_pod_identity_association.publisher`. Then `TG_FILTER=./ledger/aws make ausrollen INSTALLATION=<installation>`.
 7. **Storage class of the Zentrale.** Only with `spec.grundlageVorForgejo`, and before any run that applies `infra/zentrale/wurzel`: its release writes `gp3` with the new tag parameter, and Helm cannot change a StorageClass's immutable parameters, so the upgrade would fail. `TG_FILTER=./infra/zentrale/wurzel make ausrollen-plan INSTALLATION=<installation>` shows the release changed in place (`gp3` with `tagSpecification_1`, and `kostenEnabled`, which admits the publisher to Forgejo); then `kubectl --context <installation> delete storageclass gp3` and at once `TG_FILTER=./infra/zentrale/wurzel make ausrollen INSTALLATION=<installation>`; Helm 3 creates an object of the release that is missing from the cluster. Without `spec.grundlageVorForgejo` the host chart's sync replaces `gp3`, `gp3-wegwerf` and `ebs-delete` itself (`Force=true,Replace=true`). Bound volumes keep their tags: only volumes made afterwards carry `fabrik.example.org/installation-pvc`, and an existing Stream volume stays `fixed` until it is recreated.
-8. **Board read and merge styles.** `python3 infra/forgejo-bau/bootstrap.py <installation>` sets merge commits and squash merges only on the declaration repository. The controller's token with `read:issue` needs a token rotation: run B3.7 (1) to (5) of Issue #10 (B3) above, with its force-syncs and the controller's restart, at a time when no merge is expected; a bare `--rotate` would leave Argo CD, the controller and the kernel on stale tokens until their ExternalSecrets refresh. The ledger reads the new token at its next run.
+8. **Board read and merge styles.** `python3 infra/forgejo-bau/bootstrap.py <installation>` sets merge commits and squash merges only on the declaration repository. The same run replaces the controller's token alone when it lacks `read:issue`; then refresh `git-token` and restart the controller as in step 2 of "Raising the workspace layer on a standing installation" below, with no rotation of the other accounts. The ledger reads the new token at its next run.
 9. **Roll out.** `make ausrollen-plan INSTALLATION=<installation>` shows no change in the units applied above, and in the host chart only the new objects in `kosten` (Namespace, NetworkPolicy, CiliumNetworkPolicy, ServiceAccount, ConfigMap, CronJob) and the storage classes; then `make ausrollen INSTALLATION=<installation>`.
 10. **Proof.** One run without waiting for the schedule, bounded at 90 minutes and ended by success or failure, whichever comes first:
 
@@ -3416,3 +3423,115 @@ ORDER BY 1, 2, 4
 One row per Stream and board item (`board-item`), per Stream without a reference (`unreferenced`), and one row per overhead line; per currency their sum equals `betrag_cur` of `abgleich_tag` for that day.
 
 **Teardown.** A throw-away installation's `make abbauen` (Teardown of an installation) destroys `ledger/aws` (the workgroup with `force_destroy`, both Glue databases with every table and view in them, the role, boundary and Pod Identity) and `infra/cell`'s export, bucket (`force_destroy`: delivered bills, day files and statements) and image repository; step 6 of that table finds none of them left. `infra/konto` is in no teardown: the tag keys stay, like state and KMS keys. Nothing here needs `state rm` or a deletion by hand. A permanent installation is never torn down.
+
+## Raising the workspace layer on a standing installation (issue #92)
+
+For an installation that runs an older layer pin and has Streams without `boardItem`, taken to the pin of `infra/installation/schema/PIN.json` (`docs/SPEC.md` 4.6, "Tags of the layer's artifacts"). Every step runs from the root of this repository at `main`, with `bash infra/tunnel.sh <installation>` and `kubectl --context <installation> -n zentrale port-forward --address 127.0.0.1 service/forgejo 8444:8444` open, `python3 infra/zentrale/wurzel/keycloak_proxy.py --context <installation>` running with its port `<port>`, and the A6.3 setup run once in your shell (`I`, `R`, `F`, `REPO`, `CTRL_NS`, `CA`). `TOK` is a token of a member of team `deklaration` with the scopes `write:repository,write:issue`: on a probe minted for `<probeUser>` as in A6.3 Form B; otherwise the person makes it in Forgejo's settings (Applications) and enters it with `read -rs TOK`; `fapi` as in A6.3. With `spec.core`, a pull request also needs `<statusContext>/gate` and its approvals before it merges: two non-author approvals for `installation.yaml` (Class 3), one for a Stream file (Class 2), given by people of the team or, on a probe, by the B6.2 reviewing block ("Probe reviewing accounts").
+
+**Why this order.** The new controller refuses every pull request whose head holds a Stream file without `boardItem` (`stream-board-item-missing`), changed by the pull request or not; the old controller refuses `boardItem` as an unknown field (its `stream.schema.json` has `additionalProperties: false`). So the field cannot come first, and from step 6 (the new controller) until the pull request of step 7 merges, **every pull request to the declaration repository fails**. Everything else is done before step 6: the board, the token and the artifacts (steps 1 to 4), and `installation.yaml` (step 5), whose pull request the old controller still judges and which would fail after step 6. The window then holds exactly one pull request, opened at once after step 6, and it passes because a Stream without `boardItem` on base is admitted. Run steps 6 and 7 together when no other merge is expected.
+
+**1. Board, issues unit and the controller's token** (`infra/forgejo-bau/bootstrap.py`, `docs/SPEC.md` 4.8). Record the hash of `git-token` first, then read the dry run:
+
+```sh
+GH=$(kubectl --context "$I" -n "$CTRL_NS" get secret git-token -o jsonpath='{.metadata.annotations.reconcile\.external-secrets\.io/data-hash}')
+python3 infra/forgejo-bau/bootstrap.py --dry-run "$I"
+```
+
+The dry run shows `plan: POST /repos/<owner>/<repository>/labels` twice (`kind/epic`, `kind/task`), `plan: PATCH /teams/<id>` (the issues unit of team `deklaration`), `plan: PATCH /repos/<owner>/<repository>` only if the issues unit is off, and for `workspace-controller-git` alone the line `token of workspace-controller-git: scopes differ from read:issue,write:repository; …`, `plan: DELETE /admin/users/workspace-controller-git`, `plan: POST /admin/users`, `plan: PUT /repos/<owner>/<repository>/collaborators/workspace-controller-git` and `plan: token for workspace-controller-git -> secretsmanager`. If `argocd-deklaration` or `nexus-kernel-git` shows the same lines, stop: their tokens carry other scopes than declared, which this order does not expect. Then `python3 infra/forgejo-bau/bootstrap.py "$I"`: it prints `issued: token workspace-controller-git-…` and `done`. From this run until step 2 has rolled the controller, the controller's old token is gone and it posts no status, so run steps 1 and 2 together.
+
+The person who owns the cost of the existing Streams makes their task (or one per Stream; a person's step, in the browser with the label `kind/task`, or with `TOK`):
+
+```sh
+U="https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/$REPO"
+TASK_LABEL=$(fapi "$U/labels" | jq -er '.[] | select(.name == "kind/task") | .id')
+ITEM=$(fapi -X POST -d "$(jq -nc --argjson l "$TASK_LABEL" '{title:"Existing Streams",labels:[$l]}')" "$U/issues" | jq -er '.number'); echo "ITEM=$ITEM"
+```
+
+**2. The controller reads the new token.** The old controller keeps working with it (it never needed `read:issue`). This is B3.7 step (5) of Issue #10 (B3) for `git-token` alone; no other Secret changed:
+
+```sh
+kubectl --context "$I" -n "$CTRL_NS" annotate externalsecret git-token external-secrets.io/force-sync="$(date +%s)" --overwrite
+i=0; until [ "$(kubectl --context "$I" -n "$CTRL_NS" get secret git-token -o jsonpath='{.metadata.annotations.reconcile\.external-secrets\.io/data-hash}')" != "$GH" ]; do i=$((i + 1)); [ "$i" -lt 30 ] || { echo "git-token did not change" >&2; break; }; sleep 2; done
+kubectl --context "$I" -n "$CTRL_NS" rollout restart deploy/workspace-controller && kubectl --context "$I" -n "$CTRL_NS" rollout status deploy/workspace-controller --timeout=300s
+```
+
+Expected output: `deployment "workspace-controller" successfully rolled out`, and no `git-token did not change`.
+
+**3. Build and push the layer's artifacts:** A6.1 as it stands, with `<layerDir>` a checkout of `nexus-workspaces` that holds the pinned commit. Expected output: `commit: <PIN commit>`, `installationChart: <ver>-<commit7>@sha256:…`, `boundaryChart: <ver>-<commit7>@sha256:…`, `controller.image: <installation chart ver>-<commit7>@sha256:… (linux/arm64)`, and with `spec.core` `adapterChart: <ver>-<commit7>@sha256:…`. Every tag is new, so no push meets an existing one.
+
+**4. The manifest.** Set in `infra/installationen/<installation>.yaml` (not committed): `spec.workspaces.installationChart` `{commit, version, digest}`, `spec.workspaces.controller.image` `{tag, digest}`, `boundaryChart` `{version, digest}` of each ring you raise now (ring `"0"`; a ring left alone keeps its pin, layer `SPEC.md` 10.3), and with `spec.core` `spec.core.adapterChart` `{version, digest}`. Then `python3 infra/installationen/check.py infra/installationen/<installation>.yaml` prints `0 finding(s)`.
+
+**5. `installation.yaml` while the old controller judges.** Only `infra/installation` (an output, no resource), so `infra/cell-addons` does not yet switch the controller:
+
+```sh
+TG_FILTER=./infra/installation make ausrollen-plan INSTALLATION="$I" KEYCLOAK_PROXY=http://127.0.0.1:<port>
+TG_FILTER=./infra/installation make ausrollen INSTALLATION="$I" KEYCLOAK_PROXY=http://127.0.0.1:<port>
+(cd infra/installation && INSTALLATION="$I" terragrunt output -raw installation_yaml) > /tmp/installation.yaml
+"$(python3 tools/toolchain/fetch.py --dir)/bin/jv" infra/installation/schema/installation.schema.json /tmp/installation.yaml
+make installation-diff INSTALLATION="$I"
+```
+
+The plan shows no resource, only the output `installation_yaml` changed; `jv` prints `instance /tmp/installation.yaml: ok`; `make installation-diff` exits 1 and its diff holds only the `boundaryChart` line of each raised ring (`…/charts/boundary:<ver>-<commit7>@sha256:…`). Open and merge the pull request:
+
+```sh
+FILE_SHA=$(fapi "$U/contents/installation.yaml?ref=main" | jq -er '.sha')
+SHA=$(fapi -X PUT -d "$(jq -nc --arg sha "$FILE_SHA" --arg c "$(base64 < /tmp/installation.yaml | tr -d '\n')" \
+  '{sha:$sha,branch:"main",new_branch:"layer-pin",message:"chore: raise the workspace layer",content:$c}')" "$U/contents/installation.yaml" | jq -er '.commit.sha')
+PR=$(fapi -X POST -d '{"title":"Raise the workspace layer","head":"layer-pin","base":"main"}' "$U/pulls" | jq -er '.number')
+for _ in $(seq 60); do fapi "$U/commits/$SHA/status" | jq -r '.statuses[]? | "\(.context) \(.status // .state)"'; echo; sleep 10; done | grep -m1 -E '/check (success|failure|error)'
+```
+
+Expected: `<statusContext>/check success` (with `spec.core` then the approvals and `<statusContext>/gate success`); merge with `fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' "$U/pulls/$PR/merge"`. Then `make installation-diff INSTALLATION="$I"` exits 0. Each `Application/stream-<name>` of a raised ring syncs to the new boundary digest and stays `Synced/Healthy`; its objects do not change for a Stream without `applications`, and no virtual cluster restarts.
+
+**6. The controller and the installation chart.**
+
+```sh
+TG_FILTER=./infra/cell-addons make ausrollen-plan INSTALLATION="$I"
+TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"
+kubectl --context "$I" -n argocd get application installation -o jsonpath='{.status.sync.status}/{.status.health.status}{"\n"}'
+kubectl --context "$I" -n "$CTRL_NS" rollout status deploy/workspace-controller --timeout=300s
+kubectl --context "$I" -n "$CTRL_NS" get deploy workspace-controller -o jsonpath='{..image}{"\n"}'
+```
+
+The plan must show `helm_release.installation[0]` updated in place, its values changing only the installation chart's digest and the controller's tag and digest, the `data.aws_ecr_image` reads, and `0 to add, 1 to change, 0 to destroy`; anything else, stop. Expected: `Synced/Healthy`, the rollout done, and the image `…/nexus-workspaces/workspace-controller:<ver>-<commit7>@sha256:…`. From here on every pull request fails until step 7 merges.
+
+**7. At once: every existing Stream names its board item,** in one pull request:
+
+```sh
+FIRST=1
+for P in $(fapi "$U/contents/streams?ref=main" | jq -r '.[] | select(.type == "file") | .path'); do
+  J=$(fapi "$U/contents/$P?ref=main"); S=$(printf '%s' "$J" | jq -er .sha)
+  C=$(printf '%s' "$J" | jq -er .content | base64 -d | awk -v n="$ITEM" '{print} /^stream:$/ {print "  boardItem: " n}' | base64 | tr -d '\n')
+  if [ "$FIRST" = 1 ]; then B='{sha:$s,branch:"main",new_branch:"board-items",message:"feat: name the board item of every Stream",content:$c}'; FIRST=0
+  else B='{sha:$s,branch:"board-items",message:"feat: name the board item of every Stream",content:$c}'; fi
+  SHA=$(fapi -X PUT -d "$(jq -nc --arg s "$S" --arg c "$C" "$B")" "$U/contents/$P" | jq -er .commit.sha)
+done
+PR=$(fapi -X POST -d '{"title":"Board item of every Stream","head":"board-items","base":"main"}' "$U/pulls" | jq -er '.number')
+for _ in $(seq 60); do fapi "$U/commits/$SHA/status" | jq -r '.statuses[]? | "\(.context) \(.status // .state)"'; echo; sleep 10; done | grep -m1 -E '/check (success|failure|error)'
+```
+
+Expected: `<statusContext>/check success`; merge as in step 5 (with `spec.core` after one approval and `<statusContext>/gate success`). The controller reads the item of every Stream file the pull request changes, here all of them. Afterwards each `Application/stream-<name>` syncs once (its values now carry `boardItem`) and stays `Synced/Healthy`, its objects unchanged:
+
+```sh
+kubectl --context "$I" -n argocd get application -l '<labelPrefix>/stream' -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status}{"\n"}{end}'
+for P in $(fapi "$U/contents/streams?ref=main" | jq -r '.[] | select(.type == "file") | .path'); do fapi "$U/contents/$P?ref=main" | jq -er .content | base64 -d | grep -H --label="$P" '^  boardItem:'; done
+```
+
+**8. Close.** `make ausrollen-plan INSTALLATION="$I" KEYCLOAK_PROXY=http://127.0.0.1:<port>` shows no change except `infra/cell`'s output `manifest_sha256`, and no unit plans a change to an account-wide object; then `make ausrollen INSTALLATION="$I" KEYCLOAK_PROXY=http://127.0.0.1:<port>` (`0` resource changes) and `make installation-diff INSTALLATION="$I"` exits 0.
+
+**The board rule, shown by four pull requests** that are not merged (none makes a virtual cluster). Each declares a new Stream like A6.6 step 1; only the board item differs:
+
+```sh
+mk() {  # $1 Stream and branch name, $2 board item line or ""; prints the head commit
+  Y=$(printf 'schema: workspaces/v1\nstream:\n  name: %s\n  lifecycle: active\n  size: small\n  pool: shared\n  runtime: default\n  access: admin\n  usesKernel: false\n  dataClass: normal\n  modelTokensPerDay: 1000000\n  offers: []\n  reaches: []\n  ring: 0\n%s' "$1" "$2")
+  S=$(fapi -X POST -d "$(jq -nc --arg c "$(printf '%s\n' "$Y" | base64 | tr -d '\n')" --arg b "$1" '{branch:"main",new_branch:$b,message:"feat: board probe",content:$c}')" "$U/contents/streams/$1.yaml" | jq -er '.commit.sha')
+  fapi -X POST -d "$(jq -nc --arg b "$1" '{title:$b,head:$b,base:"main"}')" "$U/pulls" | jq -er '"PR #\(.number)"' >&2; echo "$S"; }
+st() { for _ in $(seq 30); do L=$(fapi "$U/commits/$1/status" | jq -r '.statuses[]? | select(.context | endswith("/check")) | "\(.status // .state) \(.description)"'); case "$L" in success*|failure*|error*) echo "$L"; return ;; esac; sleep 10; done; echo "pending"; }
+NL=$(fapi -X POST -d '{"title":"Not on the board"}' "$U/issues" | jq -er '.number')
+st "$(mk board-ok "  boardItem: $ITEM")"
+st "$(mk board-none "")"
+st "$(mk board-missing "  boardItem: 999999")"
+st "$(mk board-unlabelled "  boardItem: $NL")"
+```
+
+Expected, one line each: `success …`; `failure …stream-board-item-missing… streams/board-none.yaml`; `failure …board-item-not-found…`; `failure …board-item-not-epic-or-task…` (the layer's description names the first finding code and its file, its wording is the layer's proposal). Post the four lines at the issue. Then close each pull request without merging and delete its branch, and close the unlabelled issue: `fapi -X PATCH -d '{"state":"closed"}' "$U/pulls/<n>"`, `fapi -X DELETE "$U/branches/<branch>"`, `fapi -X PATCH -d '{"state":"closed"}' "$U/issues/$NL"`.
