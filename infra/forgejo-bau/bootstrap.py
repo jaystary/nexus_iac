@@ -9,8 +9,8 @@ its issues unit and the board's labels kind/epic and kind/task, the team the Key
 pull requests and issues; and, for a throw-away probe whose spec.identity.probeUser carries /forgejo,
 creates that non-admin user in Forgejo and adds it to team deklaration so headless probes can merge pull requests), then the
 protection of main (no push; merge restricted to that team; the status <spec.git.statusContext>/check once main holds
-installation.yaml), Argo CD's read-only account and the controller's Git status account (write on this repository only, scope
-write:repository and read:issue; decision 18) with their tokens in Secrets Manager, a token whose scopes differ from the
+installation.yaml), Argo CD's read-only account and the controller's Git status account (write on this repository only, scopes
+write:repository and write:issue; decision 18) with their tokens in Secrets Manager, a token whose scopes differ from the
 declared ones replaced by the next run, and the webhook for push, pull request and review to the
 layer's controller Service (WEBHOOK), signed with the key infra/external-secrets generated in Secrets Manager. A missing
 container or an unreadable value there fails the run; a second run changes nothing.
@@ -294,8 +294,10 @@ def schicht_eingabe(name, spec):
         # Controller Git API account (decision 18): Forgejo 15.0.11 POST /repos/{o}/{r}/statuses/{sha} requires
         # repo write permission (reqRepoWriter(unit.TypeCode)) and scope write:repository (which implies read:repository);
         # branch protection on main blocks direct push and restricts merge to SCHICHT_TEAM.
-        # read:issue: the pull-request pipeline reads each Stream's board item (layer SPEC.md B7).
-        SCHICHT_CONTROLLER: {"recht": "write", "scopes": ["write:repository", "read:issue"],
+        # write:issue (which implies read:issue, just as write:repository implies read:repository — Forgejo's
+        # AccessTokenScope.Normalize() drops read:<category> whenever write:<category> is present): lets the controller
+        # read each Stream's board item (layer SPEC.md B7) and post idempotent epic budget warning/suspension comments (#118).
+        SCHICHT_CONTROLLER: {"recht": "write", "scopes": ["write:repository", "write:issue"],
                              "ablage": {"name": f"fabrik/{spec['factory']}/{name}/{controller['namespace']}/git-token"}},
     }
     if spec.get("core") is not None:

@@ -286,12 +286,18 @@ class Umgebung:
     def wert(self, a):
         return self.abgelegt.get(a["name"])
 
+    @staticmethod
+    def _forgejo_normalize_scopes(scopes):
+        """Mirror Forgejo AccessTokenScope.Normalize(): write:<cat> implies and drops read:<cat>."""
+        writes = {s.split(":", 1)[1] for s in scopes if s.startswith("write:")}
+        return tuple(sorted({s for s in scopes if not (s.startswith("read:") and s.split(":", 1)[1] in writes)}))
+
     def token_ausstellen(self, konto, scopes):
         self.kubectl_calls.append(("exec", konto))
         self.scopes[konto] = scopes
         self.ausgestellt += 1
         token = f"{self.ausgestellt:x}" * 40
-        self.api.tokens[token] = (konto, tuple(scopes))
+        self.api.tokens[token] = (konto, self._forgejo_normalize_scopes(scopes))
         return token
 
     def ablegen(self, a, wert):
@@ -347,7 +353,7 @@ def technical_accounts(name, spec):
     ns = spec["workspaces"]["controller"]["namespace"]
     accounts = [
         ("argocd-deklaration", "read", ["read:repository"], f"fabrik/{spec['factory']}/{name}/argocd/argocd-deklaration"),
-        ("workspace-controller-git", "write", ["write:repository", "read:issue"], f"fabrik/{spec['factory']}/{name}/{ns}/git-token"),
+        ("workspace-controller-git", "write", ["write:repository", "write:issue"], f"fabrik/{spec['factory']}/{name}/{ns}/git-token"),
     ]
     if spec.get("core") is not None:
         accounts.append(("nexus-kernel-git", "read", ["read:repository"], f"fabrik/{spec['factory']}/{name}/core/forge-token"))
@@ -414,22 +420,31 @@ class Schicht(unittest.TestCase):
             ns = spec["workspaces"]["controller"]["namespace"]
             git_token = f"fabrik/{spec['factory']}/{name}/{ns}/git-token"
             before = dict(umgebung.abgelegt)
-            # A token issued before read:issue was declared: it still reads the repository, so only its scopes tell.
-            alt = umgebung.abgelegt[git_token]
-            api.tokens[alt] = ("workspace-controller-git", ("write:repository",))
-            written = len(api.writes)
-            rc, out, _ = lauf(name, api, umgebung, capture=True)
-            self.assertEqual(rc, 0)
-            self.assertIn("token of workspace-controller-git: scopes differ", out)
-            deleted = [w[1] for w in api.writes[written:] if w[0] == "DELETE"]
-            self.assertEqual(deleted, ["/admin/users/workspace-controller-git"])
-            self.assertNotEqual(umgebung.abgelegt[git_token], alt)
-            self.assertEqual(api.tokens[umgebung.abgelegt[git_token]], ("workspace-controller-git", ("write:repository", "read:issue")))
-            self.assertEqual({k: v for k, v in umgebung.abgelegt.items() if k != git_token},
-                             {k: v for k, v in before.items() if k != git_token})
-            written = len(api.writes)
-            self.assertEqual(lauf(name, api, umgebung), 0)
-            self.assertEqual(api.writes[written:], [])
+            # Tokens issued before write:issue was declared still read the repository, so only scopes tell; Forgejo
+            # normalizes write:issue to drop read:issue (same as write:repository dropping read:repository).
+            self.assertEqual(
+                Umgebung._forgejo_normalize_scopes(["write:repository", "read:issue", "write:issue"]),
+                ("write:issue", "write:repository"),
+            )
+            for old_scopes in (("write:repository",), ("read:issue", "write:repository")):
+                alt = umgebung.abgelegt[git_token]
+                api.tokens[alt] = ("workspace-controller-git", old_scopes)
+                written = len(api.writes)
+                rc, out, _ = lauf(name, api, umgebung, capture=True)
+                self.assertEqual(rc, 0)
+                self.assertIn("token of workspace-controller-git: scopes differ from write:issue,write:repository", out)
+                deleted = [w[1] for w in api.writes[written:] if w[0] == "DELETE"]
+                self.assertEqual(deleted, ["/admin/users/workspace-controller-git"])
+                self.assertNotEqual(umgebung.abgelegt[git_token], alt)
+                self.assertEqual(
+                    api.tokens[umgebung.abgelegt[git_token]],
+                    ("workspace-controller-git", ("write:issue", "write:repository")),
+                )
+                self.assertEqual({k: v for k, v in umgebung.abgelegt.items() if k != git_token},
+                                 {k: v for k, v in before.items() if k != git_token})
+                written = len(api.writes)
+                self.assertEqual(lauf(name, api, umgebung), 0)
+                self.assertEqual(api.writes[written:], [])
 
     def test_a_drifted_board_label_is_repaired(self):
         name = NAMES[0]

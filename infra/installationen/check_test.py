@@ -331,8 +331,8 @@ def sample_core():
             "storage": {"name": "workspace-storage", "unit": "gib-h"},
             "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
         },
-        "kernelChart": {"commit": check.kernel_pin_commit(), "version": "0.2.2", "digest": "sha256:" + "a" * 64},
-        "kernelImage": {"tag": "0.2.2-84a131f", "digest": "sha256:" + "b" * 64},
+        "kernelChart": {"commit": check.kernel_pin_commit(), "version": "0.2.3", "digest": "sha256:" + "a" * 64},
+        "kernelImage": {"tag": "0.2.3-e91d8e0", "digest": "sha256:" + "b" * 64},
         "keyList": {
             "digest": "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4",
             "list": {
@@ -370,6 +370,42 @@ class CoreKeys(unittest.TestCase):
             spec["core"] = sample_core()
             spec["core"]["kernelChart"]["commit"] = "60f28c5"
         one(self, short_commit, "$.spec.core.kernelChart.commit")
+
+        def wrong_version(spec):
+            spec["core"] = sample_core()
+            spec["core"]["kernelChart"]["version"] = "0.2.2"
+        one(self, wrong_version, "spec.core.kernelChart.version")
+
+    def test_kernel_modules_configmaps_validated(self):
+        def empty_modules(spec):
+            spec["core"] = sample_core()
+            spec["core"]["modules"] = {"configMaps": []}
+        self.assertEqual(findings(empty_modules), [])
+
+        def valid_modules(spec):
+            spec["core"] = sample_core()
+            spec["core"]["modules"] = {"configMaps": ["enterprise-modules-00", "enterprise-modules.v1"]}
+        self.assertEqual(findings(valid_modules), [])
+
+        def dup_modules(spec):
+            spec["core"] = sample_core()
+            spec["core"]["modules"] = {"configMaps": ["enterprise-modules-00", "enterprise-modules-00"]}
+        one(self, dup_modules, "$.spec.core.modules.configMaps")
+
+        def bad_module_name(spec):
+            spec["core"] = sample_core()
+            spec["core"]["modules"] = {"configMaps": ["Bad_Module"]}
+        one(self, bad_module_name, "$.spec.core.modules.configMaps[0]")
+
+        def extra_modules_field(spec):
+            spec["core"] = sample_core()
+            spec["core"]["modules"] = {"configMaps": [], "extra": True}
+        one(self, extra_modules_field, "additional properties 'extra' not allowed")
+
+        def missing_configmaps_field(spec):
+            spec["core"] = sample_core()
+            spec["core"]["modules"] = {}
+        one(self, missing_configmaps_field, "missing property 'configMaps'")
 
     def test_spiffe_paths_forbid_stream_prefix_and_collision(self):
         def set_stream(spec):
@@ -433,6 +469,28 @@ class CoreKeys(unittest.TestCase):
             spec["core"]["keyList"]["list"]["keys"][0]["kinds"] = ["unknown"]
             redigest(spec["core"])
         one(self, bad_kind, "$.spec.core.keyList.list.keys[0].kinds[0]")
+
+        def valid_rule_release_key(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"].append({
+                "id": "rule-release-2026",
+                "scheme": "ed25519",
+                "public": "2" * 64,
+                "kinds": ["rule-release"],
+                "from": "2026-01-01T00:00:00Z",
+            })
+            redigest(spec["core"])
+        self.assertEqual(findings(valid_rule_release_key), [])
+
+        def signer_cannot_hold_rule_release(spec):
+            spec["core"] = sample_core()
+            spec["core"].pop("keyList", None)
+            spec["core"]["signer"] = {
+                "kms": True,
+                "key": "kms-2026",
+                "kinds": ["gate", "checkpoint", "report", "rule-release"],
+            }
+        one(self, signer_cannot_hold_rule_release, "$.spec.core.signer.kinds[3]")
 
         def dup_id(spec):
             spec["core"] = sample_core()
@@ -1314,7 +1372,7 @@ class CoreKeys(unittest.TestCase):
                 },
             }
 
-        # Pinned layer 130b155 (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
+        # Pinned layer 48b7ffc (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
         # alongside installation.budgets, so auth.secretName is admitted directly against the pinned schema.
         self.assertTrue(check.layer_schema_supports_gateway_appproject())
         self.assertEqual(findings(valid_models), [])
@@ -1384,7 +1442,7 @@ class CoreKeys(unittest.TestCase):
             check.schema_findings(bad_one_of_schema),
         )
 
-        # Schema, TLS, and ESO dual-writer guards directly on the pinned 130b155 schema.
+        # Schema, TLS, and ESO dual-writer guards directly on the pinned 48b7ffc schema.
         def hosted_missing_auth(spec):
             valid_models(spec)
             spec["core"]["models"]["hosted"].pop("auth")

@@ -68947,6 +68947,8 @@ spec:
         migration:
           deadlineSeconds: 300
           role: kern_node
+        modules:
+          configMaps: []
         nodeSelector:
           eks.amazonaws.com/nodegroup: system-ondemand
         objectStore:

@@ -1,4 +1,4 @@
-{{- /* Argo CD Application for the kernel (nexus_v2 kernel/deploy @ 84a131f, chart 0.2.2, N60 + N13h/N13i + N21a + #248; SPEC 4.11, 6.11, Issues #13, #45, #46).
+{{- /* Argo CD Application for the kernel (nexus_v2 kernel/deploy @ e91d8e0, chart 0.2.3; SPEC 4.11, 6.11, Issues #13, #45, #46).
      Multi-source composition matching Application/installation and W2 SPEC.md 8.4:
        - Source 0 (ref: declaration): git.declarationRepo on main supplying optional $declaration/kernel/enterprise.generated.yaml
          (ignoreMissingValueFiles: true) as Layer 1 (enterprise declarations.* and streams.reads only).
@@ -44,6 +44,22 @@
 {{- if has $aName $declaredStreams }}
 {{- fail (printf "spec.core.adapters name %q collides with Stream %q in spec.identity.streams" $aName $aName) }}
 {{- end }}
+{{- end }}
+{{- $moduleConfigMaps := list }}
+{{- $seenModuleConfigMaps := dict }}
+{{- $rawModuleConfigMaps := dig "modules" "configMaps" (list) $core }}
+{{- if not (kindIs "slice" $rawModuleConfigMaps) }}
+{{- fail "spec.core.modules.configMaps must be a list" }}
+{{- end }}
+{{- range $cm := $rawModuleConfigMaps }}
+{{- if or (not (kindIs "string" $cm)) (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $cm)) (gt (len $cm) 253) }}
+{{- fail (printf "spec.core.modules.configMaps contains invalid ConfigMap name %q" $cm) }}
+{{- end }}
+{{- if hasKey $seenModuleConfigMaps $cm }}
+{{- fail (printf "spec.core.modules.configMaps duplicates ConfigMap name %q" $cm) }}
+{{- end }}
+{{- $_ := set $seenModuleConfigMaps $cm true }}
+{{- $moduleConfigMaps = append $moduleConfigMaps $cm }}
 {{- end }}
 {{- $realm := dig "identity" "realm" "" .Values.spec }}
 {{- $declRepo := dig "git" "declarationRepo" "" .Values.spec }}
@@ -404,6 +420,15 @@ spec:
             roots: kern-forge-roots
           telemetry:
             endpoint: http://otel-collector.observability.svc.cluster.local:4320
+          # Layer-2 defence-in-depth pin (nexus-kernel 0.2.3): optional read-only projected wasm-core/1 module ConfigMaps
+          # mounted at /var/run/nexus/modules on the node container only; empty omits the volume and mount.
+          modules:
+            {{- if $moduleConfigMaps }}
+            configMaps:
+{{- toYaml $moduleConfigMaps | nindent 14 }}
+            {{- else }}
+            configMaps: []
+            {{- end }}
           {{- if $isKms }}
           # AWS KMS Ed25519 direct signing under EKS Pod Identity (nexus_v2@1dc0962+ N60, Issue #45); zero Secrets.
           signer:

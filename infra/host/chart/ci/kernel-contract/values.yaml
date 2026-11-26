@@ -173,6 +173,12 @@ edgeKeys:
 telemetry:
   endpoint: ""
 
+# Feature: N56b (#258). Optional ConfigMaps holding compiled `wasm-core/1` capability modules,
+# mounted read-only as one projected volume at `/var/run/nexus/modules` on the node container.
+# Empty omits the volume and mount, keeping rendered manifests identical to 0.2.2.
+modules:
+  configMaps: []
+
 # The callers the NetworkPolicy admits to the node's port, as NetworkPolicy peers
 # (`podSelector`, `namespaceSelector`, `ipBlock`); none admits none.
 callers: []

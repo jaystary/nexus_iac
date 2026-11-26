@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline verification of dual standalone vs spec.core host chart renders, multi-source Application/kernel
-enterprise layering against pinned nexus_v2@84a131f kernel/deploy (chart 0.2.2), and core-enabled Zentrale DB role hooks
+enterprise layering against pinned nexus_v2@e91d8e0 kernel/deploy (chart 0.2.3), and core-enabled Zentrale DB role hooks
 (SPEC 4.11, 6.10, 6.11, Issues #13, #45, #46).
 
 Verifies that:
@@ -14,10 +14,11 @@ Verifies that:
   declared keyList), renewable ConfigMap/metrics-ca, and coreEnabled=true on Application/observability;
 - AppProject/default in infra/cell-addons/host.tf admits BOTH git.declarationRepo and OCI nexus-kernel;
 - cross-rendering Application/kernel valuesObject layered on top of a realistic kernel/enterprise.generated.yaml
-  fixture against the pinned nexus_v2@84a131f kernel/deploy 0.2.2 chart (verified by PIN.json SHA-256) passes real
+  fixture against the pinned nexus_v2@e91d8e0 kernel/deploy 0.2.3 chart (verified by PIN.json SHA-256) passes real
   helm lint and helm template with zero member collision, preserves built-in + enterprise declarations.calls +
   installation installationCalls in exact order, renders authority_repository and svid (only when adapters non-empty),
-  defeats hostile overrides, and enforces 0.2.2 closed declarations/resources schemas and input-vs-installation guards;
+  defeats hostile overrides (including Layer-2 modules.configMaps), and enforces 0.2.3 closed declarations/resources/modules
+  schemas and input-vs-installation guards;
 - schema and template guards refuse invalid signers, bad call rights, controller SPIFFE IDs, bad {stream}
   patterns, invalid Gate digests, missing declarationRepo, and removed spec.core.rotation;
 - infra/zentrale with coreEnabled=true passes access_check.py alongside core-golden.yaml;
@@ -97,8 +98,8 @@ ENTERPRISE_OWNED_KERNEL_PATHS = frozenset({
     ("declarations", "adapters"),
     ("declarations", "views"),
 })
-# Optional kernel-node declarations in the closed 22-member declarations allow-list of nexus_v2@84a131f kernel/deploy
-# 0.2.2 that neither the host chart nor W2 enterprise generation emits yet: kept absent from valuesObject (passing
+# Optional kernel-node declarations in the closed 22-member declarations allow-list of nexus_v2@e91d8e0 kernel/deploy
+# 0.2.3 that neither the host chart nor W2 enterprise generation emits yet: kept absent from valuesObject (passing
 # empty {} or [] crashes kernel-node startup for structured declarations) and refused in kernel/enterprise.generated.yaml
 # at PR time by workspace-controller check's fail-closed allow-list.
 KERNEL_OPTIONAL_DECLARED_PATHS = frozenset({
@@ -120,8 +121,8 @@ UNWRITTEN_KERNEL_PATHS = ENTERPRISE_OWNED_KERNEL_PATHS | KERNEL_OPTIONAL_DECLARE
 ATOMIC_PINNED_KERNEL_PATHS = frozenset({
     ("affinity",),
 })
-# Open object nodes in nexus_v2@84a131f kernel/deploy 0.2.2 values.schema.json (declarations and resources are closed;
-# only dynamic usageKinds, nodeSelector label maps, and kernel-validated gate/keys maps remain open objects).
+# Open object nodes in nexus_v2@e91d8e0 kernel/deploy 0.2.3 values.schema.json (declarations, resources, and modules are
+# closed; only dynamic usageKinds, nodeSelector label maps, and kernel-validated gate/keys maps remain open objects).
 KNOWN_OPEN_KERNEL_SCHEMA_OBJECTS = frozenset({
     ("declarations", "gate"),
     ("declarations", "keys"),
@@ -559,7 +560,7 @@ class CoreHostChartTest(unittest.TestCase):
         sa = self.core_by_id[("ServiceAccount", "core", "nexus-kernel-node")]
         self.assertIs(sa["automountServiceAccountToken"], False)
 
-        # Multi-source Application/kernel (Issue #46, W2 SPEC.md 8.4, nexus_v2@84a131f chart 0.2.2).
+        # Multi-source Application/kernel (Issue #46, W2 SPEC.md 8.4, nexus_v2@e91d8e0 chart 0.2.3).
         app = self.core_by_id[("Application", "argocd", "kernel")]
         self.assertEqual(app["spec"]["project"], "default")
         self.assertNotIn("source", app["spec"])
@@ -594,13 +595,15 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertIn("local.declaration_repo_url", source_repos_block)
         self.assertIn('oci://${local.registry}/nexus-v2/charts/nexus-kernel', source_repos_block)
         self.assertIn('jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit', host_tf)
+        self.assertIn('yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version', host_tf)
         self.assertIn("try(local.kernel_chart.commit == local.kernel_pin_commit, false)", host_tf)
+        self.assertIn("try(local.kernel_chart.version == local.kernel_pin_version, false)", host_tf)
         pin_doc = json.loads((KERNEL_CONTRACT_DIR / "PIN.json").read_text(encoding="utf-8"))
         pin_commit = pin_doc["commit"]
         pin_image_digest = pin_doc["imageDigest"]
         pin_chart_version = yaml.safe_load((KERNEL_CONTRACT_DIR / "Chart.yaml.pinned").read_text(encoding="utf-8"))["version"]
         pin_image_tag = f"{pin_chart_version}-{pin_commit[:7]}"
-        self.assertEqual(pin_chart_version, "0.2.2")
+        self.assertEqual(pin_chart_version, "0.2.3")
         core_values_doc = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
         harbor_doc = yaml.safe_load((ROOT / "infra/installationen/harbor.yaml").read_text(encoding="utf-8"))
         self.assertEqual(core_values_doc["spec"]["core"]["kernelChart"]["commit"], pin_commit)
@@ -632,9 +635,10 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual(vals["tolerations"], [])
         self.assertEqual(vals["affinity"], {})
         self.assertEqual(len(vals["topologySpreadConstraints"]), 1)
+        self.assertEqual(vals["modules"], {"configMaps": []})
         self.assertNotIn("streams", vals)
 
-        # nexus_v2@84a131f forge.declarations (authority_repository) + required declarations.publish + declarations.gate.
+        # nexus_v2@e91d8e0 forge.declarations (authority_repository) + required declarations.publish + declarations.gate.
         self.assertEqual(vals["forge"]["repositories"], ["nordwind/declarations"])
         self.assertEqual(vals["forge"]["declarations"], "nordwind/declarations")
         self.assertIn(vals["forge"]["declarations"], vals["forge"]["repositories"])
@@ -743,11 +747,12 @@ class CoreHostChartTest(unittest.TestCase):
         kernel_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
         kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
 
-        # Verify 0.2.2 closed both declarations (exact 22-member partition) and resources.
+        # Verify 0.2.3 closed declarations (exact 22-member partition), resources, and modules.
         _, open_objects = walk_kernel_schema_members(kernel_schema, kernel_defaults)
         self.assertEqual(open_objects, KNOWN_OPEN_KERNEL_SCHEMA_OBJECTS)
         self.assertNotIn(("declarations",), open_objects)
         self.assertNotIn(("resources",), open_objects)
+        self.assertNotIn(("modules",), open_objects)
         decl_props = {("declarations", k) for k in kernel_schema["properties"]["declarations"]["properties"]}
         pinned_decl = {("declarations", "keys"), ("declarations", "gate"), ("declarations", "publish")}
         enterprise_decl = {p for p in ENTERPRISE_OWNED_KERNEL_PATHS if p[0] == "declarations"}
@@ -800,10 +805,10 @@ class CoreHostChartTest(unittest.TestCase):
             )
 
     def test_cross_render_against_pinned_nexus_v2_chart_bootstrap_layered_and_hostile(self):
-        """Cross-render Application/kernel valuesObject against pinned nexus_v2@84a131f kernel/deploy 0.2.2 with real
+        """Cross-render Application/kernel valuesObject against pinned nexus_v2@e91d8e0 kernel/deploy 0.2.3 with real
         helm lint + helm template across (1) empty bootstrap (no enterprise.generated.yaml), (2) realistic W2
         enterprise.generated.yaml layered beneath valuesObject with publish/operatorCalls/gate, (3) hostile
-        enterprise.generated.yaml defence-in-depth overrides, and (4) 0.2.2 closed declarations/resources and
+        enterprise.generated.yaml defence-in-depth overrides, and (4) 0.2.3 closed declarations/resources/modules and
         input-vs-installation schema/template refusal guards (Issue #46 AC 4)."""
         helm = helm_bin()
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
@@ -811,9 +816,9 @@ class CoreHostChartTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="nexus-kernel-cross-") as tmp:
             chart_dir, pin = materialize_pinned_kernel_chart(tmp)
             self.assertEqual(pin["repo"], "nexus_v2")
-            self.assertEqual(pin["commit"], "84a131fefdb4e421f5f71ba495c3fcd6a28383c1")
+            self.assertEqual(pin["commit"], "e91d8e064203493dc288b13484c86234a773a49c")
             self.assertEqual(pin["imageDigest"], "sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236")
-            self.assertEqual(yaml.safe_load((chart_dir / "Chart.yaml").read_text(encoding="utf-8"))["version"], "0.2.2")
+            self.assertEqual(yaml.safe_load((chart_dir / "Chart.yaml").read_text(encoding="utf-8"))["version"], "0.2.3")
 
             # 1. Bootstrap (no enterprise.generated.yaml): core-golden.yaml AND harbor.yaml Pass-2 valuesObject alone.
             bootstrap_vals = kernel_values(self.core_by_id[("Application", "argocd", "kernel")])
@@ -821,6 +826,11 @@ class CoreHostChartTest(unittest.TestCase):
             boot_file.write_text(yaml.safe_dump(bootstrap_vals), encoding="utf-8")
             subprocess.run([helm, "lint", "--quiet", "--namespace", "core", str(chart_dir), "-f", str(boot_file)], check=True)
             boot_docs = by_id(render_helm(chart_dir, "core", boot_file))
+            boot_dep_spec = boot_docs[("Deployment", None, "t-node")]["spec"]["template"]["spec"]
+            self.assertNotIn("modules", [v["name"] for v in boot_dep_spec.get("volumes") or []])
+            self.assertNotIn("/var/run/nexus/modules", [m["mountPath"] for m in boot_dep_spec["containers"][0].get("volumeMounts") or []])
+            boot_mig_spec = boot_docs[("Job", None, "t-migrate")]["spec"]["template"]["spec"]
+            self.assertNotIn("modules", [v["name"] for v in boot_mig_spec.get("volumes") or []])
             boot_input_raw = boot_docs[("ConfigMap", None, "t-input")]["data"]["input.json"]
             boot_input = json.loads(boot_input_raw)
             self.assertEqual(boot_input["authority_repository"], "nordwind/declarations")
@@ -846,7 +856,7 @@ class CoreHostChartTest(unittest.TestCase):
             )
             self.assertEqual(len(boot_input["calls"]), 7)
 
-            # Harbor Pass-2 (including 5 enterprise dataClasses with 'besonders') lints and templates cleanly against nexus_v2@84a131f.
+            # Harbor Pass-2 (including 5 enterprise dataClasses with 'besonders') lints and templates cleanly against nexus_v2@e91d8e0.
             harbor_manifest = ROOT / "infra/installationen/harbor.yaml"
             harbor_p2_overlay = pathlib.Path(tmp) / "harbor-p2.yaml"
             harbor_p2_overlay.write_text(
@@ -1021,6 +1031,7 @@ class CoreHostChartTest(unittest.TestCase):
                 "serviceAccount": "evil-sa",
                 "spire": {"helper": "evil.example/helper@sha256:" + "f" * 64, "driver": "evil.csi", "socket": "evil.sock"},
                 "telemetry": {"endpoint": "http://evil.example:4318"},
+                "modules": {"configMaps": ["evil-module-cm"]},
                 "installation": {
                     "trustDomain": "evil.example",
                     "factory": "evil",
@@ -1071,6 +1082,8 @@ class CoreHostChartTest(unittest.TestCase):
                 defended_dep["spec"]["template"]["spec"]["volumes"],
             )
             self.assertNotIn("evil-views-key", yaml.safe_dump(defended_dep))
+            self.assertNotIn("evil-module-cm", yaml.safe_dump(defended_dep))
+            self.assertNotIn("modules", [v["name"] for v in defended_dep["spec"]["template"]["spec"].get("volumes") or []])
             self.assertEqual(defended_docs[("NetworkPolicy", None, "t-node")], merged_docs[("NetworkPolicy", None, "t-node")])
             self.assertEqual(defended_input, merged_input)
 
@@ -1095,9 +1108,15 @@ class CoreHostChartTest(unittest.TestCase):
                     hg_gate["digest"],
                 )
 
-            # 4. Chart 0.2.2 closed-schema and template refusal proofs: unknown declarations.*, unknown resources.*,
-            #    and non-empty input beside installation.trustDomain / installation.factory.
+            # 4. Chart 0.2.3 closed-schema and template refusal proofs: unknown declarations.*, unknown resources.*,
+            #    declarations.modules, and non-empty input beside installation.trustDomain / installation.factory.
             for label, mutate, schema_part, tpl_part in (
+                (
+                    "decl-modules",
+                    lambda v: v["declarations"].update(modules={"configMaps": ["evil-mod"]}),
+                    "additional properties 'modules' not allowed",
+                    "declarations.modules is no member of the node input",
+                ),
                 (
                     "decl-svid",
                     lambda v: v["declarations"].update(svid="/tmp/evil"),
@@ -1160,7 +1179,7 @@ class CoreHostChartTest(unittest.TestCase):
                     text=True,
                     check=False,
                 )
-                self.assertNotEqual(schema_proc.returncode, 0, f"expected 0.2.2 schema to refuse {label}")
+                self.assertNotEqual(schema_proc.returncode, 0, f"expected 0.2.3 schema to refuse {label}")
                 self.assertIn(schema_part, schema_proc.stdout + schema_proc.stderr, f"{label}: {schema_proc.stderr}")
                 if tpl_part is not None:
                     tpl_proc = subprocess.run(
@@ -1169,7 +1188,7 @@ class CoreHostChartTest(unittest.TestCase):
                         text=True,
                         check=False,
                     )
-                    self.assertNotEqual(tpl_proc.returncode, 0, f"expected 0.2.2 template to refuse {label}")
+                    self.assertNotEqual(tpl_proc.returncode, 0, f"expected 0.2.3 template to refuse {label}")
                     self.assertIn(tpl_part, tpl_proc.stdout + tpl_proc.stderr, f"{label}: {tpl_proc.stderr}")
 
     def test_pass1_kms_defaults_rotation_and_endpoint_variants(self):
@@ -1717,7 +1736,7 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn("adapter-", yaml.safe_dump(gw_from))
             self.assertNotIn("stream-", yaml.safe_dump(gw_from))
 
-            # Cross-render against pinned nexus_v2@84a131f kernel/deploy 0.2.2 chart: NetworkPolicy/t-node and W1 Gate classes pass.
+            # Cross-render against pinned nexus_v2@e91d8e0 kernel/deploy 0.2.3 chart: NetworkPolicy/t-node and W1 Gate classes pass.
             chart_dir, _ = materialize_pinned_kernel_chart(tmp)
             vals_file = pathlib.Path(tmp) / "kernel-values.yaml"
             vals_file.write_text(yaml.safe_dump(vals), encoding="utf-8")
@@ -1788,6 +1807,111 @@ class CoreHostChartTest(unittest.TestCase):
             combined = proc.stdout + proc.stderr
             for part in expected_parts:
                 self.assertIn(part, combined, f"{label}: missing {part!r} in {combined}")
+
+    def test_kernel_modules_configmaps_mount_and_guards(self):
+        """Verify optional spec.core.modules.configMaps pins Layer-2 modules.configMaps into Application/kernel,
+        cross-renders a single read-only projected volume at /var/run/nexus/modules on the node container only
+        against pinned nexus-kernel 0.2.3, and fails closed on invalid or duplicate names."""
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        kernel_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
+        kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
+
+        with_modules = copy.deepcopy(base_core)
+        with_modules["spec"]["core"]["modules"] = {
+            "configMaps": ["enterprise-modules-00", "enterprise-modules-01"],
+        }
+        with tempfile.TemporaryDirectory(prefix="nexus-kernel-modules-") as tmp:
+            overlay_file = pathlib.Path(tmp) / "modules-overlay.yaml"
+            overlay_file.write_text(yaml.safe_dump(with_modules), encoding="utf-8")
+            docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, overlay_file))
+
+            vals = kernel_values(docs[("Application", "argocd", "kernel")])
+            self.assertEqual(vals["modules"], {"configMaps": ["enterprise-modules-00", "enterprise-modules-01"]})
+            self.assertEqual(audit_values_object_against_kernel_schema(vals, kernel_schema, kernel_defaults), [])
+
+            chart_dir, _ = materialize_pinned_kernel_chart(tmp)
+            vals_file = pathlib.Path(tmp) / "kernel-values.yaml"
+            vals_file.write_text(yaml.safe_dump(vals), encoding="utf-8")
+            subprocess.run([helm_bin(), "lint", "--quiet", "--namespace", "core", str(chart_dir), "-f", str(vals_file)], check=True)
+            k_docs = by_id(render_helm(chart_dir, "core", vals_file))
+
+            dep_spec = k_docs[("Deployment", None, "t-node")]["spec"]["template"]["spec"]
+            node_c = dep_spec["containers"][0]
+            self.assertIn(
+                {"name": "modules", "mountPath": "/var/run/nexus/modules", "readOnly": True},
+                node_c["volumeMounts"],
+            )
+            for other_c in dep_spec["containers"][1:] + (dep_spec.get("initContainers") or []):
+                self.assertNotIn("modules", [m["name"] for m in other_c.get("volumeMounts") or []])
+            self.assertIn(
+                {
+                    "name": "modules",
+                    "projected": {
+                        "defaultMode": 0o444,
+                        "sources": [
+                            {"configMap": {"name": "enterprise-modules-00", "optional": False}},
+                            {"configMap": {"name": "enterprise-modules-01", "optional": False}},
+                        ],
+                    },
+                },
+                dep_spec["volumes"],
+            )
+            mig_spec = k_docs[("Job", None, "t-migrate")]["spec"]["template"]["spec"]
+            self.assertNotIn("modules", [v["name"] for v in mig_spec.get("volumes") or []])
+            for mig_c in mig_spec["containers"] + (mig_spec.get("initContainers") or []):
+                self.assertNotIn("modules", [m["name"] for m in mig_c.get("volumeMounts") or []])
+
+        for label, expected_parts, skip_schema, mutate in (
+            ("modules-dup-schema", ("/spec/core/modules/configMaps",), False, lambda c: c["spec"]["core"].update(modules={"configMaps": ["mod-a", "mod-a"]})),
+            ("modules-dup-tpl", ("duplicates ConfigMap name",), True, lambda c: c["spec"]["core"].update(modules={"configMaps": ["mod-a", "mod-a"]})),
+            ("modules-bad-name-schema", ("/spec/core/modules/configMaps/0",), False, lambda c: c["spec"]["core"].update(modules={"configMaps": ["Bad_Name"]})),
+            ("modules-bad-name-tpl", ("invalid ConfigMap name",), True, lambda c: c["spec"]["core"].update(modules={"configMaps": ["Bad_Name"]})),
+            ("modules-map-tpl", ("must be a list",), True, lambda c: c["spec"]["core"].update(modules={"configMaps": {"wrong": "mod-a"}})),
+            ("modules-extra-key", ("additional properties 'extra' not allowed",), False, lambda c: c["spec"]["core"].update(modules={"configMaps": [], "extra": 1})),
+            ("modules-missing-key", ("missing property 'configMaps'",), False, lambda c: c["spec"]["core"].update(modules={})),
+            ("signer-rule-release-refused", ("/spec/core/signer/kinds/3",), False, lambda c: c["spec"]["core"]["signer"].update(kinds=["gate", "checkpoint", "report", "rule-release"])),
+        ):
+            bad = copy.deepcopy(base_core)
+            mutate(bad)
+            with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+                yaml.safe_dump(bad, f)
+                f.flush()
+                cmd = [helm_bin(), "template", "t", "--namespace", "argocd"]
+                if skip_schema:
+                    cmd.append("--skip-schema-validation")
+                cmd += [str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", f.name]
+                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertNotEqual(proc.returncode, 0, f"expected host chart to refuse {label}")
+            combined = proc.stdout + proc.stderr
+            for part in expected_parts:
+                self.assertIn(part, combined, f"{label}: missing {part!r} in {combined}")
+
+        # rule-release static verification key in spec.core.keyList propagates to BOTH Application/kernel and ConfigMap/nexus-cell-key-list.
+        rr_overlay = copy.deepcopy(base_core)
+        rr_list = {
+            "keys": [{
+                "id": "rule-release-2026",
+                "scheme": "ed25519",
+                "public": "2" * 64,
+                "kinds": ["rule-release"],
+                "from": "2026-01-01T00:00:00Z",
+            }],
+        }
+        rr_digest = "sha256:" + hashlib.sha256(
+            json.dumps(rr_list, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        rr_overlay["spec"]["core"]["keyList"] = {"digest": rr_digest, "list": rr_list}
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump(rr_overlay, f)
+            f.flush()
+            rr_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
+        rr_app = rr_docs[("Application", "argocd", "kernel")]
+        rr_decl_keys = rr_app["spec"]["sources"][1]["helm"]["valuesObject"]["declarations"]["keys"]["list"]["keys"]
+        rr_cm_keys = json.loads(rr_docs[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"])["keys"]
+        for rendered_keys in (rr_decl_keys, rr_cm_keys):
+            rr_matches = [k for k in rendered_keys if k["id"] == "rule-release-2026"]
+            self.assertEqual(len(rr_matches), 1, rendered_keys)
+            self.assertEqual(rr_matches[0]["kinds"], ["rule-release"])
 
     def test_no_secret_holds_private_or_credential_material(self):
         secrets = [d for d in self.core if d["kind"] == "Secret"]

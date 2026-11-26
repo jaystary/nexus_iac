@@ -27,6 +27,7 @@ NAMEN = HERE / "namen.json"
 LAYER_PIN = HERE.parent / "installation" / "schema" / "PIN.json"
 LAYER_SCHEMA = HERE.parent / "installation" / "schema" / "installation.schema.json"
 KERNEL_PIN = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "PIN.json"
+KERNEL_CHART = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "Chart.yaml.pinned"
 AENDERBAR = ("jederzeit", "mit-neuaufbau", "nie")
 # shortcut: a throw-away Cell is rolled out at most 14 days before its end (Vorschlag), until the owner sets the longest proof run.
 ENDE_TAGE = 14
@@ -564,6 +565,10 @@ def kernel_pin_commit():
     return json.loads(KERNEL_PIN.read_text(encoding="utf-8"))["commit"]
 
 
+def kernel_pin_version():
+    return str(parse_yaml(KERNEL_CHART.read_text(encoding="utf-8"))["version"])
+
+
 # What the roots of the Zentrale (infra/datenbank, infra/zentrale/wurzel, infra/zentrale/keycloak) read from the manifest
 # of an installation with a Zentrale (its input, spec.identity or spec.git): optional in the schema, required here, so a gap stops the lint, not the plan.
 ZENTRALE_PFLICHT = [("datenbank",), ("eintritt", "identityHost"), ("eintritt", "domain"), ("identity", "realm"),
@@ -777,6 +782,12 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
             if k_chart_commit != pin_commit:
                 out.append(f"{name}: spec.core.kernelChart.commit {k_chart_commit} does not match "
                            f"infra/host/chart/ci/kernel-contract/PIN.json ({pin_commit})")
+        k_chart_version = dig(core, "kernelChart", "version")
+        if isinstance(k_chart_version, str):
+            pin_version = kernel_pin_version()
+            if k_chart_version != pin_version:
+                out.append(f"{name}: spec.core.kernelChart.version {k_chart_version} does not match "
+                           f"infra/host/chart/ci/kernel-contract/Chart.yaml.pinned ({pin_version})")
         k_path = core.get("kernelPath")
         c_path = core.get("controllerPath")
         for field_name, sp_path in (("kernelPath", k_path), ("controllerPath", c_path)):
