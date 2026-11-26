@@ -68612,6 +68612,7 @@ spec:
         - authorization
         - x-api-key
         - api-key
+        - x-request-id
 ---
 # Source: host-chart/templates/host.yaml
 apiVersion: agentgateway.dev/v1alpha1
@@ -68665,8 +68666,8 @@ spec:
             name: streaming
           - expression: 'has(response.code) ? response.code : 0'
             name: http_status
-          - expression: 'has(trace.id) ? trace.id : (has(request.id) ? request.id
-              : '''')'
+          - expression: 'has(request.id) && size(request.id) > 0 ? request.id : (has(trace.id)
+              ? trace.id : '''')'
             name: invocation_id
           - expression: 'has(request.startTime) ? string(request.startTime) : '''''
             name: occurred_at

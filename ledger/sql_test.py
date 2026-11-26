@@ -520,6 +520,52 @@ where table_schema = 'ledger' and table_name in ('model_aufrufe', 'kosten_bezug_
 """
         dbt.cases([
             case("gateway calls without task priced by table and joined by hour", "policy", gw_valid, True, verify_gw),
+            # Must-Fix #3: 0-token non-2xx rejected/aborted calls (bogus or empty model) do NOT DoS the monthly ledger.
+            case("gateway 0-token non-2xx rejected/aborted calls admitted cleanly", "policy",
+                 gw_valid + """;
+insert into ledger.model_usage
+    (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
+     billing_period, provider, backend, model, response_model, input_tokens, input_inclusive_tokens,
+     cached_input_tokens, output_tokens, streaming, http_status)
+values
+    ('gw-rej-400', '2026-11-20T10:31:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 0,
+     '2026-11', 'hosted', 'hosted-models', 'bogus-unpriced-model', '', 0, 0, 0, 0, false, 400),
+    ('gw-rej-429', '2026-11-20T10:32:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 0,
+     '2026-11', 'hosted', 'hosted-models', '', '', 0, 0, 0, 0, false, 429)""",
+                 True, verify_gw),
+            # Must-Fix #3 negative: billable (>0 tokens) non-2xx OR 0-token 200/null-status unpriced model STILL fails closed.
+            case("gateway unpriced model with >0 tokens on 500 refused", "model",
+                 gw_valid + """;
+insert into ledger.model_usage
+    (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
+     billing_period, provider, backend, model, response_model, input_tokens, input_inclusive_tokens,
+     cached_input_tokens, output_tokens, streaming, http_status)
+values
+    ('gw-unpriced-500', '2026-11-20T10:33:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 50,
+     '2026-11', 'hosted', 'hosted-models', 'bogus-unpriced-model', '', 50, 50, 0, 0, false, 500)""",
+                 reasons="unpriced_model"),
+            case("gateway unpriced model with 0 tokens on 200 refused", "model",
+                 gw_valid + """;
+insert into ledger.model_usage
+    (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
+     billing_period, provider, backend, model, response_model, input_tokens, input_inclusive_tokens,
+     cached_input_tokens, output_tokens, streaming, http_status)
+values
+    ('gw-unpriced-200', '2026-11-20T10:34:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 0,
+     '2026-11', 'hosted', 'hosted-models', 'bogus-unpriced-model', '', 0, 0, 0, 0, false, 200)""",
+                 reasons="unpriced_model"),
+            # Must-Fix #4: bounded 5-minute UTC month-boundary flush skew (23:59:55Z prev month flushed into next partition)
+            # does NOT brick November, while out-of-window prev-month rows (23:50:00Z) and next-month rows (12-01 00:00:00Z) fail closed.
+            case("gateway bounded 5-min prev-month flush skew ignored cleanly by new month", "policy",
+                 gw_valid + """;
+insert into ledger.model_usage
+    (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
+     billing_period, provider, backend, model, response_model, input_tokens, input_inclusive_tokens,
+     cached_input_tokens, output_tokens, streaming, http_status)
+values
+    ('gw-oct-tail', '2026-10-31T23:59:55Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 100000,
+     '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 100000, 100000, 0, 0, false, 200)""",
+                 True, verify_gw),
             case("gateway duplicate invocation_id refused", "model",
                  gw_valid + "; insert into ledger.model_usage select * from ledger.model_usage where invocation_id = 'gw-1'",
                  reasons="duplicate_model_request"),
@@ -532,8 +578,8 @@ where table_schema = 'ledger' and table_name in ('model_aufrufe', 'kosten_bezug_
             case("gateway unzugeordnet stream refused", "model",
                  gw_valid + "; update ledger.model_usage set stream = 'unzugeordnet' where invocation_id = 'gw-1'",
                  reasons="invalid_model_record"),
-            case("gateway call before month boundary (23:59:59Z prev month) refused", "model",
-                 gw_valid + "; update ledger.model_usage set occurred_at = '2026-10-31T23:59:59Z' where invocation_id = 'gw-1'",
+            case("gateway call outside 5-min prev-month flush skew refused", "model",
+                 gw_valid + "; update ledger.model_usage set occurred_at = '2026-10-31T23:50:00Z' where invocation_id = 'gw-1'",
                  reasons="invalid_model_record"),
             case("gateway call after month boundary (00:00:00Z next month) refused", "model",
                  gw_valid + "; update ledger.model_usage set occurred_at = '2026-12-01T00:00:00Z' where invocation_id = 'gw-1'",
@@ -544,6 +590,28 @@ where table_schema = 'ledger' and table_name in ('model_aufrufe', 'kosten_bezug_
             case("gateway foreign cell refused", "model",
                  gw_valid + "; update ledger.model_usage set cell = 'other-cell' where invocation_id = 'gw-1'",
                  reasons="invalid_model_record"),
+        ])
+
+        # Verify October picks up the 2026-10-31T23:59:55Z flush-tail call stored in billing_period='2026-11' and attributes it to 2026-10-31.
+        oct_dir = directory / "oct-tail"
+        oct_dir.mkdir()
+        oct_dbt = Dbt(oct_dir, {**BASE, "model_prices": prices})
+        oct_dbt.build("fixture_expected", "cur_identity", "compute_corrections")
+        oct_dbt.cases([
+            case("october build picks up 23:59:55Z flush-tail from november partition", "policy", """
+insert into ledger.model_usage
+    (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
+     billing_period, provider, backend, model, response_model, input_tokens, input_inclusive_tokens,
+     cached_input_tokens, output_tokens, streaming, http_status)
+values
+    ('gw-oct-tail', '2026-10-31T23:59:55Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 1000000,
+     '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 1000000, 1000000, 0, 0, false, 200)""",
+                 True, """
+select 'oct flush-tail missing' where not exists (
+    select 1 from ledger.kosten_bezug_tag
+    where tag = date '2026-10-31' and stream = 'alpha' and kosten_art = 'model' and not im_cur
+      and betrag = cast(0.3 as decimal(38, 12)) and input_tokens = 1000000
+)"""),
         ])
         for bad_name, bad_prices in {
             "bad_currency": {"waehrung": "GBP", "modelle": prices["modelle"]},

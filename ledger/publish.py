@@ -75,6 +75,7 @@ PROVIDER_COLUMNS = ["provider", "waehrung", "betrag"]
 PROVIDER_QUERY = (
     "SELECT provider, waehrung, cast(sum(priced_amount) AS varchar) AS betrag "
     "FROM model_aufrufe WHERE cell = '{cell}' AND is_gateway AND is_priced "
+    "AND NOT is_zero_token_rejected AND NOT is_prev_month_flush_tail "
     "AND cast(date_trunc('day', ts) AS date) < date '{today}' "
     "GROUP BY 1, 2 ORDER BY 1, 2"
 )
@@ -162,19 +163,15 @@ def select_snapshot(s3, month):
 
 
 def usage_inputs(s3, month):
-    """Every model usage object of the month the dbt source reads (.json or awss3 body .txt), with the SHA-256 of its bytes."""
-    listed = s3.list_objects_v2(Bucket=ledger.BUCKET, Prefix=f"model-usage/BILLING_PERIOD={month}/", MaxKeys=1000,
-                                ExpectedBucketOwner=ledger.ACCOUNT)
-    if listed.get("IsTruncated"):
-        raise ValueError("model usage exceeds this bounded run")
+    """Every model usage object of the month (plus bounded 1h flush-tail of next month) with the SHA-256 of its bytes."""
     inputs = []
-    for item in listed.get("Contents", []):
+    for item, modified in ledger.list_usage_objects(s3, month):
         key = item["Key"]
         if not INPUT.fullmatch(key) or not key.endswith((".json", ".txt")) or len(key) > 512 or ".." in key or "//" in key:
             raise ValueError("model usage key outside the reader's contract")
         data = read_object(s3, key, item["ETag"], MAX_USAGE_BYTES)
         inputs.append({"quelle": key, "sha256": hashlib.sha256(data).hexdigest(),
-                       "quelleStand": ledger.timestamp(item["LastModified"])})
+                       "quelleStand": modified})
     return inputs
 
 
@@ -438,11 +435,47 @@ def workspace_cost_statements(statement_docs, snapshot, provisional, target_curr
             "schema": "workspace-cost-statement/v1",
             "month": month,
             "date": tag,
-            "statementRef": snapshot["manifest_sha256"],
+            "statementRef": f"{tag}:{snapshot['manifest_sha256']}",
             "provisional": provisional,
             "rows": rows,
         }
     return result
+
+
+def export_exchange_rate(fx):
+    """Normalizes internal manifest wechselkurs into the English wire representation."""
+    if fx is None:
+        return None
+    return {
+        "from": fx["von"],
+        "to": fx["nach"],
+        "rate": fx["kurs"],
+        "source": fx["quelle"],
+        "date": fx["datum"],
+    }
+
+
+def export_price_table(prices, target_currency, fx=None):
+    """Exports the declared model price table in English wire keys and target_currency (ROUND_CEILING under FX so caps never overshoot)."""
+    if prices is None:
+        return None
+    source_currency = prices["waehrung"]
+    models_out = {}
+    for model_name, entry in sorted(prices["modelle"].items()):
+        converted = {}
+        for k in ("inputNano", "cachedInputNano", "outputNano"):
+            raw = decimal.Decimal(entry[k])
+            if source_currency != target_currency:
+                raw = convert_amount(raw, source_currency, target_currency, fx)
+                converted[k] = int(raw.quantize(decimal.Decimal("1"), rounding=decimal.ROUND_CEILING))
+            else:
+                converted[k] = int(entry[k])
+        models_out[model_name] = {
+            **converted,
+            "source": entry["quelle"],
+            "date": entry["datum"],
+        }
+    return {"currency": target_currency, "models": models_out}
 
 
 def provider_comparison(provider_rows, invoices, month, target_currency="USD", fx=None):
@@ -485,6 +518,7 @@ def mtd_epic_spend(daily_statements, month, target_currency, stand, provisional,
         raise ValueError("invalid billing month")
     epics_map = {}
     totals_by_kind = {k: 0 for k in LINE_KINDS}
+    totals_tokens = {"input": 0, "cached": 0, "output": 0}
     daily_total_cents = 0
     for tag, doc in sorted(daily_statements.items()):
         if not tag.startswith(f"{month}-") or doc.get("month") != month or doc.get("date") != tag:
@@ -497,20 +531,40 @@ def mtd_epic_spend(daily_statements, month, target_currency, stand, provisional,
             if kind not in LINE_KINDS or isinstance(cents, bool) or not isinstance(cents, int):
                 raise ValueError("daily statement row lineKind or amountCents invalid")
             key = (row["boardRepo"], row["boardItem"])
-            entry = epics_map.setdefault(key, {"workspaces": set(), "byKind": {k: 0 for k in LINE_KINDS}})
+            entry = epics_map.setdefault(
+                key,
+                {"workspaces": set(), "byKind": {k: 0 for k in LINE_KINDS}, "tokens": {"input": 0, "cached": 0, "output": 0}},
+            )
             entry["workspaces"].add(row["workspace"])
             entry["byKind"][kind] += cents
             totals_by_kind[kind] += cents
             daily_total_cents += cents
+            if kind == "model":
+                in_t = int(row.get("inputTokens", 0))
+                cached_t = int(row.get("cachedInputTokens", 0))
+                out_t = int(row.get("outputTokens", 0))
+                entry["tokens"]["input"] += in_t
+                entry["tokens"]["cached"] += cached_t
+                entry["tokens"]["output"] += out_t
+                totals_tokens["input"] += in_t
+                totals_tokens["cached"] += cached_t
+                totals_tokens["output"] += out_t
     epics = []
     for (repo, item), entry in sorted(epics_map.items()):
-        by_kind = {k: entry["byKind"][k] for k in LINE_KINDS}
+        bk = entry["byKind"]
+        tok = entry["tokens"]
         epics.append({
             "boardRepo": repo,
             "boardItem": item,
             "workspaces": sorted(entry["workspaces"]),
-            "byKind": by_kind,
-            "totalCents": sum(by_kind.values()),
+            "computeCents": bk["compute"],
+            "volumesCents": bk["volumes"],
+            "snapshotsCents": bk["snapshots"],
+            "modelCents": bk["model"],
+            "totalCents": bk["compute"] + bk["volumes"] + bk["snapshots"] + bk["model"],
+            "inputTokens": tok["input"],
+            "cachedInputTokens": tok["cached"],
+            "outputTokens": tok["output"],
         })
     mtd_total_cents = sum(e["totalCents"] for e in epics)
     if mtd_total_cents != daily_total_cents or mtd_total_cents != sum(totals_by_kind.values()):
@@ -525,14 +579,20 @@ def mtd_epic_spend(daily_statements, month, target_currency, stand, provisional,
         "throughDate": max(daily_statements) if daily_statements else None,
         "provisional": provisional,
         "snapshotId": snapshot_id,
-        "totalsByKind": totals_by_kind,
+        "computeCents": totals_by_kind["compute"],
+        "volumesCents": totals_by_kind["volumes"],
+        "snapshotsCents": totals_by_kind["snapshots"],
+        "modelCents": totals_by_kind["model"],
         "totalCents": mtd_total_cents,
+        "inputTokens": totals_tokens["input"],
+        "cachedInputTokens": totals_tokens["cached"],
+        "outputTokens": totals_tokens["output"],
         "epics": epics,
     }
     if fx is not None:
-        doc["exchangeRate"] = fx
+        doc["exchangeRate"] = export_exchange_rate(fx)
     if prices is not None:
-        doc["priceTable"] = prices
+        doc["priceTable"] = export_price_table(prices, target_currency, fx)
     if provider_comp:
         doc["providerComparison"] = provider_comp
     return doc
@@ -581,7 +641,9 @@ def upsert_spend_configmap(mtd_doc, host=None, port=None, token_path=SA_TOKEN_PA
     token = Path(token_path).read_text(encoding="utf-8").strip()
     if not token:
         raise ValueError("ServiceAccount token is empty")
-    ssl_ctx = ssl.create_default_context(cafile=str(ca_path)) if Path(ca_path).is_file() else ssl.create_default_context()
+    if not Path(ca_path).is_file():
+        raise ValueError(f"ServiceAccount CA bundle missing at {ca_path}")
+    ssl_ctx = ssl.create_default_context(cafile=str(ca_path))
     netloc = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
     base = f"https://{netloc}/api/v1/namespaces/{SPEND_CONFIGMAP_NAMESPACE}/configmaps"
     item_url = f"{base}/{SPEND_CONFIGMAP_NAME}"

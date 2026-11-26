@@ -20,7 +20,7 @@ with cloud_lines as (
     select cast(date_trunc('day', ts) as date) as tag, cell, waehrung,
         sum(priced_amount) as betrag_calls, sum(tokens) as tokens_calls
     from {{ ref('model_aufrufe') }}
-    where is_gateway and is_priced
+    where is_gateway and is_priced and not is_zero_token_rejected and not is_prev_month_flush_tail
     group by cast(date_trunc('day', ts) as date), cell, waehrung
 )
 select 'statement_differs_from_bill' as reason from {{ ref('abgleich_tag') }} bill

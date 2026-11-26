@@ -3734,7 +3734,7 @@ For one installation, in an account of ours or of another owner; everything belo
 10. **Model provider credential (Issue `#107`, only when `spec.core.models.{hosted,selfHosted}.auth.secretName` is set).** Add `core-gateway: []` under `namensraeume` in `infra/external-secrets/eingabe/<installation>.yaml` (do **not** list `<secretName>` inside `eingabe/<installation>.yaml`: `infra/external-secrets` creates the empty KMS-encrypted Secrets Manager container `fabrik/<factory>/<installation>/core-gateway/<secretName>` under `ebs_key_arn` automatically whenever `spec.core.models` declares it). Apply `TG_FILTER=./infra/external-secrets make ausrollen INSTALLATION=<installation>` **before** `infra/cell-addons`. Then the **owner** sets the upstream provider API key out-of-band in one command (reading interactively from stdin so the value never enters shell history, OpenTofu state, Git, or agent context; `<key>` defaults to `Authorization`):
 
 ```sh
-read -rs KEY && printf '{"%s":"%s"}' "<key>" "$KEY" | aws secretsmanager put-secret-value --region "<region>" --secret-id "fabrik/<factory>/<installation>/core-gateway/<secretName>" --secret-string file:///dev/stdin && unset KEY
+read -rs KEY && KEY_NAME="<key>" KEY="$KEY" python3 -c 'import json, os; print(json.dumps({os.environ["KEY_NAME"]: os.environ["KEY"]}))' | aws secretsmanager put-secret-value --region "<region>" --secret-id "fabrik/<factory>/<installation>/core-gateway/<secretName>" --secret-string file:///dev/stdin && unset KEY
 ```
 
     Force-sync ESO in `core-gateway` and verify the `ExternalSecret` is `Ready=True` (zero secret value printed):

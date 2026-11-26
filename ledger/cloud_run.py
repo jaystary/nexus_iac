@@ -289,13 +289,46 @@ def check_objects(s3, objects):
             raise ValueError("selected source object changed")
 
 
+MAX_USAGE_PAGES = 50
+
+
+def next_month(month):
+    year, number = map(int, month.split("-"))
+    return f"{year + number // 12:04d}-{number % 12 + 1:02d}"
+
+
+def list_usage_objects(s3, month):
+    """Lists model-usage objects for month plus the first UTC hour of next_month (bounded flush tail)."""
+    nxt = next_month(month)
+    cutoff = datetime.strptime(f"{nxt}-01", "%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(hours=1)
+    items = []
+    for period, bounded in ((month, False), (nxt, True)):
+        token = None
+        for _ in range(MAX_USAGE_PAGES):
+            params = {"Bucket": BUCKET, "Prefix": f"model-usage/BILLING_PERIOD={period}/",
+                      "MaxKeys": 1000, "ExpectedBucketOwner": ACCOUNT}
+            if token is not None:
+                params["ContinuationToken"] = token
+            result = s3.list_objects_v2(**params)
+            for item in result.get("Contents", []):
+                modified = timestamp(item["LastModified"])
+                if bounded and datetime.fromisoformat(modified) >= cutoff:
+                    continue
+                items.append((item, modified))
+            if not result.get("IsTruncated"):
+                break
+            token = result.get("NextContinuationToken")
+            if not token:
+                raise ValueError("truncated S3 listing missing NextContinuationToken")
+        else:
+            raise ValueError("model usage exceeds this bounded run")
+    items.sort(key=lambda pair: pair[0]["Key"])
+    return items
+
+
 def usage_snapshot(s3, month):
-    result = s3.list_objects_v2(Bucket=BUCKET, Prefix=f"model-usage/BILLING_PERIOD={month}/",
-                                MaxKeys=1000, ExpectedBucketOwner=ACCOUNT)
-    if result.get("IsTruncated"):
-        raise ValueError("model usage exceeds this bounded run")
-    rows = sorted((item["Key"], item["ETag"], item["Size"], timestamp(item["LastModified"]))
-                  for item in result.get("Contents", []))
+    rows = [(item["Key"], item["ETag"], item["Size"], modified)
+            for item, modified in list_usage_objects(s3, month)]
     return {"objects": len(rows), "sha256": hashlib.sha256(json.dumps(rows).encode()).hexdigest()}
 
 

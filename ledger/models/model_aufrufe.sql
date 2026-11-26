@@ -1,6 +1,10 @@
--- One row per model call across every provider (Issue #106, #108):
+-- One row per model call across every provider (Issues #106, #108):
 -- - Gateway calls (profile_arn null/empty) are keyed by verified Stream without requiring a Task, priced from the declared
---   model_prices table (unpriced models carry is_priced = false so model_integrity refuses them rather than pricing at zero).
+--   model_prices table (unpriced billable/2xx calls carry is_priced = false so model_integrity refuses them rather than
+--   pricing at zero; 0-token non-2xx rejected/aborted calls are retained here for audit without bricking the month).
+-- - Bounded UTC month-boundary flush skew (5 minutes): awss3 partitions by export wall-clock UTC month while
+--   batch/model_usage buffers up to 15s, so a call in the final 5 minutes of month M flushed into month M+1 is excluded
+--   from M+1 (is_prev_month_flush_tail = true) and picked up by M via a strict equality partition read on M+1.
 -- - Legacy cloud-billed Bedrock rows (non-empty profile_arn) reconcile against AmazonBedrock lines in model_zuordnung.
 -- No agent, agent_uid, session_id, sandbox_uid, or person column exists here.
 {% set prices_cfg = var('model_prices', {}) %}
@@ -28,6 +32,16 @@
     {% endfor %}
   {% endfor %}
 {% endif %}
+{% set bm = var('billing_month') %}
+{% set bm_parts = bm.split('-') %}
+{% set bm_year = bm_parts[0] | int %}
+{% set bm_num = bm_parts[1] | int %}
+{% set next_year = bm_year + (1 if bm_num == 12 else 0) %}
+{% set next_num = 1 if bm_num == 12 else (bm_num + 1) %}
+{% set next_month = '%04d-%02d' | format(next_year, next_num) %}
+{% set month_start_lit = literal(bm ~ '-01 00:00:00') %}
+{% set next_month_start_lit = literal(next_month ~ '-01 00:00:00') %}
+{% set usage_rel = ref('model_usage') if target.name == 'test' else source('cur', 'model_usage') %}
 
 with price_table as (
 {% if price_models | length == 0 %}
@@ -48,10 +62,23 @@ with price_table as (
     {% endfor %}
     ) as pt (model_key, price_currency, input_nano, cached_input_nano, output_nano)
 {% endif %}
+), partitioned_rows as (
+    -- Strict equality predicates per partition keep AWS Athena injected partition projection valid.
+    select *, false as from_next_partition
+    from {{ usage_rel }}
+    where billing_period = {{ literal(bm) }}
+    union all
+    select *, true as from_next_partition
+    from {{ usage_rel }}
+    where billing_period = {{ literal(next_month) }}
+      and nullif(profile_arn, '') is null
+      and {{ utc_timestamp('occurred_at') }} >= cast({{ next_month_start_lit }} as timestamp) - interval '5' minute
+      and {{ utc_timestamp('occurred_at') }} < cast({{ next_month_start_lit }} as timestamp)
 ), raw_calls as (
     select
         invocation_id,
         {{ utc_timestamp('occurred_at') }} as ts,
+        from_next_partition,
         nullif(profile_arn, '') as profile_arn,
         (nullif(profile_arn, '') is null) as is_gateway,
         factory,
@@ -63,6 +90,7 @@ with price_table as (
         coalesce(nullif(provider, ''), case when nullif(profile_arn, '') is null then 'hosted' else 'bedrock' end) as provider,
         nullif(backend, '') as backend,
         coalesce(nullif(response_model, ''), nullif(model, '')) as model_key,
+        cast(http_status as bigint) as http_status,
         coalesce(cast(cached_input_tokens as bigint), cast(0 as bigint)) as cached_input_tokens,
         case
             when input_tokens is not null then cast(input_tokens as bigint)
@@ -76,14 +104,25 @@ with price_table as (
         cast(tokens as bigint) as raw_tokens,
         currency as raw_currency,
         cast(priced_amount as decimal(38, 12)) as raw_priced_amount
-    from {% if target.name == 'test' %}{{ ref('model_usage') }}{% else %}{{ source('cur', 'model_usage') }}{% endif %}
-    where billing_period = {{ literal(var('billing_month')) }}
+    from partitioned_rows
 )
 select
     raw_calls.invocation_id,
     raw_calls.ts,
     raw_calls.profile_arn,
     raw_calls.is_gateway,
+    (raw_calls.is_gateway
+        and not raw_calls.from_next_partition
+        and raw_calls.ts is not null
+        and raw_calls.ts >= cast({{ month_start_lit }} as timestamp) - interval '5' minute
+        and raw_calls.ts < cast({{ month_start_lit }} as timestamp)) as is_prev_month_flush_tail,
+    (raw_calls.is_gateway
+        and raw_calls.http_status is not null
+        and (raw_calls.http_status < 200 or raw_calls.http_status >= 300)
+        and raw_calls.input_tokens = 0
+        and raw_calls.cached_input_tokens = 0
+        and raw_calls.output_tokens = 0
+        and coalesce(raw_calls.raw_tokens, 0) = 0) as is_zero_token_rejected,
     raw_calls.factory,
     raw_calls.cell,
     raw_calls.stream,
@@ -91,6 +130,7 @@ select
     raw_calls.provider,
     raw_calls.backend,
     raw_calls.model_key,
+    raw_calls.http_status,
     raw_calls.input_tokens,
     raw_calls.cached_input_tokens,
     raw_calls.output_tokens,

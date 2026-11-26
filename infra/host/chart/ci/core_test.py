@@ -498,7 +498,7 @@ class CoreHostChartTest(unittest.TestCase):
         )
         self.assertEqual(
             guards["spec"]["traffic"]["headerModifiers"]["request"]["remove"],
-            ["authorization", "x-api-key", "api-key"],
+            ["authorization", "x-api-key", "api-key", "x-request-id"],
         )
 
         for be_name, default_host in (
@@ -1316,6 +1316,7 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual(otlp_cfg["path"], "/v1/logs")
         add_map = {a["name"]: a["expression"] for a in otlp_cfg["attributes"]["add"]}
         self.assertIn("source.spiffeId", add_map["stream"])
+        self.assertTrue(add_map["invocation_id"].startswith("has(request.id)"))
         self.assertIn("hosted-example", add_map["provider"])
         self.assertIn("vllm-example", add_map["provider"])
         self.assertIn("http.path", otlp_cfg["attributes"]["remove"])
