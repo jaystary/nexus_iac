@@ -42,13 +42,15 @@ toolchain:
 	$(PYTHON) tools/toolchain/fetch.py
 	mkdir -p "$(TF_PLUGIN_CACHE_DIR)"
 
-# Built aside and renamed, so a broken install never counts as the cache; pip comes from the toolchain (PYTHONPATH).
-$(LEDGER_VENV): ledger/requirements-test.txt | toolchain
-	rm -rf $@.tmp
-	$(PYTHON) -m venv --without-pip $@.tmp
-	$@.tmp/bin/python -m pip install --quiet --disable-pip-version-check --no-deps --require-hashes --only-binary :all: \
-	  -r ledger/requirements-test.txt
-	mv $@.tmp $@
+# The key is the lock's hash, so an existing directory is the right one. Each build goes to its own directory and only a
+# complete one is renamed into place: rename(2) never moves into an existing directory, and a checkout that loses the
+# race to another drops its copy. pip comes from the toolchain (PYTHONPATH).
+$(LEDGER_VENV): | toolchain
+	@set -e; tmp=$$(mktemp -d "$@.XXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
+	  $(PYTHON) -m venv --without-pip "$$tmp"; \
+	  "$$tmp/bin/python" -m pip install --quiet --disable-pip-version-check --no-deps --require-hashes --only-binary :all: \
+	    -r ledger/requirements-test.txt; \
+	  $(PYTHON) -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$$tmp" "$@" 2>/dev/null || test -x "$@/bin/python"
 
 pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) tools/guard/guard.py
