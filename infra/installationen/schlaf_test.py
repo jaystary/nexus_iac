@@ -60,7 +60,8 @@ def installation():
         "deployments,statefulsets": {"items": [workload("zentrale", "keycloak", 2), workload("core", "nexus-kernel-node", 2),
                                                workload("workspaces", "workspace-controller", 2)]},
         "nodepools.karpenter.sh": {"items": [{"metadata": meta("shared")}, {"metadata": meta("workspace-own-probe")}]},
-        "nodeclaims.karpenter.sh": {"items": [{"metadata": meta("shared-x1y2z", **{"karpenter.sh/nodepool": "shared"})}]},
+        "nodeclaims.karpenter.sh": {"items": [{"metadata": meta("shared-x1y2z", **{"karpenter.sh/nodepool": "shared"}),
+                                               "spec": {"terminationGracePeriod": "10m"}}]},
         "namespaces": {"items": [{"metadata": meta("core")}, {"metadata": meta("zentrale")},
                                  {"metadata": meta("stream-probe", **{f"{PREFIX}/stream": "probe",
                                                                       f"{PREFIX}/lifecycle": "sleeping"})}]},
@@ -134,6 +135,23 @@ class Vorher(unittest.TestCase):
         reasons, _ = vorher(answers)
         self.assertEqual(kinds(reasons), ["instanz", "argocd", "pdb"])
 
+    def test_refuses_a_shared_claim_from_before_the_grace(self):
+        answers = installation()
+        del answers["nodeclaims.karpenter.sh"]["items"][0]["spec"]
+        reasons, _ = vorher(answers)
+        self.assertEqual(kinds(reasons), ["nodeclaim"])
+        self.assertIn("shared-x1y2z", reasons[0])
+        self.assertIn("Drift-Ersatz", reasons[0])
+
+    def test_namespace_left_by_a_deleted_stream_passes(self):
+        """The layer deletes a Stream only from detached and keeps its namespace with that last label (L SPEC 4.6)."""
+        answers = installation()
+        answers["namespaces"]["items"].append({"metadata": meta("stream-old", **{f"{PREFIX}/stream": "old",
+                                                                                f"{PREFIX}/lifecycle": "detached"})})
+        reasons, stand = vorher(answers)
+        self.assertEqual(reasons, [])
+        self.assertEqual(stand["streams"], {"old": "detached", "probe": "sleeping"})
+
     def test_refuses_without_pool_shared(self):
         reasons, _ = vorher(asleep())
         self.assertEqual(kinds(reasons), ["pool"])
@@ -159,13 +177,16 @@ class Leer(unittest.TestCase):
     def test_empty_once_pruned_and_drained(self):
         self.assertEqual(schlaf.leer(reader(asleep(), []), CELL), [])
 
-    def test_waits_until_empty_or_the_deadline(self):
-        clock = iter(range(0, 10 ** 6, schlaf.TAKT))
-        self.assertEqual(schlaf.warten("leer", "leer", lambda: schlaf.leer(reader(asleep(), []), CELL), 0,
-                                       now=lambda: next(clock), sleep=lambda _: None), 0)
-        clock = iter(range(0, 10 ** 6, schlaf.TAKT))
-        self.assertEqual(schlaf.warten("leer", "leer", lambda: schlaf.leer(reader(installation(), []), CELL), 0,
-                                       now=lambda: next(clock), sleep=lambda _: None), 1)
+    def test_waits_from_its_own_start_until_empty_or_the_deadline(self):
+        # A second run long after the first still gets its full time: the clock starts at the call.
+        late = 10 ** 6
+        clock = iter(range(late, late + 10 ** 6, schlaf.TAKT))
+        self.assertEqual(schlaf.leer_warten(reader(asleep(), []), CELL, now=lambda: next(clock), sleep=lambda _: None), 0)
+        asked = []
+        clock = iter(range(late, late + 10 ** 6, schlaf.TAKT))
+        self.assertEqual(schlaf.leer_warten(reader(installation(), asked), CELL, now=lambda: next(clock),
+                                            sleep=lambda _: None), 1)
+        self.assertGreater(len([c for c in asked if c[2] == "describe-instances"]), schlaf.FRIST // schlaf.TAKT - 2)
 
 
 class Wach(unittest.TestCase):

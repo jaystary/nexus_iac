@@ -45,10 +45,6 @@ kind: Namespace
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-3"
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     fabrik.example.org/agent: karpenter
     fabrik.example.org/factory: werk
@@ -523,10 +519,6 @@ kind: NetworkPolicy
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-3"
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     fabrik.example.org/agent: karpenter
     fabrik.example.org/factory: werk
@@ -661,10 +653,6 @@ kind: PodDisruptionBudget
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -743,10 +731,6 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
     eks.amazonaws.com/role-arn: arn:aws:iam::999988887777:role/nordwind-karpenter
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -66905,10 +66889,6 @@ kind: ClusterRole
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -66944,10 +66924,6 @@ kind: ClusterRole
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -66993,10 +66969,6 @@ kind: ClusterRole
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -67228,10 +67200,6 @@ kind: ClusterRoleBinding
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -67258,10 +67226,6 @@ kind: ClusterRoleBinding
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -67387,10 +67351,6 @@ kind: Role
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -67433,10 +67393,6 @@ kind: Role
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -67516,10 +67472,6 @@ kind: RoleBinding
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -67547,10 +67499,6 @@ kind: RoleBinding
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -67634,10 +67582,6 @@ kind: Service
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-2"
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -68138,11 +68082,6 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -68167,11 +68106,6 @@ spec:
       maxUnavailable: 1
   template:
     metadata:
-      annotations:
-        fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-        fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-        fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-        fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
       labels:
         app.kubernetes.io/instance: karpenter
         app.kubernetes.io/name: karpenter

@@ -487,6 +487,24 @@ class KarpenterDrainGuards(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stdout.splitlines(), ["core/no-status", "core/terminating-exited", "core-gateway/model-gateway-0"])
 
+    def test_asleep_throwaway_refuses_every_destroy_form(self):
+        """An installation with an end that sleeps is woken before its teardown (docs/SPEC.md 7.1): infra/root.hcl keeps
+        prevent_destroy, so tofu never runs and no override is written."""
+        asleep = self.tmp / "asleep-repo"
+        shutil.copytree(self.tree, asleep)
+        manifest = (asleep / MANIFEST).read_text(encoding="utf-8")
+        self.assertIn('  lebensdauer: "2099-12-31"\n', manifest)
+        (asleep / MANIFEST).write_text(manifest.replace('  lebensdauer: "2099-12-31"\n', '  lebensdauer: "2099-12-31"\n  betrieb: schlaf\n', 1),
+                                       encoding="utf-8")
+        for cmd in (["plan", "-destroy", "-lock=false"], ["apply", "-destroy"], ["destroy"]):
+            res = self.run_tg(asleep, *cmd)
+            self.assertNotEqual(res.returncode, 0, f"asleep throw-away nordwind allowed {cmd}")
+            self.assertIn("prevent_destroy", res.stderr)
+            self.assertNotIn("__ARGS__", res.stdout, f"{cmd} reached tofu")
+        res = self.run_tg(asleep, "plan", "-lock=false")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("__NO_OVERRIDE__", res.stdout)
+
     def test_terragrunt_lifts_prevent_destroy_and_forgets_addons_only_on_throwaway_destroy(self):
         hcl = strip_comments(TERRAGRUNT_HCL.read_text(encoding="utf-8"))
         self.assertRegex(

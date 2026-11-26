@@ -306,7 +306,9 @@ resource "helm_release" "host" {
         helm           = { releaseName = "host", values = yamlencode(merge(local.manifest, { derived = local.derived, rueck = local.rueck })) }
       }
       destination = { server = local.in_cluster }
-      syncPolicy  = local.sync
+      # Applies only what differs (Argo CD selective sync): on a wake that is NodePool shared, so no admission webhook of an
+      # unchanged object in an earlier wave can hold it back while its pod still waits for room (docs/SPEC.md 7.1).
+      syncPolicy = merge(local.sync, { syncOptions = concat(local.sync.syncOptions, ["ApplyOutOfSyncOnly=true"]) })
     }
   }] })]
 

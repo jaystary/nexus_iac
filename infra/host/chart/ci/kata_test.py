@@ -90,6 +90,13 @@ class KataAndSandboxedRender(unittest.TestCase):
         find_one(docs, "EC2NodeClass", "sandboxed")
         self.assertEqual(len(docs), len(load_docs(GOLDEN.read_text(encoding="utf-8"))) - 1)
 
+    def test_only_schlaf_drops_the_pool_and_a_typo_fails_the_render(self):
+        # With Prune=true a render that dropped the pool while awake would drain every shared node.
+        find_one(render_host(MANIFEST, ("--set", "spec.betrieb=wach")), "NodePool", "shared")
+        for typo in ("Schlaf", "sleep", "aus"):
+            with self.subTest(betrieb=typo), self.assertRaises(subprocess.CalledProcessError):
+                render_host(MANIFEST, ("--set", f"spec.betrieb={typo}"))
+
     def test_nested_virtualization_false_omits_cpu_options(self):
         docs = render_host(MANIFEST, ("--set", "spec.knoten.sandboxed.nestedVirtualization=false"))
         sandboxed = find_one(docs, "EC2NodeClass", "sandboxed")

@@ -27,7 +27,7 @@ exclude {
 }
 
 # Output-only root: safe to destroy on any teardown (0 managed resources).
-prevent_destroy = !include.root.locals.endet
+prevent_destroy = !include.root.locals.abbaubar
 
 dependency "cell" {
   config_path  = "../cell"

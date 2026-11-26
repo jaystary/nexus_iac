@@ -4,11 +4,13 @@
 usage:
   schlaf.py vorher INSTALLATION STAND_JSON        before infra/cell-addons applies schlaf: exit 1 with named reasons,
                                                   else writes the stand to STAND_JSON
-  schlaf.py leer INSTALLATION START               before infra/cell applies schlaf: waits until NodePool shared, every
-                                                  NodeClaim and every Karpenter node are gone (exit 0) or the deadline (exit 1)
+  schlaf.py leer INSTALLATION                     before infra/cell applies schlaf: waits until NodePool shared, every
+                                                  NodeClaim and every Karpenter node are gone (exit 0), or 45 minutes after
+                                                  its own start (exit 1); run again, it starts its clock again
   schlaf.py wach INSTALLATION STAND_JSON START    after both units applied wach: waits until all of the stand is back
-                                                  (exit 0) or the deadline (exit 1)
-START is the UTC epoch second taken before the first apply of the step. Reads only: `aws ... describe-*`, `kubectl get`;
+                                                  (exit 0) or the deadline (exit 1); START is the UTC epoch second taken
+                                                  before the apply of infra/cell
+Reads only: `aws ... describe-*`, `kubectl get`;
 no model. Standard library only. The database is the RDS instance of infra/datenbank (or the restored instance
 spec.datenbank.endpunkt): sleep leaves it running, waking finds it as before.
 """
@@ -165,6 +167,11 @@ def vorher(read, cell, db, prefix):
             reasons.append(f"stream: Pod {name(pod)} läuft noch")
     if SHARED not in pools(read):
         reasons.append(f"pool: NodePool {SHARED} fehlt (schläft infra/cell-addons schon?)")
+    # Karpenter copies terminationGracePeriod into a NodeClaim when it creates it; an older claim would drain without it.
+    for claim in items(read, "nodeclaims.karpenter.sh"):
+        if ((claim["metadata"].get("labels") or {}).get("karpenter.sh/nodepool") == SHARED
+                and not claim.get("spec", {}).get("terminationGracePeriod")):
+            reasons.append(f"nodeclaim: {claim['metadata']['name']} ohne terminationGracePeriod: auf den Drift-Ersatz warten")
     apps = items(read, "applications.argoproj.io", "-n", "argocd")
     for app in apps:
         if app.get("status", {}).get("operationState", {}).get("phase") == "Running":
@@ -239,12 +246,17 @@ def warten(step, done, probe, start, now=time.time, sleep=time.sleep):
             print(f"+{elapsed // 60}:{elapsed % 60:02d} offen: {len(missing)}", *missing, sep="\n  ")
             last = missing
         if not missing:
-            print(f"{step}: {done}, {elapsed // 60} min {elapsed % 60} s nach dem Start des Apply")
+            print(f"{step}: {done}, {elapsed // 60} min {elapsed % 60} s nach dem Start")
             return 0
         if elapsed >= FRIST:
             print(f"{step}: Frist von {FRIST // 60} min abgelaufen, {len(missing)} Punkt(e) offen", file=sys.stderr)
             return 1
         sleep(TAKT)
+
+
+def leer_warten(read, cell, now=time.time, sleep=time.sleep):
+    """leer every TAKT seconds; the deadline counts from this call, so a run after a time-out has its full time again."""
+    return warten("leer", "keine Karpenter-Knoten mehr", lambda: leer(read, cell), now(), now, sleep)
 
 
 def wach(read, cell, stand, start, prefix, now=time.time, sleep=time.sleep):
@@ -264,10 +276,8 @@ def db_of(cell, spec):
 
 
 def main(argv):
-    if len(argv) == 3 and argv[0] == "leer" and argv[2].isdigit() and re.fullmatch(r"[a-z][a-z0-9-]{0,19}[a-z0-9]", argv[1]):
-        cell = argv[1]
-        read = reader(cell, spec_of(cell)["region"])
-        return warten("leer", "keine Karpenter-Knoten mehr", lambda: leer(read, cell), int(argv[2]))
+    if len(argv) == 2 and argv[0] == "leer" and re.fullmatch(r"[a-z][a-z0-9-]{0,19}[a-z0-9]", argv[1]):
+        return leer_warten(reader(argv[1], spec_of(argv[1])["region"]), argv[1])
     if (len(argv) == 3 and argv[0] == "vorher" or len(argv) == 4 and argv[0] == "wach" and argv[3].isdigit()) and \
             re.fullmatch(r"[a-z][a-z0-9-]{0,19}[a-z0-9]", argv[1]):
         cell, path = argv[1], pathlib.Path(argv[2])

@@ -461,11 +461,13 @@ locals {
       # No pool of its own: the image index has amd64 and arm64, so any untainted node of the host takes it (docs/SPEC.md 4.1).
       podLabels = local.eso_labels
     }
-    image          = local.eso_image
-    webhook        = { image = local.eso_image, resources = local.eso_small }
-    certController = { image = local.eso_image, resources = local.eso_small }
-    resources      = { requests = { cpu = "25m", memory = "64Mi" }, limits = { memory = "256Mi" } }
-    # After a sleep the controller refreshes Argo CD's registry token before the pools return (docs/SPEC.md 7.1).
+    image = local.eso_image
+    # After a sleep each of the three must find room on the fresh system node before NodePool shared returns
+    # (docs/SPEC.md 7.1): the controller refreshes Argo CD's registry token, the webhook (failurePolicy Fail) admits the
+    # host chart's secret stores, the cert controller keeps the webhook's certificate.
+    webhook           = { image = local.eso_image, resources = local.eso_small, priorityClassName = "system-cluster-critical" }
+    certController    = { image = local.eso_image, resources = local.eso_small, priorityClassName = "system-cluster-critical" }
+    resources         = { requests = { cpu = "25m", memory = "64Mi" }, limits = { memory = "256Mi" } }
     priorityClassName = "system-cluster-critical"
     # A cluster-wide store could name any ServiceAccount and cross the per-namespace boundary. PushSecret is on only for the
     # takeover of running Secrets; the IAM role of a namespace may only create the named entries.

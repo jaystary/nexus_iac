@@ -31,9 +31,12 @@ locals {
 
   # This run tears down: destroy, or the plan of it (make abbauen-plan).
   zerstoeren = get_terraform_command() == "destroy" || contains(get_terraform_cli_args(), "-destroy")
+  # Asleep no node runs and the teardown's Karpenter drain cannot reach the cluster: such an installation is woken first
+  # (docs/SPEC.md 7.1), so every unit keeps prevent_destroy while spec.betrieb is schlaf.
+  abbaubar = local.endet && try(local.manifest.spec.betrieb, "wach") != "schlaf"
   # Lifts prevent_destroy of a root's named resources (its generate block abbau_override.tf) only while a throw-away
   # installation is torn down; every other run writes the literal true again.
-  abbau = local.endet && local.zerstoeren
+  abbau = local.abbaubar && local.zerstoeren
 
   # The state of a root: the installation's workspace, or the account's one state (konto). In an account of another owner
   # konto keeps its tag objects in the applying installation's workspace, beside nothing of that owner's states.
@@ -57,8 +60,8 @@ remote_state {
 # One directory per checkout (worktrees differ), per Cell and per unit.
 download_dir = "${get_env("HOME")}/.cache/terragrunt-units/${substr(sha1(get_repo_root()), 0, 8)}/${local.installation}/${path_relative_to_include()}"
 
-# A permanent Cell is never torn down; the IAM deny of infra/konto holds the same.
-prevent_destroy = !local.endet
+# A permanent Cell is never torn down, nor one asleep; the IAM deny of infra/konto holds the first.
+prevent_destroy = !local.abbaubar
 
 terraform {
   # Terragrunt runs every unit in a copy under its .terragrunt-cache; the roots read inputs beside them (../installationen,

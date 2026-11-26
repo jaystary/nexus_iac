@@ -113,7 +113,7 @@ output "nat_instance" {
   value = aws_instance.nat.id
 }
 
-# infra/installationen/schlaf.py reads it before and after a plan: a change to schlaf, or from it, is a sleep or wake plan.
+# A plan that changes it is a sleep or wake plan (docs/SPEC.md 7.1).
 output "betrieb" {
   value = local.betrieb
 }
