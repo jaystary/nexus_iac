@@ -237,8 +237,24 @@ locals {
     }, local.installation_core_adapters)
   }
 
+  # Optional monthly epic budget enforcement switch (SPEC.md 6.12, workspace layer SPEC.md 9.8, nexus-workspaces#137).
+  installation_budgets_cm = var.workspaces.budgets == null ? {} : (
+    var.workspaces.budgets.spendConfigMap == null ? {} : {
+      spendConfigMap = merge(
+        var.workspaces.budgets.spendConfigMap.namespace != null ? { namespace = var.workspaces.budgets.spendConfigMap.namespace } : {},
+        var.workspaces.budgets.spendConfigMap.name != null ? { name = var.workspaces.budgets.spendConfigMap.name } : {},
+      )
+    }
+  )
+  installation_budgets = var.workspaces.budgets == null ? {} : {
+    budgets = merge(
+      { required = var.workspaces.budgets.required },
+      length(try(local.installation_budgets_cm.spendConfigMap, {})) > 0 ? local.installation_budgets_cm : {},
+    )
+  }
+
   installation_doc = {
     schema       = "workspaces/v1"
-    installation = merge(local.installation_base, local.installation_declassifications, local.installation_connect, local.installation_core)
+    installation = merge(local.installation_base, local.installation_declassifications, local.installation_connect, local.installation_core, local.installation_budgets)
   }
 }

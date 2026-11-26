@@ -108,8 +108,16 @@ resource "helm_release" "installation" {
                   tag        = try(local.controller_image.tag, "")
                   digest     = try(local.controller_image.digest, "")
                 }
-                # The controller's two replicas prefer two hosts (the chart's anti-affinity); both on the system nodes.
+                # Spread the controller's two replicas one per system node (docs/SPEC.md 4.1, charts/installation >= 0.1.6, nexus-workspaces#139).
                 nodeSelector = local.basis
+                topologySpreadConstraints = [{
+                  maxSkew           = 1
+                  minDomains        = 2
+                  topologyKey       = "kubernetes.io/hostname"
+                  whenUnsatisfiable = "DoNotSchedule"
+                  nodeTaintsPolicy  = "Honor"
+                  matchLabelKeys    = ["pod-template-hash"]
+                }]
                 caBundles = merge(
                   { gitConfigMap = "git-ca" },
                   local.has_core ? { metricsConfigMap = "metrics-ca" } : {},

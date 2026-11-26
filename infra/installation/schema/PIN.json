@@ -1,6 +1,6 @@
 {
   "repo": "nexus-workspaces",
-  "commit": "7495077532acc264573cdad0ac8969b13b95253b",
+  "commit": "130b1552e1ab1a9b342af097eee091989c673cdd",
   "path": "schemas/installation.schema.json",
-  "sha256": "0c8c86df81e59df9f3d3ee6c394e67fc00e8e81b05caaef8fecd66864e66cd92"
+  "sha256": "fe0b7e656da5360637dce62f1f60748802f1cd57cf58ec98eb9c6a8d93ab5ff6"
 }
