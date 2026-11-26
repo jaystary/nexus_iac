@@ -1060,6 +1060,117 @@
                   "grund": {"type": "string", "description": "Why the lines are not this installation's.", "x-wirkung": {"kosten": "keine", "riskClass": null, "aenderbar": "jederzeit"}}
                 }
               }
+            },
+            "waehrung": {
+              "description": "Target currency of the daily and month-to-date epic cost statements (default USD, matching AWS CUR and hosted model price tables; docs/SPEC.md 6.12, Issue #108).",
+              "type": "string",
+              "enum": ["USD", "EUR"],
+              "default": "USD",
+              "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+            },
+            "wechselkurs": {
+              "description": "Optional explicit currency conversion rate (single entry or effective-dated list with distinct datum) when the cloud bill or model price table uses a different currency than spec.kosten.waehrung (fail-closed if a currency differs without a matching declared rate; Issue #108).",
+              "x-optional": true,
+              "x-wirkung": {"kosten": "none; scales converted statement totals deterministically without rewriting earlier effective dates", "riskClass": 2, "aenderbar": "jederzeit"},
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["von", "nach", "kurs", "quelle", "datum"],
+                  "properties": {
+                    "von": {"description": "Source ISO-4217 currency code.", "type": "string", "enum": ["USD", "EUR"], "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "nach": {"description": "Target ISO-4217 currency code (must differ from von).", "type": "string", "enum": ["USD", "EUR"], "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "kurs": {"description": "Positive conversion factor multiplying source currency into target currency.", "type": "number", "exclusiveMinimum": 0, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "quelle": {"description": "Declared provenance of the conversion rate (e.g. reference rate URL or policy note).", "type": "string", "pattern": "^[^\\r\\n\\t]{1,200}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "datum": {"description": "Effective UTC calendar date YYYY-MM-DD of the declared rate.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
+                  }
+                },
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["von", "nach", "kurs", "quelle", "datum"],
+                    "properties": {
+                      "von": {"type": "string", "enum": ["USD", "EUR"]},
+                      "nach": {"type": "string", "enum": ["USD", "EUR"]},
+                      "kurs": {"type": "number", "exclusiveMinimum": 0},
+                      "quelle": {"type": "string", "pattern": "^[^\\r\\n\\t]{1,200}$"},
+                      "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+                    }
+                  }
+                }
+              ]
+            },
+            "preise": {
+              "description": "Declared provider-neutral model price table (per model: single entry or effective-dated list with distinct datum; inputNano, cachedInputNano, outputNano in nano-currency per token, plus source and date; Issue #108). Joined on latest datum <= call timestamp so mid-month updates never rewrite prior days.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["waehrung", "modelle"],
+              "x-optional": true,
+              "x-wirkung": {"kosten": "none on the host; determines billed-equivalent model cost in daily and MTD epic statements", "riskClass": 2, "aenderbar": "jederzeit"},
+              "properties": {
+                "waehrung": {"description": "ISO-4217 currency code of the nano-unit model prices.", "type": "string", "enum": ["USD", "EUR"], "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                "modelle": {
+                  "description": "Map of model identifier to integer nano-currency prices per token (10^-9 currency/token; e.g. 0.30 USD/1M tokens = 300), either a single version or an effective-dated array.",
+                  "type": "object",
+                  "minProperties": 1,
+                  "propertyNames": {"type": "string", "pattern": "^[A-Za-z0-9._:/-]{1,128}$"},
+                  "additionalProperties": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["inputNano", "cachedInputNano", "outputNano", "quelle", "datum"],
+                        "properties": {
+                          "inputNano": {"type": "integer", "minimum": 0},
+                          "cachedInputNano": {"type": "integer", "minimum": 0},
+                          "outputNano": {"type": "integer", "minimum": 0},
+                          "quelle": {"type": "string", "pattern": "^[^\\r\\n\\t]{1,200}$"},
+                          "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+                        }
+                      },
+                      {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["inputNano", "cachedInputNano", "outputNano", "quelle", "datum"],
+                          "properties": {
+                            "inputNano": {"type": "integer", "minimum": 0},
+                            "cachedInputNano": {"type": "integer", "minimum": 0},
+                            "outputNano": {"type": "integer", "minimum": 0},
+                            "quelle": {"type": "string", "pattern": "^[^\\r\\n\\t]{1,200}$"},
+                            "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "x-wirkung": {"kosten": "none on the host", "riskClass": 2, "aenderbar": "jederzeit"}
+                }
+              }
+            },
+            "providerRechnungen": {
+              "description": "Optional monthly external model-provider invoices declared for comparison against table-priced model usage in the statement (Issue #106, workspace layer SPEC.md 9).",
+              "type": "array",
+              "x-optional": true,
+              "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["monat", "provider", "waehrung", "betrag", "quelle", "datum"],
+                "properties": {
+                  "monat": {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"},
+                  "provider": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+                  "waehrung": {"type": "string", "enum": ["USD", "EUR"]},
+                  "betrag": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,15})(\\.[0-9]{1,6})?$"},
+                  "quelle": {"type": "string", "pattern": "^[^\\r\\n\\t]{1,200}$"},
+                  "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+                }
+              }
             }
           }
         },
@@ -1395,6 +1506,7 @@
                       "decision-cut",
                       "decision-label",
                       "flows",
+                      "fold",
                       "gate",
                       "holds",
                       "lease-check",
@@ -1404,7 +1516,9 @@
                       "lift",
                       "link",
                       "mode",
+                      "project",
                       "publish",
+                      "records",
                       "replay-export",
                       "set-mode",
                       "signals",
@@ -1558,36 +1672,104 @@
               }
             },
             "models": {
-              "description": "Optional upstream LLM backend endpoints for hosted-models and self-hosted-models AgentgatewayBackends (spec.ai.provider) in core-gateway; absent targets RFC 2606 .invalid placeholders that fail closed.",
+              "description": "Optional provider-neutral upstream LLM backend endpoints and credential references for hosted-models and self-hosted-models AgentgatewayBackends (spec.ai.provider) in core-gateway (SPEC 4.11, 6.11, Issue #107). Absent targets RFC 2606 .invalid placeholders that fail closed with zero credential passthrough.",
               "type": "object",
               "additionalProperties": false,
               "x-optional": true,
-              "x-wirkung": {"kosten": "none on the host", "riskClass": 2, "aenderbar": "jederzeit"},
+              "x-wirkung": {"kosten": "0.40 USD/month per declared Secrets Manager container plus KMS Decrypt calls; upstream provider usage is billed by the declared provider", "riskClass": 2, "aenderbar": "jederzeit"},
               "properties": {
+                "maxRequestBytes": {
+                  "description": "Optional maximum request body size in bytes buffered fail-closed (HTTP 413) on the stream-mtls model gateway listener (e.g. 2097152 for 2 MiB; agentgateway global default is 2Mi).",
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 104857600,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none on the host", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
                 "hosted": {
-                  "description": "Upstream LLM host, port, and TLS toggle for AgentgatewayBackend/hosted-models.",
+                  "description": "Upstream hosted LLM provider endpoint, TLS toggle, optional token override, and mandatory gateway-held credential reference for AgentgatewayBackend/hosted-models (never passthrough).",
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["host", "port"],
+                  "required": ["host", "port", "auth"],
                   "x-optional": true,
-                  "x-wirkung": {"kosten": "none on the host", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "x-wirkung": {"kosten": "0.40 USD/month for one Secrets Manager container plus provider token charges", "riskClass": 2, "aenderbar": "jederzeit"},
                   "properties": {
-                    "host": {"description": "Upstream DNS hostname.", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "maxLength": 253, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "provider": {"description": "Neutral provider identifier recorded in model usage logs (e.g. an input slug; never hardcoded in code).", "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$", "default": "hosted", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "host": {"description": "Upstream DNS hostname (provider-neutral input).", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "maxLength": 253, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "port": {"description": "Upstream TCP port.", "type": "integer", "minimum": 1, "maximum": 65535, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                    "tls": {"description": "Originate TLS with SNI to the upstream host (default true; set false only for plaintext in-cluster services).", "type": "boolean", "default": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
+                    "tls": {"description": "Originate TLS with SNI to the upstream host (default true; set false only for plaintext in-cluster services).", "type": "boolean", "default": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "maxTokens": {"description": "Optional max_tokens request body override enforced by agentgateway policies.ai.overrides (e.g. 8192).", "type": "integer", "minimum": 1, "maximum": 1000000, "x-optional": true, "x-wirkung": {"kosten": "bounds per-call output tokens at the upstream provider", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "auth": {
+                      "description": "Gateway-held upstream credential attached by AgentgatewayBackend policies.auth.secretRef from a Secret synced by ESO in core-gateway from Secrets Manager container fabrik/<factory>/<installation>/core-gateway/<secretName> (value set out-of-band by the owner; never passthrough).",
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["secretName"],
+                      "x-wirkung": {"kosten": "0.40 USD/month for one Secrets Manager secret container under the installation KMS key", "riskClass": 3, "aenderbar": "jederzeit"},
+                      "properties": {
+                        "secretName": {"description": "Kubernetes Secret and Secrets Manager container leaf name under fabrik/<factory>/<installation>/core-gateway/<secretName>.", "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}},
+                        "key": {"description": "Key in the Secret and JSON property in Secrets Manager holding the credential (default Authorization, matching agentgateway secretRef default).", "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$", "default": "Authorization", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                        "header": {
+                          "description": "Optional custom upstream HTTP header location (default omitted: agentgateway writes Authorization: Bearer <value>).",
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["name"],
+                          "x-optional": true,
+                          "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                          "properties": {
+                            "name": {"description": "HTTP header name to inject the credential into.", "type": "string", "pattern": "^[A-Za-z0-9!#$%&'*+\\-.^_`|~]{1,256}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                            "prefix": {"description": "Optional prefix prepended to the credential value (e.g. 'Bearer ').", "type": "string", "pattern": "^[A-Za-z0-9._:/ -]{1,64}$", "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
+                          }
+                        }
+                      }
+                    }
                   }
                 },
                 "selfHosted": {
-                  "description": "Upstream LLM host, port, and TLS toggle for AgentgatewayBackend/self-hosted-models.",
+                  "description": "Upstream self-hosted LLM endpoint, TLS toggle, optional token override, and explicit auth mode (auth.none: true when unauthenticated inside the cluster, or auth.secretName when keyed; never passthrough).",
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["host", "port"],
+                  "required": ["host", "port", "auth"],
                   "x-optional": true,
-                  "x-wirkung": {"kosten": "none on the host", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "x-wirkung": {"kosten": "none on the host beyond the self-hosted workload itself", "riskClass": 2, "aenderbar": "jederzeit"},
                   "properties": {
+                    "provider": {"description": "Neutral provider identifier recorded in model usage logs (default self-hosted).", "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$", "default": "self-hosted", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "host": {"description": "Upstream DNS hostname (in-cluster <svc>.<ns>.svc[.cluster.local] or external).", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "maxLength": 253, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "port": {"description": "Upstream TCP port.", "type": "integer", "minimum": 1, "maximum": 65535, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                    "tls": {"description": "Originate TLS with SNI to the upstream host (default true; set false only for plaintext in-cluster services).", "type": "boolean", "default": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
+                    "tls": {"description": "Originate TLS with SNI to the upstream host (default true; set false only for plaintext in-cluster services).", "type": "boolean", "default": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "maxTokens": {"description": "Optional max_tokens request body override enforced by agentgateway policies.ai.overrides.", "type": "integer", "minimum": 1, "maximum": 1000000, "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "auth": {
+                      "description": "Explicit upstream auth for self-hosted-models: either {none: true} (no upstream credential; caller credentials are still stripped) or {secretName, key?, header?} synced by ESO in core-gateway.",
+                      "type": "object",
+                      "additionalProperties": false,
+                      "x-wirkung": {"kosten": "0.40 USD/month if secretName is declared; none for none: true", "riskClass": 3, "aenderbar": "jederzeit"},
+                      "properties": {
+                        "none": {"description": "Explicitly declare that the self-hosted backend requires no upstream credential (caller credentials are still stripped at the gateway).", "type": "boolean", "const": true, "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                        "secretName": {"description": "Kubernetes Secret and Secrets Manager container leaf name under fabrik/<factory>/<installation>/core-gateway/<secretName>.", "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", "x-optional": true, "x-wirkung": {"kosten": "0.40 USD/month", "riskClass": 3, "aenderbar": "jederzeit"}},
+                        "key": {"description": "Key in the Secret and JSON property in Secrets Manager holding the credential (default Authorization; valid only with secretName).", "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$", "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                        "header": {
+                          "description": "Optional custom upstream HTTP header location (valid only with secretName).",
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["name"],
+                          "x-optional": true,
+                          "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                          "properties": {
+                            "name": {"description": "HTTP header name to inject the credential into.", "type": "string", "pattern": "^[A-Za-z0-9!#$%&'*+\\-.^_`|~]{1,256}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                            "prefix": {"description": "Optional prefix prepended to the credential value.", "type": "string", "pattern": "^[A-Za-z0-9._:/ -]{1,64}$", "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
+                          }
+                        }
+                      },
+                      "oneOf": [
+                        {
+                          "required": ["none"],
+                          "not": {"anyOf": [{"required": ["secretName"]}, {"required": ["key"]}, {"required": ["header"]}]}
+                        },
+                        {
+                          "required": ["secretName"],
+                          "not": {"required": ["none"]}
+                        }
+                      ]
+                    }
                   }
                 }
               }

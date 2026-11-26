@@ -5,6 +5,10 @@
 {{- $labels := dict "fabrik.example.org/agent" "kosten-publisher" "fabrik.example.org/factory" $.Values.installation.factory "fabrik.example.org/installation" $.Values.installation.name "fabrik.example.org/stream" "plattform" "fabrik.example.org/task" "t-1125-kosten" }}
 {{- $eingabe := dict "installation" $.Values.installation.name "factory" $.Values.installation.factory "account" ($.Values.installation.konto | toString) "region" $.Values.installation.region "natTyp" ($.Values.spec.natTyp | default "t4g.nano") "deklaration" (printf "https://forgejo.zentrale.svc.cluster.local:8444/%s.git" $.Values.spec.git.declarationRepo) "zeitplan" .zeitplan }}
 {{- with .curAusschluesse }}{{ $_ := set $eingabe "cur_exclusions" . }}{{ end }}
+{{- with .waehrung }}{{ $_ := set $eingabe "waehrung" . }}{{ end }}
+{{- with .wechselkurs }}{{ $_ := set $eingabe "wechselkurs" . }}{{ end }}
+{{- with .preise }}{{ $_ := set $eingabe "preise" . }}{{ end }}
+{{- with .providerRechnungen }}{{ $_ := set $eingabe "provider_rechnungen" . }}{{ end }}
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -51,6 +55,13 @@ spec:
         - ports:
             - port: "80"
               protocol: TCP
+    # Kubernetes API server for single-writer upsert of ConfigMap/kosten/workspace-epic-spend (Issue #108).
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: zentrale
@@ -79,6 +90,41 @@ metadata:
   labels:
     {{- toYaml $labels | nindent 4 }}
 automountServiceAccountToken: false
+---
+# Single-writer RBAC in namespace kosten for the MTD epic spend handoff ConfigMap (Issue #108):
+# workspace-controller reads ConfigMap/kosten/workspace-epic-spend without holding cloud credentials;
+# kosten-publisher cannot read or modify any other ConfigMap or any Secret.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kosten-publisher-spend
+  namespace: kosten
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [workspace-epic-spend]
+    verbs: [get, update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kosten-publisher-spend
+  namespace: kosten
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kosten-publisher-spend
+subjects:
+  - kind: ServiceAccount
+    name: kosten-publisher
+    namespace: kosten
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -116,7 +162,8 @@ spec:
             {{- toYaml $labels | nindent 12 }}
         spec:
           serviceAccountName: kosten-publisher
-          automountServiceAccountToken: false
+          # Mounted strictly on the publisher pod so it can upsert ConfigMap/kosten/workspace-epic-spend (Role/kosten-publisher-spend).
+          automountServiceAccountToken: true
           restartPolicy: Never
           nodeSelector:
             {{ include "host.basis" . }}

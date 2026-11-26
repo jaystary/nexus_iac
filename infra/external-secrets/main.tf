@@ -66,8 +66,13 @@ locals {
   has_core               = try(local.spec.core, null) != null
   kern_views_key_name    = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
   kern_views_key_version = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
-  rds_instanz            = "arn:aws:rds:${local.spec.region}:${local.spec.account}:db:${local.installation}-zentrale"
-  oidc                   = trimprefix(data.aws_eks_cluster.cell.identity[0].oidc[0].issuer, "https://")
+  core_gateway_model_secrets = local.has_core ? toset(compact([
+    try(local.spec.core.models.hosted.auth.secretName, ""),
+    try(local.spec.core.models.selfHosted.auth.secretName, ""),
+  ])) : toset([])
+  core_gateway_model_prefix = "fabrik/${local.spec.factory}/${local.installation}/core-gateway/"
+  rds_instanz               = "arn:aws:rds:${local.spec.region}:${local.spec.account}:db:${local.installation}-zentrale"
+  oidc                      = trimprefix(data.aws_eks_cluster.cell.identity[0].oidc[0].issuer, "https://")
   tags = {
     "fabrik.example.org/installation" = local.installation
     "fabrik.example.org/typ"          = local.spec.typ
@@ -146,6 +151,17 @@ data "aws_eks_cluster" "cell" {
     precondition {
       condition     = !local.has_core || (floor(local.kern_views_key_version) == local.kern_views_key_version && local.kern_views_key_version >= 1)
       error_message = "spec.core.viewsKeyVersion must be an integer of at least 1."
+    }
+    precondition {
+      condition = length(local.core_gateway_model_secrets) == 0 || (
+        contains(keys(local.eingabe.namensraeume), "core-gateway") &&
+        alltrue([for n in local.core_gateway_model_secrets :
+          !contains(keys(local.secrets), "core-gateway/${n}") &&
+          !contains(keys(local.erzeugen), "core-gateway/${n}") &&
+          !contains(try(local.uebernahme["core-gateway"], []), n)
+        ])
+      )
+      error_message = "With spec.core.models auth.secretName declared, namensraeume must include core-gateway and must not duplicate model secret names in namensraeume, uebernahme, or erzeugen (containers owned declaratively by this root)."
     }
   }
 }
@@ -228,6 +244,20 @@ resource "aws_iam_policy" "leser" {
           "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.kern_views_key[0].arn
         }
       }
+    }] : [],
+    length(local.core_gateway_model_secrets) > 0 && each.key == "core-gateway" ? [{
+      # core-gateway model provider secret containers are encrypted under the installation's KMS key (ebs_key_arn);
+      # grant kms:Decrypt strictly through Secrets Manager for those exact secret ARNs only (Issue #107).
+      Sid      = "DecryptCoreGatewayModelSecrets"
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt"]
+      Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"
+          "kms:EncryptionContext:SecretARN" = [for k in sort(tolist(local.core_gateway_model_secrets)) : aws_secretsmanager_secret.core_gateway_model[k].arn]
+        }
+      }
   }] : []) })
 }
 
@@ -307,6 +337,18 @@ resource "aws_secretsmanager_secret_version" "kern_views_key" {
   secret_id                = aws_secretsmanager_secret.kern_views_key[0].id
   secret_string_wo         = jsonencode({ key = sha256(ephemeral.aws_secretsmanager_random_password.kern_views_key[0].random_password) })
   secret_string_wo_version = local.kern_views_key_version
+}
+
+# Model provider credential containers for core-gateway (Issue #107): empty KMS-encrypted Secrets Manager containers
+# whose values the installation owner sets out-of-band in one command (tools/ausrollen/ausserhalb-iac.md). Zero
+# secret values ever enter OpenTofu state, code, or logs.
+resource "aws_secretsmanager_secret" "core_gateway_model" {
+  for_each                = local.core_gateway_model_secrets
+  name                    = "${local.core_gateway_model_prefix}${each.key}"
+  description             = "Model provider credential for core-gateway in ${local.installation} (Issue #107); value set out-of-band by owner."
+  kms_key_id              = data.terraform_remote_state.cell[0].outputs.ebs_key_arn
+  recovery_window_in_days = var.endet ? 0 : 7
+  tags                    = merge(local.tags, { "fabrik.example.org/namespace" = "core-gateway" })
 }
 
 output "rollen" {

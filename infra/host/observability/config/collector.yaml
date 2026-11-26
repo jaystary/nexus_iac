@@ -25,6 +25,18 @@ receivers:
         max_request_body_size: 1048576
         read_timeout: 3s
         write_timeout: 3s
+{{- if .Values.costBucket }}
+  # Dedicated gateway-only OTLP/HTTP receiver for per-call model usage logs (SPEC 6.12, Issue #106):
+  # NetworkPolicy restricts TCP 4321 strictly to core-gateway/model-gateway, and k8sattributes + filter verify peer identity.
+  otlp/gateway_logs:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4321
+        include_metadata: false
+        max_request_body_size: 1048576
+        read_timeout: 3s
+        write_timeout: 3s
+{{- end }}
 {{- end }}
   prometheus:
     config:
@@ -262,6 +274,70 @@ processors:
       - context: resource
         statements:
           - 'keep_keys(attributes, ["factory", "cell", "stream", "k8s.namespace.name"])'
+{{- if .Values.costBucket }}
+  # Model usage logs pipeline processors (Issue #106): verify sender pod IP is core-gateway/model-gateway,
+  # enforce strict attribute allow-list (never agent, user, person, path, or client IP), and format JSON-lines body for S3.
+  transform/strip-model-usage-peer:
+    error_mode: propagate
+    log_statements:
+      - context: resource
+        statements:
+          - 'delete_key(attributes, "k8s.namespace.name")'
+          - 'delete_key(attributes, "gateway.name")'
+          - 'delete_key(attributes, "factory")'
+          - 'delete_key(attributes, "cell")'
+  k8sattributes/model_usage:
+    auth_type: serviceAccount
+    passthrough: false
+    pod_association:
+      - sources:
+          - from: connection
+    extract:
+      metadata:
+        - k8s.namespace.name
+      labels:
+        - tag_name: gateway.name
+          key: gateway.networking.k8s.io/gateway-name
+          from: pod
+  filter/model_usage:
+    error_mode: propagate
+    logs:
+      log_record:
+        - 'resource.attributes["k8s.namespace.name"] != "core-gateway"'
+        - 'resource.attributes["gateway.name"] != "model-gateway"'
+        - 'attributes["stream"] == nil or not IsMatch(attributes["stream"], "^[a-z][a-z0-9-]{0,62}$")'
+  transform/model_usage:
+    error_mode: propagate
+    log_statements:
+      - context: log
+        statements:
+          - 'set(body, {})'
+          - 'set(body["factory"], {{ .Values.factory | quote }})'
+          - 'set(body["cell"], {{ .Values.installation | required "installation is the name of the installation" | quote }})'
+          - 'set(body["stream"], attributes["stream"])'
+          - 'set(body["invocation_id"], UUID())'
+          - 'set(body["occurred_at"], attributes["occurred_at"]) where attributes["occurred_at"] != nil and attributes["occurred_at"] != ""'
+          - 'set(body["occurred_at"], FormatTime(time, "%Y-%m-%dT%H:%M:%SZ")) where body["occurred_at"] == nil or body["occurred_at"] == ""'
+          - 'set(body["provider"], attributes["provider"]) where attributes["provider"] != nil'
+          - 'set(body["backend"], attributes["backend"]) where attributes["backend"] != nil'
+          - 'set(body["model"], attributes["model"]) where attributes["model"] != nil'
+          - 'set(body["response_model"], attributes["response_model"]) where attributes["response_model"] != nil'
+          - 'set(body["input_tokens"], attributes["input_tokens"]) where attributes["input_tokens"] != nil'
+          - 'set(body["input_inclusive_tokens"], attributes["input_inclusive_tokens"]) where attributes["input_inclusive_tokens"] != nil'
+          - 'set(body["cached_input_tokens"], attributes["cached_input_tokens"]) where attributes["cached_input_tokens"] != nil'
+          - 'set(body["output_tokens"], attributes["output_tokens"]) where attributes["output_tokens"] != nil'
+          - 'set(body["tokens"], attributes["tokens"]) where attributes["tokens"] != nil'
+          - 'set(body["streaming"], attributes["streaming"]) where attributes["streaming"] != nil'
+          - 'set(body["http_status"], attributes["http_status"]) where attributes["http_status"] != nil'
+          - 'keep_keys(attributes, ["occurred_at", "stream", "provider", "backend", "model", "response_model", "input_tokens", "input_inclusive_tokens", "cached_input_tokens", "output_tokens", "tokens", "streaming", "http_status"])'
+      - context: resource
+        statements:
+          - 'keep_keys(attributes, ["k8s.namespace.name", "gateway.name"])'
+  batch/model_usage:
+    timeout: 15s
+    send_batch_size: 200
+    send_batch_max_size: 200
+{{- end }}
 {{- end }}
 exporters:
   prometheus_remote_write/mimir:
@@ -292,6 +368,18 @@ exporters:
     target_info: {enabled: false}
     translation_strategy: UnderscoreEscapingWithoutSuffixes
     max_batch_request_parallelism: 1
+{{- if .Values.costBucket }}
+  awss3/model_usage:
+    s3uploader:
+      region: {{ required "costRegion is required when costBucket is set" .Values.costRegion | quote }}
+      s3_bucket: {{ .Values.costBucket | quote }}
+      s3_prefix: model-usage
+      s3_partition_format: "BILLING_PERIOD=%Y-%m"
+      s3_partition_timezone: UTC
+      file_prefix: gw-
+      compression: gzip
+    marshaler: body
+{{- end }}
 {{- end }}
 service:
   telemetry:
@@ -311,4 +399,10 @@ service:
       receivers: [otlp/core]
       processors: [memory_limiter, transform/strip-client-stream, k8sattributes/stream, resource/core, transform/bound-core-attrs]
       exporters: [prometheus_remote_write/mimir_core]
+{{- if .Values.costBucket }}
+    logs/model_usage:
+      receivers: [otlp/gateway_logs]
+      processors: [memory_limiter, transform/strip-model-usage-peer, k8sattributes/model_usage, filter/model_usage, transform/model_usage, batch/model_usage]
+      exporters: [awss3/model_usage]
+{{- end }}
 {{- end }}

@@ -336,6 +336,16 @@ spec:
           app.kubernetes.io/component: node
           app.kubernetes.io/name: nexus-kernel
   - ports:
+    - port: 4321
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: observability
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: otel-collector
+  - ports:
     - port: 53
       protocol: UDP
     - port: 53
@@ -67417,6 +67427,38 @@ rules:
 ---
 # Source: host-chart/templates/host.yaml
 apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  labels:
+    fabrik.example.org/agent: kosten-publisher
+    fabrik.example.org/factory: werk
+    fabrik.example.org/installation: nordwind
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-kosten
+  name: kosten-publisher-spend
+  namespace: kosten
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - create
+- apiGroups:
+  - ""
+  resourceNames:
+  - workspace-epic-spend
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - update
+  - patch
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   annotations:
@@ -67519,6 +67561,29 @@ subjects:
 - kind: ServiceAccount
   name: karpenter
   namespace: karpenter
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  labels:
+    fabrik.example.org/agent: kosten-publisher
+    fabrik.example.org/factory: werk
+    fabrik.example.org/installation: nordwind
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-kosten
+  name: kosten-publisher-spend
+  namespace: kosten
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kosten-publisher-spend
+subjects:
+- kind: ServiceAccount
+  name: kosten-publisher
+  namespace: kosten
 ---
 # Source: host-chart/templates/host.yaml
 ---
@@ -68271,7 +68336,7 @@ spec:
             fabrik.example.org/stream: plattform
             fabrik.example.org/task: t-1125-kosten
         spec:
-          automountServiceAccountToken: false
+          automountServiceAccountToken: true
           containers:
           - args:
             - /etc/kosten/eingabe.json
@@ -68345,8 +68410,6 @@ spec:
       host: hosted-models.core-gateway.invalid
       port: 443
   policies:
-    auth:
-      passthrough: {}
     tls:
       sni: hosted-models.core-gateway.invalid
 ---
@@ -68371,8 +68434,6 @@ spec:
       host: self-hosted-models.core-gateway.invalid
       port: 443
   policies:
-    auth:
-      passthrough: {}
     tls:
       sni: self-hosted-models.core-gateway.invalid
 ---
@@ -68527,6 +68588,106 @@ spec:
           value: '"https"'
 ---
 # Source: host-chart/templates/host.yaml
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: werk
+    fabrik.example.org/installation: nordwind
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+  name: model-gateway-ingress-guards
+  namespace: core-gateway
+spec:
+  strategy:
+    inheritance: Override
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: model-gateway
+    sectionName: stream-mtls
+  traffic:
+    headerModifiers:
+      request:
+        remove:
+        - authorization
+        - x-api-key
+        - api-key
+        - x-request-id
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: werk
+    fabrik.example.org/installation: nordwind
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+  name: model-gateway-access-log
+  namespace: core-gateway
+spec:
+  frontend:
+    accessLog:
+      otlp:
+        attributes:
+          add:
+          - expression: 'has(source.spiffeId) && source.spiffeId.startsWith(''spiffe://nordwind.example.org/stream/'')
+              && size(source.spiffeId.stripPrefix(''spiffe://nordwind.example.org/stream/''))
+              > 0 && !source.spiffeId.stripPrefix(''spiffe://nordwind.example.org/stream/'').contains(''/'')
+              ? source.spiffeId.stripPrefix(''spiffe://nordwind.example.org/stream/'')
+              : '''''
+            name: stream
+          - expression: 'has(backend.name) ? backend.name : '''''
+            name: backend
+          - expression: 'has(backend.name) && backend.name.contains(''self-hosted-models'')
+              ? ''self-hosted'' : (has(backend.name) && backend.name.contains(''hosted-models'')
+              ? ''hosted'' : (has(llm.provider) ? llm.provider : ''unknown''))'
+            name: provider
+          - expression: 'has(llm.requestModel) ? llm.requestModel : '''''
+            name: model
+          - expression: 'has(llm.responseModel) ? llm.responseModel : (has(llm.requestModel)
+              ? llm.requestModel : '''')'
+            name: response_model
+          - expression: 'has(llm.inputTokens) ? llm.inputTokens : 0'
+            name: input_inclusive_tokens
+          - expression: 'has(llm.cachedInputTokens) ? llm.cachedInputTokens : 0'
+            name: cached_input_tokens
+          - expression: 'has(llm.inputTokens) ? (has(llm.cachedInputTokens) && llm.inputTokens
+              >= llm.cachedInputTokens ? llm.inputTokens - llm.cachedInputTokens :
+              llm.inputTokens) : 0'
+            name: input_tokens
+          - expression: 'has(llm.outputTokens) ? llm.outputTokens : 0'
+            name: output_tokens
+          - expression: '(has(llm.inputTokens) ? llm.inputTokens : 0) + (has(llm.outputTokens)
+              ? llm.outputTokens : 0)'
+            name: tokens
+          - expression: 'has(llm.streaming) ? llm.streaming : false'
+            name: streaming
+          - expression: 'has(response.code) ? response.code : 0'
+            name: http_status
+          - expression: 'has(request.startTime) ? string(request.startTime) : '''''
+            name: occurred_at
+          remove:
+          - http.path
+          - url.path
+          - url.full
+          - source.address
+          - client.address
+          - user_agent.original
+        filter: has(llm.requestModel) || has(llm.responseModel) || has(llm.provider)
+        path: /v1/logs
+        protocol: HTTP
+        url: http://otel-collector.observability.svc.cluster.local:4321
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: model-gateway
+    sectionName: stream-mtls
+---
+# Source: host-chart/templates/host.yaml
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -68616,12 +68777,13 @@ spec:
               operator: Exists
         declarations:
           gate:
-            digest: sha256:cc484fe183e059af358c29c3c290cd013e656709a18c1894b647aa259165dd8c
+            digest: sha256:dd2aade7029cbabe9851aff64e6d9fbec78fb0bf8524bdfd04be59bdc728b1b5
             rules:
               classes:
                 adapters/*/adapter.yaml: 3
                 adapters/*/binding.json: 2
                 adapters/*/keys.json: 2
+                budgets.yaml: 3
                 enterprise/*: 3
                 installation.yaml: 3
                 kernel/enterprise.generated.yaml: 2
@@ -68855,6 +69017,8 @@ spec:
         controllerNamespace: ws-ctrl
         coreEnabled: true
         coreNamespace: core
+        costBucket: nordwind-999988887777-kosten
+        costRegion: eu-central-1
         enableRuntime: true
         factory: werk
         installation: nordwind
@@ -69084,6 +69248,12 @@ spec:
     toPorts:
     - ports:
       - port: "80"
+        protocol: TCP
+  - toEntities:
+    - kube-apiserver
+    toPorts:
+    - ports:
+      - port: "443"
         protocol: TCP
   - toEndpoints:
     - matchLabels:

@@ -1,0 +1,109 @@
+{{- /* External Secrets Operator access and model provider credentials for namespace core-gateway (SPEC 4.11, 6.8, Issue #107).
+     Rendered strictly when spec.core.models.{hosted,selfHosted} declares at least one auth.secretName.
+     Secrets Manager containers under fabrik/<factory>/<installation>/core-gateway/<secretName> are created empty by
+     infra/external-secrets under the installation's KMS key (ebs_key_arn); the owner sets each value out-of-band in one
+     command, and ESO projects it into namespace core-gateway only (never into any Stream namespace or pod). */ -}}
+{{- if .Values.spec.core }}
+{{- $models := .Values.spec.core.models | default dict }}
+{{- $secrets := dict }}
+{{- range $backend := list ($models.hosted | default dict) ($models.selfHosted | default dict) }}
+{{- $auth := $backend.auth | default dict }}
+{{- if $auth.secretName }}
+{{- $key := $auth.key | default "Authorization" }}
+{{- if and (hasKey $secrets $auth.secretName) (ne (index $secrets $auth.secretName) $key) }}
+{{- fail (printf "spec.core.models reuses secretName %q with conflicting keys (%q vs %q)" $auth.secretName (index $secrets $auth.secretName) $key) }}
+{{- end }}
+{{- $_ := set $secrets $auth.secretName $key }}
+{{- end }}
+{{- end }}
+{{- if gt (len $secrets) 0 }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-secrets
+  namespace: core-gateway
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.installation.konto }}:role/{{ .Values.installation.name }}-eso-core-gateway
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: external-secrets-token
+  namespace: core-gateway
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [external-secrets]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: external-secrets-token
+  namespace: core-gateway
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: external-secrets-token
+subjects:
+  - kind: ServiceAccount
+    name: external-secrets
+    namespace: external-secrets
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: secrets-manager
+  namespace: core-gateway
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+      region: {{ .Values.installation.region }}
+      auth:
+        jwt:
+          serviceAccountRef:
+            name: external-secrets
+{{- range $secName := sortAlpha (keys $secrets) }}
+{{- $secKey := index $secrets $secName }}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $secName | quote }}
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: {{ $secName | quote }}
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ $.Values.installation.factory }}
+          fabrik.example.org/installation: {{ $.Values.installation.name }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1125-core
+      data:
+        {{ $secKey | quote }}: '{{ `{{ .credential }}` }}'
+  data:
+    - secretKey: credential
+      remoteRef:
+        key: {{ printf "%s/core-gateway/%s" $.Values.installation.secretPraefix $secName | quote }}
+        property: {{ $secKey | quote }}
+{{- end }}
+{{- end }}
+{{- end }}

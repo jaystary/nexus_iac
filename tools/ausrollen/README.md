@@ -13,6 +13,10 @@ units that include `infra/root.hcl`).
 - `vergleich.py`: compares a rolled-out installation read-only with another by the list `infra/ausrollen-vergleich.yaml`.
   A `tofu` check reads a unit's state through Terragrunt (`terragrunt run --no-auto-init`), so with the workspace and
   data directory of `infra/root.hcl`.
+- `person_check.py` (+ `person_check_test.py`, `person_check_app.yaml`): synthetic person login check through the entry
+  gateway (connect page, PKCE S256 login at Keycloak, kubeconfig secret scan, Stream API access/refusal, optional lead
+  FGAP v2 read-only audit, and optional Stream application walk behind `apps-login`; Issue #111). Its 69-check offline
+  self-test runs in `make pre-ci`.
 - `children.py`, `render_check.py`, `valuesobject.py`, `otelcol_validate.py`, `schluessel_test.py`: the offline render
   checks of `make pre-ci` (`docs/testing.md`).
 

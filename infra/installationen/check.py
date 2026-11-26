@@ -251,7 +251,13 @@ def schema_findings(schema, path="$"):
         p = f"{path}.{name}"
         if not f.get("description"):
             out.append(f"{p}: description missing")
-        if not (any(k in f for k in WERTE) or f.get("type") in ("object", "array", "boolean")):
+        one_of = f.get("oneOf")
+        one_of_ok = (
+            isinstance(one_of, list)
+            and bool(one_of)
+            and all(isinstance(b, dict) and (any(k in b for k in WERTE) or b.get("type") in ("object", "array", "boolean")) for b in one_of)
+        )
+        if not (any(k in f for k in WERTE) or f.get("type") in ("object", "array", "boolean") or one_of_ok):
             out.append(f"{p}: no allowed values (enum, const, pattern, minimum, maximum, format)")
         if not (name in schema.get("required", []) or "default" in f or f.get("x-optional")):
             out.append(f"{p}: neither required, default nor x-optional")
@@ -266,6 +272,10 @@ def schema_findings(schema, path="$"):
             if w.get("aenderbar") not in AENDERBAR:
                 out.append(f"{p}: x-wirkung.aenderbar must be one of {AENDERBAR}")
         out += schema_findings(f, p)
+        if isinstance(one_of, list):
+            for idx, branch in enumerate(one_of):
+                if isinstance(branch, dict):
+                    out += schema_findings(branch, f"{p}[oneOf:{idx}]")
     return out
 
 
@@ -378,14 +388,14 @@ OPERATOR_FACTORY_CALLS = frozenset({
     "mode", "set-mode", "signals", "stream-open", "stream-quiesce", "stream-resume",
 })
 OPERATOR_FACTORY_TASK_CALLS = frozenset({"budget", "budgets", "usage-append"})
-OPERATOR_CAP_CALLS = frozenset({"link", "withdraw"})
+OPERATOR_CAP_CALLS = frozenset({"fold", "link", "project", "records", "withdraw"})
 OPERATOR_CAP_XOR_FACTORY_CALLS = frozenset({"lift", "stop"})
 OPERATOR_DECISION_OBJ_CALLS = frozenset({"decision-ask", "decision-calibrate", "decision-label"})
 OPERATOR_GATE_KINDS = frozenset({"code", "pointer", "authority", "pin"})
 
 
 OPERATOR_STREAM_ADMITTED_CALLS = frozenset({
-    "budget", "budgets", "flows", "lift", "replay-export", "signals", "stop",
+    "budget", "budgets", "flows", "fold", "lift", "project", "records", "replay-export", "signals", "stop",
     "stream-open", "stream-quiesce", "stream-resume", "usage-append",
 })
 # Reserved host and Kubernetes namespaces that W1 binding adapter names must never collide with (SPEC 4.11, Issue #49).
@@ -411,6 +421,7 @@ D21_W2_GATE_CLASS_FLOORS = (
     ("tombstones.yaml", 3),
     ("enterprise/*", 3),
     ("kernel/enterprise.generated.yaml", 2),
+    ("budgets.yaml", 3),
 )
 W1_ADAPTER_GATE_CLASS_FLOORS = (
     ("adapters/*/adapter.yaml", 3),
@@ -500,6 +511,12 @@ def _parse_rfc3339_z(value):
     return int(dt.timestamp()) * 1_000 + frac_ms
 
 
+def _parse_calendar_date(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError(f"{value!r} is not a YYYY-MM-DD calendar date")
+    return datetime.date.fromisoformat(value)
+
+
 def sandboxed_family_check(prefix, sandboxed, strict_types=False):
     """Validate spec.knoten.sandboxed families against nestedVirtualization; return (nested, supported_families, findings)."""
     if not isinstance(sandboxed, dict):
@@ -533,6 +550,14 @@ def layer_schema_supports_core_adapters(schema_path=None):
     path = LAYER_SCHEMA if schema_path is None else pathlib.Path(schema_path)
     schema = json.loads(path.read_text(encoding="utf-8"))
     return isinstance(dig(schema, "properties", "installation", "properties", "core", "properties", "adapters"), dict)
+
+
+def layer_schema_supports_gateway_appproject(schema_path=None):
+    """True once the pinned layer schema includes installation.budgets (landing alongside AppProject/workspace-gateway,
+    which removes Secrets, Jobs, Services, and RBAC in core-gateway from AppProject/workspace-host)."""
+    path = LAYER_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    return isinstance(dig(schema, "properties", "installation", "properties", "budgets"), dict)
 
 
 def kernel_pin_commit():
@@ -721,6 +746,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(f"{name}: spec.workspaces.connect.hostname label {label!r} collides with spec.identity.streams")
             elif c_host is None and "connect" in streams:
                 out.append(f"{name}: default connect hostname label 'connect' collides with spec.identity.streams; set spec.workspaces.connect.hostname")
+    if "unzugeordnet" in (dig(spec, "identity", "streams") or []):
+        out.append(f"{name}: spec.identity.streams must not use reserved ledger sentinel 'unzugeordnet'")
     core = spec.get("core")
     if isinstance(core, dict):
         k_aud = core.get("kernelAudience")
@@ -953,12 +980,28 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(f"{name}: spec.core.signer.endpoint {signer['endpoint']!r} must target <service>.<namespace>.svc[.cluster.local]")
         models = core.get("models")
         if isinstance(models, dict):
+            gateway_isolated = layer_schema_supports_gateway_appproject()
             for m_key in ("hosted", "selfHosted"):
-                m_host = dig(models, m_key, "host")
-                if isinstance(m_host, str) and (m_host.endswith(".svc") or m_host.endswith(".svc.cluster.local")):
+                m_cfg = models.get(m_key)
+                if not isinstance(m_cfg, dict):
+                    continue
+                m_host = m_cfg.get("host")
+                in_cluster = isinstance(m_host, str) and (m_host.endswith(".svc") or m_host.endswith(".svc.cluster.local"))
+                if in_cluster:
                     m_parts = m_host.split(".")
                     if not ((len(m_parts) == 3 and m_parts[2] == "svc") or (len(m_parts) == 5 and m_parts[2:] == ["svc", "cluster", "local"])):
                         out.append(f"{name}: spec.core.models.{m_key}.host {m_host!r} must target <service>.<namespace>.svc[.cluster.local]")
+                m_auth = m_cfg.get("auth")
+                has_secret = isinstance(m_auth, dict) and bool(m_auth.get("secretName"))
+                if has_secret and not gateway_isolated:
+                    pin_commit = layer_pin_commit()
+                    out.append(
+                        f"{name}: spec.core.models.{m_key}.auth.secretName is refused until the pinned layer "
+                        f"(infra/installation/schema/PIN.json, commit {pin_commit}) isolates core-gateway under "
+                        "AppProject/workspace-gateway"
+                    )
+                if not in_cluster and m_cfg.get("tls") is False and has_secret:
+                    out.append(f"{name}: spec.core.models.{m_key} refuses tls=false with auth.secretName on external host {m_host!r}")
         ctrl_ns = dig(spec, "workspaces", "controller", "namespace")
         if ctrl_ns in ("core", "core-gateway"):
             out.append(f"{name}: spec.workspaces.controller.namespace {ctrl_ns!r} collides with reserved core namespaces")
@@ -1004,6 +1047,83 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                         f"{name}: spec.core.gate.rules.classes[{cls_key!r}] must be >= {min_cls} "
                         "when W1 binding adapters (spec.core.adapters / spec.core.adapterChart) are enabled"
                     )
+    kosten = spec.get("kosten")
+    if isinstance(kosten, dict):
+        target_ccy = kosten.get("waehrung", "USD")
+        fx_raw = kosten.get("wechselkurs")
+        fx_list = [fx_raw] if isinstance(fx_raw, dict) else (fx_raw if isinstance(fx_raw, list) else [])
+        fx_pair = None
+        seen_fx_dates = set()
+        for idx, fx in enumerate(fx_list):
+            if not isinstance(fx, dict):
+                continue
+            von, nach = fx.get("von"), fx.get("nach")
+            if isinstance(von, str) and isinstance(nach, str):
+                if von == nach:
+                    out.append(f"{name}: spec.kosten.wechselkurs.von and nach must differ ({von!r})")
+                if fx_pair is None:
+                    fx_pair = (von, nach)
+                elif (von, nach) != fx_pair:
+                    out.append(f"{name}: spec.kosten.wechselkurs[{idx}] currency pair {(von, nach)} differs from {fx_pair}")
+            fx_date = fx.get("datum")
+            if isinstance(fx_date, str):
+                try:
+                    _parse_calendar_date(fx_date)
+                except ValueError:
+                    out.append(f"{name}: spec.kosten.wechselkurs.datum ({fx_date!r}) is not a valid calendar date")
+                if fx_date in seen_fx_dates:
+                    out.append(f"{name}: spec.kosten.wechselkurs duplicates effective date {fx_date!r}")
+                seen_fx_dates.add(fx_date)
+        preise = kosten.get("preise")
+        if isinstance(preise, dict):
+            price_ccy = preise.get("waehrung")
+            if isinstance(price_ccy, str) and isinstance(target_ccy, str) and price_ccy != target_ccy:
+                if fx_pair != (price_ccy, target_ccy):
+                    out.append(
+                        f"{name}: spec.kosten.preise.waehrung ({price_ccy}) differs from spec.kosten.waehrung ({target_ccy}) "
+                        f"without matching spec.kosten.wechselkurs (von: {price_ccy}, nach: {target_ccy})"
+                    )
+            modelle = preise.get("modelle")
+            if isinstance(modelle, dict):
+                for m_name, m_raw in modelle.items():
+                    m_entries = [m_raw] if isinstance(m_raw, dict) else (m_raw if isinstance(m_raw, list) else [])
+                    seen_m_dates = set()
+                    for m_entry in m_entries:
+                        if isinstance(m_entry, dict) and isinstance(m_entry.get("datum"), str):
+                            m_date = m_entry["datum"]
+                            try:
+                                _parse_calendar_date(m_date)
+                            except ValueError:
+                                out.append(
+                                    f"{name}: spec.kosten.preise.modelle[{m_name!r}].datum ({m_date!r}) "
+                                    "is not a valid calendar date"
+                                )
+                            if m_date in seen_m_dates:
+                                out.append(
+                                    f"{name}: spec.kosten.preise.modelle[{m_name!r}] duplicates effective date {m_date!r}"
+                                )
+                            seen_m_dates.add(m_date)
+        invoices = kosten.get("providerRechnungen")
+        if isinstance(invoices, list):
+            seen_inv = set()
+            for idx, inv in enumerate(invoices):
+                if not isinstance(inv, dict):
+                    continue
+                if isinstance(inv.get("datum"), str):
+                    try:
+                        _parse_calendar_date(inv["datum"])
+                    except ValueError:
+                        out.append(
+                            f"{name}: spec.kosten.providerRechnungen[{idx}].datum ({inv['datum']!r}) "
+                            "is not a valid calendar date"
+                        )
+                inv_key = (inv.get("monat"), inv.get("provider"))
+                if all(isinstance(v, str) for v in inv_key):
+                    if inv_key in seen_inv:
+                        out.append(
+                            f"{name}: spec.kosten.providerRechnungen[{idx}] duplicates ({inv_key[0]}, {inv_key[1]})"
+                        )
+                    seen_inv.add(inv_key)
     return out
 
 
@@ -1058,6 +1178,25 @@ def manifest_findings(paths, schema):
                         f"{path.name}: external-secrets/eingabe/{path.name} {section}.core "
                         "must not declare 'kern-views-key' (owned solely by infra/external-secrets)"
                     )
+            model_secrets = sorted({
+                s for m_key in ("hosted", "selfHosted")
+                for s in [dig(doc, "spec", "core", "models", m_key, "auth", "secretName")]
+                if isinstance(s, str) and s
+            })
+            if model_secrets:
+                if not isinstance(dig(es_doc, "namensraeume"), dict) or "core-gateway" not in es_doc["namensraeume"]:
+                    out.append(
+                        f"{path.name}: external-secrets/eingabe/{path.name} namensraeume must include 'core-gateway' "
+                        "when spec.core.models declares auth.secretName"
+                    )
+                for m_sec in model_secrets:
+                    for section in ("namensraeume", "uebernahme", "erzeugen"):
+                        sec_entry = dig(es_doc, section, "core-gateway")
+                        if isinstance(sec_entry, (list, dict)) and m_sec in sec_entry:
+                            out.append(
+                                f"{path.name}: external-secrets/eingabe/{path.name} {section}.core-gateway "
+                                f"must not declare {m_sec!r} (owned solely by infra/external-secrets)"
+                            )
         if port is not None:
             if port in ports:
                 out.append(f"{path.name}: tunnelPort {port} is also used by {ports[port]}")

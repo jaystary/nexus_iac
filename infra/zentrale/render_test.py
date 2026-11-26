@@ -57,8 +57,6 @@ def values(name):
             "rollenSQL": (ROOT / "infra" / "datenbank" / "bootstrap.sql").read_text(encoding="utf-8"),
         },
     }
-    if eingabe.get("datenknoten"):
-        out["datenPool"] = "zentrale-daten"
     if spec.get("grundlageVorForgejo"):
         out["grundlageNetz"] = True
         out["speicherklasse"] = {"kmsKeyId": f"arn:aws:kms:{spec['region']}:{spec['account']}:key/abcdefab-abcd-4abc-8abc-abcdefabcdef",

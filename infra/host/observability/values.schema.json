@@ -94,6 +94,16 @@
       "type": "string",
       "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
       "maxLength": 63
+    },
+    "costBucket": {
+      "description": "Optional installation cost bucket (<installation>-<account>-kosten) enabling the gateway-only OTLP/HTTP model usage logs pipeline on port 4321 -> S3 model-usage/ when coreEnabled is true (SPEC 6.12, Issue #106).",
+      "type": "string",
+      "pattern": "^(|[a-z0-9][a-z0-9-]{1,61}[a-z0-9])$"
+    },
+    "costRegion": {
+      "description": "AWS region of costBucket (required when costBucket is non-empty).",
+      "type": "string",
+      "pattern": "^(|[a-z]{2}(-[a-z]+)+-[0-9])$"
     }
   }
 }

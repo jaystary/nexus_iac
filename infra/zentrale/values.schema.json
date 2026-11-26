@@ -42,17 +42,6 @@
       "type": "string",
       "minLength": 1
     },
-    "datenPool": {
-      "type": "string",
-      "default": "",
-      "pattern": "^([a-z][a-z0-9-]{0,62})?$",
-      "description": "Value of the label and taint fabrik.example.org/node-pool of the node pool that holds Forgejo and its volume forgejo-data; empty leaves Forgejo on the system pool.",
-      "x-wirkung": {
-        "kosten": "keine; den Knoten bezahlt spec.datenKnoten des Cell-Manifests",
-        "riskClass": null,
-        "aenderbar": "jederzeit"
-      }
-    },
     "wegwerf": {
       "type": "boolean",
       "default": false,

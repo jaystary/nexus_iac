@@ -1,0 +1,59 @@
+# Minimal echo workload for tools/ausrollen/person_check.py --apply (Issue #111).
+# Replace <registry> with the installation's ECR registry base (cd infra/cell && INSTALLATION=<installation> terragrunt output -raw registry)
+# before applying inside a Stream; the image digest matches infra/spiegel/images.txt (python:3.14.10-alpine3.24).
+apiVersion: v1
+kind: Namespace
+metadata: {name: web}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: echo, namespace: web}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: echo}}
+  template:
+    metadata: {labels: {app: echo}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: echo
+          image: <registry>/spiegel/docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67
+          env: [{name: PYTHONDONTWRITEBYTECODE, value: "1"}]
+          command: [python3, -c]
+          args:
+            - |
+              import base64, http.server, json
+              class H(http.server.BaseHTTPRequestHandler):
+                  def do_GET(self):
+                      t = self.headers.get("X-Forwarded-Access-Token") or ""
+                      c = {}
+                      if t.count(".") == 2:
+                          s = t.split(".")[1]
+                          c = json.loads(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)))
+                      body = json.dumps({"path": self.path, "headers": sorted(self.headers.keys()),
+                          "user": self.headers.get("X-Forwarded-User"), "groups": self.headers.get("X-Forwarded-Groups"),
+                          "token": {"present": bool(t), "azp": c.get("azp"), "aud": c.get("aud"), "human": c.get("human"),
+                                    "groups": c.get("groups"), "claims": sorted(c.keys()),
+                                    "lifetime": (c["exp"] - c["iat"]) if ("exp" in c and "iat" in c) else None}}).encode()
+                      self.send_response(200)
+                      self.send_header("Content-Type", "application/json")
+                      self.send_header("Content-Length", str(len(body)))
+                      self.end_headers()
+                      self.wfile.write(body)
+                  def log_message(self, *args):
+                      pass
+              http.server.ThreadingHTTPServer(("", 8080), H).serve_forever()
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 5}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: echo, namespace: web}
+spec:
+  selector: {app: echo}
+  ports: [{name: http, port: 8080, targetPort: 8080}]

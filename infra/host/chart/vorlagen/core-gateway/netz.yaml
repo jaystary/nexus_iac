@@ -46,6 +46,13 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: core}}
           podSelector: {matchLabels: {app.kubernetes.io/name: nexus-kernel, app.kubernetes.io/component: node}}
       ports: [{protocol: TCP, port: 8443}]
+    {{- if .Values.spec.kosten }}
+    # Dedicated OTLP/HTTP log port for per-call model usage export to the cost ledger (Issue #106).
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: otel-collector}}
+      ports: [{protocol: TCP, port: 4321}]
+    {{- end }}
     {{- with .Values.spec.core.models }}
     {{- $extPorts := list }}
     {{- range $m := list .hosted .selfHosted }}

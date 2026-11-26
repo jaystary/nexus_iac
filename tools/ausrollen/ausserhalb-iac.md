@@ -835,6 +835,22 @@ fi
 
 Expected output: `auth whoami` prints the user's `sub` and its `/<factory>/probe/admin` group; `get ns` lists virtual namespaces (`default`, `kube-system`, `kube-public`, `kube-node-lease`).
 
+To run the same login walk headlessly without `/etc/hosts` entries — covering a member (connect page, kubeconfig secret scan, PKCE S256 Stream login, virtual API namespaces), an outsider (404 kubeconfig, 403 virtual namespaces), and optionally a Stream lead (Keycloak admin console FGAP v2 read-only isolation) — use `tools/ausrollen/person_check.py` (Issue #111; offline self-test via `python3 -I tools/ausrollen/person_check.py --selftest`, in `make pre-ci`). Keep `svc/entry` (`127.0.0.1:9443`) and `svc/keycloak` (`127.0.0.1:8443`) forwarded, build a combined CA bundle from `ConfigMap/<controllerNs>/git-ca` and `Secret/agentgateway-system/entry-ca` (`ca.crt`), and export the synthetic persons' passwords in `PERSON_CHECK_MEMBER_PASSWORD`, `PERSON_CHECK_OUTSIDER_PASSWORD`, and (with `--lead`) `PERSON_CHECK_LEAD_PASSWORD`:
+
+```sh
+python3 -I tools/ausrollen/person_check.py \
+  --entry 127.0.0.1:9443 --entry-port <entryPort, default 443> \
+  --domain <domain> \
+  --identity-url https://keycloak.zentrale.svc.cluster.local:8443 --realm <realm> \
+  --resolve keycloak.zentrale.svc.cluster.local=127.0.0.1:8443 \
+  --ca "$CA_DIR/bundle.pem" --stream <stream> \
+  --connect-client <connectClientId> \
+  --member <memberUser> --outsider <outsiderUser> \
+  --lead <leadUser> --factory <factory> --other-stream <otherStream>
+```
+
+Expected output: `ok member/...`, `ok outsider/...`, `ok lead/...` lines and final `ok all steps` (exit 0); no password, cookie, authorization code, or token is printed. To walk a Stream's application behind `apps-login` (Issue #91) in the same run, add `--app-domain <appDomain> --app-path / --app-roles admin` (and optionally `--apply <copy of tools/ausrollen/person_check_app.yaml with <registry> filled>` so the member applies the minimal echo Deployment inside its Stream first).
+
 **4. Stream workload isolation negative checks:**
 
 ```sh
@@ -2921,7 +2937,7 @@ PY
 
 Expected output: `views_paging_ok view=<viewName> page1=<chain1> page2=<chain2> ttlMs=300000`.
 
-**Enterprise Gate additions (`spec.core.gate`):** an enterprise's Gate additions file (matching the shape consumed by `throwaway-host`'s `THROWAWAY_GATE_RULES_FILE`: `{rules, required, names, nullable?, classes}`, carrying only the enterprise's own additions such as `enterprise-freigabe` and capability classes) is **not** loaded from Layer-1 `kernel/enterprise.generated.yaml` — `declarations.gate` stays Layer-2 installation-owned. To activate it on an AWS installation, merge those additions into `spec.core.gate.rules` in `infra/installationen/<installation>.yaml` while preserving every built-in installation rule (`code-peer-approvals`, `authority-no-grant`), `names`/`required` entries, and D21/W2/W1 class floors (`installation.yaml: 3`, `tombstones.yaml: 3`, `enterprise/*: 3`, `kernel/enterprise.generated.yaml: 2`, plus `adapters/*/adapter.yaml: 3`, `adapters/*/binding.json: 2`, `adapters/*/keys.json: 2` when W1 adapters are enabled) without overwriting existing installation rule names, and set `spec.core.gate.digest` to `sha256:<hex>` of the canonical JSON of `spec.core.gate.rules` (`infra/host/chart/vorlagen/core/application.yaml` checks the digest, duplicate rule names, non-empty `required.code`/`required.authority`, and all class floors fail-closed on `make ausrollen-plan`).
+**Enterprise Gate additions (`spec.core.gate`):** an enterprise's Gate additions file (matching the shape consumed by `throwaway-host`'s `THROWAWAY_GATE_RULES_FILE`: `{rules, required, names, nullable?, classes}`, carrying only the enterprise's own additions such as `enterprise-freigabe` and capability classes) is **not** loaded from Layer-1 `kernel/enterprise.generated.yaml` — `declarations.gate` stays Layer-2 installation-owned. To activate it on an AWS installation, merge those additions into `spec.core.gate.rules` in `infra/installationen/<installation>.yaml` while preserving every built-in installation rule (`code-peer-approvals`, `authority-no-grant`), `names`/`required` entries, and D21/W2/W1 class floors (`installation.yaml: 3`, `tombstones.yaml: 3`, `enterprise/*: 3`, `kernel/enterprise.generated.yaml: 2`, `budgets.yaml: 3`, plus `adapters/*/adapter.yaml: 3`, `adapters/*/binding.json: 2`, `adapters/*/keys.json: 2` when W1 adapters are enabled) without overwriting existing installation rule names, and set `spec.core.gate.digest` to `sha256:<hex>` of the canonical JSON of `spec.core.gate.rules` (`infra/host/chart/vorlagen/core/application.yaml` checks the digest, duplicate rule names, non-empty `required.code`/`required.authority`, and all class floors fail-closed on `make ausrollen-plan`).
 
 **Recovery when a broken `kernel/enterprise.generated.yaml` freezes `Application/kernel`:** if a commit on `main` of `git.declarationRepo` leaves `kernel/enterprise.generated.yaml` invalid (failing Helm rendering, schema validation, or `kernel-node` load), `Application/kernel` stops syncing (`ComparisonError` / `Degraded`) and **installation-side updates and revocations (including `declarations.keys`, `declarations.gate`, and `installationCalls`) are frozen** until `Application/kernel` syncs cleanly again; normal authority-gated PRs also close with `gate-authority-behind` while `main` diverges from the running node's loaded authority digest. Recover by granting a temporary break-glass branch-protection override for the incident, reverting the broken commit on `main` of `git.declarationRepo`, immediately revoking the override, and confirming `Application/kernel` returns to `Synced/Healthy`:
 
@@ -3711,11 +3727,25 @@ For one installation, in an account of ours or of another owner; everything belo
 )
 ```
 
-6. **Ledger objects.** `TG_FILTER=./ledger/aws make ausrollen-plan INSTALLATION=<installation>`: nine to add, nothing else: `aws_athena_workgroup.ledger` (`<installation>-kosten`), `aws_glue_catalog_database.ledger["<inst_>_kosten_roh"]` and `["<inst_>_kosten"]`, `aws_glue_catalog_table.raw["cur_rows"]` and `["model_usage"]`, `aws_iam_policy.publisher`, `aws_iam_role.publisher`, `aws_iam_role_policy_attachment.publisher`, `aws_eks_pod_identity_association.publisher`. Then `TG_FILTER=./ledger/aws make ausrollen INSTALLATION=<installation>`.
+6. **Ledger objects.** `TG_FILTER=./ledger/aws make ausrollen-plan INSTALLATION=<installation>`: nine to add (thirteen when `spec.core` is also declared, adding the write-only Pod Identity `aws_iam_policy.model_usage_writer`, `aws_iam_role.model_usage_writer`, `aws_iam_role_policy_attachment.model_usage_writer`, and `aws_eks_pod_identity_association.model_usage_writer` for `observability/otel-collector` to write `s3:PutObject` on `model-usage/*` only, `#106`), nothing else: `aws_athena_workgroup.ledger` (`<installation>-kosten`), `aws_glue_catalog_database.ledger["<inst_>_kosten_roh"]` and `["<inst_>_kosten"]`, `aws_glue_catalog_table.raw["cur_rows"]` and `["model_usage"]`, `aws_iam_policy.publisher`, `aws_iam_role.publisher`, `aws_iam_role_policy_attachment.publisher`, `aws_eks_pod_identity_association.publisher`. Then `TG_FILTER=./ledger/aws make ausrollen INSTALLATION=<installation>`.
 7. **Storage class of the Zentrale.** Only with `spec.grundlageVorForgejo`, and before any run that applies `infra/zentrale/wurzel`: its release writes `gp3` with the new tag parameter, and Helm cannot change a StorageClass's immutable parameters, so the upgrade would fail. `TG_FILTER=./infra/zentrale/wurzel make ausrollen-plan INSTALLATION=<installation>` shows the release changed in place (`gp3` with `tagSpecification_1`, and `kostenEnabled`, which admits the publisher to Forgejo); then `kubectl --context <installation> delete storageclass gp3` and at once `TG_FILTER=./infra/zentrale/wurzel make ausrollen INSTALLATION=<installation>`. Helm creates the class again with the tag parameter; Forgejo and Keycloak keep running. Without `spec.grundlageVorForgejo` the host chart's sync replaces `gp3`, `gp3-wegwerf` and `ebs-delete` itself (`Force=true,Replace=true`). Bound volumes keep their tags: only volumes made afterwards carry `fabrik.example.org/installation-pvc`, and an existing Stream volume stays `fixed` until it is recreated.
 8. **Board read and merge styles.** `python3 infra/forgejo-bau/bootstrap.py <installation>` sets merge commits and squash merges only on the declaration repository. The same run replaces the controller's token alone when it lacks `read:issue`; then refresh `git-token` and restart the controller as in step 2 of "Raising the workspace layer on a standing installation" below, with no rotation of the other accounts. On an installation that is about to take that section, this is done once there, not twice. The ledger reads the new token at its next run.
-9. **Roll out.** `make ausrollen-plan INSTALLATION=<installation>` shows no change in the units applied above, and in the host chart only the new objects in `kosten` (Namespace, NetworkPolicy, CiliumNetworkPolicy, ServiceAccount, ConfigMap, CronJob) and the storage classes; then `make ausrollen INSTALLATION=<installation>`.
-10. **Proof.** One run without waiting for the schedule, bounded at 90 minutes and ended by success or failure, whichever comes first:
+9. **Roll out.** `make ausrollen-plan INSTALLATION=<installation>` shows no change in the units applied above, and in the host chart only the new objects in `kosten` (Namespace, NetworkPolicy, CiliumNetworkPolicy, ServiceAccount, Role, RoleBinding, ConfigMap, CronJob), the storage classes, and — when `spec.core` is also declared — `AgentgatewayPolicy/model-gateway-access-log`, `otel-collector` port `4321`, and `costBucket`/`costRegion` on `Application/observability`; then `make ausrollen INSTALLATION=<installation>`.
+10. **Model provider credential (Issue `#107`, only when `spec.core.models.{hosted,selfHosted}.auth.secretName` is set).** Add `core-gateway: []` under `namensraeume` in `infra/external-secrets/eingabe/<installation>.yaml` (do **not** list `<secretName>` inside `eingabe/<installation>.yaml`: `infra/external-secrets` creates the empty KMS-encrypted Secrets Manager container `fabrik/<factory>/<installation>/core-gateway/<secretName>` under `ebs_key_arn` automatically whenever `spec.core.models` declares it). Apply `TG_FILTER=./infra/external-secrets make ausrollen INSTALLATION=<installation>` **before** `infra/cell-addons`. Then the **owner** sets the upstream provider API key out-of-band in one command (reading interactively from stdin so the value never enters shell history, OpenTofu state, Git, or agent context; `<key>` defaults to `Authorization`):
+
+```sh
+read -rs KEY && KEY_NAME="<key>" KEY="$KEY" python3 -c 'import json, os; print(json.dumps({os.environ["KEY_NAME"]: os.environ["KEY"]}))' | aws secretsmanager put-secret-value --region "<region>" --secret-id "fabrik/<factory>/<installation>/core-gateway/<secretName>" --secret-string file:///dev/stdin && unset KEY
+```
+
+    Force-sync ESO in `core-gateway` and verify the `ExternalSecret` is `Ready=True` (zero secret value printed):
+
+```sh
+kubectl --context "<installation>" -n core-gateway annotate externalsecret "<secretName>" external-secrets.io/force-sync="$(date +%s)" --overwrite
+kubectl --context "<installation>" -n core-gateway wait "externalsecret/<secretName>" --for=condition=Ready=True --timeout=120s
+```
+
+    Rotate the provider API key the same way (owner runs `put-secret-value`, then `force-sync`).
+11. **Proof and CUR lag measurement (`#86`, `#106`, `#108`).** One publisher run without waiting for the schedule, bounded at 90 minutes and ended by success or failure, whichever comes first:
 
 ```sh
 (
@@ -3732,17 +3762,24 @@ For one installation, in an account of ours or of another owner; everything belo
 )
 ```
 
-   The last log line is the JSON evidence with `"status": "succeeded"` (or `ausstehend` before the first delivery) per month. The statement of a day, in the Athena console or `aws athena start-query-execution --work-group <installation>-kosten --query-execution-context Database=<inst_>_kosten --query-string "<query>"`; the views hold the month built last in the run (the current one), so a day of the previous month needs a run that ended with it:
+   The last log line is the JSON evidence with `"status": "succeeded"` (or `ausstehend` before the first delivery) per month and `"configmap": "created"|"updated"|"unchanged"` for the current UTC month. Verify the single-writer MTD handoff ConfigMap without cloud credentials (`schema: workspace-epic-spend/v1`, zero person fields) and measure AWS CUR 2.0 line-arrival lag by comparing `max(line_item_usage_end_date)` against the manifest `LastModified` timestamp:
 
-```sql
-SELECT linie, stream, board_repo, board_item, waehrung, sum(betrag) AS betrag
-FROM kosten_bezug_tag
-WHERE tag = DATE '<YYYY-MM-DD>'
-GROUP BY 1, 2, 3, 4, 5
-ORDER BY 1, 2, 4
+```sh
+kubectl --context <installation> -n kosten get configmap workspace-epic-spend -o jsonpath='{.data.mtd\.json}' | jq '{schema,month,currency,throughDate,totalCents,epics}'
+aws s3 ls "s3://<installation>-<account>-kosten/model-usage/BILLING_PERIOD=$(date -u +%Y-%m)/"
 ```
 
-One row per Stream and board item (`board-item`), per Stream without a reference (`unreferenced`), and one row per overhead line; per currency their sum equals `betrag_cur` of `abgleich_tag` for that day.
+   The statement of a day, in the Athena console or `aws athena start-query-execution --work-group <installation>-kosten --query-execution-context Database=<inst_>_kosten --query-string "<query>"`; the views hold the month built last in the run (the current one), so a day of the previous month needs a run that ended with it:
+
+```sql
+SELECT linie, kosten_art, im_cur, stream, board_repo, board_item, model, waehrung, sum(betrag) AS betrag, sum(tokens) AS tokens
+FROM kosten_bezug_tag
+WHERE tag = DATE '<YYYY-MM-DD>'
+GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
+ORDER BY 1, 2, 4, 6
+```
+
+One row per Stream, board item, and cost kind (`board-item`: `compute`, `volumes`, `snapshots`, `model`), per Stream without a reference (`unreferenced`), and one row per overhead line; per currency the cloud lines (`im_cur = true`) sum to `betrag_cur` of `abgleich_tag` for that day, and the gateway model lines (`im_cur = false`) reconcile to `model_aufrufe`.
 
 **Teardown.** A throw-away installation's `make abbauen` (Teardown of an installation) destroys `ledger/aws` (the workgroup with `force_destroy`, both Glue databases with every table and view in them, the role, boundary and Pod Identity) and `infra/cell`'s export, bucket (`force_destroy`: delivered bills, day files and statements) and image repository; step 6 of that table finds none of them left. `infra/konto` is in no teardown: the tag keys stay, like state and KMS keys. Nothing here needs `state rm` or a deletion by hand. A permanent installation is never torn down.
 
@@ -3968,6 +4005,12 @@ Expected, as on the run of 2026-11-26: the six objects; `entry Accepted=True` an
 
 A proxy that crash-looped before step 2a (step 6 run first, or a Stream that declared applications before it) becomes available only at its next restart: the kubelet's back-off between restarts grows to at most 5 minutes, so wait up to about 6 minutes after step 2a's apply, which the `--timeout=420s` above covers; on the run of 2026-11-26 that took about 5 minutes, then the Application went `Synced/Healthy`. No `kubectl rollout restart`: that would be a second writer of the Deployment.
 
+**7. Verify member, outsider, and application login end-to-end (`tools/ausrollen/person_check.py`, Issue #111)** *(unverified: not yet run live on this script version)*. Needs the people path of Issue #5 (`svc/entry` and `svc/keycloak` port-forwards, combined CA bundle of `entry-ca` and `<installation>-ca.pem`); for headless verification without `/etc/hosts` edits, render a temporary copy of `tools/ausrollen/person_check_app.yaml` with `<registry>` replaced by the installation's registry base (`cd infra/cell && INSTALLATION=<installation> terragrunt output -raw registry`) and run `tools/ausrollen/person_check.py` with `--app-domain <appDomain> --app-path / --app-roles admin --apply <filled-copy>` as shown in A6.6 step 3. Expected: `ok member/app-request` (`200`), `ok member/app-no-token` (`0 hits`), `ok outsider/app-callback` (`403` and no `__Host-ws_app` session cookie), `ok outsider/app-request` (`302`), and `ok all steps` (exit 0). When finished testing with `--apply`, clean up the synthetic `web/echo` workload inside the Stream's virtual API (`kubectl --kubeconfig <stream-kubeconfig> delete namespace web`).
+
 **Fixed fault:** with the layer at `e9a60f4`, `apps-login` did not start on an installation whose identity service has its own CA, as every installation of this repository has (`infra/installation` sets `identity.certificateAuthority`), because the CA was mounted inside a read-only mount (nexus-workspaces issue #132); it is fixed from layer commit `7495077` on, the pin of `infra/installation/schema/PIN.json`, so an installation at `e9a60f4` first raises the layer ("Raising the workspace layer on a standing installation") before this step.
 
-**7. A person at the application** *(unverified: not yet run live)*. Needs, beside the people path of Issue #5: trust in `entry-ca` (Issue #5 row 6; after a replacement the new one, "Replacing the entry CA") and in `<installation>-ca.pem` for the login page; the name `<stream>.<appDomain>` resolved to the entry port-forward (`127.0.0.1 <stream>.<appDomain>` and `::1 <stream>.<appDomain>` in `/etc/hosts`); and the pair `443:443` of Issue #5 row 2, since the client's only redirect address is `https://<stream>.<appDomain>/oauth2/callback` without a port (layer `SPEC.md` 5.9). A member of a group of `applicationRoles` (here `/<factory>/<stream>/admin`) who opens `https://<stream>.<appDomain>/` is sent to the identity service, logs in, and comes back to the application. A person outside those groups gets `403` at `/oauth2/callback` and no session cookie `__Host-ws_app`.
+**Standing-installation upgrade notes (Wave 2 — `#106`, `#107`, `#108`, `#109`):**
+- Remove any deprecated `datenknoten:` key from `infra/zentrale/eingabe/<installation>.yaml` before applying `infra/zentrale/wurzel` (`#109`).
+- Applying `infra/cell-addons` scales `Deployment/kube-system/cilium-operator` from `1` to `2` replicas across the two system nodes (`#109`; rolling update with `maxUnavailable: 50%` and hostname anti-affinity).
+- When `spec.core.models.{hosted,selfHosted}` is configured, declare explicit `auth: {secretName: ...}` (or `auth: {none: true}` on `selfHosted`), add `core-gateway: []` to `infra/external-secrets/eingabe/<installation>.yaml`, apply `infra/external-secrets` before `infra/cell-addons`, and set the secret value out-of-band per step 10 of the cost ledger section (`#107`).
+- When a standing installation declares custom `spec.core.gate.rules` alongside `spec.core`, add `"budgets.yaml": 3` (Class 3, two non-author approvals) and recompute `spec.core.gate.digest` before applying `infra/cell-addons` (updating the Gate rules/digest changes `input.json` and rolls `Deployment/core/nexus-kernel-node` via `checksum/input`).

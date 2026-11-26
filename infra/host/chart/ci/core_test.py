@@ -53,6 +53,7 @@ DEFAULT_GATE_RULES = {
         "adapters/*/adapter.yaml": 3,
         "adapters/*/binding.json": 2,
         "adapters/*/keys.json": 2,
+        "budgets.yaml": 3,
         "enterprise/*": 3,
         "installation.yaml": 3,
         "kernel/enterprise.generated.yaml": 2,
@@ -82,7 +83,7 @@ DEFAULT_GATE_RULES = {
         },
     ],
 }
-DEFAULT_GATE_DIGEST = "sha256:cc484fe183e059af358c29c3c290cd013e656709a18c1894b647aa259165dd8c"
+DEFAULT_GATE_DIGEST = "sha256:dd2aade7029cbabe9851aff64e6d9fbec78fb0bf8524bdfd04be59bdc728b1b5"
 # Enterprise-owned kernel chart members (nexus-workspaces SPEC.md §8.4): sole writer is kernel/enterprise.generated.yaml.
 ENTERPRISE_OWNED_KERNEL_PATHS = frozenset({
     ("streams", "reads"),
@@ -490,6 +491,17 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertIn("kernel.workspace.svc", kern_spiffe["spec"]["dnsNameTemplates"])
         self.assertIn("kernel.workspace.svc.cluster.local", kern_spiffe["spec"]["dnsNameTemplates"])
 
+        guards = self.core_by_id[("AgentgatewayPolicy", "core-gateway", "model-gateway-ingress-guards")]
+        self.assertEqual(
+            guards["spec"]["targetRefs"],
+            [{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "model-gateway", "sectionName": "stream-mtls"}],
+        )
+        self.assertEqual(guards["spec"]["strategy"], {"inheritance": "Override"})
+        self.assertEqual(
+            guards["spec"]["traffic"]["headerModifiers"]["request"]["remove"],
+            ["authorization", "x-api-key", "api-key", "x-request-id"],
+        )
+
         for be_name, default_host in (
             ("hosted-models", "hosted-models.core-gateway.invalid"),
             ("self-hosted-models", "self-hosted-models.core-gateway.invalid"),
@@ -500,7 +512,8 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertEqual(prov["host"], default_host)
             self.assertEqual(prov["port"], 443)
             self.assertEqual(prov["custom"]["formats"], [{"type": "Completions"}])
-            self.assertEqual(be["spec"]["policies"]["auth"], {"passthrough": {}})
+            self.assertNotIn("auth", be["spec"]["policies"])
+            self.assertNotIn("passthrough", yaml.safe_dump(be))
             self.assertEqual(be["spec"]["policies"]["tls"], {"sni": default_host})
 
         id_be = self.core_by_id[("AgentgatewayBackend", "core-gateway", "identity-token-endpoint")]
@@ -862,6 +875,7 @@ class CoreHostChartTest(unittest.TestCase):
             ]
             w2_gate_rules = {
                 "classes": {
+                    "budgets.yaml": 3,
                     "enterprise/*": 3,
                     "installation.yaml": 3,
                     "kernel/enterprise.generated.yaml": 2,
@@ -1232,8 +1246,36 @@ class CoreHostChartTest(unittest.TestCase):
 
         variant = copy.deepcopy(invalid_ep)
         variant["spec"]["core"]["models"] = {
-            "hosted": {"host": "api.models.example.org", "port": 443, "tls": True},
-            "selfHosted": {"host": "vllm.inference.svc.cluster.local", "port": 8000, "tls": False},
+            "maxRequestBytes": 2097152,
+            "hosted": {
+                "provider": "hosted-example",
+                "host": "api.models.example.org",
+                "port": 443,
+                "tls": True,
+                "maxTokens": 8192,
+                "auth": {"secretName": "hosted-api-key"},
+            },
+            "selfHosted": {
+                "provider": "vllm-example",
+                "host": "vllm.inference.svc.cluster.local",
+                "port": 8000,
+                "tls": False,
+                "auth": {"none": True},
+            },
+        }
+        variant["spec"]["kosten"] = {
+            "abbild": "sha256:" + "c" * 64,
+            "zeitplan": "15 6 * * *",
+            "waehrung": "USD",
+            "preise": {
+                "waehrung": "USD",
+                "modelle": {
+                    "fixture-fast": {
+                        "inputNano": 300, "cachedInputNano": 30, "outputNano": 500,
+                        "quelle": "fixture price page", "datum": "2026-11-01",
+                    },
+                },
+            },
         }
         variant["spec"]["core"]["signer"]["endpoint"] = "signer.external.example.org:8443"
         variant["spec"]["core"]["publish"] = {
@@ -1245,16 +1287,91 @@ class CoreHostChartTest(unittest.TestCase):
         variant["spec"]["core"]["operatorCalls"] = [
             {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint"},
             {"subject": "spiffe://nordwind.example.org/core/ops", "call": "budget", "objectType": "werk", "tasks": ["betrieb/{stream}"]},
+            {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "fold", "capability": "vertragsfrist"},
+            {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "project", "capability": "vertragsfrist"},
+            {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "records", "capability": "vertragsfrist"},
         ]
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
             yaml.safe_dump(variant, f)
             f.flush()
-            v_by_id = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
-        self.assertEqual(v_by_id[("AgentgatewayBackend", "core-gateway", "hosted-models")]["spec"]["policies"]["tls"], {"sni": "api.models.example.org"})
-        self.assertNotIn("tls", v_by_id[("AgentgatewayBackend", "core-gateway", "self-hosted-models")]["spec"]["policies"])
+            v_docs = render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name)
+            v_by_id = by_id(v_docs)
+        hosted_be = v_by_id[("AgentgatewayBackend", "core-gateway", "hosted-models")]
+        self.assertEqual(hosted_be["spec"]["policies"]["tls"], {"sni": "api.models.example.org"})
+        self.assertEqual(hosted_be["spec"]["policies"]["auth"], {"secretRef": {"name": "hosted-api-key"}})
+        self.assertEqual(hosted_be["spec"]["policies"]["ai"]["overrides"], [{"field": "max_tokens", "value": 8192}])
+        self.assertNotIn("passthrough", yaml.safe_dump(hosted_be))
+        self_be = v_by_id[("AgentgatewayBackend", "core-gateway", "self-hosted-models")]
+        self.assertNotIn("policies", self_be["spec"])
+        v_guards = v_by_id[("AgentgatewayPolicy", "core-gateway", "model-gateway-ingress-guards")]
+        self.assertEqual(v_guards["spec"]["traffic"]["buffer"]["request"], {"maxBytes": 2097152, "failureMode": "FailClosed"})
+        # ESO wiring in core-gateway for hosted-api-key + zero leak into any other namespace, verified by access_check.
+        gw_es = v_by_id[("ExternalSecret", "core-gateway", "hosted-api-key")]
+        self.assertEqual(gw_es["spec"]["data"][0]["remoteRef"], {"key": "fabrik/werk/nordwind/core-gateway/hosted-api-key", "property": "Authorization"})
+        self.assertIn(("SecretStore", "core-gateway", "secrets-manager"), v_by_id)
+        sys.path.insert(0, str(ROOT / "infra" / "external-secrets"))
+        import access_check  # noqa: E402
+        nordwind_manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+        es_eingabe = yaml.safe_load((ROOT / "infra" / "external-secrets" / "eingabe" / "nordwind.yaml").read_text(encoding="utf-8"))
+        es_eingabe = {
+            **es_eingabe,
+            "namensraeume": {**es_eingabe["namensraeume"], "core": [], "core-gateway": []},
+            "uebernahme": {**es_eingabe["uebernahme"], "core": ["kern-migration-db", "kern-node-db"]},
+        }
+        self.assertEqual(access_check.render_findings(es_eingabe, nordwind_manifest["spec"], v_docs), [])
+        # Issue #106: gateway model-usage access log policy + OTLP TCP 4321 egress + observability costBucket/costRegion.
+        access_log = v_by_id[("AgentgatewayPolicy", "core-gateway", "model-gateway-access-log")]
+        otlp_cfg = access_log["spec"]["frontend"]["accessLog"]["otlp"]
+        self.assertEqual(otlp_cfg["url"], "http://otel-collector.observability.svc.cluster.local:4321")
+        self.assertEqual(otlp_cfg["protocol"], "HTTP")
+        self.assertEqual(otlp_cfg["path"], "/v1/logs")
+        add_map = {a["name"]: a["expression"] for a in otlp_cfg["attributes"]["add"]}
+        self.assertIn("source.spiffeId", add_map["stream"])
+        self.assertNotIn("invocation_id", add_map)
+        self.assertIn("hosted-example", add_map["provider"])
+        self.assertIn("vllm-example", add_map["provider"])
+        self.assertIn("http.path", otlp_cfg["attributes"]["remove"])
+        self.assertIn("client.address", otlp_cfg["attributes"]["remove"])
+        # Negative gate: external host with tls=false and auth.secretName must be refused.
+        bad_tls = copy.deepcopy(variant)
+        bad_tls["spec"]["core"]["models"]["hosted"]["tls"] = False
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as bf:
+            yaml.safe_dump(bad_tls, bf)
+            bf.flush()
+            res = subprocess.run(
+                ["helm", "template", "host", "--namespace", "argocd", str(HOST_CHART),
+                 "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", bf.name],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("tls=false", res.stderr)
+        obs_vo = v_by_id[("Application", "argocd", "observability")]["spec"]["source"]["helm"]["valuesObject"]
+        self.assertEqual(obs_vo["costBucket"], "nordwind-999988887777-kosten")
+        self.assertEqual(obs_vo["costRegion"], "eu-central-1")
+        # Issue #108: kosten-publisher RBAC for ConfigMap/kosten/workspace-epic-spend (single writer, no chart ConfigMap).
+        self.assertIn(("Role", "kosten", "kosten-publisher-spend"), v_by_id)
+        self.assertIn(("RoleBinding", "kosten", "kosten-publisher-spend"), v_by_id)
+        self.assertNotIn(("ConfigMap", "kosten", "workspace-epic-spend"), v_by_id)
+        k_cj = v_by_id[("CronJob", "kosten", "kosten-publisher")]
+        self.assertIs(k_cj["spec"]["jobTemplate"]["spec"]["template"]["spec"]["automountServiceAccountToken"], True)
+        k_eingabe = json.loads(v_by_id[("ConfigMap", "kosten", "kosten-publisher")]["data"]["eingabe.json"])
+        self.assertEqual(k_eingabe["waehrung"], "USD")
+        self.assertEqual(k_eingabe["preise"]["modelle"]["fixture-fast"]["inputNano"], 300)
+        k_cnp = v_by_id[("CiliumNetworkPolicy", "kosten", "kosten-publisher")]
+        self.assertIn({"toEntities": ["kube-apiserver"], "toPorts": [{"ports": [{"port": "443", "protocol": "TCP"}]}]}, k_cnp["spec"]["egress"])
         gw_egress = v_by_id[("NetworkPolicy", "core-gateway", "model-gateway")]["spec"]["egress"]
         self.assertIn(
             {"to": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "inference"}}}], "ports": [{"protocol": "TCP", "port": 8000}]},
+            gw_egress,
+        )
+        self.assertIn(
+            {
+                "to": [{
+                    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "observability"}},
+                    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "otel-collector"}},
+                }],
+                "ports": [{"protocol": "TCP", "port": 4321}],
+            },
             gw_egress,
         )
         self.assertTrue(any(r["ports"] == [{"protocol": "TCP", "port": 443}] and "ipBlock" in r["to"][0] for r in gw_egress))
@@ -1272,6 +1389,9 @@ class CoreHostChartTest(unittest.TestCase):
                 {"subject": "spiffe://nordwind.example.org/core/b6-publish-probe", "call": "publish", "capability": "", "object_type": ""},
                 {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint", "capability": "", "object_type": ""},
                 {"subject": "spiffe://nordwind.example.org/core/ops", "call": "budget", "capability": "", "object_type": "werk", "tasks": ["betrieb/{stream}"]},
+                {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "fold", "capability": "vertragsfrist", "object_type": ""},
+                {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "project", "capability": "vertragsfrist", "object_type": ""},
+                {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "records", "capability": "vertragsfrist", "object_type": ""},
             ],
         )
 
@@ -1612,6 +1732,7 @@ class CoreHostChartTest(unittest.TestCase):
             return {"digest": "sha256:" + hashlib.sha256(canonical_json_bytes(bundle)).hexdigest(), "rules": bundle}
 
         base_d21_classes = {
+            "budgets.yaml": 3,
             "installation.yaml": 3,
             "tombstones.yaml": 3,
             "enterprise/*": 3,
@@ -1634,6 +1755,7 @@ class CoreHostChartTest(unittest.TestCase):
             ("gate-missing-required-code", ("spec.core.gate.rules.required.code must be non-empty",), lambda c: c["spec"]["core"].update(gate=gate_with_classes(base_d21_classes, required={"authority": ["authority-no-grant"]}))),
             ("gate-unknown-required-rule", ('references unknown rule "no-such-rule"',), lambda c: c["spec"]["core"].update(gate=gate_with_classes(base_d21_classes, required={"authority": ["authority-no-grant"], "code": ["no-such-rule"]}))),
             ("gate-weakened-d21-installation", ('spec.core.gate.rules.classes["installation.yaml"] must be >= 3',), lambda c: c["spec"]["core"].update(gate=gate_with_classes({**base_d21_classes, "installation.yaml": 2}))),
+            ("gate-weakened-budgets", ('spec.core.gate.rules.classes["budgets.yaml"] must be >= 3',), lambda c: c["spec"]["core"].update(gate=gate_with_classes({**base_d21_classes, "budgets.yaml": 2}))),
             ("gate-weakened-adapter-yaml", ('spec.core.gate.rules.classes["adapters/*/adapter.yaml"] must be >= 3',), lambda c: c["spec"]["core"].update(adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64}, adapters=[{"name": "bestand-adapter", "port": 8443}], gate=gate_with_classes({**base_d21_classes, "adapters/*/adapter.yaml": 2, "adapters/*/binding.json": 2, "adapters/*/keys.json": 2}))),
             ("gate-missing-binding-json", ('spec.core.gate.rules.classes["adapters/*/binding.json"] must be >= 2',), lambda c: c["spec"]["core"].update(adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64}, gate=gate_with_classes({**base_d21_classes, "adapters/*/adapter.yaml": 3, "adapters/*/keys.json": 2}))),
         ):

@@ -40,14 +40,22 @@ of the old ledger; this repository proves AWS glue by plan and apply). New: `mod
 
 `eingabe.json` (`eingabe.schema.json`), rendered from the installation manifest: `metadata.name`, `spec.factory`,
 `spec.account`, `spec.region`, `spec.natTyp`, the clone URL of `spec.git.declarationRepo`, and `spec.kosten`
-(`abbild`, `zeitplan`, optional `curAusschluesse`). At run time the publisher needs: its Pod Identity (role
-`<installation>-kosten-publisher` of `ledger/aws`), the bucket `<installation>-<account>-kosten` with the export
-`<installation>-kosten` (`infra/cell/kosten.tf`), the workgroup `<installation>-kosten`, Argo CD's read token of the declaration
-repository in Secrets Manager (`fabrik/<factory>/<installation>/argocd/argocd-deklaration`), `git`, and the Zentrale's CA.
+(`abbild`, `zeitplan`, optional `curAusschluesse`, `waehrung`, `wechselkurs`, `preise`, `providerRechnungen`). At run
+time the publisher needs: its Pod Identity (role `<installation>-kosten-publisher` of `ledger/aws`), the bucket
+`<installation>-<account>-kosten` with the export `<installation>-kosten` (`infra/cell/kosten.tf`), the workgroup
+`<installation>-kosten`, Argo CD's read token of the declaration repository in Secrets Manager
+(`fabrik/<factory>/<installation>/argocd/argocd-deklaration`), `git`, the Zentrale's CA, and its narrow Kubernetes
+`Role/kosten-publisher-spend` for `ConfigMap/kosten/workspace-epic-spend`.
 
-Writes, per completed UTC day: `kosten/<factory>/<day>.json` (cost per Stream and Task) and
-`kosten/<factory>/aufstellung/<day>.json` (the installation statement with `provisional`). In the first 14 days of a month
-it rebuilds the previous month too *(proposal)*; a month is final from 14 days after its end.
+Writes, per completed UTC day: `kosten/<factory>/<day>.json` (cost per Stream and Task),
+`kosten/<factory>/aufstellung/<day>.json` (the installation statement with `provisional` and gateway `modell_kosten`),
+and `kosten/<factory>/aufstellung/workspace-cost-statement/<day>.json` (`workspace-cost-statement/v1` daily epic rows
+in `ROUND_HALF_UP` integer cents across `compute`, `volumes`, `snapshots`, `model`, zero person/PSP fields). Writes per
+billing month: `kosten/<factory>/aufstellung/mtd/<month>.json` (`workspace-epic-spend/v1`, exact integer sum of daily
+statements, starting at `epics: []` on UTC day 1 before the first bill), and upserts the current UTC month's
+`workspace-epic-spend/v1` into `ConfigMap/kosten/workspace-epic-spend` (`data["mtd.json"]`) so `workspace-controller`
+reads MTD epic spend without cloud credentials. In the first 14 days of a month *(proposal)* it rebuilds the previous
+month too; a month is final from 14 days after its end.
 
 ## Operation in Mode C
 

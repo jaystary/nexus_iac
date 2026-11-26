@@ -85,6 +85,7 @@
         "adapters/*/adapter.yaml" 3
         "adapters/*/binding.json" 2
         "adapters/*/keys.json" 2
+        "budgets.yaml" 3
         "enterprise/*" 3
         "installation.yaml" 3
         "kernel/enterprise.generated.yaml" 2
@@ -173,7 +174,7 @@
 {{- end }}
 {{- end }}
 {{- $cls := $gateRules.classes | default dict }}
-{{- range $reqCls := list (list "installation.yaml" 3) (list "tombstones.yaml" 3) (list "enterprise/*" 3) (list "kernel/enterprise.generated.yaml" 2) }}
+{{- range $reqCls := list (list "installation.yaml" 3) (list "tombstones.yaml" 3) (list "enterprise/*" 3) (list "kernel/enterprise.generated.yaml" 2) (list "budgets.yaml" 3) }}
 {{- $k := index $reqCls 0 }}
 {{- $min := index $reqCls 1 }}
 {{- if or (not (hasKey $cls $k)) (lt (int (index $cls $k)) $min) }}
@@ -217,11 +218,11 @@
 {{- $cellCalls := list "archive" "checkpoint" "checkpoint-proof" "publish" }}
 {{- $factoryCalls := list "flows" "holds" "lease-check" "lease-release" "lease-renew" "lease-take" "mode" "set-mode" "signals" "stream-open" "stream-quiesce" "stream-resume" }}
 {{- $factoryTaskCalls := list "budget" "budgets" "usage-append" }}
-{{- $capCalls := list "link" "withdraw" }}
+{{- $capCalls := list "fold" "link" "project" "records" "withdraw" }}
 {{- $capXorFactoryCalls := list "lift" "stop" }}
 {{- $decisionObjCalls := list "decision-ask" "decision-calibrate" "decision-label" }}
 {{- $gateKinds := list "code" "pointer" "authority" "pin" }}
-{{- $streamAdmittedCalls := list "budget" "budgets" "flows" "lift" "replay-export" "signals" "stop" "stream-open" "stream-quiesce" "stream-resume" "usage-append" }}
+{{- $streamAdmittedCalls := list "budget" "budgets" "flows" "fold" "lift" "project" "records" "replay-export" "signals" "stop" "stream-open" "stream-quiesce" "stream-resume" "usage-append" }}
 {{- range $entry := ($core.operatorCalls | default list) }}
 {{- $subj := $entry.subject }}
 {{- $call := $entry.call }}

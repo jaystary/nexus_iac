@@ -219,6 +219,9 @@ class BaseWorkloads(unittest.TestCase):
         for key, (kind, want) in WRITERS.items():
             count = len(SELECTS.findall(found[key]))
             self.assertEqual(count, want if kind == "selector" else 0, f"{key}: {count} nodeSelector = local.basis ({kind})")
+        # Cilium operator runs 2 replicas on the two system nodes with the chart's required hostname podAntiAffinity (issue #109).
+        cilium_tf = (ROOT / "infra/cell-addons/cilium.tf").read_text(encoding="utf-8")
+        self.assertRegex(cilium_tf, r"(?m)^\s*replicas\s*=\s*2\b")
         # The kernel's placement needs the policy API, served from 1.36.
         self.assertIn('spec.core needs spec.kubernetes.minor 1.36', (ROOT / "infra/installationen/check.py").read_text(encoding="utf-8"))
 

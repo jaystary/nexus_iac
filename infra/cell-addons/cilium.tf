@@ -40,9 +40,9 @@ locals {
         genericDigest = local.cilium_pin["operator-generic"][2]
         useDigest     = true
       }
-      # shortcut: one operator, a restart away from none; the chart's two need two untainted nodes, which the two system nodes now
-      # give (docs/SPEC.md 4.1); raising it is issue #109.
-      replicas = 1
+      # Two system nodes (docs/SPEC.md 4.1, issue #102) run both replicas; the chart keeps its required hostname podAntiAffinity
+      # (hostNetwork + hostPort 9234 clash if co-located) with RollingUpdate maxUnavailable 50%, so rollouts never deadlock (issue #109).
+      replicas = 2
       # With the base on the system nodes (docs/SPEC.md 4.1); the chart's own selector (linux) stays beside it.
       nodeSelector = local.basis
       podLabels    = local.labels

@@ -4,9 +4,8 @@
 terraform {
   required_version = ">= 1.11.0"
   required_providers {
-    aws        = { source = "hashicorp/aws", version = "6.69.1" }
-    helm       = { source = "hashicorp/helm", version = "3.3.0" }
-    kubernetes = { source = "hashicorp/kubernetes", version = "3.4.0" }
+    aws  = { source = "hashicorp/aws", version = "6.69.1" }
+    helm = { source = "hashicorp/helm", version = "3.3.0" }
   }
   # Bucket and region come from the unit (root.hcl); the workspace is the installation, so the state lands at
   # installations/<installation>/zentrale.tfstate next to the installation's own state.
@@ -40,10 +39,10 @@ variable "eingabe" {
   description = "Path of this root's input file infra/zentrale/eingabe/<installation>.yaml; zentrale.schema.json next to it explains every field."
   validation {
     condition = can(yamldecode(file(var.eingabe))) && try(
-      length(setsubtract(keys(yamldecode(file(var.eingabe))), ["installation", "datenknoten", "forgejoAdmin", "rotation"])) == 0 &&
+      length(setsubtract(keys(yamldecode(file(var.eingabe))), ["installation", "forgejoAdmin", "rotation"])) == 0 &&
       contains(keys(yamldecode(file(var.eingabe))), "installation"),
     false)
-    error_message = "The input has exactly the fields of zentrale.schema.json: installation and optionally datenknoten, forgejoAdmin, rotation."
+    error_message = "The input has exactly the fields of zentrale.schema.json: installation and optionally forgejoAdmin, rotation."
   }
 }
 
@@ -91,7 +90,6 @@ locals {
         rollenSQL       = file("${path.module}/../../datenbank/bootstrap.sql")
       }
     })],
-    try(local.eingabe.datenknoten, false) ? [yamlencode({ datenPool = "zentrale-daten" })] : [],
     # gp3 before Forgejo for an installation with spec.grundlageVorForgejo (templates/speicherklasse.yaml), reclaimed as its end says.
     !var.abbau && local.grundlage_vor_forgejo ? [yamlencode({ speicherklasse = { kmsKeyId = data.terraform_remote_state.cell[0].outputs.ebs_key_arn, wegwerf = var.endet, installation = local.name } })] : [],
     # The claim forgejo-data of an installation with an end goes with the release; every other one keeps it.
@@ -433,10 +431,6 @@ resource "helm_release" "zentrale" {
     precondition {
       condition     = !var.abbau
       error_message = "abbau=true is allowed only on throw-away teardown (destroy), never on apply."
-    }
-    precondition {
-      condition     = local.gelesen_vollstaendig
-      error_message = "datenknoten is set, but no node of the pool zentrale-daten is Ready (apply spec.datenKnoten of the installation first)."
     }
   }
 }

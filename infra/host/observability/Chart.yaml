@@ -2,5 +2,5 @@ apiVersion: v2
 name: observability
 description: Metrics and alerting rules of an installation (OTel Collector, Mimir with ruler, Grafana Alloy, and kube-state-metrics) from upstream images
 type: application
-version: 0.1.5
+version: 0.1.6
 appVersion: "source-only"

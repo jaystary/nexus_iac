@@ -1,7 +1,7 @@
-invocation_id,occurred_at,profile_arn,factory,cell,stream,task,agent,currency,priced_amount,tokens,billing_period,provider,model,response_model,task_uid,agent_uid,gateway_uid,session_id,input_tokens,input_inclusive_tokens,output_tokens,cache_read_tokens,cache_write_tokens,price_version,estimated,source,namespace,sandbox_uid,time_source
-call-1,2026-10-30T20:10:00-04:00,profile-one,fixture,cell-test,plattform,task-a,fixture-agent,USD,2,2000,2026-10,,,,,,,,,,,,,,,,,,
-call-2,2026-10-31T00:20:00Z,profile-one,fixture,cell-test,plattform,task-a,fixture-agent,USD,1,1000,2026-10,,,,,,,,,,,,,,,,,,
-call-3,2026-10-31T00:30:00Z,profile-one,fixture,cell-test,plattform,task-b,fixture-agent,USD,1,1000,2026-10,,,,,,,,,,,,,,,,,,
-call-4,2026-10-31T00:40:00Z,profile-thirds,fixture,cell-test,plattform,task-a,fixture-agent,USD,0.33333333,1000,2026-10,,,,,,,,,,,,,,,,,,
-call-5,2026-10-31T00:50:00Z,profile-thirds,fixture,cell-test,plattform,task-b,fixture-agent,USD,0.33333333,1000,2026-10,,,,,,,,,,,,,,,,,,
-call-6,2026-11-01T00:55:00+01:00,profile-thirds,fixture,cell-test,plattform,task-c,fixture-agent,USD,0.33333333,1000,2026-10,,,,,,,,,,,,,,,,,,
+invocation_id,occurred_at,profile_arn,factory,cell,stream,task,currency,priced_amount,tokens,billing_period,provider,backend,model,response_model,input_tokens,input_inclusive_tokens,cached_input_tokens,output_tokens,streaming,http_status
+call-1,2026-10-30T20:10:00-04:00,profile-one,fixture,cell-test,plattform,task-a,USD,2,2000,2026-10,,,,,,,,,,
+call-2,2026-10-31T00:20:00Z,profile-one,fixture,cell-test,plattform,task-a,USD,1,1000,2026-10,,,,,,,,,,
+call-3,2026-10-31T00:30:00Z,profile-one,fixture,cell-test,plattform,task-b,USD,1,1000,2026-10,,,,,,,,,,
+call-4,2026-10-31T00:40:00Z,profile-thirds,fixture,cell-test,plattform,task-a,USD,0.33333333,1000,2026-10,,,,,,,,,,
+call-5,2026-10-31T00:50:00Z,profile-thirds,fixture,cell-test,plattform,task-b,USD,0.33333333,1000,2026-10,,,,,,,,,,
+call-6,2026-11-01T00:55:00+01:00,profile-thirds,fixture,cell-test,plattform,task-c,USD,0.33333333,1000,2026-10,,,,,,,,,,

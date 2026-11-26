@@ -303,6 +303,71 @@
             }
           }
         },
+        "kosten": {
+          "description": "Optional cost ledger daily publisher settings (vorlagen/kosten/publisher.yaml, SPEC 6.12, Issues #86, #106, #108).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["abbild", "zeitplan"],
+          "properties": {
+            "abbild": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "zeitplan": {"type": "string", "pattern": "^[0-9*/,-]+( [0-9*/,-]+){4}$"},
+            "curAusschluesse": {"type": "array", "items": {"type": "object"}},
+            "waehrung": {"type": "string", "enum": ["USD", "EUR"]},
+            "wechselkurs": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["von", "nach", "kurs", "quelle", "datum"],
+              "properties": {
+                "von": {"type": "string", "enum": ["USD", "EUR"]},
+                "nach": {"type": "string", "enum": ["USD", "EUR"]},
+                "kurs": {"type": "number", "exclusiveMinimum": 0},
+                "quelle": {"type": "string", "minLength": 1, "maxLength": 200},
+                "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+              }
+            },
+            "preise": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["waehrung", "modelle"],
+              "properties": {
+                "waehrung": {"type": "string", "enum": ["USD", "EUR"]},
+                "modelle": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "propertyNames": {"type": "string", "pattern": "^[A-Za-z0-9._:/-]{1,128}$"},
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["inputNano", "cachedInputNano", "outputNano", "quelle", "datum"],
+                    "properties": {
+                      "inputNano": {"type": "integer", "minimum": 0},
+                      "cachedInputNano": {"type": "integer", "minimum": 0},
+                      "outputNano": {"type": "integer", "minimum": 0},
+                      "quelle": {"type": "string", "minLength": 1, "maxLength": 200},
+                      "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+                    }
+                  }
+                }
+              }
+            },
+            "providerRechnungen": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["monat", "provider", "waehrung", "betrag", "quelle", "datum"],
+                "properties": {
+                  "monat": {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"},
+                  "provider": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+                  "waehrung": {"type": "string", "enum": ["USD", "EUR"]},
+                  "betrag": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,15})(\\.[0-9]{1,6})?$"},
+                  "quelle": {"type": "string", "minLength": 1, "maxLength": 200},
+                  "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+                }
+              }
+            }
+          }
+        },
         "core": {
           "description": "Optional core gateway, kernel, and W1 binding-adapter settings (SPEC 4.11, Issues #13, #45, #46, #49); absent renders no core objects.",
           "type": "object",
@@ -448,6 +513,7 @@
                       "decision-cut",
                       "decision-label",
                       "flows",
+                      "fold",
                       "gate",
                       "holds",
                       "lease-check",
@@ -457,7 +523,9 @@
                       "lift",
                       "link",
                       "mode",
+                      "project",
                       "publish",
+                      "records",
                       "replay-export",
                       "set-mode",
                       "signals",
@@ -563,8 +631,77 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "hosted": {"type": "object", "additionalProperties": false, "required": ["host", "port"], "properties": {"host": {"type": "string"}, "port": {"type": "integer", "minimum": 1, "maximum": 65535}, "tls": {"type": "boolean"}}},
-                "selfHosted": {"type": "object", "additionalProperties": false, "required": ["host", "port"], "properties": {"host": {"type": "string"}, "port": {"type": "integer", "minimum": 1, "maximum": 65535}, "tls": {"type": "boolean"}}}
+                "maxRequestBytes": {"type": "integer", "minimum": 1024, "maximum": 104857600},
+                "hosted": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["host", "port", "auth"],
+                  "properties": {
+                    "provider": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+                    "host": {"type": "string"},
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                    "tls": {"type": "boolean"},
+                    "maxTokens": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                    "auth": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["secretName"],
+                      "properties": {
+                        "secretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+                        "key": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"},
+                        "header": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["name"],
+                          "properties": {
+                            "name": {"type": "string", "pattern": "^[A-Za-z0-9!#$%&'*+\\-.^_`|~]{1,256}$"},
+                            "prefix": {"type": "string", "pattern": "^[A-Za-z0-9._:/ -]{1,64}$"}
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "selfHosted": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["host", "port", "auth"],
+                  "properties": {
+                    "provider": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+                    "host": {"type": "string"},
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                    "tls": {"type": "boolean"},
+                    "maxTokens": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                    "auth": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "none": {"type": "boolean", "const": true},
+                        "secretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+                        "key": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"},
+                        "header": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["name"],
+                          "properties": {
+                            "name": {"type": "string", "pattern": "^[A-Za-z0-9!#$%&'*+\\-.^_`|~]{1,256}$"},
+                            "prefix": {"type": "string", "pattern": "^[A-Za-z0-9._:/ -]{1,64}$"}
+                          }
+                        }
+                      },
+                      "oneOf": [
+                        {
+                          "required": ["none"],
+                          "not": {"anyOf": [{"required": ["secretName"]}, {"required": ["key"]}, {"required": ["header"]}]}
+                        },
+                        {
+                          "required": ["secretName"],
+                          "not": {"required": ["none"]}
+                        }
+                      ]
+                    }
+                  }
+                }
               }
             },
             "viewsKeyVersion": {

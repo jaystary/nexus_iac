@@ -32,7 +32,6 @@ select
             and line_item_usage_type like {{ literal('%Usage:' ~ var('nat_typ')) }})
         then true else false end as is_network,
     coalesce(nullif(task, ''), 'unzugeordnet') as task,
-    coalesce(agent, '') as agent,
     line_item_currency_code as waehrung,
     cast(line_item_unblended_cost as decimal(38, 12)) as gross_cost,
     cast(line_item_net_unblended_cost as decimal(38, 12)) as net_cost,
@@ -45,6 +44,9 @@ select
     case when line_item_line_item_type = 'Usage' and line_item_product_code = 'AmazonEC2'
         and (line_item_usage_type like '%SpotUsage:%' or line_item_usage_type like '%BoxUsage:%')
         then true else false end as is_compute,
+    case when line_item_usage_type like '%EBS:SnapshotUsage%' then 'snapshots'
+        when line_item_usage_type like '%EBS:Volume%' then 'volumes'
+        else 'compute' end as kosten_art,
     {{ literal(var('snapshot_id')) }} as snapshot_id,
     cast({{ literal(var('source_stand')) }} as timestamp) as quelle_stand
 from {% if target.name == 'test' %}{{ ref('cur_rows') }}{% else %}{{ source('cur', 'rows') }}{% endif %}

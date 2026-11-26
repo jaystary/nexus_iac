@@ -95,6 +95,18 @@ class Root(unittest.TestCase):
                 'kern_views_key_name    = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
                 'kern_views_key_name    = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
             ),
+            "core-gateway model KMS decrypt for every namespace": TF.replace(
+                'length(local.core_gateway_model_secrets) > 0 && each.key == "core-gateway"',
+                'length(local.core_gateway_model_secrets) > 0',
+            ),
+            "core-gateway model KMS decrypt without SecretARN condition": TF.replace(
+                '          "kms:EncryptionContext:SecretARN" = [for k in sort(tolist(local.core_gateway_model_secrets)) : aws_secretsmanager_secret.core_gateway_model[k].arn]\n',
+                "",
+            ),
+            "core-gateway model prefix moved out of core-gateway": TF.replace(
+                'core_gateway_model_prefix = "fabrik/${local.spec.factory}/${local.installation}/core-gateway/"',
+                'core_gateway_model_prefix = "fabrik/${local.spec.factory}/${local.installation}/zentrale/"',
+            ),
             "RDS master of every instance": TF.replace(rds, ""),
             "trust of every ServiceAccount": TF.replace("system:serviceaccount:${each.key}:external-secrets", "system:serviceaccount:*"),
             "no boundary": TF.replace("  permissions_boundary = aws_iam_policy.leser[each.key].arn\n", ""),
