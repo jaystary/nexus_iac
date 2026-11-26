@@ -64,7 +64,7 @@ locals {
   kernel_pin_version           = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
   kernel_chart_repo            = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
   kernel_image_repo            = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
-  core_adapters_list_valid     = !contains(keys(try(local.spec.core, {})), "adapters") || try(local.spec.core.adapters, null) == null || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  core_adapters_list_valid     = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
   enterprise_rds_adapters      = [for a in try([for x in local.spec.core.adapters : x], []) : a if local.standalone && try(a.kind, null) == "schema-pg-rds"]
   has_enterprise_db            = length(local.enterprise_rds_adapters) > 0
   layer_supports_schema_pg_rds = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")

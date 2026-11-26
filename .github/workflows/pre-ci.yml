@@ -57,5 +57,6 @@ jobs:
             -c "CREATE ROLE rds_master_sim LOGIN NOSUPERUSER CREATEDB CREATEROLE INHERIT PASSWORD 'MasterPass18';"
           NIAC1_PG18_CONTAINER="$CID" \
           NIAC1_PG18_EXPECT_NON_SUPERUSER=1 \
+          NIAC1_PG18_SUPERUSER_URL="postgresql://postgres:BootstrapSuper18@127.0.0.1:5432/postgres" \
           NIAC1_PG18_URL="postgresql://rds_master_sim:MasterPass18@127.0.0.1:5432/postgres" \
           python3 infra/datenbank/bootstrap_enterprise_test.py -v

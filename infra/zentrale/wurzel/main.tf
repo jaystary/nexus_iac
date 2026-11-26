@@ -57,7 +57,7 @@ locals {
   # cert-manager and gp3 come before Forgejo without Argo CD (infra/installationen/installation.schema.json).
   grundlage_vor_forgejo    = try(local.spec.grundlageVorForgejo, false)
   has_core                 = try(local.spec.core, null) != null
-  core_adapters_list_valid = !contains(keys(try(local.spec.core, {})), "adapters") || try(local.spec.core.adapters, null) == null || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  core_adapters_list_valid = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
   enterprise_rds_adapters  = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
   has_enterprise_db        = length(local.enterprise_rds_adapters) > 0
   enterprise_rds_adapter   = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null

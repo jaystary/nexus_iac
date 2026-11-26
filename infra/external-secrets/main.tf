@@ -64,7 +64,7 @@ locals {
   # -zentrale-, so no other installation's instance has such a name.
   rds_master                   = try(local.eingabe.rdsMaster, false)
   has_core                     = try(local.spec.core, null) != null
-  core_adapters_list_valid     = !contains(keys(try(local.spec.core, {})), "adapters") || try(local.spec.core.adapters, null) == null || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  core_adapters_list_valid     = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
   enterprise_rds_adapters      = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
   has_enterprise_db            = length(local.enterprise_rds_adapters) > 0
   layer_supports_schema_pg_rds = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
@@ -198,8 +198,8 @@ data "aws_eks_cluster" "cell" {
       error_message = "With a kind: schema-pg-rds adapter declared, namensraeume must include adapter-<name>, uebernahme[adapter-<name>] must include enterprise-owner-db, enterprise-api-db, and catalog-writer-db (absent from namensraeume/erzeugen), and enterprise-seal-key must not be declared in namensraeume, uebernahme, or erzeugen (owned declaratively by this root)."
     }
     precondition {
-      condition     = !local.has_enterprise_db || (floor(local.enterprise_seal_key_ver) == local.enterprise_seal_key_ver && local.enterprise_seal_key_ver >= 1)
-      error_message = "spec.core.adapters[].rds.sealKeyVersion must be an integer of at least 1."
+      condition     = !local.has_enterprise_db || (floor(local.enterprise_seal_key_ver) == local.enterprise_seal_key_ver && local.enterprise_seal_key_ver >= 1 && local.enterprise_seal_key_ver <= 9007199254740991)
+      error_message = "spec.core.adapters[].rds.sealKeyVersion must be an integer in 1..9007199254740991."
     }
   }
 }

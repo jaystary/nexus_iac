@@ -2095,6 +2095,7 @@ class CoreHostChartTest(unittest.TestCase):
                 self.assertEqual(anns["argocd.argoproj.io/hook"], "Sync")
                 self.assertEqual(anns["argocd.argoproj.io/sync-wave"], wave)
                 self.assertEqual(anns["argocd.argoproj.io/hook-delete-policy"], "BeforeHookCreation")
+                self.assertEqual(anns["fabrik.example.org/migration-revision"], base_mig_rev)
                 self.assertNotIn("helm.sh/hook", anns)
                 self.assertEqual(job["spec"]["backoffLimit"], 3)
                 self.assertEqual(job["spec"]["activeDeadlineSeconds"], deadline)
@@ -2156,6 +2157,9 @@ class CoreHostChartTest(unittest.TestCase):
                 mut_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, mut_file))
                 mut_rev = mut_docs[("ConfigMap", adapter_ns, "enterprise-rds-ca")]["metadata"]["annotations"]["fabrik.example.org/migration-revision"]
                 self.assertNotEqual(mut_rev, base_mig_rev, f"M6 drift failed for {drift_label}")
+                for job_name in ("enterprise-store-schema-migrate", "enterprise-store-catalog-sync"):
+                    job_rev = mut_docs[("Job", adapter_ns, job_name)]["metadata"]["annotations"]["fabrik.example.org/migration-revision"]
+                    self.assertEqual(job_rev, mut_rev, f"M1 job migration-revision mismatch for {drift_label}/{job_name}")
 
             # M5 Day-2 race guard: rds.ready: false with rdsHost present renders standing ExternalSecrets + NetPols +
             # migration-revision: pending and ZERO hook Jobs.

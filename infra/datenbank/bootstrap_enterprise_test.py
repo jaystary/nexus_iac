@@ -61,8 +61,7 @@ def _run_psql(url, *, sql_file=None, sql_cmd=None, stdin_text=None):
     if container:
         cmd = [
             "docker", "exec", "-i", container,
-            "env", "-u", "PGHOST", "-u", "PGHOSTADDR", "-u", "PGPORT", "-u", "PGDATABASE",
-            "-u", "PGUSER", "-u", "PGPASSWORD", "-u", "PGSERVICE", "-u", "PGSERVICEFILE", "-u", "PGPASSFILE",
+            "env", "-i", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-At", url,
         ]
         if sql_file is not None:
@@ -134,6 +133,8 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
             "WHERE mem.rolname = 'enterprise_owner' AND r.rolname <> 'siegel_eigner'",
             "WHERE r.rolname IN ('enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner')",
             "AND mem.rolname <> CURRENT_USER",
+            "pg_has_role(u.oid, target.rolname, 'USAGE')",
+            "pg_has_role(u.oid, target.rolname, 'SET')",
             "has_table_privilege(r.rolname, c.oid, 'DELETE')",
             "has_table_privilege(r.rolname, c.oid, 'TRUNCATE')",
             "AND m.admin_option",
@@ -334,8 +335,9 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
             )
             self.assertIn("Unsupported attribute", con_bad.stderr)
 
-            # M5 guard: verify core_adapters_list_valid across all 4 roots rejects non-list adapters (false, string, map)
-            # while admitting omitted, null, empty list, and heterogeneous tuples.
+            # M2/M5 guard: verify core_adapters_list_valid is identical across all 4 roots and rejects non-list adapters
+            # (null, false, string, number, map) while admitting omitted core, null core, omitted adapters, [], and tuples.
+            valid_exprs = {}
             for rel_tf in (
                 "infra/datenbank/main.tf",
                 "infra/external-secrets/main.tf",
@@ -346,22 +348,25 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
                 m_valid = re.search(r"(?m)^\s*core_adapters_list_valid\s*=\s*(.+)$", tf_text)
                 self.assertIsNotNone(m_valid, f"{rel_tf}: missing local.core_adapters_list_valid")
                 self.assertIn("local.core_adapters_list_valid", tf_text, f"{rel_tf}: missing precondition")
-            valid_expr = re.search(
-                r"(?m)^\s*core_adapters_list_valid\s*=\s*(.+)$",
-                (ROOT / "infra/datenbank/main.tf").read_text(encoding="utf-8"),
-            ).group(1)
-            for case_label, adapters_yaml, want_bool in (
-                ("bool-false", "    adapters: false\n", "false"),
-                ("string-bad", "    adapters: broken\n", "false"),
-                ("map-bad", "    adapters:\n      foo: bar\n", "false"),
-                ("null-ok", "    adapters: null\n", "true"),
-                ("omitted-ok", "", "true"),
-                ("mixed-ok", "    adapters:\n      - name: a\n        port: 8444\n      - name: b\n        port: 8443\n        kind: schema-pg-rds\n", "true"),
+                valid_exprs[rel_tf] = m_valid.group(1)
+            self.assertEqual(len(set(valid_exprs.values())), 1, f"divergent core_adapters_list_valid: {valid_exprs}")
+            valid_expr = valid_exprs["infra/datenbank/main.tf"]
+            for case_label, spec_yaml, want_bool in (
+                ("bool-false", "spec:\n  core:\n    kernelReady: false\n    adapters: false\n", "false"),
+                ("string-bad", "spec:\n  core:\n    kernelReady: false\n    adapters: broken\n", "false"),
+                ("number-bad", "spec:\n  core:\n    kernelReady: false\n    adapters: 42\n", "false"),
+                ("map-bad", "spec:\n  core:\n    kernelReady: false\n    adapters:\n      foo: bar\n", "false"),
+                ("null-bad", "spec:\n  core:\n    kernelReady: false\n    adapters: null\n", "false"),
+                ("no-core-ok", "spec:\n  typ: dauerhaft\n", "true"),
+                ("core-null-ok", "spec:\n  core: null\n", "true"),
+                ("omitted-ok", "spec:\n  core:\n    kernelReady: false\n", "true"),
+                ("empty-list-ok", "spec:\n  core:\n    kernelReady: false\n    adapters: []\n", "true"),
+                ("mixed-ok", "spec:\n  core:\n    kernelReady: false\n    adapters:\n      - name: a\n        port: 8444\n      - name: b\n        port: 8443\n        kind: schema-pg-rds\n", "true"),
             ):
                 c_dir = tmp_path / f"adapters-valid-{case_label}"
                 c_dir.mkdir()
                 m_file = c_dir / "m.yaml"
-                m_file.write_text("spec:\n  core:\n    kernelReady: false\n" + adapters_yaml, encoding="utf-8")
+                m_file.write_text(spec_yaml, encoding="utf-8")
                 (c_dir / "main.tf").write_text(
                     f'locals {{\n  spec = yamldecode(file("{m_file.as_posix()}")).spec\n  ok = {valid_expr}\n}}\n',
                     encoding="utf-8",
@@ -415,7 +420,7 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
             )
         existing_dbs = _run_psql(
             base_url,
-            sql_cmd="SELECT datname FROM pg_database WHERE datname IN ('keycloak', 'forgejo', 'kern', 'enterprise') ORDER BY datname;",
+            sql_cmd="SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres' ORDER BY datname;",
         )
         self.assertEqual(existing_dbs.returncode, 0, existing_dbs.stderr)
         self.assertEqual(
@@ -426,10 +431,11 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
         existing_roles = _run_psql(
             base_url,
             sql_cmd=(
-                "SELECT rolname FROM pg_roles WHERE rolname IN ("
-                "'keycloak', 'forgejo', 'kern_owner', 'kern_node', "
-                "'enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner'"
-                ") ORDER BY rolname;"
+                r"SELECT rolname FROM pg_roles "
+                r"WHERE rolname NOT LIKE 'pg\_%' ESCAPE '\' "
+                r"AND rolname <> CURRENT_USER "
+                r"AND rolname NOT IN ('postgres', 'rds_superuser', 'rdsadmin') "
+                r"ORDER BY rolname;"
             ),
         )
         self.assertEqual(existing_roles.returncode, 0, existing_roles.stderr)
@@ -755,6 +761,44 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
             self.assertEqual(_run_psql(ent_owner_url, sql_cmd="SELECT 1;").returncode, 0)
         finally:
             _run_psql(base_url, sql_cmd="REVOKE siegel_eigner FROM niac1_rogue_member; DROP ROLE IF EXISTS niac1_rogue_member;")
+
+        # M3 transitive membership audit: any non-superuser role inheriting enterprise_owner transitively via CURRENT_USER
+        # (even across an intermediate role, never appearing directly in pg_auth_members for enterprise_owner) must fail closed!
+        cur_info = _run_psql(base_url, sql_cmd="SELECT current_user || ':' || (SELECT rolsuper FROM pg_roles WHERE rolname = current_user);")
+        self.assertEqual(cur_info.returncode, 0, cur_info.stderr)
+        cur_user, cur_is_super = cur_info.stdout.strip().split(":", 1)
+        su_url = os.environ.get("NIAC1_PG18_SUPERUSER_URL") or (base_url if cur_is_super == "t" else "")
+        if os.environ.get("NIAC1_PG18_EXPECT_NON_SUPERUSER") == "1":
+            self.assertTrue(su_url, "NIAC1_PG18_SUPERUSER_URL must be set in non-superuser mode to prove M3 transitive membership guard")
+        if su_url:
+            _validate_ephemeral_pg_url(su_url)
+            quoted_cur = '"' + cur_user.replace('"', '""') + '"'
+            trans_res = _run_psql(
+                su_url,
+                sql_cmd=(
+                    f"CREATE ROLE niac1_trans_hop NOLOGIN; CREATE ROLE niac1_trans_leaf NOLOGIN; "
+                    f"GRANT {quoted_cur} TO niac1_trans_hop; GRANT niac1_trans_hop TO niac1_trans_leaf;"
+                ),
+            )
+            self.assertEqual(trans_res.returncode, 0, trans_res.stderr)
+            try:
+                fail_trans = _run_psql(base_url, sql_file=SQL_FILE, stdin_text=pw_ent_alt)
+                self.assertNotEqual(fail_trans.returncode, 0, "transitive membership via CURRENT_USER must fail bootstrap-enterprise.sql")
+                self.assertIn("not as declared", fail_trans.stderr)
+                self.assertEqual(_run_psql(ent_owner_url, sql_cmd="SELECT 1;").returncode, 0)
+            finally:
+                _run_psql(
+                    su_url,
+                    sql_cmd=(
+                        f"REVOKE niac1_trans_hop FROM niac1_trans_leaf; "
+                        f"REVOKE {quoted_cur} FROM niac1_trans_hop; "
+                        f"DROP ROLE IF EXISTS niac1_trans_leaf, niac1_trans_hop;"
+                    ),
+                )
+
+        # M4 live proof: _assert_safe_ephemeral_target must refuse a non-empty cluster (with existing DBs/roles).
+        with self.assertRaises(AssertionError):
+            self._assert_safe_ephemeral_target(base_url)
 
         # 11. Clean up probe schemas explicitly and confirm final idempotent rerun succeeds cleanly.
         _drop_probe_schemas()

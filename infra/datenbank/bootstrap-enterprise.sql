@@ -99,6 +99,19 @@ BEGIN
              AND mem.rolname <> CURRENT_USER
              AND NOT (r.rolname = 'siegel_eigner' AND mem.rolname = 'enterprise_owner')
        )
+       OR EXISTS (
+           SELECT 1
+           FROM pg_roles u
+           CROSS JOIN unnest(ARRAY['enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner']) AS target(rolname)
+           WHERE NOT u.rolsuper
+             AND u.rolname <> CURRENT_USER
+             AND u.rolname <> target.rolname
+             AND NOT (target.rolname = 'siegel_eigner' AND u.rolname = 'enterprise_owner')
+             AND (
+                 pg_has_role(u.oid, target.rolname, 'USAGE')
+                 OR pg_has_role(u.oid, target.rolname, 'SET')
+             )
+       )
        OR has_database_privilege('public', 'enterprise', 'CONNECT')
        OR EXISTS (
            SELECT 1

@@ -78,6 +78,21 @@
 {{- if and $rdsReady (not $kernelReady) }}
 {{- fail (printf "spec.core.adapters[%s].rds.ready requires spec.core.kernelReady: true" $adapter.name) }}
 {{- end }}
+{{- $sealKeyVer := 1 }}
+{{- if hasKey $rds "sealKeyVersion" }}
+{{- if not (or (kindIs "int" $rds.sealKeyVersion) (kindIs "int64" $rds.sealKeyVersion) (kindIs "float64" $rds.sealKeyVersion)) }}
+{{- fail (printf "spec.core.adapters[%s].rds.sealKeyVersion must be an integer in 1..9007199254740991" $adapter.name) }}
+{{- end }}
+{{- $sealKeyVer = int64 $rds.sealKeyVersion }}
+{{- if or (ne (float64 $sealKeyVer) (float64 $rds.sealKeyVersion)) (lt $sealKeyVer 1) (gt $sealKeyVer 9007199254740991) }}
+{{- fail (printf "spec.core.adapters[%s].rds.sealKeyVersion must be an integer in 1..9007199254740991" $adapter.name) }}
+{{- end }}
+{{- end }}
+{{- $bundleRev := $rds.bundleRevision | default "" }}
+{{- $migRev := "pending" }}
+{{- if $rdsReady }}
+{{- $migRev = printf "sha256:%s" (sha256sum (printf "img=%s|scm=%s|sf=%s|ccm=%s|cf=%s|rev=%s|skv=%d" $imgDigest $schemaCm $schemaFile $catalogCm $catalogFile $bundleRev $sealKeyVer)) }}
+{{- end }}
 {{- $ns := printf "adapter-%s" $adapter.name }}
 {{- $prefix := .Values.installation.labelPrefix }}
 {{- $rdsHost := .Values.rueck.rdsHost | default "<<rueck:rdsHost>>" }}
@@ -274,6 +289,7 @@ metadata:
     argocd.argoproj.io/hook: Sync
     argocd.argoproj.io/sync-wave: "1"
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    fabrik.example.org/migration-revision: {{ $migRev | quote }}
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: {{ $migDeadline }}
@@ -371,6 +387,7 @@ metadata:
     argocd.argoproj.io/hook: Sync
     argocd.argoproj.io/sync-wave: "2"
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    fabrik.example.org/migration-revision: {{ $migRev | quote }}
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: {{ $catDeadline }}
