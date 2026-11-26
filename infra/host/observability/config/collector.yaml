@@ -26,8 +26,8 @@ receivers:
         read_timeout: 3s
         write_timeout: 3s
 {{- if .Values.costBucket }}
-  # Dedicated gateway-only OTLP/HTTP receiver for per-call model usage logs (SPEC 6.12, Issue #106):
-  # NetworkPolicy restricts TCP 4321 strictly to core-gateway/model-gateway, and k8sattributes + filter verify peer identity.
+  # Dedicated gateway-only OTLP/HTTP receiver for per-call model usage logs (SPEC 6.12, Issues #106, #120):
+  # NetworkPolicy restricts TCP 4321 strictly to core-gateway/{model-gateway,model-gateway-internal}, and k8sattributes + filter verify peer identity.
   otlp/gateway_logs:
     protocols:
       http:
@@ -275,7 +275,7 @@ processors:
         statements:
           - 'keep_keys(attributes, ["factory", "cell", "stream", "k8s.namespace.name"])'
 {{- if .Values.costBucket }}
-  # Model usage logs pipeline processors (Issue #106): verify sender pod IP is core-gateway/model-gateway,
+  # Model usage logs pipeline processors (Issues #106, #120): verify sender pod IP is core-gateway/{model-gateway,model-gateway-internal},
   # enforce strict attribute allow-list (never agent, user, person, path, or client IP), and format JSON-lines body for S3.
   transform/strip-model-usage-peer:
     error_mode: propagate

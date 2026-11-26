@@ -13,7 +13,10 @@ terraform {
 }
 
 locals {
-  images_txt_file = var.images_txt_path != null ? var.images_txt_path : "${path.module}/../spiegel/images.txt"
+  images_txt_file                 = var.images_txt_path != null ? var.images_txt_path : "${path.module}/../spiegel/images.txt"
+  schema_file                     = var.schema_path != null ? var.schema_path : "${path.module}/schema/installation.schema.json"
+  layer_gateway_props             = try(jsondecode(file(local.schema_file))["$defs"].coreGatewayEndpoint.properties, {})
+  layer_supports_internal_gateway = try(local.layer_gateway_props.internalGatewayName, null) != null
 
   mirror_lines = [
     for raw in split("\n", file(local.images_txt_file)) : trimspace(raw)
@@ -224,6 +227,23 @@ locals {
     }
   )
 
+  # Optional internal W9 gateway coordinates (SPEC.md 4.11, 5, Issue #120, nexus-workspaces SPEC.md §8.7):
+  # emitted automatically once the pinned layer schema defines coreGatewayEndpoint.internalGatewayName (zero drift before then).
+  # Keep each optional key as a separate merge argument into the heterogeneous gateway object so HCL never unifies
+  # string + number maps into map(string).
+  installation_core_gateway_internal_name = local.layer_supports_internal_gateway ? {
+    internalGatewayName = "model-gateway-internal"
+  } : {}
+  installation_core_gateway_internal_port = local.layer_supports_internal_gateway && try(local.layer_gateway_props.internalPort, null) != null ? {
+    internalPort = 9443
+  } : {}
+  installation_core_gateway_internal_max_bytes = local.layer_supports_internal_gateway && var.core != null && var.core.maxRequestBytes != null && try(local.layer_gateway_props.internalMaxRequestBytes, null) != null ? {
+    internalMaxRequestBytes = min(var.core.maxRequestBytes, 8388608)
+  } : {}
+  installation_core_gateway_internal_access_log = local.layer_supports_internal_gateway && var.kosten_enabled && try(local.layer_gateway_props.internalAccessLogCollector, null) != null ? {
+    internalAccessLogCollector = "http://otel-collector.observability.svc.cluster.local:4321"
+  } : {}
+
   # Optional core block (SPEC.md 4.11, 5, 6.10, Issues #13, #49, #120): emitted only when spec.core is declared.
   # workspace-controller queries core.metricsQuery directly with ?query=..., so /api/v1/query is appended to metrics_query_url.
   installation_core = var.core == null ? {} : {
@@ -237,21 +257,27 @@ locals {
           "app.kubernetes.io/component" = "node"
         }
       }
-      gateway = {
-        service           = "core-gateway/model-gateway"
-        port              = 8443
-        podSelector       = { "gateway.networking.k8s.io/gateway-name" = "model-gateway" }
-        gatewayName       = "model-gateway"
-        hostedBackend     = "hosted-models"
-        selfHostedBackend = "self-hosted-models"
-        identityBackend   = "identity-token-endpoint"
-        identityTokenPath = "${regex("^https?://[^/]+(/.+)$", var.identity_issuer)[0]}/protocol/openid-connect/token"
-        tokenLimitService = {
-          name   = "gateway-ratelimit"
-          port   = 8081
-          domain = "workspace-tokens"
-        }
-      }
+      gateway = merge(
+        {
+          service           = "core-gateway/model-gateway"
+          port              = 8443
+          podSelector       = { "gateway.networking.k8s.io/gateway-name" = "model-gateway" }
+          gatewayName       = "model-gateway"
+          hostedBackend     = "hosted-models"
+          selfHostedBackend = "self-hosted-models"
+          identityBackend   = "identity-token-endpoint"
+          identityTokenPath = "${regex("^https?://[^/]+(/.+)$", var.identity_issuer)[0]}/protocol/openid-connect/token"
+          tokenLimitService = {
+            name   = "gateway-ratelimit"
+            port   = 8081
+            domain = "workspace-tokens"
+          }
+        },
+        local.installation_core_gateway_internal_name,
+        local.installation_core_gateway_internal_port,
+        local.installation_core_gateway_internal_max_bytes,
+        local.installation_core_gateway_internal_access_log,
+      )
       telemetry = {
         service     = "observability/otel-collector"
         port        = 4320

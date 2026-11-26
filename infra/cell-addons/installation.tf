@@ -247,8 +247,16 @@ resource "helm_release" "installation" {
       error_message = "spec.core.adapterChart.digest does not match the digest stored in ECR under spiegel/nexus-workspaces/charts/adapter for that version."
     }
     precondition {
+      condition     = length(local.core_schedulers) == 0 || local.adapter_chart == null || try(endswith(local.adapter_chart.version, "-${substr(local.layer_pin_commit, 0, 7)}"), false)
+      error_message = "spec.core.adapterChart.version must end with -<first 7 hex of the PIN.json commit> whenever spec.core.schedulers is non-empty so charts/adapter matches the pinned scheduler-aware layer commit."
+    }
+    precondition {
       condition     = local.scheduler_pin_valid
       error_message = "spec.core.schedulerChart {version, non-zero digest} is required and must be well-formed whenever spec.core.schedulers is non-empty or spec.core.schedulerChart is set."
+    }
+    precondition {
+      condition     = local.scheduler_chart == null || try(endswith(local.scheduler_chart.version, "-${substr(local.layer_pin_commit, 0, 7)}"), false)
+      error_message = "spec.core.schedulerChart.version must end with -<first 7 hex of the PIN.json commit>, the tag A6.1 pushes it under."
     }
     precondition {
       condition     = local.scheduler_chart == null || try(data.aws_ecr_image.scheduler_chart[0].image_digest == local.scheduler_chart.digest, false)

@@ -213,6 +213,39 @@ class Publisher(unittest.TestCase):
             with self.subTest(bad_key=bad_key), self.assertRaises(ValueError):
                 ledger.usage_snapshot(FakeS3({"model-usage/BILLING_PERIOD=2026-11/": [[(bad_key, "2026-11-20T05:00:00Z")]]}), "2026-11")
 
+    def test_documents_accepts_gateway_task_charset_and_rejects_invalid(self):
+        # NIAC-2 MF1: collector.yaml:322 admits OTLP task values matching ^[A-Za-z0-9._:/#-]{1,128}$ (slashes, colons,
+        # uppercase, hashes, >63 chars); publish.documents + check_document must accept them without aborting publishing,
+        # while keeping strict NAME + <=63 validation on stream and rejecting invalid task strings.
+        snap = {
+            **SNAPSHOT,
+            "manifest_key": "cur/nordwind-kosten/metadata/BILLING_PERIOD=2026-11/nordwind-kosten-Manifest.json",
+        }
+        inputs = [{"quelle": "model-usage/BILLING_PERIOD=2026-11/", "sha256": "a" * 64, "quelleStand": "2026-11-21T00:10:00+00:00", "objekte": 3}]
+        valid_tasks = ("ops/review", "run:1", "Epic#42", "Advisor.v1_check", "A" * 128, "unzugeordnet", "task-a")
+        rows = [
+            ["2026-11-20", "alpha", task, "USD", "0.10", "0", "0.10", "1000", snap["manifest_sha256"]]
+            for task in valid_tasks
+        ]
+        docs = publish.documents(rows, "werk", snap, inputs, "2026-11-21T06:20:00+00:00", "2026-11-21")
+        self.assertEqual([item["task"] for item in docs["2026-11-20"]["items"]], list(valid_tasks))
+        self.assertEqual(docs["2026-11-20"]["abdeckung"], "teilweise")
+
+        for bad_stream, bad_task in (
+            ("alpha", ""),
+            ("alpha", "a" * 129),
+            ("alpha", "bad task"),
+            ("alpha", "bad;task"),
+            ("Alpha", "ops/review"),
+            ("bad/stream", "ops/review"),
+            ("a" * 64, "ops/review"),
+        ):
+            with self.subTest(stream=bad_stream, task=bad_task), self.assertRaisesRegex(ValueError, "daily cost row identity"):
+                publish.documents(
+                    [["2026-11-20", bad_stream, bad_task, "USD", "0.10", "0", "0.10", "1000", snap["manifest_sha256"]]],
+                    "werk", snap, inputs, "2026-11-21T06:20:00+00:00", "2026-11-21",
+                )
+
     def test_a_failed_month_does_not_stop_the_next(self):
         def run(month, provisional):
             if month == "2026-10":

@@ -344,11 +344,16 @@
 {{- $ctrlSpiffe := printf "spiffe://%s/%s" $td $core.controllerPath }}
 {{- $streamPrefix := printf "spiffe://%s/stream/" $td }}
 {{- $streamPattern := printf "spiffe://%s/stream/{stream}" $td }}
+{{- $schedExact := lower (printf "spiffe://%s/scheduler" $td) }}
+{{- $schedPrefix := lower (printf "spiffe://%s/scheduler/" $td) }}
 {{- $instCalls := list }}
 {{- $seenInstCalls := dict }}
 {{- range $subj := ($publish.subjects | default list) }}
 {{- if eq $subj $ctrlSpiffe }}
 {{- fail (printf "spec.core.publish.subjects must not be the controller SPIFFE ID %q" $ctrlSpiffe) }}
+{{- end }}
+{{- if or (eq (lower $subj) $schedExact) (hasPrefix $schedPrefix (lower $subj)) }}
+{{- fail (printf "spec.core.publish.subjects %q must not target a reserved scheduler SPIFFE ID" $subj) }}
 {{- end }}
 {{- if or (contains "{stream}" $subj) (hasPrefix $streamPrefix $subj) }}
 {{- fail (printf "spec.core.publish.subjects %q must not bind a Stream" $subj) }}
@@ -381,6 +386,9 @@
 {{- $tasks := $entry.tasks | default list }}
 {{- if eq $subj $ctrlSpiffe }}
 {{- fail (printf "spec.core.operatorCalls must not grant rights to the controller SPIFFE ID %q" $ctrlSpiffe) }}
+{{- end }}
+{{- if or (eq (lower $subj) $schedExact) (hasPrefix $schedPrefix (lower $subj)) }}
+{{- fail (printf "spec.core.operatorCalls %q must not grant rights to a reserved scheduler SPIFFE ID" $subj) }}
 {{- end }}
 {{- if contains "{stream}" $subj }}
 {{- if ne $subj $streamPattern }}

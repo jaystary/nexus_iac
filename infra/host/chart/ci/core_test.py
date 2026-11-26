@@ -29,6 +29,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -1485,11 +1486,15 @@ class CoreHostChartTest(unittest.TestCase):
             ("merged-keylist-exceeds-64", ("merged kernel key list has 65 keys (max 64)",), lambda c: c["spec"]["core"].update(keyList=extra_keylist(64))),
             ("publish-reserved-chain", ("must not be reserved 'installation'",), lambda c: c["spec"]["core"].update(publish={"chain": "installation", "task": "betrieb", "max": 64})),
             ("publish-controller-subj", ("must not be the controller SPIFFE ID",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/core/workspace-controller"]})),
+            ("publish-scheduler-root", ("must not target a reserved scheduler SPIFFE ID",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/scheduler"]})),
+            ("publish-scheduler-named", ("must not target a reserved scheduler SPIFFE ID",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/scheduler/schedule-ticker"]})),
             ("publish-stream-pattern", ("must not bind a Stream",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/stream/{stream}"]})),
             ("publish-concrete-stream", ("must not bind a Stream",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/stream/probe"]})),
             ("publish-brace-placeholder", ("must not contain placeholders or wildcards",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/core/{foo}"]})),
             ("publish-wildcard", ("must not contain placeholders or wildcards",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/core/*"]})),
             ("ops-controller-subj", ("must not grant rights to the controller SPIFFE ID",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/workspace-controller", "call": "checkpoint"}])),
+            ("ops-scheduler-root", ("must not grant rights to a reserved scheduler SPIFFE ID",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/scheduler", "call": "checkpoint"}])),
+            ("ops-scheduler-named", ("must not grant rights to a reserved scheduler SPIFFE ID",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/scheduler/schedule-ticker", "call": "records", "capability": "tick-cap"}])),
             ("ops-bad-stream-pattern", ("binds {stream} outside",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/ops/{stream}", "call": "checkpoint"}])),
             ("ops-subject-placeholder", ("must not contain placeholders or wildcards",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/{foo}", "call": "checkpoint"}])),
             ("ops-subject-wildcard", ("must not contain placeholders or wildcards",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/*", "call": "checkpoint"}])),
@@ -2451,6 +2456,23 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("must target <service>.<namespace>.svc[.cluster.local]", proc.stdout + proc.stderr)
 
+            # MF4: in-cluster model backend hosts targeting reserved host, controller, stream, adapter, or scheduler
+            # namespaces fail closed in core-gateway/netz.yaml (including under --skip-schema-validation).
+            for bad_ns in ("zentrale", "core", "core-gateway", "kube-system", "kosten", "ws-ctrl", "stream-alpha", "adapter-ent", "scheduler-tick"):
+                bad_ns_cfg = copy.deepcopy(with_models)
+                bad_ns_cfg["spec"]["core"]["models"]["selfHosted"]["host"] = f"svc.{bad_ns}.svc.cluster.local"
+                bad_ns_file = pathlib.Path(tmp) / f"bad-ns-{bad_ns}.yaml"
+                bad_ns_file.write_text(yaml.safe_dump(bad_ns_cfg), encoding="utf-8")
+                proc = subprocess.run(
+                    [
+                        helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                        str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bad_ns_file),
+                    ],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0, f"expected core-gateway/netz.yaml to refuse namespace {bad_ns}")
+                self.assertIn("must not target reserved host, controller, stream, adapter, or scheduler namespace", proc.stdout + proc.stderr)
+
     def test_non_stream_schedulers_kernel_callers_authority_revocation_and_guards(self):
         """Verify spec.core.schedulers[] fans out deterministically into Application/kernel callers[],
         Layer-2 installationCalls (call: inbound), and installationAuthority.start[] (without kind), revokes
@@ -2460,19 +2482,20 @@ class CoreHostChartTest(unittest.TestCase):
         kernel_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
         kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
 
+        layer_pin7 = json.loads((ROOT / "infra/installation/schema/PIN.json").read_text(encoding="utf-8"))["commit"][:7]
         with_scheds = copy.deepcopy(base_core)
-        with_scheds["spec"]["core"]["adapterChart"] = {"version": "0.1.0", "digest": "sha256:" + "d" * 64}
+        with_scheds["spec"]["core"]["adapterChart"] = {"version": f"0.1.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
         with_scheds["spec"]["core"]["adapters"] = [
             {"name": "enterprise-store", "port": 8443},
             {"name": "ledger-adapter", "port": 9444},
         ]
-        with_scheds["spec"]["core"]["schedulerChart"] = {"version": "0.1.0", "digest": "sha256:" + "c" * 64}
+        with_scheds["spec"]["core"]["schedulerChart"] = {"version": f"0.1.0-{layer_pin7}", "digest": "sha256:" + "c" * 64}
         with_scheds["spec"]["core"]["schedulers"] = [
             {
                 "name": "schedule-ticker",
                 "lifecycle": "active",
-                "bindings": ["zeitplan-tick", "frist-tick"],
-                "startCapabilities": ["vertragsfrist", "abschluss-lauf"],
+                "bindings": ["tick-b", "tick-a"],
+                "startCapabilities": ["tick-cap", "batch-cap"],
                 "adapters": [{"name": "enterprise-store", "port": 8443}],
             },
             {
@@ -2523,8 +2546,8 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertEqual(
                 vals["installationCalls"],
                 [
-                    {"call": "inbound", "capability": "", "object_type": "frist-tick", "subject": spiffe_active},
-                    {"call": "inbound", "capability": "", "object_type": "zeitplan-tick", "subject": spiffe_active},
+                    {"call": "inbound", "capability": "", "object_type": "tick-a", "subject": spiffe_active},
+                    {"call": "inbound", "capability": "", "object_type": "tick-b", "subject": spiffe_active},
                 ],
             )
             # Layer-2 installationAuthority.start[]: sorted (name, cap), strictly {subject, capability} (NO kind!).
@@ -2532,8 +2555,8 @@ class CoreHostChartTest(unittest.TestCase):
                 vals["installationAuthority"],
                 {
                     "start": [
-                        {"capability": "abschluss-lauf", "subject": spiffe_active},
-                        {"capability": "vertragsfrist", "subject": spiffe_active},
+                        {"capability": "batch-cap", "subject": spiffe_active},
+                        {"capability": "tick-cap", "subject": spiffe_active},
                     ]
                 },
             )
@@ -2583,7 +2606,7 @@ class CoreHostChartTest(unittest.TestCase):
             k_gate = json.loads(k_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])["gate"]
             self.assertEqual(k_gate["rules"]["classes"]["schedulers/*/scheduler.yaml"], 3)
 
-            # Verify rollout-path fail-closed pin gates and ECR digest check in infra/cell-addons/{host,installation}.tf.
+            # Verify rollout-path fail-closed pin gates, commit-suffix parity, and ECR digest check in infra/cell-addons/{host,installation}.tf.
             host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
             inst_tf = (ROOT / "infra/cell-addons/installation.tf").read_text(encoding="utf-8")
             self.assertIn("local.core_schedulers_list_valid", host_tf)
@@ -2592,6 +2615,92 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertIn('data "aws_ecr_image" "scheduler_chart"', inst_tf)
             self.assertIn("local.scheduler_pin_valid", inst_tf)
             self.assertIn("data.aws_ecr_image.scheduler_chart[0].image_digest == local.scheduler_chart.digest", inst_tf)
+            self.assertIn('endswith(local.scheduler_chart.version, "-${substr(local.layer_pin_commit, 0, 7)}")', inst_tf)
+            self.assertIn('endswith(local.adapter_chart.version, "-${substr(local.layer_pin_commit, 0, 7)}")', inst_tf)
+
+            # MF3 regression test: evaluate host.tf's exact core_schedulers HCL expressions with real OpenTofu when
+            # one scheduler omits lifecycle and another explicitly sets lifecycle: "disabled" (must never fail HCL
+            # tuple-to-list unification).
+            tofu_bin = shutil.which("tofu")
+            if not tofu_bin:
+                tc_dir = subprocess.check_output(
+                    [sys.executable, str(ROOT / "tools/toolchain/fetch.py"), "--dir"],
+                    text=True,
+                ).strip()
+                tofu_bin = str(pathlib.Path(tc_dir) / "bin" / "tofu")
+            sched_block_m = re.search(
+                r"(^\s*core_schedulers_list_valid\s*=.*?^\s*has_active_schedulers\s*=[^\n]+)",
+                host_tf,
+                re.M | re.S,
+            )
+            self.assertIsNotNone(sched_block_m, "failed to extract core_schedulers locals block from infra/cell-addons/host.tf")
+            hcl_dir = tmp_path / "hcl-mf3"
+            hcl_dir.mkdir()
+            (hcl_dir / "main.tf").write_text(
+                'variable "standalone" { type = bool }\n'
+                'variable "spec_yaml" { type = string }\n'
+                "locals {\n"
+                "  standalone = var.standalone\n"
+                "  spec       = yamldecode(var.spec_yaml)\n"
+                "  has_core   = local.standalone && try(local.spec.core, null) != null\n"
+                f"{sched_block_m.group(1)}\n"
+                "}\n"
+                'output "res" {\n'
+                "  value = {\n"
+                "    list_valid = local.core_schedulers_list_valid\n"
+                "    count      = length(local.core_schedulers)\n"
+                "    has_slot   = local.has_schedulers_slot\n"
+                "    has_active = local.has_active_schedulers\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            tf_env = {**os.environ, "TF_IN_AUTOMATION": "1", "TF_CLI_ARGS": ""}
+            tf_env.pop("TF_WORKSPACE", None)
+            tf_env.pop("TF_DATA_DIR", None)
+            subprocess.run([tofu_bin, "init", "-input=false", "-no-color"], cwd=hcl_dir, env=tf_env, check=True, capture_output=True)
+            for case_label, standalone_flag, sched_entries, want in (
+                (
+                    "mixed-omitted-and-disabled",
+                    True,
+                    [
+                        {"name": "s-default", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "a1", "port": 8443}]},
+                        {"name": "s-paused", "lifecycle": "disabled", "bindings": ["b2"], "startCapabilities": ["c2"], "adapters": [{"name": "a1", "port": 8443}]},
+                    ],
+                    {"list_valid": True, "count": 2, "has_slot": True, "has_active": True},
+                ),
+                (
+                    "all-disabled",
+                    True,
+                    [
+                        {"name": "s-paused", "lifecycle": "disabled", "bindings": ["b2"], "startCapabilities": ["c2"], "adapters": [{"name": "a1", "port": 8443}]},
+                    ],
+                    {"list_valid": True, "count": 1, "has_slot": True, "has_active": False},
+                ),
+                (
+                    "non-standalone-mixed",
+                    False,
+                    [
+                        {"name": "s-default", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "a1", "port": 8443}]},
+                        {"name": "s-paused", "lifecycle": "disabled", "bindings": ["b2"], "startCapabilities": ["c2"], "adapters": [{"name": "a1", "port": 8443}]},
+                    ],
+                    {"list_valid": True, "count": 0, "has_slot": False, "has_active": False},
+                ),
+            ):
+                tfvars = hcl_dir / f"{case_label}.tfvars.json"
+                tfvars.write_text(
+                    json.dumps({
+                        "standalone": standalone_flag,
+                        "spec_yaml": yaml.safe_dump({"core": {"schedulers": sched_entries}}),
+                    }),
+                    encoding="utf-8",
+                )
+                subprocess.run(
+                    [tofu_bin, "apply", "-auto-approve", "-input=false", "-no-color", f"-var-file={tfvars}"],
+                    cwd=hcl_dir, env=tf_env, check=True, capture_output=True,
+                )
+                out = subprocess.check_output([tofu_bin, "output", "-json", "res"], cwd=hcl_dir, env=tf_env, text=True)
+                self.assertEqual(json.loads(out), want, case_label)
 
             # Transitioning all schedulers to disabled immediately revokes callers, installationCalls, and omits
             # installationAuthority completely so pinned nexus-kernel 0.2.3 validates cleanly with zero findings.

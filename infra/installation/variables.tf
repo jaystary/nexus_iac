@@ -143,6 +143,19 @@ variable "images_txt_path" {
   description = "Path to the digest-pinned mirror catalog; defaults to infra/spiegel/images.txt."
 }
 
+variable "schema_path" {
+  type        = string
+  default     = null
+  description = "Path to the pinned workspace-layer installation.schema.json used to gate schema-dependent optional core.gateway fields; defaults to schema/installation.schema.json."
+}
+
+variable "kosten_enabled" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "True when spec.kosten is declared in the installation manifest (enables internalAccessLogCollector on core.gateway once the pinned layer schema admits it)."
+}
+
 variable "registry" {
   type        = string
   description = "Registry base from infra/cell output registry (host with optional path, no scheme or trailing slash)."
@@ -203,10 +216,11 @@ variable "sandboxed" {
 
 variable "core" {
   type = object({
-    kernelAudience = string
-    kernelPath     = string
-    controllerPath = string
-    tokenProxyPath = string
+    kernelAudience  = string
+    kernelPath      = string
+    controllerPath  = string
+    tokenProxyPath  = string
+    maxRequestBytes = optional(number)
     usageKinds = object({
       cpu     = object({ name = string, unit = string })
       memory  = object({ name = string, unit = string })
@@ -256,6 +270,7 @@ variable "core" {
   description = "Optional spec.core settings from the installation manifest; null omits core.* from installation.yaml (standalone mode)."
   validation {
     condition = var.core == null ? true : (
+      (var.core.maxRequestBytes == null ? true : (floor(var.core.maxRequestBytes) == var.core.maxRequestBytes && var.core.maxRequestBytes >= 1)) &&
       (length(coalesce(var.core.adapters, [])) == 0 || var.core.adapterChart != null) &&
       (var.core.adapterChart == null ? true : (
         can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", var.core.adapterChart.version)) &&

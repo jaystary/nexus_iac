@@ -55,20 +55,27 @@ data "terraform_remote_state" "cell" {
 }
 
 locals {
-  has_core                               = local.standalone && try(local.spec.core, null) != null
-  kernel_ready                           = local.has_core && try(local.spec.core.kernelReady, false)
-  kernel_signer_kms                      = local.has_core && try(local.spec.core.signer.kms, false)
-  kernel_chart                           = try(local.spec.core.kernelChart, null)
-  kernel_image                           = try(local.spec.core.kernelImage, null)
-  kernel_pin_commit                      = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
-  kernel_pin_version                     = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
-  kernel_chart_repo                      = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
-  kernel_image_repo                      = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
-  core_adapters_list_valid               = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
-  core_schedulers_list_valid             = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "schedulers") || (can([for x in local.spec.core.schedulers : x]) && !can(keys(local.spec.core.schedulers)))
-  core_schedulers                        = local.standalone ? try([for x in local.spec.core.schedulers : x], []) : []
+  has_core                   = local.standalone && try(local.spec.core, null) != null
+  kernel_ready               = local.has_core && try(local.spec.core.kernelReady, false)
+  kernel_signer_kms          = local.has_core && try(local.spec.core.signer.kms, false)
+  kernel_chart               = try(local.spec.core.kernelChart, null)
+  kernel_image               = try(local.spec.core.kernelImage, null)
+  kernel_pin_commit          = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
+  kernel_pin_version         = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
+  kernel_chart_repo          = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
+  kernel_image_repo          = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
+  core_adapters_list_valid   = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  core_schedulers_list_valid = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "schedulers") || (can([for x in local.spec.core.schedulers : true]) && !can(keys(local.spec.core.schedulers)))
+  # Normalize each scheduler entry to a uniform object shape inside the comprehension so mixing entries that omit
+  # lifecycle with entries that set lifecycle: "disabled" never triggers HCL tuple-to-list unification failure.
+  core_schedulers = local.standalone ? try([
+    for s in local.spec.core.schedulers : {
+      name      = coalesce(try(tostring(s.name), null), "")
+      lifecycle = coalesce(try(tostring(s.lifecycle), null), "active")
+    }
+  ], []) : []
   has_schedulers_slot                    = local.has_core && (length(local.core_schedulers) > 0 || try(local.spec.core.schedulerChart, null) != null)
-  has_active_schedulers                  = length([for s in local.core_schedulers : s if try(s.lifecycle, "active") != "disabled"]) > 0
+  has_active_schedulers                  = length([for s in local.core_schedulers : s if s.lifecycle != "disabled"]) > 0
   layer_supports_core_schedulers         = try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json")).properties.installation.properties.core.properties.schedulers, null) != null && try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json")).properties.installation.properties.core.properties.schedulerRuntime, null) != null
   kernel_supports_installation_authority = try(jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/values.schema.json")).properties.installationAuthority, null) != null
   enterprise_rds_adapters                = [for a in try([for x in local.spec.core.adapters : x], []) : a if local.standalone && try(a.kind, null) == "schema-pg-rds"]
@@ -645,7 +652,7 @@ resource "terraform_data" "karpenter_drain" {
           esac
         done <"$tmp/child_apps"
       fi
-      # Application/{adapter,scheduler}-* carry zero cascading finalizers (SPEC.md 8.5, 8.6, U17), so remove their Deployments explicitly.
+      # Defense-in-depth fallback cleanup: remove any remaining adapter-* or scheduler-* Deployments explicitly in case an Application lacked a cascading finalizer or left pods behind.
       k get namespaces -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' >"$tmp/namespaces"
       while IFS= read -r ns || [ -n "$ns" ]; do
         case "$ns" in

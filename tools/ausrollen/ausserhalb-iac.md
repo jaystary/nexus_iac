@@ -534,6 +534,16 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
     ADP_DIGEST=$(crane digest "$ADAPTER_REF:$ADP_VER")
   fi
 
+  SCHEDULER_REF="$REGISTRY/spiegel/nexus-workspaces/charts/scheduler"
+  SCHEDULER_REPO="${SCHEDULER_REF#*/}"
+  SCH_VER=""; SCH_DIGEST=""
+  if [ -f "$LAYER_DIR/charts/scheduler/Chart.yaml" ] && aws ecr describe-repositories --region "$R" --repository-names "$SCHEDULER_REPO" >/dev/null 2>&1; then
+    SCH_VER="$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/scheduler/Chart.yaml")-$C7"
+    helm package "$LAYER_DIR/charts/scheduler" --version "$SCH_VER" --destination "$WORK/charts"
+    helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/scheduler-$SCH_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+    SCH_DIGEST=$(crane digest "$SCHEDULER_REF:$SCH_VER")
+  fi
+
   # 3. Read back immutable digests and confirm linux/arm64 architecture.
   INST_DIGEST=$(crane digest "$REGISTRY/spiegel/nexus-workspaces/charts/installation:$INST_VER")
   BND_DIGEST=$(crane digest "$REGISTRY/spiegel/nexus-workspaces/charts/boundary:$BND_VER")
@@ -544,14 +554,18 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
   if [ -n "$ADP_DIGEST" ]; then
     printf 'adapterChart: %s@%s\n' "$ADP_VER" "$ADP_DIGEST"
   fi
+  if [ -n "$SCH_DIGEST" ]; then
+    printf 'schedulerChart: %s@%s\n' "$SCH_VER" "$SCH_DIGEST"
+  fi
 )
 ```
 
-Expected output: three `sha256:<64 hex>` digests, every version and tag ending in `-<commit7>` (the controller's tag equals the installation chart's version), and `(linux/arm64)` for `controller.image` (plus `adapterChart: <ver>@<digest>` when `charts/adapter` exists in `$LAYER_DIR` and its ECR repository exists). **Set** these values in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest):
+Expected output: three `sha256:<64 hex>` digests, every version and tag ending in `-<commit7>` (the controller's tag equals the installation chart's version), and `(linux/arm64)` for `controller.image` (plus `adapterChart: <ver>@<digest>` and `schedulerChart: <ver>@<digest>` when `charts/adapter` / `charts/scheduler` exist in `$LAYER_DIR` and their ECR repositories exist). **Set** these values in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest):
 - `spec.workspaces.installationChart`: `{commit: <LAYER_COMMIT>, version: <INST_VER>, digest: <INST_DIGEST>}`
 - `spec.workspaces.controller.image`: `{tag: <CTRL_TAG>, digest: <CTRL_DIGEST>}`
 - `spec.workspaces.rings."0".boundaryChart`: `{version: <BND_VER>, digest: <BND_DIGEST>}`
 - `spec.core.adapterChart` (when `spec.core` uses W1 binding adapters): `{version: <ADP_VER>, digest: <ADP_DIGEST>}`
+- `spec.core.schedulerChart` (when `spec.core` uses dedicated non-stream schedulers): `{version: <SCH_VER>, digest: <SCH_DIGEST>}`
 
 If upgrading an existing host to host chart `0.1.14` and observability chart `0.1.3`, follow the five-step order in `## B4 · Metrics and alerts (issue #11)` below (`TG_FILTER=./infra/cell make ausrollen`, `make spiegel`, set both chart versions and digests in `infra/installationen/<installation>.yaml`, `TG_FILTER=./infra/cell-addons make ausrollen` followed by a full `make ausrollen` so `infra/cell`'s `cell_identity.manifest_sha256` output updates, then sync `host` and `observability`).
 
