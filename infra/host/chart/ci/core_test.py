@@ -496,6 +496,7 @@ class CoreHostChartTest(unittest.TestCase):
             guards["spec"]["targetRefs"],
             [{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "model-gateway", "sectionName": "stream-mtls"}],
         )
+        self.assertEqual(guards["spec"]["strategy"], {"inheritance": "Override"})
         self.assertEqual(
             guards["spec"]["traffic"]["headerModifiers"]["request"]["remove"],
             ["authorization", "x-api-key", "api-key", "x-request-id"],

@@ -167,6 +167,8 @@ spec:
 # Stream listener ingress guards (Issue #107): strip caller-supplied provider credential headers before backend selection
 # so a Stream workload can never pass or spoof a provider API key (backend policies.auth.secretRef injects the gateway's
 # own credential afterwards); optionally enforce a fail-closed request body byte bound (e.g. 2 MiB).
+# strategy.inheritance: Override locks only the traffic fields declared here (headerModifiers and buffer) against route
+# policies while leaving per-Stream authorization, rateLimit, and directResponse traffic fields unaffected.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -184,6 +186,8 @@ spec:
       kind: Gateway
       name: model-gateway
       sectionName: stream-mtls
+  strategy:
+    inheritance: Override
   traffic:
     headerModifiers:
       request:

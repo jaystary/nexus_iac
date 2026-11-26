@@ -272,6 +272,10 @@ def schema_findings(schema, path="$"):
             if w.get("aenderbar") not in AENDERBAR:
                 out.append(f"{p}: x-wirkung.aenderbar must be one of {AENDERBAR}")
         out += schema_findings(f, p)
+        if isinstance(one_of, list):
+            for idx, branch in enumerate(one_of):
+                if isinstance(branch, dict):
+                    out += schema_findings(branch, f"{p}[oneOf:{idx}]")
     return out
 
 
@@ -548,6 +552,14 @@ def layer_schema_supports_core_adapters(schema_path=None):
     return isinstance(dig(schema, "properties", "installation", "properties", "core", "properties", "adapters"), dict)
 
 
+def layer_schema_supports_gateway_appproject(schema_path=None):
+    """True once the pinned layer schema includes installation.budgets (landing alongside AppProject/workspace-gateway,
+    which removes Secrets, Jobs, Services, and RBAC in core-gateway from AppProject/workspace-host)."""
+    path = LAYER_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    return isinstance(dig(schema, "properties", "installation", "properties", "budgets"), dict)
+
+
 def kernel_pin_commit():
     return json.loads(KERNEL_PIN.read_text(encoding="utf-8"))["commit"]
 
@@ -734,6 +746,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(f"{name}: spec.workspaces.connect.hostname label {label!r} collides with spec.identity.streams")
             elif c_host is None and "connect" in streams:
                 out.append(f"{name}: default connect hostname label 'connect' collides with spec.identity.streams; set spec.workspaces.connect.hostname")
+    if "unzugeordnet" in (dig(spec, "identity", "streams") or []):
+        out.append(f"{name}: spec.identity.streams must not use reserved ledger sentinel 'unzugeordnet'")
     core = spec.get("core")
     if isinstance(core, dict):
         k_aud = core.get("kernelAudience")
@@ -966,6 +980,7 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(f"{name}: spec.core.signer.endpoint {signer['endpoint']!r} must target <service>.<namespace>.svc[.cluster.local]")
         models = core.get("models")
         if isinstance(models, dict):
+            gateway_isolated = layer_schema_supports_gateway_appproject()
             for m_key in ("hosted", "selfHosted"):
                 m_cfg = models.get(m_key)
                 if not isinstance(m_cfg, dict):
@@ -977,7 +992,15 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     if not ((len(m_parts) == 3 and m_parts[2] == "svc") or (len(m_parts) == 5 and m_parts[2:] == ["svc", "cluster", "local"])):
                         out.append(f"{name}: spec.core.models.{m_key}.host {m_host!r} must target <service>.<namespace>.svc[.cluster.local]")
                 m_auth = m_cfg.get("auth")
-                if not in_cluster and m_cfg.get("tls") is False and isinstance(m_auth, dict) and m_auth.get("secretName"):
+                has_secret = isinstance(m_auth, dict) and bool(m_auth.get("secretName"))
+                if has_secret and not gateway_isolated:
+                    pin_commit = layer_pin_commit()
+                    out.append(
+                        f"{name}: spec.core.models.{m_key}.auth.secretName is refused until the pinned layer "
+                        f"(infra/installation/schema/PIN.json, commit {pin_commit}) isolates core-gateway under "
+                        "AppProject/workspace-gateway"
+                    )
+                if not in_cluster and m_cfg.get("tls") is False and has_secret:
                     out.append(f"{name}: spec.core.models.{m_key} refuses tls=false with auth.secretName on external host {m_host!r}")
         ctrl_ns = dig(spec, "workspaces", "controller", "namespace")
         if ctrl_ns in ("core", "core-gateway"):

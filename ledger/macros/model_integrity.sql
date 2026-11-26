@@ -22,11 +22,12 @@ where not is_gateway and (
 union all
 -- Gateway model records (profile_arn null/empty, keyed by verified Stream; Task is optional).
 -- Previous-month spill rows (ts < month_start) are cleanly attributed by the previous month's build;
--- unpriced gateway calls flow to model_refused_bezug_tag (per-Stream refusal, never zero, never bricks other Streams).
+-- unpriced, conflicting-duplicate, and reserved stream='unzugeordnet' gateway calls flow to
+-- model_refused_bezug_tag (per-Stream refusal, never zero, never bricks unrelated Streams).
 select invocation_id, 'invalid_model_record' as reason from calls
 where is_gateway and (
     invocation_id is null or invocation_id = ''
-    or ts is null or coalesce(stream, '') = '' or stream = 'unzugeordnet'
+    or ts is null or coalesce(stream, '') = ''
     or (not is_prev_month_spill
         and cast(date_trunc('month', ts) as date) <> cast({{ literal(var('billing_month') ~ '-01') }} as date))
     or factory <> {{ literal(var('factory')) }} or cell <> {{ literal(var('cell')) }}

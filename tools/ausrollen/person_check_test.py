@@ -39,10 +39,11 @@ def _make_ca_pem(tmpdir):
 class FakeNet:
     """In-memory HTTPS stub exercising Walk without live network calls and recording all HTTP methods."""
 
-    def __init__(self, ca_pem, *, lead_manage_membership=False, outsider_ns_status=403,
-                 leak_kubeconfig_secret=False, member_groups=None):
+    def __init__(self, ca_pem, *, lead_manage_membership=False, lead_manage_members=None,
+                 outsider_ns_status=403, leak_kubeconfig_secret=False, member_groups=None):
         self.ca_b64 = base64.b64encode(ca_pem.encode("utf-8")).decode("ascii")
         self.lead_manage_membership = lead_manage_membership
+        self.lead_manage_members = lead_manage_members
         self.outsider_ns_status = outsider_ns_status
         self.leak_kubeconfig_secret = leak_kubeconfig_secret
         self.member_groups = member_groups if member_groups is not None else ["/example-factory/alpha/admin"]
@@ -171,10 +172,10 @@ class FakeNet:
                 if sub == "/groups/g-lead/members":
                     return 200, self._hdrs(), json.dumps([{"id": "u-lead", "username": "lead-a"}])
                 if sub in ("/groups/g-admin", "/groups/g-gitops", "/groups/g-lead"):
-                    return 200, self._hdrs(), json.dumps({
-                        "id": sub.rsplit("/", 1)[1],
-                        "access": {"view": True, "viewMembers": True, "manage": False, "manageMembership": self.lead_manage_membership},
-                    })
+                    access = {"view": True, "viewMembers": True, "manage": False, "manageMembership": self.lead_manage_membership}
+                    if self.lead_manage_members is not None:
+                        access["manageMembers"] = self.lead_manage_members
+                    return 200, self._hdrs(), json.dumps({"id": sub.rsplit("/", 1)[1], "access": access})
                 if sub.startswith("/group-by-path/example-factory/beta"):
                     return 403, self._hdrs(), '{"error":"forbidden"}'
                 if sub in ("/groups/fac-1/members", "/users"):
@@ -361,7 +362,15 @@ class PersonCheckTest(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("FAIL member/stream-token:", out)
 
-    def test_app_received_detects_custom_group_claim_in_token_claims(self):
+            # 5) Lead with non-false manageMembers (e.g. "yes" or True) fails closed.
+            ok, out = self._run_walk(
+                FakeNet(ca, lead_manage_members="unknown"),
+                ("--lead", "lead-a", "--factory", "example-factory", "--other-stream", "beta"),
+            )
+            self.assertFalse(ok)
+            self.assertIn("FAIL lead/read-only-access:", out)
+
+    def test_app_received_detects_custom_group_claim_and_rejects_unanchored_group_paths(self):
         seen = {
             "path": "/", "user": "u", "groups": "/f/alpha/admin",
             "headers": ["Host", "X-Forwarded-Access-Token", "X-Forwarded-User", "X-Forwarded-Email", "X-Forwarded-Groups"],
@@ -370,6 +379,15 @@ class PersonCheckTest(unittest.TestCase):
         }
         res = person_check.app_received(seen, "alpha", "stream-alpha-apps", ["admin"], group_claim="custom_groups")
         self.assertIn("no group in the access token", res["missing"])
+
+        # SF4: Anchored regex rejects nested decoy paths like /extra/f/alpha/admin.
+        nested_seen = {
+            **seen,
+            "groups": "/extra/f/alpha/admin",
+            "token": {"present": True, "azp": "stream-alpha-apps", "aud": ["account"], "human": True, "lifetime": 900},
+        }
+        nested_res = person_check.app_received(nested_seen, "alpha", "stream-alpha-apps", ["admin"])
+        self.assertTrue(any("X-Forwarded-Groups" in m for m in nested_res["missing"]), nested_res["missing"])
 
 
 if __name__ == "__main__":

@@ -72,9 +72,11 @@ class Publisher(unittest.TestCase):
         self.assertEqual(ledger.TARGET_CURRENCY, "EUR")
         self.assertEqual(ledger.active_fx(ledger.FX_RATE, "2026-11-19")["kurs"], 0.90)
         self.assertEqual(ledger.active_fx(ledger.FX_RATE, "2026-11-20")["kurs"], 0.95)
-        self.assertIsNone(ledger.active_fx(ledger.FX_RATE, "2026-10-31"))
+        # R2: dates preceding earliest declared datum fall back to earliest declared entry (never break days 1..N-1 or restatement).
+        self.assertEqual(ledger.active_fx(ledger.FX_RATE, "2026-10-31")["kurs"], 0.90)
         self.assertEqual(ledger.active_model_price(ledger.MODEL_PRICES["modelle"]["fixture-fast"], "2026-11-19")["inputNano"], 300)
         self.assertEqual(ledger.active_model_price(ledger.MODEL_PRICES["modelle"]["fixture-fast"], "2026-11-20")["inputNano"], 400)
+        self.assertEqual(ledger.active_model_price(ledger.MODEL_PRICES["modelle"]["fixture-fast"], "2026-10-31")["inputNano"], 300)
         self.assertEqual(len(ledger.PROVIDER_INVOICES), 1)
 
         for bad in (
@@ -191,6 +193,17 @@ class Publisher(unittest.TestCase):
         restate_snap = ledger.usage_snapshot(fake, "2026-11", today="2026-12-05")
         self.assertEqual(restate_snap["objects"], 6)  # 5 in Nov + 1 spill in Dec
 
+        # Year-turn (2026-12 -> 2027-01): restatement rebuild reads 2027-01 spill cleanly.
+        yearturn_fake = FakeS3({
+            "model-usage/BILLING_PERIOD=2026-12/": [[("model-usage/BILLING_PERIOD=2026-12/gw-dec.txt.gz", "2026-12-31T23:50:00Z")]],
+            "model-usage/BILLING_PERIOD=2027-01/": [[
+                ("model-usage/BILLING_PERIOD=2027-01/gw-spill.txt.gz", "2027-01-01T00:25:00Z"),
+                ("model-usage/BILLING_PERIOD=2027-01/gw-jan2.txt.gz", "2027-01-02T05:00:00Z"),
+            ]],
+        })
+        yt_snap = ledger.usage_snapshot(yearturn_fake, "2026-12", today="2027-01-05")
+        self.assertEqual(yt_snap["objects"], 2)
+
         for bad_key in (
             "model-usage/BILLING_PERIOD=2026-11/bad.parquet",
             "model-usage/BILLING_PERIOD=2026-11/../escape.txt",
@@ -286,7 +299,10 @@ class Publisher(unittest.TestCase):
             _line("2026-11-20", "board-item", "model", False, "alpha", "acme/declarations", 23, "fixture-fast", "USD", "0.004",
                   "10000", "0", "1000", "11000"),
         ]
-        refused = [_refused("2026-11-20", "board-item", "delta", "acme/declarations", 99, "unpriced-x", 2)]
+        refused = [
+            _refused("2026-11-20", "board-item", "delta", "acme/declarations", 99, "unpriced-x", 2),
+            _refused("2026-11-20", "unreferenced", "unzugeordnet", "", 0, "unpriced-y", 1),
+        ]
         bills = [["2026-11-19", "USD", "1.875"], ["2026-11-20", "USD", "1.995"]]
         day_statements = publish.statements(lines, bills, SNAPSHOT, "2026-11-21T06:20:00+00:00", "2026-11-21", True, refused_rows=refused)
         ws_days = publish.workspace_cost_statements(day_statements, SNAPSHOT, True, target_currency="USD")
@@ -306,7 +322,19 @@ class Publisher(unittest.TestCase):
         ws_days_alt = publish.workspace_cost_statements(day_statements_alt, SNAPSHOT, True, target_currency="USD")
         self.assertNotEqual(ws_days_alt["2026-11-19"]["statementRef"], ref1)
 
-        # Daily rows on epic #23 each rounded to 0c individually ($0.004), zero person/PSP fields.
+        # Daily rows: check exact cents, cached tokens, credit marker, and zero person/PSP fields.
+        d1 = ws_days["2026-11-19"]
+        self.assertEqual(d1["schema"], "workspace-cost-statement/v1")
+        by_kind_17 = {r["lineKind"]: r for r in d1["rows"] if r["boardItem"] == 17}
+        self.assertEqual(by_kind_17["compute"]["amountCents"], 101)
+        self.assertEqual(by_kind_17["volumes"]["amountCents"], 25)
+        self.assertEqual(by_kind_17["snapshots"]["amountCents"], 2)
+        self.assertEqual(by_kind_17["model"]["amountCents"], 42)
+        self.assertEqual(by_kind_17["model"]["cachedInputTokens"], 500000)
+        credit_rows = [r for r in ws_days["2026-11-20"]["rows"] if r["workspace"] == "alpha" and r["lineKind"] == "compute"]
+        self.assertEqual(len(credit_rows), 1)
+        self.assertEqual(credit_rows[0]["amountCents"], -1)
+        self.assertIs(credit_rows[0]["isCredit"], True)
         for day_doc in ws_days.values():
             raw_json = json.dumps(day_doc).lower()
             for forbidden in ("person", "owner", "subject", "email", "psp", "kostenstelle"):
@@ -328,28 +356,79 @@ class Publisher(unittest.TestCase):
         self.assertEqual((mtd["throughDate"], mtd["billThrough"]), ("2026-11-20", "2026-11-20"))
         self.assertEqual(mtd["checkedAt"], "2026-11-21T06:21:00+00:00")
         self.assertIs(mtd["complete"], False)
-        self.assertEqual(mtd["refusedCalls"], 2)
+        # 2 refused calls on epic #99 + 1 unreferenced refused call (stream='unzugeordnet') = 3 total.
+        self.assertEqual(mtd["refusedCalls"], 3)
+        self.assertEqual((mtd["computeCents"], mtd["volumesCents"], mtd["snapshotsCents"], mtd["modelCents"]), (300, 25, 2, 43))
+        self.assertEqual((mtd["inputTokens"], mtd["cachedInputTokens"], mtd["outputTokens"]), (1020000, 500000, 202000))
+        self.assertEqual(mtd["providerComparison"][0]["deltaCents"], 3)
+        self.assertEqual(mtd["priceTable"], {
+            "currency": "USD",
+            "models": {
+                "fixture-fast": {
+                    "inputNano": 300,
+                    "cachedInputNano": 6,
+                    "outputNano": 1200,
+                    "source": "fixture price page",
+                    "date": "2026-11-02",
+                },
+            },
+        })
 
         epic17 = next(e for e in mtd["epics"] if e["boardItem"] == 17)
         epic23 = next(e for e in mtd["epics"] if e["boardItem"] == 23)
         epic99 = next(e for e in mtd["epics"] if e["boardItem"] == 99)
         # Epic #17: exact compute = 1.005 + 2.00 - 0.005 = 3.00 -> 300c; model = 0.415 -> ceil = 42c; complete=True!
-        self.assertEqual(epic17["computeCents"], 300)
-        self.assertEqual(epic17["modelCents"], 42)
-        self.assertEqual(epic17["totalCents"], 369)
-        self.assertIs(epic17["complete"], True)
-        self.assertEqual(epic17["refusedCalls"], 0)
+        self.assertEqual(epic17, {
+            "boardRepo": "acme/declarations",
+            "boardItem": 17,
+            "workspaces": ["alpha", "gamma"],
+            "computeCents": 300,
+            "volumesCents": 25,
+            "snapshotsCents": 2,
+            "modelCents": 42,
+            "totalCents": 369,
+            "inputTokens": 1000000,
+            "cachedInputTokens": 500000,
+            "outputTokens": 200000,
+            "complete": True,
+            "refusedCalls": 0,
+        })
         # Epic #23: exact model = 0.004 + 0.004 = 0.008 -> ROUND_CEILING = 1c (sub-cent daily charges NEVER lost!).
-        self.assertEqual(epic23["modelCents"], 1)
-        self.assertEqual(epic23["totalCents"], 1)
-        self.assertIs(epic23["complete"], True)
+        self.assertEqual(epic23, {
+            "boardRepo": "acme/declarations",
+            "boardItem": 23,
+            "workspaces": ["alpha"],
+            "computeCents": 0,
+            "volumesCents": 0,
+            "snapshotsCents": 0,
+            "modelCents": 1,
+            "totalCents": 1,
+            "inputTokens": 20000,
+            "cachedInputTokens": 0,
+            "outputTokens": 2000,
+            "complete": True,
+            "refusedCalls": 0,
+        })
         # Epic #99: only refused calls -> totalCents=0, complete=False, refusedCalls=2 (controller fails closed for #99 only!).
-        self.assertEqual(epic99["totalCents"], 0)
-        self.assertIs(epic99["complete"], False)
-        self.assertEqual(epic99["refusedCalls"], 2)
+        self.assertEqual(epic99, {
+            "boardRepo": "acme/declarations",
+            "boardItem": 99,
+            "workspaces": ["delta"],
+            "computeCents": 0,
+            "volumesCents": 0,
+            "snapshotsCents": 0,
+            "modelCents": 0,
+            "totalCents": 0,
+            "inputTokens": 0,
+            "cachedInputTokens": 0,
+            "outputTokens": 0,
+            "complete": False,
+            "refusedCalls": 2,
+        })
         self.assertEqual(mtd["totalCents"], 370)
 
-        # M7: effective-dated FX (0.90 on Nov 19, 0.95 on Nov 20) converts each day at its own active rate!
+        # M7 + R2: effective-dated FX (0.90 on Nov 19, 0.95 on Nov 20) converts each day at its own active rate,
+        # AND a single mid-month datum (2026-11-20) still converts earlier day 2026-11-19 via earliest-entry fallback!
         fx_sched = [
             {"von": "USD", "nach": "EUR", "kurs": 0.90, "quelle": "ECB Nov 1", "datum": "2026-11-01"},
             {"von": "USD", "nach": "EUR", "kurs": 0.95, "quelle": "ECB Nov 20", "datum": "2026-11-20"},
@@ -366,20 +445,46 @@ class Publisher(unittest.TestCase):
             ws_eur, "2026-11", "EUR", "2026-11-21T06:20:00+00:00", True,
             fx=fx_sched, prices=PRICES, source_statements=day_statements, as_of_date="2026-11-20",
         )
+        self.assertEqual(mtd_eur["currency"], "EUR")
+        # Epic #17 EUR exact: compute 1.005*0.90 + (2.00-0.005)*0.95 = 0.9045 + 1.89525 = 2.79975 -> ceil 280c;
+        # volumes 0.25*0.90 = 0.225 -> ceil 23c; snapshots 0.02*0.90 = 0.018 -> ceil 2c; model 0.415*0.90 = 0.3735 -> ceil 38c;
+        # Epic #23 EUR exact: 0.004*0.90 + 0.004*0.95 = 0.0074 -> ceil 1c. Total = 280+23+2+38+1 = 344c.
+        self.assertEqual((mtd_eur["computeCents"], mtd_eur["volumesCents"], mtd_eur["snapshotsCents"], mtd_eur["modelCents"], mtd_eur["totalCents"]),
+                         (280, 23, 2, 39, 344))
         # Active FX on 2026-11-20 is 0.95: 300 * 0.95 = 285, 6 * 0.95 = 5.70 -> ceil 6, 1200 * 0.95 = 1140.
-        self.assertEqual(mtd_eur["exchangeRate"]["rate"], 0.95)
-        self.assertEqual(mtd_eur["priceTable"]["models"]["fixture-fast"]["inputNano"], 285)
-        self.assertEqual(mtd_eur["priceTable"]["models"]["fixture-fast"]["cachedInputNano"], 6)
-        self.assertEqual(mtd_eur["priceTable"]["models"]["fixture-fast"]["outputNano"], 1140)
+        self.assertEqual(mtd_eur["exchangeRate"], {
+            "from": "USD", "to": "EUR", "rate": 0.95, "source": "ECB Nov 20", "date": "2026-11-20",
+        })
+        self.assertEqual(mtd_eur["priceTable"], {
+            "currency": "EUR",
+            "models": {
+                "fixture-fast": {
+                    "inputNano": 285,
+                    "cachedInputNano": 6,
+                    "outputNano": 1140,
+                    "source": "fixture price page",
+                    "date": "2026-11-02",
+                },
+            },
+        })
+        # R2 mid-month single datum (2026-11-20) converts earlier day 2026-11-19 using the earliest declared entry.
+        fx_mid = {"von": "USD", "nach": "EUR", "kurs": 0.95, "quelle": "ECB mid-month", "datum": "2026-11-20"}
+        ws_eur_mid = publish.workspace_cost_statements(day_statements, SNAPSHOT, True, target_currency="EUR", fx=fx_mid)
+        d19_vol_mid = next(r for r in ws_eur_mid["2026-11-19"]["rows"] if r["lineKind"] == "volumes")
+        self.assertEqual(d19_vol_mid["amountCents"], 24)  # 0.25 * 0.95 = 0.2375 -> 24c
 
-        # Month-start empty MTD (before first bill arrives): epics = [], complete = True, checkedAt set.
+        # Month-start empty MTD (before first bill arrives): epics = [], all counters 0, complete = True, checkedAt set.
         empty = publish.mtd_epic_spend({}, "2026-12", "USD", "2026-12-01T06:15:00+00:00", True, checked_at="2026-12-01T06:15:00+00:00")
         self.assertEqual(empty["month"], "2026-12")
         self.assertEqual(empty["epics"], [])
+        self.assertEqual((empty["computeCents"], empty["volumesCents"], empty["snapshotsCents"], empty["modelCents"], empty["totalCents"]), (0, 0, 0, 0, 0))
+        self.assertEqual((empty["inputTokens"], empty["cachedInputTokens"], empty["outputTokens"]), (0, 0, 0))
         self.assertIs(empty["complete"], True)
         self.assertEqual(empty["refusedCalls"], 0)
         self.assertEqual(empty["checkedAt"], "2026-12-01T06:15:00+00:00")
+        self.assertIsNone(empty["throughDate"])
         self.assertIsNone(empty["billThrough"])
+        self.assertIsNone(empty["snapshotId"])
 
         with self.assertRaises(ValueError):
             publish.mtd_epic_spend(ws_days, "2026-12", "USD", "2026-12-01T06:15:00+00:00", True)

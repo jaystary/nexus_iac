@@ -68600,6 +68600,8 @@ metadata:
   name: model-gateway-ingress-guards
   namespace: core-gateway
 spec:
+  strategy:
+    inheritance: Override
   targetRefs:
   - group: gateway.networking.k8s.io
     kind: Gateway

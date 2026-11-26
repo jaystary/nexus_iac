@@ -93,7 +93,8 @@ def validate_fx(raw):
 
 
 def active_fx(fx, as_of_date=None):
-    """Returns the latest effective-dated FX entry with datum <= as_of_date (or latest if as_of_date is None)."""
+    """Returns the latest effective-dated FX entry with datum <= as_of_date, falling back to the earliest declared entry
+    when as_of_date precedes every declared datum (or latest when as_of_date is None)."""
     if fx is None:
         return None
     entries = [fx] if isinstance(fx, dict) else list(fx)
@@ -103,7 +104,7 @@ def active_fx(fx, as_of_date=None):
     if as_of_date is None:
         return ordered[-1]
     eligible = [e for e in ordered if e["datum"] <= as_of_date]
-    return eligible[-1] if eligible else None
+    return eligible[-1] if eligible else ordered[0]
 
 
 def _validate_price_entry(entry, label):
@@ -153,7 +154,8 @@ def validate_prices(raw, target_currency, fx):
 
 
 def active_model_price(entries, as_of_date=None):
-    """Returns the latest effective-dated price version with datum <= as_of_date (or latest if as_of_date is None)."""
+    """Returns the latest effective-dated price version with datum <= as_of_date, falling back to the earliest declared
+    version when as_of_date precedes every declared datum (or latest when as_of_date is None)."""
     versions = [entries] if isinstance(entries, dict) else list(entries)
     if not versions:
         return None
@@ -161,7 +163,7 @@ def active_model_price(entries, as_of_date=None):
     if as_of_date is None:
         return ordered[-1]
     eligible = [v for v in ordered if v["datum"] <= as_of_date]
-    return eligible[-1] if eligible else None
+    return eligible[-1] if eligible else ordered[0]
 
 
 def validate_provider_invoices(raw):

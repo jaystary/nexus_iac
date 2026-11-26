@@ -1290,6 +1290,7 @@ class CoreKeys(unittest.TestCase):
     def test_models_auth_and_external_secrets_dual_writer_enforced(self):
         import shutil
         import tempfile
+        from unittest import mock
 
         def valid_models(spec):
             spec["core"] = sample_core()
@@ -1311,48 +1312,123 @@ class CoreKeys(unittest.TestCase):
                     "auth": {"none": True},
                 },
             }
-        self.assertEqual(findings(valid_models), [])
 
-        def hosted_missing_auth(spec):
-            valid_models(spec)
-            spec["core"]["models"]["hosted"].pop("auth")
-        one(self, hosted_missing_auth, "missing property 'auth'")
+        # R1: Against the current pinned layer (7495077, before AppProject/workspace-gateway), auth.secretName is
+        # refused fail-closed on both hosted and selfHosted, while selfHosted auth.none: true (no Secret) is admitted.
+        self.assertFalse(check.layer_schema_supports_gateway_appproject())
+        one(self, valid_models, "isolates core-gateway under AppProject/workspace-gateway")
 
-        def self_hosted_mix_none_and_secret(spec):
-            valid_models(spec)
-            spec["core"]["models"]["selfHosted"]["auth"] = {"none": True, "secretName": "vllm-key"}
-        one(self, self_hosted_mix_none_and_secret, "$.spec.core.models.selfHosted.auth")
+        def self_hosted_none_only(spec):
+            spec["core"] = sample_core()
+            spec["core"]["models"] = {
+                "selfHosted": {
+                    "host": "vllm.inference.svc.cluster.local",
+                    "port": 8000,
+                    "tls": False,
+                    "auth": {"none": True},
+                },
+            }
+        self.assertEqual(findings(self_hosted_none_only), [])
 
-        def self_hosted_empty_auth(spec):
-            valid_models(spec)
-            spec["core"]["models"]["selfHosted"]["auth"] = {}
-        one(self, self_hosted_empty_auth, "$.spec.core.models.selfHosted.auth")
+        def self_hosted_secret_at_old_pin(spec):
+            spec["core"] = sample_core()
+            spec["core"]["models"] = {
+                "selfHosted": {
+                    "host": "vllm.inference.svc.cluster.local",
+                    "port": 8000,
+                    "tls": False,
+                    "auth": {"secretName": "vllm-key"},
+                },
+            }
+        one(self, self_hosted_secret_at_old_pin, "isolates core-gateway under AppProject/workspace-gateway")
 
-        for label, body, want in (
-            ("missing-core-gateway", "namensraeume:\n  core:\n    - forge-token\n", "namensraeume must include 'core-gateway'"),
-            ("dup-namensraeume", "namensraeume:\n  core:\n    - forge-token\n  core-gateway:\n    - hosted-api-key\n", "namensraeume.core-gateway must not declare 'hosted-api-key'"),
-            ("dup-uebernahme", "namensraeume:\n  core:\n    - forge-token\n  core-gateway: []\nuebernahme:\n  core-gateway:\n    - hosted-api-key\n", "uebernahme.core-gateway must not declare 'hosted-api-key'"),
-        ):
-            with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="nw-model-es-") as tmp:
-                base = pathlib.Path(tmp)
-                (base / "installationen").mkdir()
-                (base / "konten").mkdir()
-                (base / "external-secrets" / "eingabe").mkdir(parents=True)
-                shutil.copy2(HERE.parent / "konten" / "999988887777.yaml", base / "konten" / "999988887777.yaml")
-                harbor_text = (HERE / "harbor.yaml").read_text(encoding="utf-8")
-                harbor_text += (
-                    "    models:\n"
-                    "      hosted:\n"
-                    "        host: api.models.example.org\n"
-                    "        port: 443\n"
-                    "        auth:\n"
-                    "          secretName: hosted-api-key\n"
-                )
-                (base / "installationen" / "harbor.yaml").write_text(harbor_text, encoding="utf-8")
-                (base / "external-secrets" / "eingabe" / "harbor.yaml").write_text("installation: harbor\n" + body, encoding="utf-8")
-                found = check.manifest_findings([base / "installationen" / "harbor.yaml"], SCHEMA)
-                self.assertEqual(len(found), 1, found)
-                self.assertIn(want, found[0])
+        # R3: Stream name 'unzugeordnet' is reserved for ledger attribution and refused in spec.identity.streams.
+        def reserved_unzugeordnet_stream(spec):
+            spec["identity"]["streams"] = ["alpha", "unzugeordnet"]
+        one(self, reserved_unzugeordnet_stream, "reserved ledger sentinel 'unzugeordnet'")
+
+        # SF4: schema_findings recurses into oneOf branches and catches missing x-wirkung on object properties.
+        bad_one_of_schema = {
+            "properties": {
+                "sample": {
+                    "description": "sample field",
+                    "x-optional": True,
+                    "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "required": ["a"],
+                            "properties": {
+                                "a": {"description": "branch prop", "type": "string", "pattern": "^x$"},
+                            },
+                        },
+                    ],
+                },
+            },
+        }
+        self.assertTrue(
+            any("$.sample[oneOf:0].a: x-wirkung missing" in f for f in check.schema_findings(bad_one_of_schema)),
+            check.schema_findings(bad_one_of_schema),
+        )
+
+        # Once the layer pin moves to a schema with installation.budgets (landing alongside AppProject/workspace-gateway),
+        # auth.secretName is admitted and all schema, TLS, and ESO dual-writer guards apply cleanly.
+        post_gw_schema = json.loads(check.LAYER_SCHEMA.read_text(encoding="utf-8"))
+        post_gw_schema["properties"]["installation"]["properties"]["budgets"] = {"type": "object"}
+        with tempfile.TemporaryDirectory(prefix="nw-post-gw-schema-") as schema_tmp:
+            post_gw_path = pathlib.Path(schema_tmp) / "installation.schema.json"
+            post_gw_path.write_text(json.dumps(post_gw_schema), encoding="utf-8")
+            with mock.patch.object(check, "LAYER_SCHEMA", post_gw_path):
+                self.assertTrue(check.layer_schema_supports_gateway_appproject())
+                self.assertEqual(findings(valid_models), [])
+
+                def hosted_missing_auth(spec):
+                    valid_models(spec)
+                    spec["core"]["models"]["hosted"].pop("auth")
+                one(self, hosted_missing_auth, "missing property 'auth'")
+
+                def self_hosted_mix_none_and_secret(spec):
+                    valid_models(spec)
+                    spec["core"]["models"]["selfHosted"]["auth"] = {"none": True, "secretName": "vllm-key"}
+                one(self, self_hosted_mix_none_and_secret, "$.spec.core.models.selfHosted.auth")
+
+                def self_hosted_empty_auth(spec):
+                    valid_models(spec)
+                    spec["core"]["models"]["selfHosted"]["auth"] = {}
+                one(self, self_hosted_empty_auth, "$.spec.core.models.selfHosted.auth")
+
+                def external_tls_false_with_auth(spec):
+                    spec["core"] = sample_core()
+                    spec["core"]["models"] = {
+                        "hosted": {"host": "api.models.example.org", "port": 443, "tls": False, "auth": {"secretName": "k"}},
+                    }
+                one(self, external_tls_false_with_auth, "refuses tls=false with auth.secretName on external host")
+
+                for label, body, want in (
+                    ("missing-core-gateway", "namensraeume:\n  core:\n    - forge-token\n", "namensraeume must include 'core-gateway'"),
+                    ("dup-namensraeume", "namensraeume:\n  core:\n    - forge-token\n  core-gateway:\n    - hosted-api-key\n", "namensraeume.core-gateway must not declare 'hosted-api-key'"),
+                    ("dup-uebernahme", "namensraeume:\n  core:\n    - forge-token\n  core-gateway: []\nuebernahme:\n  core-gateway:\n    - hosted-api-key\n", "uebernahme.core-gateway must not declare 'hosted-api-key'"),
+                ):
+                    with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="nw-model-es-") as tmp:
+                        base = pathlib.Path(tmp)
+                        (base / "installationen").mkdir()
+                        (base / "konten").mkdir()
+                        (base / "external-secrets" / "eingabe").mkdir(parents=True)
+                        shutil.copy2(HERE.parent / "konten" / "999988887777.yaml", base / "konten" / "999988887777.yaml")
+                        harbor_text = (HERE / "harbor.yaml").read_text(encoding="utf-8")
+                        harbor_text += (
+                            "    models:\n"
+                            "      hosted:\n"
+                            "        host: api.models.example.org\n"
+                            "        port: 443\n"
+                            "        auth:\n"
+                            "          secretName: hosted-api-key\n"
+                        )
+                        (base / "installationen" / "harbor.yaml").write_text(harbor_text, encoding="utf-8")
+                        (base / "external-secrets" / "eingabe" / "harbor.yaml").write_text("installation: harbor\n" + body, encoding="utf-8")
+                        found = check.manifest_findings([base / "installationen" / "harbor.yaml"], SCHEMA)
+                        self.assertEqual(len(found), 1, found)
+                        self.assertIn(want, found[0])
 
     def test_kosten_price_table_fx_and_provider_invoices_validated(self):
         base_kosten = {
@@ -1418,13 +1494,6 @@ class CoreKeys(unittest.TestCase):
             ]
             spec["kosten"] = k
         one(self, dup_price_date, "duplicates effective date '2026-11-02'")
-
-        def external_tls_false_with_auth(spec):
-            spec["core"] = sample_core()
-            spec["core"]["models"] = {
-                "hosted": {"host": "api.models.example.org", "port": 443, "tls": False, "auth": {"secretName": "k"}},
-            }
-        one(self, external_tls_false_with_auth, "refuses tls=false with auth.secretName on external host")
 
 
 class HarborExample(unittest.TestCase):

@@ -139,7 +139,8 @@ def app_received(seen, stream, client, roles, group_claim="groups"):
     hdr = {h.lower() for h in seen.get("headers") or []}
     tok = seen.get("token") or {}
     groups = [g for g in (seen.get("groups") or "").split(",") if g]
-    mine = [g for g in groups if any(g.endswith(f"/{stream}/{r}") for r in roles)]
+    role_pat = re.compile(rf"^/[^/]+/{re.escape(stream)}/(?:{'|'.join(re.escape(r) for r in roles)})$") if roles else None
+    mine = [g for g in groups if role_pat and role_pat.fullmatch(g)]
     # oauth2-proxy sets a header only for a claim it has; the login client's basic scope may give no preferred_username.
     miss = [f"header {h}" for h in ("x-forwarded-access-token", "x-forwarded-user", "x-forwarded-email", "x-forwarded-groups") if h not in hdr]
     if not tok.get("present"):
@@ -882,7 +883,7 @@ class Walk:
                 acc = grp.get("access")
                 if not isinstance(acc, dict):
                     raise Fail(f"expected access map on /{a.factory}/{a.stream}/{r}, came {acc!r}")
-                if acc.get("manage") is not False or acc.get("manageMembership") is not False or acc.get("manageMembers") is True:
+                if acc.get("manage") is not False or acc.get("manageMembership") is not False or ("manageMembers" in acc and acc.get("manageMembers") is not False):
                     raise Fail(f"expected read-only access (manage=false, manageMembership=false) on /{a.factory}/{a.stream}/{r}, came {acc!r}")
                 checked.append(f"{r}(manage={acc.get('manage')},manageMembership={acc.get('manageMembership')})")
             return ("read-only group access verified via GET: " + ", ".join(checked),)

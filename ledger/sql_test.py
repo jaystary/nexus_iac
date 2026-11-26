@@ -520,10 +520,28 @@ where table_schema = 'ledger' and table_name in ('model_aufrufe', 'kosten_bezug_
 """
         dbt.cases([
             case("gateway calls without task priced by table and joined by hour", "policy", gw_valid, True, verify_gw),
-            # M5: response_model absent from price table falls back cleanly to requested model (e.g. dated provider snapshot).
-            case("gateway dated response_model falls back to requested model price", "policy",
-                 gw_valid + "; update ledger.model_usage set response_model = 'fixture-model-fast-2026-11-02' where invocation_id = 'gw-1'",
+            # SF2: fallback to requested model happens ONLY when response_model is null/empty; a non-empty unpriced
+            # response_model MUST be refused rather than underpriced under a cheaper requested model.
+            case("gateway empty response_model falls back to requested model price", "policy",
+                 gw_valid + "; update ledger.model_usage set response_model = '' where invocation_id = 'gw-1'",
                  True, verify_gw),
+            case("gateway non-empty unpriced response_model is refused rather than underpriced", "policy",
+                 gw_valid + "; update ledger.model_usage set response_model = 'expensive-unpriced' where invocation_id = 'gw-1'",
+                 True, """
+select 'unpriced response_model not refused' where not exists (
+    select 1 from ledger.model_refused_bezug_tag
+    where tag = date '2026-11-20' and linie = 'board-item' and stream = 'alpha' and board_item = 17
+      and model = 'expensive-unpriced' and refused_calls = 1 and tokens = 1700000
+)
+union all
+select 'unpriced response_model leaked as priced spend' from ledger.kosten_bezug_tag
+where tag = date '2026-11-20' and stream = 'alpha' and board_item = 17 and kosten_art = 'model'
+union all
+select 'unrelated beta affected by unpriced response_model' where not exists (
+    select 1 from ledger.kosten_bezug_tag
+    where tag = date '2026-11-20' and linie = 'unreferenced' and stream = 'beta' and kosten_art = 'model' and not im_cur
+      and betrag = cast(0.04 as decimal(38, 12))
+)"""),
             # M3 / Should-Fix: 0-token non-2xx rejected/aborted calls (bogus or empty model) stay auditable without tripping refusal.
             case("gateway 0-token non-2xx rejected/aborted calls admitted cleanly", "policy",
                  gw_valid + """;
@@ -626,9 +644,24 @@ select 'unrelated beta affected by alpha conflicting dup' where not exists (
             case("gateway missing stream refused", "model",
                  gw_valid + "; update ledger.model_usage set stream = '' where invocation_id = 'gw-1'",
                  reasons="invalid_model_record"),
-            case("gateway unzugeordnet stream refused", "model",
+            # R3: reserved stream='unzugeordnet' quarantines cleanly in model_refused_bezug_tag without bricking other streams.
+            case("gateway unzugeordnet stream quarantined as refused without bricking other streams", "policy",
                  gw_valid + "; update ledger.model_usage set stream = 'unzugeordnet' where invocation_id = 'gw-1'",
-                 reasons="invalid_model_record"),
+                 True, """
+select 'unzugeordnet stream not quarantined' where not exists (
+    select 1 from ledger.model_refused_bezug_tag
+    where tag = date '2026-11-20' and linie = 'unreferenced' and stream = 'unzugeordnet'
+      and board_item is null and refused_calls = 1 and tokens = 1700000
+)
+union all
+select 'unzugeordnet stream leaked as priced spend' from ledger.kosten_bezug_tag
+where stream = 'unzugeordnet' and kosten_art = 'model'
+union all
+select 'unrelated beta affected by unzugeordnet stream' where not exists (
+    select 1 from ledger.kosten_bezug_tag
+    where tag = date '2026-11-20' and linie = 'unreferenced' and stream = 'beta' and kosten_art = 'model' and not im_cur
+      and betrag = cast(0.04 as decimal(38, 12))
+)"""),
             case("gateway call after month boundary (00:00:00Z next month) refused", "model",
                  gw_valid + "; update ledger.model_usage set occurred_at = '2026-12-01T00:00:00Z' where invocation_id = 'gw-1'",
                  reasons="invalid_model_record"),
@@ -677,7 +710,7 @@ select 'oct spill missing' where not exists (
         eff_dbt = Dbt(eff_dir, {**LAYER, "stream_bezug": REFERENCES, "model_prices": eff_prices, "today": "2026-11-21"})
         eff_dbt.build("fixture_expected", "cur_identity", "compute_corrections")
         eff_dbt.cases([
-            case("effective-dated prices preserve history, refuse pre-effective calls, and exclude live today traffic", "policy", """
+            case("effective-dated prices preserve history, fall back before earliest datum, and exclude live today traffic", "policy", """
 insert into ledger.model_usage
     (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
      billing_period, provider, backend, model, response_model, input_tokens, input_inclusive_tokens,
@@ -692,6 +725,12 @@ values
     ('gw-live-today', '2026-11-21T06:15:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 1000000,
      '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 1000000, 1000000, 0, 0, false, 200)""",
                  True, """
+select 'pre-effective nov 5 call did not fall back to earliest declared price' where not exists (
+    select 1 from ledger.kosten_bezug_tag
+    where tag = date '2026-11-05' and stream = 'alpha' and kosten_art = 'model' and not im_cur
+      and betrag = cast(0.3 as decimal(38, 12))
+)
+union all
 select 'nov 19 rewritten by nov 20 price' where not exists (
     select 1 from ledger.kosten_bezug_tag
     where tag = date '2026-11-19' and stream = 'alpha' and kosten_art = 'model' and not im_cur
@@ -704,10 +743,7 @@ select 'nov 20 did not use nov 20 price' where not exists (
       and betrag = cast(0.6 as decimal(38, 12))
 )
 union all
-select 'pre-effective nov 5 call not refused' where not exists (
-    select 1 from ledger.model_refused_bezug_tag
-    where tag = date '2026-11-05' and stream = 'alpha' and refused_calls = 1
-)
+select 'unexpected refusal on effective-dated fallback' from ledger.model_refused_bezug_tag
 union all
 select 'live today call leaked into model_aufrufe' from ledger.model_aufrufe where invocation_id = 'gw-live-today'"""),
         ])

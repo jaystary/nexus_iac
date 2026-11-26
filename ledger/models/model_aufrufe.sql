@@ -1,10 +1,13 @@
 -- One row per model call across every provider (Issues #106, #108):
 -- - Gateway calls (profile_arn null/empty) are keyed by verified Stream without requiring a Task, priced from the
---   effective-dated model_prices table (latest datum <= call timestamp so mid-month price updates never rewrite prior days).
--- - Matching prefers response_model, falling back to requested model if response_model is absent from the active price table.
--- - Exact byte-identical OTLP retry duplicates collapse to one row (counted once); conflicting duplicates (same invocation_id
---   with differing payload) and unpriced billable/2xx gateway calls carry is_refused = true (NEVER priced at zero) and flow
---   to model_refused_bezug_tag so only the affected epic(s) fail closed (complete=false, refusedCalls>0 in mtd.json).
+--   effective-dated model_prices table (latest datum <= call timestamp, falling back to the earliest declared datum when
+--   ts precedes all declared dates so mid-month initial dates and previous-month restatements stay valid).
+-- - Matching joins on coalesce(response_model, model): fallback to requested model happens ONLY when response_model is
+--   null/empty (a non-empty unpriced response_model is refused rather than underpriced).
+-- - Exact byte-identical S3-replayed duplicates collapse to one row (counted once); conflicting duplicates (same
+--   invocation_id with differing payload), reserved stream='unzugeordnet' rows, and unpriced billable/2xx gateway calls
+--   carry is_refused = true (NEVER priced at zero) and flow to model_refused_bezug_tag so only affected epic(s) fail
+--   closed (complete=false, refusedCalls>0 in mtd.json) without bricking unrelated Streams.
 -- - 0-token non-2xx rejected/aborted calls stay here for audit (is_zero_token_rejected = true) without tripping refusal.
 -- - Cross-midnight / month-boundary calls: month M reads all gateway rows of partition M+1 whose ts lies in M (no 5-min cap),
 --   while month M+1 excludes rows with ts < month_start (is_prev_month_spill = true) without error.
@@ -146,7 +149,7 @@ with price_table as (
         cast(priced_amount as decimal(38, 12)) as raw_priced_amount
     from partitioned_rows
 ), gateway_dedup as (
-    -- Q1: Collapse exact identical OTLP retry duplicates for gateway rows; keep distinct conflicting payloads so
+    -- Collapse exact identical S3-replayed gateway rows; keep distinct conflicting payloads so
     -- conflict_count > 1 quarantines conflicting invocation_ids per-Stream without bricking unrelated epics.
     select distinct
         invocation_id, ts, profile_arn, is_gateway, factory, cell, stream, task, provider, backend,
@@ -155,59 +158,68 @@ with price_table as (
     from normalized_calls
     where is_gateway
 ), raw_calls as (
-    select *, count(*) over (partition by invocation_id) as conflict_count
+    select
+        *,
+        count(*) over (partition by invocation_id) as conflict_count,
+        row_number() over (
+            partition by invocation_id
+            order by
+                ts, stream, task, provider, coalesce(backend, ''),
+                coalesce(response_model_key, ''), coalesce(request_model_key, ''),
+                coalesce(http_status, 0), input_tokens, cached_input_tokens, output_tokens,
+                coalesce(raw_tokens, 0)
+        ) as dup_ord
     from gateway_dedup
     union all
-    select *, cast(1 as bigint) as conflict_count
+    select
+        *,
+        cast(1 as bigint) as conflict_count,
+        row_number() over (
+            partition by invocation_id
+            order by ts, stream, task, coalesce(profile_arn, ''), coalesce(raw_tokens, 0)
+        ) as dup_ord
     from normalized_calls
     where not is_gateway
-), matched_prices as (
-    -- Prefer response_model when priced at ts, else fall back to requested model; pick latest valid_from_ts <= ts.
-    select
-        rc.invocation_id,
-        pt.model_key as matched_model_key,
-        pt.price_currency,
-        pt.input_nano,
-        pt.cached_input_nano,
-        pt.output_nano,
-        row_number() over (
-            partition by rc.invocation_id
-            order by
-                case when rc.response_model_key is not null and pt.model_key = rc.response_model_key then 0 else 1 end asc,
-                pt.valid_from_ts desc
-        ) as rn
-    from raw_calls rc
-    join price_table pt
-        on rc.is_gateway
-        and rc.conflict_count = 1
-        and rc.ts is not null
-        and pt.valid_from_ts <= rc.ts
-        and (
-            (rc.response_model_key is not null and pt.model_key = rc.response_model_key)
-            or (rc.request_model_key is not null and pt.model_key = rc.request_model_key)
-        )
-), classified as (
+), priced_calls as (
+    -- Single pass over raw_calls: join price_table on coalesce(response_model_key, request_model_key) so fallback
+    -- occurs ONLY when response_model is null/empty; rank effective dates to pick latest valid_from_ts <= ts,
+    -- falling back to earliest declared valid_from_ts when ts precedes all declared dates.
     select
         rc.*,
         (rc.is_gateway and rc.conflict_count > 1) as is_conflicting_duplicate,
+        (rc.is_gateway and rc.stream = 'unzugeordnet') as is_reserved_stream,
         (rc.is_gateway
             and rc.ts is not null
             and rc.ts < cast({{ month_start_lit }} as timestamp)) as is_prev_month_spill,
         (rc.is_gateway
             and rc.conflict_count = 1
+            and coalesce(rc.stream, '') <> 'unzugeordnet'
             and rc.http_status is not null
             and (rc.http_status < 200 or rc.http_status >= 300)
             and rc.input_tokens = 0
             and rc.cached_input_tokens = 0
             and rc.output_tokens = 0
             and coalesce(rc.raw_tokens, 0) = 0) as is_zero_token_rejected,
-        mp.matched_model_key,
-        mp.price_currency,
-        mp.input_nano,
-        mp.cached_input_nano,
-        mp.output_nano
+        pt.model_key as matched_model_key,
+        pt.price_currency,
+        pt.input_nano,
+        pt.cached_input_nano,
+        pt.output_nano,
+        row_number() over (
+            partition by rc.is_gateway, rc.invocation_id, rc.dup_ord
+            order by
+                case when pt.valid_from_ts <= rc.ts then 0 else 1 end asc,
+                case when pt.valid_from_ts <= rc.ts then pt.valid_from_ts end desc,
+                pt.valid_from_ts asc
+        ) as rn
     from raw_calls rc
-    left join matched_prices mp on rc.is_gateway and rc.conflict_count = 1 and rc.invocation_id = mp.invocation_id and mp.rn = 1
+    left join price_table pt
+        on rc.is_gateway
+        and rc.conflict_count = 1
+        and coalesce(rc.stream, '') <> 'unzugeordnet'
+        and rc.ts is not null
+        and coalesce(rc.response_model_key, rc.request_model_key) is not null
+        and pt.model_key = coalesce(rc.response_model_key, rc.request_model_key)
 )
 select
     c.invocation_id,
@@ -218,7 +230,9 @@ select
     c.is_zero_token_rejected,
     c.is_conflicting_duplicate,
     (c.is_gateway and not c.is_prev_month_spill
-        and (c.is_conflicting_duplicate or (not c.is_zero_token_rejected and c.matched_model_key is null))) as is_refused,
+        and (c.is_conflicting_duplicate
+             or c.is_reserved_stream
+             or (not c.is_zero_token_rejected and c.matched_model_key is null))) as is_refused,
     c.factory,
     c.cell,
     c.stream,
@@ -231,10 +245,10 @@ select
     c.cached_input_tokens,
     c.output_tokens,
     coalesce(c.raw_tokens, c.input_tokens + c.cached_input_tokens + c.output_tokens) as tokens,
-    case when c.is_gateway then (not c.is_conflicting_duplicate and c.matched_model_key is not null) else true end as is_priced,
+    case when c.is_gateway then (not c.is_conflicting_duplicate and not c.is_reserved_stream and c.matched_model_key is not null) else true end as is_priced,
     case when c.is_gateway then c.price_currency else c.raw_currency end as waehrung,
     case when c.is_gateway then
-        case when not c.is_conflicting_duplicate and c.matched_model_key is not null then
+        case when not c.is_conflicting_duplicate and not c.is_reserved_stream and c.matched_model_key is not null then
             cast(
                 cast(
                     cast(c.input_tokens as decimal(18, 0)) * cast(c.input_nano as decimal(18, 0))
@@ -246,4 +260,5 @@ select
             )
         else cast(null as decimal(38, 12)) end
     else c.raw_priced_amount end as priced_amount
-from classified c
+from priced_calls c
+where c.rn = 1
