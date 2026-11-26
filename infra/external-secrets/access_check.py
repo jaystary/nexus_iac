@@ -20,10 +20,12 @@ NAME = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 # Every line of the root that grants or bounds access, whitespace folded. A change of any of them, a new one, or one in
 # another file of the root fails until it is written here too, where the review sees it.
 GRANT = re.compile(r'\b(Action|Resource|Condition|Principal|StringEquals|StringLike|permissions_boundary|policy_arn|managed_policy_arns|'
-                   r'actions|resources|principals)\b|:sub"|:aud"|rds_instanz *=|kern_views_key_name *=|kms_key_id *=|'
-                   r'each\.key == "(?:zentrale|core)"|kms:ViaService|kms:EncryptionContext')
+                   r'actions|resources|principals)\b|:sub"|:aud"|rds_instanz *=|kern_views_key_name *=|core_gateway_model_prefix *=|kms_key_id *=|'
+                   r'each\.key == "(?:zentrale|core|core-gateway)"|kms:ViaService|kms:EncryptionContext')
 GRANTS = sorted([
+    'core_gateway_model_prefix = "fabrik/${local.spec.factory}/${local.installation}/core-gateway/"',
     'kern_views_key_name = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
+    'kms_key_id = data.terraform_remote_state.cell[0].outputs.ebs_key_arn',
     'kms_key_id = data.terraform_remote_state.cell[0].outputs.ebs_key_arn',
     'rds_instanz = "arn:aws:rds:${local.spec.region}:${local.spec.account}:db:${local.installation}-zentrale"',
     'Action = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]',
@@ -53,6 +55,13 @@ GRANTS = sorted([
     'StringEquals = {',
     '"kms:ViaService" = "secretsmanager.${local.spec.region}.amazonaws.com"',
     '"kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.kern_views_key[0].arn',
+    'length(local.core_gateway_model_secrets) > 0 && each.key == "core-gateway" ? [{',
+    'Action = ["kms:Decrypt"]',
+    'Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]',
+    'Condition = {',
+    'StringEquals = {',
+    '"kms:ViaService" = "secretsmanager.${local.spec.region}.amazonaws.com"',
+    '"kms:EncryptionContext:SecretARN" = [for k in sort(tolist(local.core_gateway_model_secrets)) : aws_secretsmanager_secret.core_gateway_model[k].arn]',
     'permissions_boundary = aws_iam_policy.leser[each.key].arn',
     'Action = "sts:AssumeRoleWithWebIdentity"',
     'Principal = { Federated = data.aws_iam_openid_connect_provider.host.arn }',

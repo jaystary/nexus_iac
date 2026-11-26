@@ -51,23 +51,17 @@ seeds:
     config:
       column_types:
         occurred_at: varchar
+        profile_arn: varchar
         priced_amount: decimal(38,12)
         tokens: bigint
         input_tokens: bigint
         input_inclusive_tokens: bigint
+        cached_input_tokens: bigint
         output_tokens: bigint
-        cache_read_tokens: bigint
-        cache_write_tokens: bigint
-        estimated: boolean
+        streaming: boolean
+        http_status: bigint
         provider: varchar
+        backend: varchar
         model: varchar
         response_model: varchar
-        task_uid: varchar
-        agent_uid: varchar
-        gateway_uid: varchar
-        session_id: varchar
-        price_version: varchar
-        source: varchar
-        namespace: varchar
-        sandbox_uid: varchar
-        time_source: varchar
+        currency: varchar

@@ -68,6 +68,9 @@ spec:
             - {name: {{ $spec.portName }}, containerPort: {{ $spec.port }}}
             {{- if and (eq $component "collector") $root.Values.coreEnabled }}
             - {name: otlp-core, containerPort: 4320}
+            {{- if $root.Values.costBucket }}
+            - {name: otlp-gw-logs, containerPort: 4321}
+            {{- end }}
             {{- end }}
           {{- if eq $component "collector" }}
           readinessProbe: {tcpSocket: {port: https}, periodSeconds: 5}
@@ -124,6 +127,9 @@ spec:
     - {name: https, port: {{ $spec.port }}, targetPort: https}
     {{- if and (eq $component "collector") $root.Values.coreEnabled }}
     - {name: otlp-core, port: 4320, targetPort: otlp-core}
+    {{- if $root.Values.costBucket }}
+    - {name: otlp-gw-logs, port: 4321, targetPort: otlp-gw-logs}
+    {{- end }}
     {{- end }}
 {{- end }}
 {{- if and $root.Values.enableRuntime (eq $component "mimir") }}

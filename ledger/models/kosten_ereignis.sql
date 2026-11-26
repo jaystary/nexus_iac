@@ -1,6 +1,6 @@
--- Every line of the bill once: a node's compute line replaced by its pod lines, overhead (gemeinkosten) by kind for every line
--- without a Stream key (the workspace layer's SPEC.md 9.1 and 9.5 B5). Whether a Stream key names a Stream file at that hour
--- is decided in kosten_bezug_tag.
+-- Every line of the bill once (a node's compute line replaced by its pod lines, overhead by kind for every line without
+-- a Stream key; SPEC.md 6.12), plus gateway model calls priced from the declared price table (Issues #106, #108).
+-- Whether a Stream key names a Stream file at that hour is decided in kosten_bezug_tag.
 with original as (
     select * from {{ ref('cur_zeilen') }} where parent_id is null
 ), pools as (
@@ -33,7 +33,6 @@ select
     original.cell,
     original.stream,
     original.task,
-    original.agent,
     original.resource_id,
     cast(null as varchar) as parent_id,
     original.waehrung,
@@ -42,7 +41,13 @@ select
     false as geschaetzt,
     original.snapshot_id,
     original.quelle_stand,
+    cast(0 as bigint) as input_tokens,
+    cast(0 as bigint) as cached_input_tokens,
+    cast(0 as bigint) as output_tokens,
     cast(0 as bigint) as tokens,
+    cast(null as varchar) as model,
+    case when original.is_network or original.stream = 'unzugeordnet' then cast(null as varchar)
+        else original.kosten_art end as kosten_art,
     case when original.is_network then 'network'
         when original.stream <> 'unzugeordnet' then cast(null as varchar)
         -- A compute instance-hour without pod lines outside an own pool is idle capacity.
@@ -69,9 +74,12 @@ union all
 select
     concat(line_id, ':split'), starts_at, factory, cell, coalesce(parent_pool, stream),
     case when parent_pool is not null and parent_pool <> stream then 'betrieb' else task end,
-    agent, resource_id, parent_id, waehrung,
+    resource_id, parent_id, waehrung,
     case when use_net = 1 then net_split_cost else split_cost end,
-    'scad_used', false, snapshot_id, quelle_stand, cast(0 as bigint),
+    'scad_used', false, snapshot_id, quelle_stand,
+    cast(0 as bigint), cast(0 as bigint), cast(0 as bigint), cast(0 as bigint),
+    cast(null as varchar),
+    case when coalesce(parent_pool, stream) <> 'unzugeordnet' then 'compute' end,
     case when coalesce(parent_pool, stream) = 'unzugeordnet' then 'core-and-zentrale' end
 from split
 union all
@@ -79,23 +87,42 @@ union all
 select
     concat(line_id, ':unused'), starts_at, factory, cell, coalesce(parent_pool, 'unzugeordnet'),
     case when parent_pool is null then 'unzugeordnet' else 'betrieb' end,
-    '', resource_id, parent_id, waehrung,
+    resource_id, parent_id, waehrung,
     case when use_net = 1 then net_unused_cost else unused_cost end,
-    'scad_unused', false, snapshot_id, quelle_stand, cast(0 as bigint),
+    'scad_unused', false, snapshot_id, quelle_stand,
+    cast(0 as bigint), cast(0 as bigint), cast(0 as bigint), cast(0 as bigint),
+    cast(null as varchar),
+    case when parent_pool is not null then 'compute' end,
     case when parent_pool is null then 'idle' end
 from split
 union all
 -- The residual of an instance-hour (split_total - parent_cost) is overhead of its own, so the lines equal the bill.
 select
     concat({{ literal(var('snapshot_id')) }}, ':residual|', resource_id, '|', {{ cur_identity_timestamp('starts_at') }}, '|', waehrung),
-    starts_at, factory, cell, 'unzugeordnet', 'unzugeordnet', '', resource_id, cast(null as varchar), waehrung,
+    starts_at, factory, cell, 'unzugeordnet', 'unzugeordnet', resource_id, cast(null as varchar), waehrung,
     -residual, 'scad_residual', false,
-    {{ literal(var('snapshot_id')) }}, cast({{ literal(var('source_stand')) }} as timestamp), cast(0 as bigint), 'scad-residual'
+    {{ literal(var('snapshot_id')) }}, cast({{ literal(var('source_stand')) }} as timestamp),
+    cast(0 as bigint), cast(0 as bigint), cast(0 as bigint), cast(0 as bigint),
+    cast(null as varchar), cast(null as varchar), 'scad-residual'
 from {{ ref('scad_parent') }}
 where has_scad and residual is not null and residual <> 0
 union all
-select concat(snapshot_id, ':model|', profile_arn, '|', cast(tag as varchar), '|', stream, '|', task, '|', agent, '|', waehrung),
-    cast(tag as timestamp), factory, cell, stream, task, agent,
+select concat(snapshot_id, ':model|', profile_arn, '|', cast(tag as varchar), '|', stream, '|', task, '|', waehrung),
+    cast(tag as timestamp), factory, cell, stream, task,
     profile_arn, cast(null as varchar), waehrung, betrag,
-    'model_reconciled', false, snapshot_id, quelle_stand, tokens, cast(null as varchar)
+    'model_reconciled', false, snapshot_id, quelle_stand,
+    cast(0 as bigint), cast(0 as bigint), cast(0 as bigint), tokens,
+    cast(null as varchar), 'model', cast(null as varchar)
 from {{ ref('model_zuordnung') }}
+union all
+-- Gateway model calls priced from the declared price table (Issues #106, #108): outside AWS CUR, reconciled separately
+-- against model_aufrufe in statement_query().
+select concat({{ literal(var('snapshot_id')) }}, ':gateway|', invocation_id),
+    ts, factory, cell, stream, task,
+    coalesce(backend, provider), cast(null as varchar), waehrung, priced_amount,
+    'model_gateway', false,
+    {{ literal(var('snapshot_id')) }}, cast({{ literal(var('source_stand')) }} as timestamp),
+    input_tokens, cached_input_tokens, output_tokens, tokens,
+    model_key, 'model', cast(null as varchar)
+from {{ ref('model_aufrufe') }}
+where is_gateway and is_priced

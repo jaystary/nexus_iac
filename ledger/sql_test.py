@@ -110,7 +110,7 @@ group by child.line_id, child.split_cost
 having count(event.event_id) <> 1 or sum(event.betrag) <> child.split_cost
 union all
 select 'invented_adjustment' from ledger.kosten_ereignis
-where art not in ('cur_direct', 'scad_used', 'scad_unused', 'scad_residual', 'model_reconciled') or geschaetzt"""
+where art not in ('cur_direct', 'scad_used', 'scad_unused', 'scad_residual', 'model_reconciled', 'model_gateway') or geschaetzt"""
 
 
 def unexpected(amount):
@@ -258,6 +258,7 @@ class LedgerModels(unittest.TestCase):
             self.base(Path(temp) / "base")
             self.exclusions(Path(temp))
             self.layer(Path(temp) / "layer")
+            self.gateway_models(Path(temp) / "gateway")
 
     def base(self, directory):
         directory.mkdir()
@@ -287,7 +288,6 @@ class LedgerModels(unittest.TestCase):
             case("missing weights", "model", "update ledger.model_usage set priced_amount=0 where profile_arn='profile-one'"),
             case("foreign model factory", "model", "update ledger.model_usage set factory='foreign' where invocation_id='call-1'"),
             case("currency mismatch", "model", "update ledger.model_usage set currency='EUR'"),
-            case("external model provider, not taken over", "model", "update ledger.model_usage set provider='other-provider' where invocation_id='call-1'"),
             case("person field", "privacy", "create or replace view ledger.kosten_task_tag as select *, 'fixture-role' as owner_subject from ledger.kosten_ereignis"),
             case("person field in a new table", "privacy", "create or replace view ledger.stream_bezug as select 1 as board_owner"),
             case("person columns subject name", "person_columns", 'create table ledger.fixture_agent_cost ("Actor_SubJect" varchar)'),
@@ -444,6 +444,115 @@ union all select 'own null-tagged row dropped' where not exists (select 1 from l
         ])
         bad = Dbt(directory, {**LAYER, "stream_bezug": [{**REFERENCES[0], "board_item": 0}]})
         self.assertNotEqual(bad.run("compile", "--select", "stream_bezug", check=False).returncode, 0)
+
+    def gateway_models(self, directory):
+        """Issues #106 & #108: gateway model calls keyed by Stream without Task, nano price table, lineKind breakdown,
+        month boundaries, duplicate/unpriced refusals, and dropped legacy agent/session/sandbox columns."""
+        directory.mkdir()
+        prices = {
+            "waehrung": "USD",
+            "modelle": {
+                "fixture-model-fast": {
+                    "inputNano": 300,
+                    "cachedInputNano": 30,
+                    "outputNano": 500,
+                    "quelle": "fixture price list",
+                    "datum": "2026-11-01",
+                },
+            },
+        }
+        dbt = Dbt(directory, {**LAYER, "stream_bezug": REFERENCES, "model_prices": prices})
+        dbt.build("fixture_expected", "cur_identity", "compute_corrections")
+
+        # Insert 3 valid gateway calls on 2026-11-20 without profile_arn and without task:
+        # 1) alpha at 10:30Z -> board_item 17: 1_000_000 in (0.30) + 500_000 cached (0.015) + 200_000 out (0.10) = 0.415 USD
+        # 2) alpha at 11:30Z -> board_item 23: 500_000 in (0.15) + 0 cached + 100_000 out (0.05) = 0.20 USD
+        # 3) beta at 10:45Z -> unreferenced: 100_000 in (0.03) + 0 cached + 20_000 out (0.01) = 0.04 USD
+        gw_valid = """
+insert into ledger.model_usage
+    (invocation_id, occurred_at, profile_arn, factory, cell, stream, task, currency, priced_amount, tokens,
+     billing_period, provider, backend, model, response_model, input_tokens, input_inclusive_tokens,
+     cached_input_tokens, output_tokens, streaming, http_status)
+values
+    ('gw-1', '2026-11-20T10:30:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 1700000,
+     '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 1000000, 1500000, 500000, 200000, true, 200),
+    ('gw-2', '2026-11-20T11:30:00Z', null, 'fixture', 'cell-test', 'alpha', null, null, null, 600000,
+     '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 500000, 500000, 0, 100000, false, 200),
+    ('gw-3', '2026-11-20T10:45:00Z', null, 'fixture', 'cell-test', 'beta', null, null, null, 120000,
+     '2026-11', 'hosted', 'hosted-models', 'fixture-model-fast', 'fixture-model-fast', 100000, 100000, 0, 20000, false, 200)
+"""
+        verify_gw = """
+select 'gw alpha 17 wrong' where not exists (
+    select 1 from ledger.kosten_bezug_tag
+    where tag = date '2026-11-20' and linie = 'board-item' and kosten_art = 'model' and not im_cur
+      and stream = 'alpha' and board_repo = 'acme/declarations' and board_item = 17
+      and model = 'fixture-model-fast' and waehrung = 'USD'
+      and betrag = cast(0.415 as decimal(38, 12))
+      and input_tokens = 1000000 and cached_input_tokens = 500000 and output_tokens = 200000 and tokens = 1700000
+)
+union all
+select 'gw alpha 23 wrong' where not exists (
+    select 1 from ledger.kosten_bezug_tag
+    where tag = date '2026-11-20' and linie = 'board-item' and kosten_art = 'model' and not im_cur
+      and stream = 'alpha' and board_item = 23 and betrag = cast(0.20 as decimal(38, 12))
+)
+union all
+select 'gw beta unreferenced wrong' where not exists (
+    select 1 from ledger.kosten_bezug_tag
+    where tag = date '2026-11-20' and linie = 'unreferenced' and kosten_art = 'model' and not im_cur
+      and stream = 'beta' and board_item is null and betrag = cast(0.04 as decimal(38, 12))
+)
+union all
+select 'cloud line kinds wrong' where not exists (
+    select 1 from ledger.kosten_bezug_tag where tag = date '2026-11-20' and stream = 'alpha' and board_item = 17 and kosten_art = 'compute' and im_cur and betrag = cast(0.30 as decimal(38, 12))
+) or not exists (
+    select 1 from ledger.kosten_bezug_tag where tag = date '2026-11-20' and stream = 'alpha' and board_item = 17 and kosten_art = 'volumes' and im_cur and betrag = cast(0.05 as decimal(38, 12))
+) or not exists (
+    select 1 from ledger.kosten_bezug_tag where tag = date '2026-11-20' and stream = 'alpha' and board_item = 17 and kosten_art = 'snapshots' and im_cur and betrag = cast(0.02 as decimal(38, 12))
+)
+union all
+select 'aws cur reconciliation disturbed by gateway model' from ledger.abgleich_tag
+where tag = date '2026-11-20' and (betrag_cur <> cast(5.3942 as decimal(38, 12)) or betrag_ledger <> cast(5.3942 as decimal(38, 12)) or unexplained_difference <> 0)
+union all
+select 'legacy agent column leaked' from information_schema.columns
+where table_schema = 'ledger' and table_name in ('model_aufrufe', 'kosten_bezug_tag', 'kosten_ereignis')
+  and lower(column_name) in ('agent', 'agent_uid', 'session_id', 'sandbox_uid')
+"""
+        dbt.cases([
+            case("gateway calls without task priced by table and joined by hour", "policy", gw_valid, True, verify_gw),
+            case("gateway duplicate invocation_id refused", "model",
+                 gw_valid + "; insert into ledger.model_usage select * from ledger.model_usage where invocation_id = 'gw-1'",
+                 reasons="duplicate_model_request"),
+            case("gateway unpriced model refused (never priced at zero)", "model",
+                 gw_valid + "; update ledger.model_usage set model = 'unknown-model', response_model = 'unknown-model' where invocation_id = 'gw-1'",
+                 reasons="unpriced_model"),
+            case("gateway missing stream refused", "model",
+                 gw_valid + "; update ledger.model_usage set stream = '' where invocation_id = 'gw-1'",
+                 reasons="invalid_model_record"),
+            case("gateway unzugeordnet stream refused", "model",
+                 gw_valid + "; update ledger.model_usage set stream = 'unzugeordnet' where invocation_id = 'gw-1'",
+                 reasons="invalid_model_record"),
+            case("gateway call before month boundary (23:59:59Z prev month) refused", "model",
+                 gw_valid + "; update ledger.model_usage set occurred_at = '2026-10-31T23:59:59Z' where invocation_id = 'gw-1'",
+                 reasons="invalid_model_record"),
+            case("gateway call after month boundary (00:00:00Z next month) refused", "model",
+                 gw_valid + "; update ledger.model_usage set occurred_at = '2026-12-01T00:00:00Z' where invocation_id = 'gw-1'",
+                 reasons="invalid_model_record"),
+            case("gateway negative output tokens refused", "model",
+                 gw_valid + "; update ledger.model_usage set output_tokens = -5 where invocation_id = 'gw-1'",
+                 reasons="invalid_model_record"),
+            case("gateway foreign cell refused", "model",
+                 gw_valid + "; update ledger.model_usage set cell = 'other-cell' where invocation_id = 'gw-1'",
+                 reasons="invalid_model_record"),
+        ])
+        for bad_name, bad_prices in {
+            "bad_currency": {"waehrung": "GBP", "modelle": prices["modelle"]},
+            "negative_nano": {"waehrung": "USD", "modelle": {"m": {"inputNano": -1, "cachedInputNano": 0, "outputNano": 0}}},
+            "bad_model_name": {"waehrung": "USD", "modelle": {"bad model": {"inputNano": 1, "cachedInputNano": 0, "outputNano": 0}}},
+        }.items():
+            bad_dbt = Dbt(directory / f"bad-{bad_name}", {**LAYER, "stream_bezug": REFERENCES, "model_prices": bad_prices})
+            bad_dbt.directory.mkdir()
+            self.assertNotEqual(bad_dbt.run("compile", "--select", "model_aufrufe", check=False).returncode, 0, bad_name)
 
 
 if __name__ == "__main__":

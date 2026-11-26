@@ -40,6 +40,10 @@ spec:
 {{- if .Values.spec.core }}
         coreEnabled: true
         coreNamespace: core
+{{- if .Values.spec.kosten }}
+        costBucket: {{ printf "%s-%s-kosten" .Values.installation.name (.Values.installation.konto | toString) | quote }}
+        costRegion: {{ .Values.installation.region | quote }}
+{{- end }}
 {{- end }}
 {{- if .Values.installation.wegwerf }}
         # The claim goes with the Application.

@@ -1130,6 +1130,76 @@ class ObservabilityRenderTest(unittest.TestCase):
         mimir_from = objs[("NetworkPolicy", "mimir-clients")]["spec"]["ingress"][0]["from"]
         self.assertEqual(len(mimir_from), 3)
 
+        # Standalone and coreEnabled-without-costBucket omit port 4321 and awss3/model_usage.
+        self.assertNotIn("otlp/gateway_logs", cfg["receivers"])
+        self.assertNotIn("awss3/model_usage", cfg["exporters"])
+        self.assertNotIn("logs/model_usage", cfg["service"]["pipelines"])
+        core_cnp = objs[("CiliumNetworkPolicy", "otel-collector-host-egress")]["spec"]["egress"]
+        self.assertFalse(any("toCIDRSet" in r for r in core_cnp))
+
+    def test_model_usage_gateway_logs_pipeline_and_isolation(self):
+        """Issue #106: dedicated gateway-only OTLP/HTTP port 4321 -> k8sattributes peer check -> JSON-lines body -> awss3."""
+        docs = render_observability({
+            "coreEnabled": True,
+            "costBucket": "nordwind-999988887777-kosten",
+            "costRegion": "eu-central-1",
+        })
+        objs = by_kind_name(docs)
+        self.assertEqual(rbac_findings(docs), [])
+
+        svc_ports = {p["name"]: p["port"] for p in objs[("Service", "otel-collector")]["spec"]["ports"]}
+        self.assertEqual(svc_ports, {"https": 4318, "otlp-core": 4320, "otlp-gw-logs": 4321})
+
+        # Port 4321 admits STRICTLY core-gateway/model-gateway (never Stream pods, which share port 4320).
+        collector_np = objs[("NetworkPolicy", "collector-backends")]["spec"]
+        port_4321_rules = [r for r in collector_np["ingress"] if r["ports"] == [{"protocol": "TCP", "port": 4321}]]
+        self.assertEqual(len(port_4321_rules), 1)
+        self.assertEqual(
+            port_4321_rules[0]["from"],
+            [{
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "core-gateway"}},
+                "podSelector": {"matchLabels": {"gateway.networking.k8s.io/gateway-name": "model-gateway"}},
+            }],
+        )
+
+        # CiliumNetworkPolicy opens EKS Pod Identity (host:80) and HTTPS S3 outside link-local/VPC/Service CIDRs.
+        s3_cnp = objs[("CiliumNetworkPolicy", "otel-collector-host-egress")]["spec"]
+        self.assertEqual(s3_cnp["endpointSelector"], {"matchLabels": {"app.kubernetes.io/name": "otel-collector"}})
+        self.assertIn({"toEntities": ["host"], "toPorts": [{"ports": [{"port": "80", "protocol": "TCP"}]}]}, s3_cnp["egress"])
+        self.assertTrue(any(
+            "toCIDRSet" in r and r["toPorts"] == [{"ports": [{"port": "443", "protocol": "TCP"}]}]
+            for r in s3_cnp["egress"]
+        ))
+
+        cfg = yaml.safe_load(objs[("ConfigMap", "otel-collector-config")]["data"]["collector.yaml"])
+        self.assertEqual(cfg["receivers"]["otlp/gateway_logs"]["protocols"]["http"]["endpoint"], "0.0.0.0:4321")
+        self.assertEqual(
+            cfg["service"]["pipelines"]["logs/model_usage"],
+            {
+                "receivers": ["otlp/gateway_logs"],
+                "processors": [
+                    "memory_limiter",
+                    "transform/strip-model-usage-peer",
+                    "k8sattributes/model_usage",
+                    "filter/model_usage",
+                    "transform/model_usage",
+                    "batch/model_usage",
+                ],
+                "exporters": ["awss3/model_usage"],
+            },
+        )
+        s3_exp = cfg["exporters"]["awss3/model_usage"]
+        self.assertEqual(s3_exp["marshaler"], "body")
+        self.assertEqual(s3_exp["s3uploader"]["s3_bucket"], "nordwind-999988887777-kosten")
+        self.assertEqual(s3_exp["s3uploader"]["region"], "eu-central-1")
+        self.assertEqual(s3_exp["s3uploader"]["s3_prefix"], "model-usage")
+        self.assertEqual(s3_exp["s3uploader"]["s3_partition_format"], "BILLING_PERIOD=%Y-%m")
+        self.assertEqual(s3_exp["s3uploader"]["s3_partition_timezone"], "UTC")
+        self.assertEqual(s3_exp["s3uploader"]["file_prefix"], "gw-")
+        # Negative gate: costBucket without costRegion fails template render.
+        bad = try_render_observability({"coreEnabled": True, "costBucket": "nordwind-999988887777-kosten", "costRegion": ""})
+        self.assertNotEqual(bad.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -61,6 +61,15 @@ spec:
             matchExpressions:
               - {key: vcluster.loft.sh/managed-by, operator: Exists}
       ports: [{protocol: TCP, port: 4320}]
+    {{- if .Values.costBucket }}
+    # Dedicated OTLP/HTTP port for model usage logs: admits ONLY core-gateway/model-gateway (never Stream pods, Issue #106).
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: core-gateway}
+          podSelector:
+            matchLabels: {gateway.networking.k8s.io/gateway-name: model-gateway}
+      ports: [{protocol: TCP, port: 4321}]
+    {{- end }}
     {{- else }}
     {{- /* Nothing on the host sends to the OTLP port 4318 yet; who does gets a rule here and a certificate of the observability CA. */}}
     []
@@ -106,6 +115,27 @@ spec:
         - ports:
             - {port: "10250", protocol: TCP}
             - {port: "61678", protocol: TCP}
+    {{- if and .Values.coreEnabled .Values.costBucket }}
+    # EKS Pod Identity (169.254.170.23:80, entity host in chaining mode) and AWS S3 PutObject to model-usage/* (Issue #106).
+    - toEntities:
+        - host
+      toPorts:
+        - ports:
+            - {port: "80", protocol: TCP}
+    - toCIDRSet:
+        - cidr: 0.0.0.0/0
+          except:
+            - 169.254.0.0/16
+            {{- with .Values.vpcCidr }}
+            - {{ . | quote }}
+            {{- end }}
+            {{- with .Values.serviceCidr }}
+            - {{ . | quote }}
+            {{- end }}
+      toPorts:
+        - ports:
+            - {port: "443", protocol: TCP}
+    {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

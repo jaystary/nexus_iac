@@ -34,7 +34,8 @@ locals {
   manifest = yamldecode(file("${path.module}/../../infra/installationen/${var.installation}.yaml"))
   spec     = local.manifest.spec
   # The ledger of this installation exists exactly when its manifest sets spec.kosten (docs/SPEC.md 6.12), in any account.
-  an = try(local.spec.kosten, null) != null
+  an       = try(local.spec.kosten, null) != null
+  has_core = try(local.spec.core, null) != null
   # Names of this installation only: the same rule as ledger/cloud_run.py configure().
   workgroup   = "${var.installation}-kosten"
   raw_schema  = "${replace(var.installation, "-", "_")}_kosten_roh"
@@ -95,35 +96,26 @@ locals {
       output   = "org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat"
       serde    = "org.apache.hive.hcatalog.data.JsonSerDe"
       columns = {
-        provider               = "string"
-        model                  = "string"
-        response_model         = "string"
-        task_uid               = "string"
-        agent_uid              = "string"
-        gateway_uid            = "string"
-        session_id             = "string"
-        namespace              = "string"
-        sandbox_uid            = "string"
-        input_tokens           = "bigint"
-        input_inclusive_tokens = "bigint"
-        output_tokens          = "bigint"
-        cache_read_tokens      = "bigint"
-        cache_write_tokens     = "bigint"
-        price_version          = "string"
-        estimated              = "boolean"
-        source                 = "string"
-        time_source            = "string"
         invocation_id          = "string"
         occurred_at            = "string"
-        profile_arn            = "string"
         factory                = "string"
         cell                   = "string"
         stream                 = "string"
         task                   = "string"
-        agent                  = "string"
+        provider               = "string"
+        backend                = "string"
+        model                  = "string"
+        response_model         = "string"
+        input_tokens           = "bigint"
+        input_inclusive_tokens = "bigint"
+        cached_input_tokens    = "bigint"
+        output_tokens          = "bigint"
+        tokens                 = "bigint"
+        streaming              = "boolean"
+        http_status            = "bigint"
+        profile_arn            = "string"
         currency               = "string"
         priced_amount          = "decimal(38,12)"
-        tokens                 = "bigint"
       }
     }
   }
@@ -281,6 +273,62 @@ resource "aws_eks_pod_identity_association" "publisher" {
   namespace       = "kosten"
   service_account = "kosten-publisher"
   role_arn        = aws_iam_role.publisher.arn
+}
+
+# Write-only Pod Identity for observability/otel-collector (Issue #106): writes gateway model-usage JSON lines
+# strictly under model-usage/* in the installation's cost bucket, with zero read/list/delete/Athena/Secrets permissions.
+locals {
+  model_usage_writer = {
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "WriteModelUsage"
+      Effect   = "Allow"
+      Action   = ["s3:PutObject"]
+      Resource = ["${local.arn_bucket}/model-usage/*"]
+    }]
+  }
+}
+
+resource "aws_iam_policy" "model_usage_writer" {
+  lifecycle {
+    enabled = local.an && local.has_core
+  }
+  name   = "${var.installation}-model-usage-writer"
+  policy = jsonencode(local.model_usage_writer)
+}
+
+resource "aws_iam_role" "model_usage_writer" {
+  lifecycle {
+    enabled = local.an && local.has_core
+  }
+  name = "${var.installation}-model-usage-writer"
+  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
+    Effect = "Allow", Principal = { Service = "pods.eks.amazonaws.com" }, Action = ["sts:AssumeRole", "sts:TagSession"],
+    Condition = { StringEquals = {
+      "aws:RequestTag/eks-cluster-arn"            = "arn:aws:eks:${local.spec.region}:${local.spec.account}:cluster/${var.installation}"
+      "aws:RequestTag/kubernetes-namespace"       = "observability"
+      "aws:RequestTag/kubernetes-service-account" = "otel-collector"
+    } }
+  }] })
+  permissions_boundary = aws_iam_policy.model_usage_writer.arn
+}
+
+resource "aws_iam_role_policy_attachment" "model_usage_writer" {
+  lifecycle {
+    enabled = local.an && local.has_core
+  }
+  role       = aws_iam_role.model_usage_writer.name
+  policy_arn = aws_iam_policy.model_usage_writer.arn
+}
+
+resource "aws_eks_pod_identity_association" "model_usage_writer" {
+  lifecycle {
+    enabled = local.an && local.has_core
+  }
+  cluster_name    = var.installation
+  namespace       = "observability"
+  service_account = "otel-collector"
+  role_arn        = aws_iam_role.model_usage_writer.arn
 }
 
 output "ledger" {

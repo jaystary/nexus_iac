@@ -755,6 +755,12 @@ class CoreKeys(unittest.TestCase):
                 {"subject": "spiffe://nordwind.example.org/core/ops", "call": "budget", "objectType": "werk", "tasks": ["betrieb/{stream}"]},
                 {"subject": "spiffe://nordwind.example.org/core/ops", "call": "budgets", "objectType": "werk", "tasks": ["betrieb/{stream}"]},
                 {"subject": "spiffe://nordwind.example.org/core/ci", "call": "link", "capability": "vertragsfrist"},
+                {"subject": "spiffe://nordwind.example.org/core/ci", "call": "fold", "capability": "vertragsfrist"},
+                {"subject": "spiffe://nordwind.example.org/core/ci", "call": "project", "capability": "vertragsfrist"},
+                {"subject": "spiffe://nordwind.example.org/core/ci", "call": "records", "capability": "vertragsfrist"},
+                {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "fold", "capability": "vertragsfrist"},
+                {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "project", "capability": "vertragsfrist"},
+                {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "records", "capability": "vertragsfrist"},
                 {"subject": "spiffe://nordwind.example.org/core/ci", "call": "lift", "capability": "vertragsfrist"},
                 {"subject": "spiffe://nordwind.example.org/core/ci", "call": "stop", "objectType": "werk"},
                 {"subject": "spiffe://nordwind.example.org/core/ci", "call": "withdraw", "capability": "vertragsfrist"},
@@ -890,9 +896,26 @@ class CoreKeys(unittest.TestCase):
             ]
         one(self, ops_double_stream_placeholder, "invalid placeholder")
 
+        for cap_call in ("fold", "project", "records"):
+            def missing_cap(spec, c=cap_call):
+                spec["core"] = sample_core()
+                spec["core"]["operatorCalls"] = [{"subject": "spiffe://nordwind.example.org/core/ci", "call": c}]
+            one(self, missing_cap, f"({cap_call}) requires non-empty capability and empty objectType")
+
+            def with_obj(spec, c=cap_call):
+                spec["core"] = sample_core()
+                spec["core"]["operatorCalls"] = [{"subject": "spiffe://nordwind.example.org/core/ci", "call": c, "capability": "vertragsfrist", "objectType": "werk"}]
+            one(self, with_obj, f"({cap_call}) requires non-empty capability and empty objectType")
+
+            def with_tasks(spec, c=cap_call):
+                spec["core"] = sample_core()
+                spec["core"]["operatorCalls"] = [{"subject": "spiffe://nordwind.example.org/core/ci", "call": c, "capability": "vertragsfrist", "tasks": ["t1"]}]
+            one(self, with_tasks, f"({cap_call}) must not set tasks")
+
         # Installation-owned declarations.gate bundle (with W2 enterprise/* class and >=/&& CEL expressions).
         gate_rules = {
             "classes": {
+                "budgets.yaml": 2,
                 "enterprise/*": 3,
                 "installation.yaml": 3,
                 "kernel/enterprise.generated.yaml": 2,
@@ -1138,6 +1161,7 @@ class CoreKeys(unittest.TestCase):
             "adapters/*/adapter.yaml": 3,
             "adapters/*/binding.json": 2,
             "adapters/*/keys.json": 2,
+            "budgets.yaml": 2,
             "enterprise/*": 3,
             "installation.yaml": 3,
             "kernel/enterprise.generated.yaml": 2,
@@ -1169,6 +1193,8 @@ class CoreKeys(unittest.TestCase):
             ("tombstones.yaml", None),
             ("enterprise/*", 2),
             ("kernel/enterprise.generated.yaml", 1),
+            ("budgets.yaml", 1),
+            ("budgets.yaml", None),
             ("adapters/*/adapter.yaml", None),
             ("adapters/*/adapter.yaml", 2),
             ("adapters/*/binding.json", None),
@@ -1260,6 +1286,115 @@ class CoreKeys(unittest.TestCase):
             spec["kubernetes"]["minor"] = "1.35"
             spec["kubernetes"]["nodeRelease"] = "1.35.9-20261112"
         one(self, core_on_old_minor, "spec.core needs spec.kubernetes.minor 1.36")
+
+    def test_models_auth_and_external_secrets_dual_writer_enforced(self):
+        import shutil
+        import tempfile
+
+        def valid_models(spec):
+            spec["core"] = sample_core()
+            spec["core"]["models"] = {
+                "maxRequestBytes": 2097152,
+                "hosted": {
+                    "provider": "hosted-example",
+                    "host": "api.models.example.org",
+                    "port": 443,
+                    "tls": True,
+                    "maxTokens": 8192,
+                    "auth": {"secretName": "hosted-api-key", "key": "Authorization"},
+                },
+                "selfHosted": {
+                    "provider": "vllm-example",
+                    "host": "vllm.inference.svc.cluster.local",
+                    "port": 8000,
+                    "tls": False,
+                    "auth": {"none": True},
+                },
+            }
+        self.assertEqual(findings(valid_models), [])
+
+        def hosted_missing_auth(spec):
+            valid_models(spec)
+            spec["core"]["models"]["hosted"].pop("auth")
+        one(self, hosted_missing_auth, "missing property 'auth'")
+
+        def self_hosted_mix_none_and_secret(spec):
+            valid_models(spec)
+            spec["core"]["models"]["selfHosted"]["auth"] = {"none": True, "secretName": "vllm-key"}
+        one(self, self_hosted_mix_none_and_secret, "$.spec.core.models.selfHosted.auth")
+
+        def self_hosted_empty_auth(spec):
+            valid_models(spec)
+            spec["core"]["models"]["selfHosted"]["auth"] = {}
+        one(self, self_hosted_empty_auth, "$.spec.core.models.selfHosted.auth")
+
+        for label, body, want in (
+            ("missing-core-gateway", "namensraeume:\n  core:\n    - forge-token\n", "namensraeume must include 'core-gateway'"),
+            ("dup-namensraeume", "namensraeume:\n  core:\n    - forge-token\n  core-gateway:\n    - hosted-api-key\n", "namensraeume.core-gateway must not declare 'hosted-api-key'"),
+            ("dup-uebernahme", "namensraeume:\n  core:\n    - forge-token\n  core-gateway: []\nuebernahme:\n  core-gateway:\n    - hosted-api-key\n", "uebernahme.core-gateway must not declare 'hosted-api-key'"),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="nw-model-es-") as tmp:
+                base = pathlib.Path(tmp)
+                (base / "installationen").mkdir()
+                (base / "konten").mkdir()
+                (base / "external-secrets" / "eingabe").mkdir(parents=True)
+                shutil.copy2(HERE.parent / "konten" / "999988887777.yaml", base / "konten" / "999988887777.yaml")
+                harbor_text = (HERE / "harbor.yaml").read_text(encoding="utf-8")
+                harbor_text += (
+                    "    models:\n"
+                    "      hosted:\n"
+                    "        host: api.models.example.org\n"
+                    "        port: 443\n"
+                    "        auth:\n"
+                    "          secretName: hosted-api-key\n"
+                )
+                (base / "installationen" / "harbor.yaml").write_text(harbor_text, encoding="utf-8")
+                (base / "external-secrets" / "eingabe" / "harbor.yaml").write_text("installation: harbor\n" + body, encoding="utf-8")
+                found = check.manifest_findings([base / "installationen" / "harbor.yaml"], SCHEMA)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(want, found[0])
+
+    def test_kosten_price_table_fx_and_provider_invoices_validated(self):
+        base_kosten = {
+            "abbild": "sha256:" + "c" * 64,
+            "zeitplan": "15 6 * * *",
+            "waehrung": "EUR",
+            "wechselkurs": {"von": "USD", "nach": "EUR", "kurs": 0.92, "quelle": "ECB ref", "datum": "2026-11-01"},
+            "preise": {
+                "waehrung": "USD",
+                "modelle": {
+                    "fixture-fast": {"inputNano": 300, "cachedInputNano": 30, "outputNano": 500, "quelle": "fixture price page", "datum": "2026-11-01"},
+                },
+            },
+            "providerRechnungen": [
+                {"monat": "2026-11", "provider": "hosted", "waehrung": "USD", "betrag": "12.50", "quelle": "invoice", "datum": "2026-12-01"},
+            ],
+        }
+        self.assertEqual(findings(lambda spec: spec.update(kosten=copy.deepcopy(base_kosten))), [])
+
+        def fx_same_ccy(spec):
+            k = copy.deepcopy(base_kosten)
+            k["wechselkurs"] = {**k["wechselkurs"], "von": "USD", "nach": "USD"}
+            spec["kosten"] = k
+        self.assertTrue(any("von and nach must differ" in f for f in findings(fx_same_ccy)))
+
+        def price_ccy_missing_fx(spec):
+            k = copy.deepcopy(base_kosten)
+            k.pop("wechselkurs")
+            spec["kosten"] = k
+        one(self, price_ccy_missing_fx, "without matching spec.kosten.wechselkurs")
+
+        def bad_price_date(spec):
+            k = copy.deepcopy(base_kosten)
+            k["preise"]["modelle"]["fixture-fast"]["datum"] = "2026-02-31"
+            spec["kosten"] = k
+        one(self, bad_price_date, "not a valid calendar date")
+
+        def dup_provider_invoice(spec):
+            k = copy.deepcopy(base_kosten)
+            k["providerRechnungen"].append(copy.deepcopy(k["providerRechnungen"][0]))
+            spec["kosten"] = k
+        one(self, dup_provider_invoice, "duplicates (2026-11, hosted)")
 
 
 class HarborExample(unittest.TestCase):

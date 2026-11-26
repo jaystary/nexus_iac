@@ -7,3 +7,5 @@ controllerNamespace: workspace-controller
 alertReceiver: ""
 coreEnabled: false
 coreNamespace: core
+costBucket: ""
+costRegion: ""

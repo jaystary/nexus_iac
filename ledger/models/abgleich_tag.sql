@@ -10,7 +10,7 @@ with billed as (
         sum(betrag) as betrag_ledger,
         sum(case when task = 'unzugeordnet' or stream = 'unzugeordnet' then betrag else 0 end) as betrag_unzugeordnet
     from {{ ref('kosten_ereignis') }}
-    where not geschaetzt
+    where not geschaetzt and art <> 'model_gateway'
     group by cast(date_trunc('day', ts) as date), cell, waehrung
 ), residual_day as (
     select cast(date_trunc('day', starts_at) as date) as tag, cell, waehrung,

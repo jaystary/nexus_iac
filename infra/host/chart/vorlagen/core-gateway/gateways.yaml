@@ -164,12 +164,50 @@ spec:
         options:
           agentgateway.dev/tls-certificate-source: SPIFFE
 ---
-# Hosted model LLM backend (W10, W11): uses spec.ai.provider so agentgateway counts usage.total_tokens for unit: Tokens
-# rate limits; targets spec.core.models.hosted when configured, else fails closed on RFC 2606 .invalid with TLS SNI.
+# Stream listener ingress guards (Issue #107): strip caller-supplied provider credential headers before backend selection
+# so a Stream workload can never pass or spoof a provider API key (backend policies.auth.secretRef injects the gateway's
+# own credential afterwards); optionally enforce a fail-closed request body byte bound (e.g. 2 MiB).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: model-gateway-ingress-guards
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: model-gateway
+      sectionName: stream-mtls
+  traffic:
+    headerModifiers:
+      request:
+        remove:
+          - authorization
+          - x-api-key
+          - api-key
+    {{- if hasKey $models "maxRequestBytes" }}
+    buffer:
+      request:
+        maxBytes: {{ int $models.maxRequestBytes }}
+        failureMode: FailClosed
+    {{- end }}
+---
+# Hosted model LLM backend (W10, W11, Issue #107): uses spec.ai.provider so agentgateway counts usage tokens;
+# targets spec.core.models.hosted when configured, else fails closed on RFC 2606 .invalid with TLS SNI.
+# Never uses policies.auth.passthrough: the gateway attaches its own Secret from core-gateway (synced by ESO).
 {{- $hostedHost := $hosted.host | default "hosted-models.core-gateway.invalid" }}
 {{- $hostedPort := int ($hosted.port | default 443) }}
 {{- $hostedTls := true }}
 {{- if hasKey $hosted "tls" }}{{- $hostedTls = $hosted.tls }}{{- end }}
+{{- $hostedAuth := $hosted.auth | default dict }}
+{{- $hostedHasAuth := not (empty $hostedAuth.secretName) }}
+{{- $hostedHasAi := hasKey $hosted "maxTokens" }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayBackend
 metadata:
@@ -189,20 +227,46 @@ spec:
       custom:
         formats:
           - type: Completions
+  {{- if or $hostedHasAuth $hostedTls $hostedHasAi }}
   policies:
+    {{- if $hostedHasAuth }}
     auth:
-      passthrough: {}
+      secretRef:
+        name: {{ $hostedAuth.secretName | quote }}
+        {{- if $hostedAuth.key }}
+        key: {{ $hostedAuth.key | quote }}
+        {{- end }}
+      {{- with $hostedAuth.header }}
+      location:
+        header:
+          name: {{ .name | quote }}
+          {{- if .prefix }}
+          prefix: {{ .prefix | quote }}
+          {{- end }}
+      {{- end }}
+    {{- end }}
+    {{- if $hostedHasAi }}
+    ai:
+      overrides:
+        - field: max_tokens
+          value: {{ int $hosted.maxTokens }}
+    {{- end }}
     {{- if $hostedTls }}
     tls:
       sni: {{ $hostedHost | quote }}
     {{- end }}
+  {{- end }}
 ---
-# Self-hosted model LLM backend (W11): uses spec.ai.provider for token accounting; targets spec.core.models.selfHosted
-# when configured, else fails closed on RFC 2606 .invalid with TLS SNI.
+# Self-hosted model LLM backend (W11, Issue #107): uses spec.ai.provider for token accounting; targets
+# spec.core.models.selfHosted when configured, else fails closed on RFC 2606 .invalid with TLS SNI.
+# Never uses policies.auth.passthrough: either auth.none: true (caller headers still stripped) or ESO-synced secretRef.
 {{- $selfHost := $selfHosted.host | default "self-hosted-models.core-gateway.invalid" }}
 {{- $selfPort := int ($selfHosted.port | default 443) }}
 {{- $selfTls := true }}
 {{- if hasKey $selfHosted "tls" }}{{- $selfTls = $selfHosted.tls }}{{- end }}
+{{- $selfAuth := $selfHosted.auth | default dict }}
+{{- $selfHasAuth := not (empty $selfAuth.secretName) }}
+{{- $selfHasAi := hasKey $selfHosted "maxTokens" }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayBackend
 metadata:
@@ -222,11 +286,103 @@ spec:
       custom:
         formats:
           - type: Completions
+  {{- if or $selfHasAuth $selfTls $selfHasAi }}
   policies:
+    {{- if $selfHasAuth }}
     auth:
-      passthrough: {}
+      secretRef:
+        name: {{ $selfAuth.secretName | quote }}
+        {{- if $selfAuth.key }}
+        key: {{ $selfAuth.key | quote }}
+        {{- end }}
+      {{- with $selfAuth.header }}
+      location:
+        header:
+          name: {{ .name | quote }}
+          {{- if .prefix }}
+          prefix: {{ .prefix | quote }}
+          {{- end }}
+      {{- end }}
+    {{- end }}
+    {{- if $selfHasAi }}
+    ai:
+      overrides:
+        - field: max_tokens
+          value: {{ int $selfHosted.maxTokens }}
+    {{- end }}
     {{- if $selfTls }}
     tls:
       sni: {{ $selfHost | quote }}
     {{- end }}
+  {{- end }}
+{{- if .Values.spec.kosten }}
+{{- $spiffePrefix := printf "spiffe://%s/stream/" $td }}
+{{- $hostedProvider := $hosted.provider | default "hosted" }}
+{{- $selfProvider := $selfHosted.provider | default "self-hosted" }}
+---
+# Per-call model usage export (SPEC 4.11, 6.12, Issue #106): exports one OTLP/HTTP log record per LLM request
+# to observability/otel-collector:4321 (dedicated gateway-only port). Stream comes strictly from verified
+# source.spiffeId (never from any caller header); request paths, client IPs, and user agents are removed.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: model-gateway-access-log
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: model-gateway
+      sectionName: stream-mtls
+  frontend:
+    accessLog:
+      otlp:
+        url: http://otel-collector.observability.svc.cluster.local:4321
+        protocol: HTTP
+        path: /v1/logs
+        filter: "has(llm.requestModel) || has(llm.responseModel) || has(llm.provider)"
+        attributes:
+          remove:
+            - http.path
+            - url.path
+            - url.full
+            - source.address
+            - client.address
+            - user_agent.original
+          add:
+            - name: stream
+              expression: {{ printf "has(source.spiffeId) && source.spiffeId.startsWith('%s') && size(source.spiffeId.stripPrefix('%s')) > 0 && !source.spiffeId.stripPrefix('%s').contains('/') ? source.spiffeId.stripPrefix('%s') : ''" $spiffePrefix $spiffePrefix $spiffePrefix $spiffePrefix | quote }}
+            - name: backend
+              expression: "has(backend.name) ? backend.name : ''"
+            - name: provider
+              expression: {{ printf "has(backend.name) && backend.name.contains('self-hosted-models') ? '%s' : (has(backend.name) && backend.name.contains('hosted-models') ? '%s' : (has(llm.provider) ? llm.provider : 'unknown'))" $selfProvider $hostedProvider | quote }}
+            - name: model
+              expression: "has(llm.requestModel) ? llm.requestModel : ''"
+            - name: response_model
+              expression: "has(llm.responseModel) ? llm.responseModel : (has(llm.requestModel) ? llm.requestModel : '')"
+            - name: input_inclusive_tokens
+              expression: "has(llm.inputTokens) ? llm.inputTokens : 0"
+            - name: cached_input_tokens
+              expression: "has(llm.cachedInputTokens) ? llm.cachedInputTokens : 0"
+            - name: input_tokens
+              expression: "has(llm.inputTokens) ? (has(llm.cachedInputTokens) && llm.inputTokens >= llm.cachedInputTokens ? llm.inputTokens - llm.cachedInputTokens : llm.inputTokens) : 0"
+            - name: output_tokens
+              expression: "has(llm.outputTokens) ? llm.outputTokens : 0"
+            - name: tokens
+              expression: "(has(llm.inputTokens) ? llm.inputTokens : 0) + (has(llm.outputTokens) ? llm.outputTokens : 0)"
+            - name: streaming
+              expression: "has(llm.streaming) ? llm.streaming : false"
+            - name: http_status
+              expression: "has(response.code) ? response.code : 0"
+            - name: invocation_id
+              expression: "has(trace.id) ? trace.id : (has(request.id) ? request.id : '')"
+            - name: occurred_at
+              expression: "has(request.startTime) ? string(request.startTime) : ''"
+{{- end }}
 {{- end }}

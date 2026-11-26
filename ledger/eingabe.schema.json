@@ -14,6 +14,63 @@
     "natTyp": {"description": "spec.natTyp: the NAT instance's usage lines are overhead network.", "type": "string", "pattern": "^[a-z0-9]+\\.[a-z0-9]+$"},
     "deklaration": {"description": "HTTPS clone URL of spec.git.declarationRepo in the Zentrale's Forgejo, read for stream_bezug.", "type": "string", "pattern": "^https://"},
     "zeitplan": {"description": "spec.kosten.zeitplan, the CronJob's schedule; carried for the record.", "type": "string"},
-    "cur_exclusions": {"description": "spec.kosten.curAusschluesse (macros/cur_exclusions.sql checks each entry).", "type": "array", "items": {"type": "object"}}
+    "cur_exclusions": {"description": "spec.kosten.curAusschluesse (macros/cur_exclusions.sql checks each entry).", "type": "array", "items": {"type": "object"}},
+    "waehrung": {"description": "spec.kosten.waehrung: target statement and MTD epic spend currency (default USD).", "type": "string", "enum": ["USD", "EUR"]},
+    "wechselkurs": {
+      "description": "spec.kosten.wechselkurs: explicit declared currency conversion rate.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["von", "nach", "kurs", "quelle", "datum"],
+      "properties": {
+        "von": {"type": "string", "enum": ["USD", "EUR"]},
+        "nach": {"type": "string", "enum": ["USD", "EUR"]},
+        "kurs": {"type": "number", "exclusiveMinimum": 0},
+        "quelle": {"type": "string", "minLength": 1, "maxLength": 200},
+        "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+      }
+    },
+    "preise": {
+      "description": "spec.kosten.preise: declared provider-neutral model price table (nano-currency per token).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["waehrung", "modelle"],
+      "properties": {
+        "waehrung": {"type": "string", "enum": ["USD", "EUR"]},
+        "modelle": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"type": "string", "pattern": "^[A-Za-z0-9._:/-]{1,128}$"},
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["inputNano", "cachedInputNano", "outputNano", "quelle", "datum"],
+            "properties": {
+              "inputNano": {"type": "integer", "minimum": 0},
+              "cachedInputNano": {"type": "integer", "minimum": 0},
+              "outputNano": {"type": "integer", "minimum": 0},
+              "quelle": {"type": "string", "minLength": 1, "maxLength": 200},
+              "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+            }
+          }
+        }
+      }
+    },
+    "provider_rechnungen": {
+      "description": "spec.kosten.providerRechnungen: optional monthly provider invoices for comparison.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["monat", "provider", "waehrung", "betrag", "quelle", "datum"],
+        "properties": {
+          "monat": {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"},
+          "provider": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+          "waehrung": {"type": "string", "enum": ["USD", "EUR"]},
+          "betrag": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,15})(\\.[0-9]{1,6})?$"},
+          "quelle": {"type": "string", "minLength": 1, "maxLength": 200},
+          "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+        }
+      }
+    }
   }
 }

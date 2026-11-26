@@ -127,10 +127,10 @@ spec:
     zeitplan: "15 6 * * *"
   host:
     chart:
-      version: 0.1.28
+      version: 0.1.29
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     observability:
-      version: 0.1.5
+      version: 0.1.6
       digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
   # Issue A5: database, identity service and Git of the Zentrale.
   datenbank:

@@ -378,14 +378,14 @@ OPERATOR_FACTORY_CALLS = frozenset({
     "mode", "set-mode", "signals", "stream-open", "stream-quiesce", "stream-resume",
 })
 OPERATOR_FACTORY_TASK_CALLS = frozenset({"budget", "budgets", "usage-append"})
-OPERATOR_CAP_CALLS = frozenset({"link", "withdraw"})
+OPERATOR_CAP_CALLS = frozenset({"fold", "link", "project", "records", "withdraw"})
 OPERATOR_CAP_XOR_FACTORY_CALLS = frozenset({"lift", "stop"})
 OPERATOR_DECISION_OBJ_CALLS = frozenset({"decision-ask", "decision-calibrate", "decision-label"})
 OPERATOR_GATE_KINDS = frozenset({"code", "pointer", "authority", "pin"})
 
 
 OPERATOR_STREAM_ADMITTED_CALLS = frozenset({
-    "budget", "budgets", "flows", "lift", "replay-export", "signals", "stop",
+    "budget", "budgets", "flows", "fold", "lift", "project", "records", "replay-export", "signals", "stop",
     "stream-open", "stream-quiesce", "stream-resume", "usage-append",
 })
 # Reserved host and Kubernetes namespaces that W1 binding adapter names must never collide with (SPEC 4.11, Issue #49).
@@ -411,6 +411,7 @@ D21_W2_GATE_CLASS_FLOORS = (
     ("tombstones.yaml", 3),
     ("enterprise/*", 3),
     ("kernel/enterprise.generated.yaml", 2),
+    ("budgets.yaml", 2),
 )
 W1_ADAPTER_GATE_CLASS_FLOORS = (
     ("adapters/*/adapter.yaml", 3),
@@ -498,6 +499,12 @@ def _parse_rfc3339_z(value):
     dt = datetime.datetime.fromisoformat(m.group(1) + "+00:00")
     frac_ms = int((m.group(2) or "").ljust(3, "0")[:3])
     return int(dt.timestamp()) * 1_000 + frac_ms
+
+
+def _parse_calendar_date(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError(f"{value!r} is not a YYYY-MM-DD calendar date")
+    return datetime.date.fromisoformat(value)
 
 
 def sandboxed_family_check(prefix, sandboxed, strict_types=False):
@@ -1004,6 +1011,59 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                         f"{name}: spec.core.gate.rules.classes[{cls_key!r}] must be >= {min_cls} "
                         "when W1 binding adapters (spec.core.adapters / spec.core.adapterChart) are enabled"
                     )
+    kosten = spec.get("kosten")
+    if isinstance(kosten, dict):
+        target_ccy = kosten.get("waehrung", "USD")
+        fx = kosten.get("wechselkurs")
+        if isinstance(fx, dict):
+            if isinstance(fx.get("von"), str) and isinstance(fx.get("nach"), str) and fx["von"] == fx["nach"]:
+                out.append(f"{name}: spec.kosten.wechselkurs.von and nach must differ ({fx['von']!r})")
+            if isinstance(fx.get("datum"), str):
+                try:
+                    _parse_calendar_date(fx["datum"])
+                except ValueError:
+                    out.append(f"{name}: spec.kosten.wechselkurs.datum ({fx['datum']!r}) is not a valid calendar date")
+        preise = kosten.get("preise")
+        if isinstance(preise, dict):
+            price_ccy = preise.get("waehrung")
+            if isinstance(price_ccy, str) and isinstance(target_ccy, str) and price_ccy != target_ccy:
+                if not (isinstance(fx, dict) and fx.get("von") == price_ccy and fx.get("nach") == target_ccy):
+                    out.append(
+                        f"{name}: spec.kosten.preise.waehrung ({price_ccy}) differs from spec.kosten.waehrung ({target_ccy}) "
+                        f"without matching spec.kosten.wechselkurs (von: {price_ccy}, nach: {target_ccy})"
+                    )
+            modelle = preise.get("modelle")
+            if isinstance(modelle, dict):
+                for m_name, m_entry in modelle.items():
+                    if isinstance(m_entry, dict) and isinstance(m_entry.get("datum"), str):
+                        try:
+                            _parse_calendar_date(m_entry["datum"])
+                        except ValueError:
+                            out.append(
+                                f"{name}: spec.kosten.preise.modelle[{m_name!r}].datum ({m_entry['datum']!r}) "
+                                "is not a valid calendar date"
+                            )
+        invoices = kosten.get("providerRechnungen")
+        if isinstance(invoices, list):
+            seen_inv = set()
+            for idx, inv in enumerate(invoices):
+                if not isinstance(inv, dict):
+                    continue
+                if isinstance(inv.get("datum"), str):
+                    try:
+                        _parse_calendar_date(inv["datum"])
+                    except ValueError:
+                        out.append(
+                            f"{name}: spec.kosten.providerRechnungen[{idx}].datum ({inv['datum']!r}) "
+                            "is not a valid calendar date"
+                        )
+                inv_key = (inv.get("monat"), inv.get("provider"))
+                if all(isinstance(v, str) for v in inv_key):
+                    if inv_key in seen_inv:
+                        out.append(
+                            f"{name}: spec.kosten.providerRechnungen[{idx}] duplicates ({inv_key[0]}, {inv_key[1]})"
+                        )
+                    seen_inv.add(inv_key)
     return out
 
 
@@ -1058,6 +1118,25 @@ def manifest_findings(paths, schema):
                         f"{path.name}: external-secrets/eingabe/{path.name} {section}.core "
                         "must not declare 'kern-views-key' (owned solely by infra/external-secrets)"
                     )
+            model_secrets = sorted({
+                s for m_key in ("hosted", "selfHosted")
+                for s in [dig(doc, "spec", "core", "models", m_key, "auth", "secretName")]
+                if isinstance(s, str) and s
+            })
+            if model_secrets:
+                if not isinstance(dig(es_doc, "namensraeume"), dict) or "core-gateway" not in es_doc["namensraeume"]:
+                    out.append(
+                        f"{path.name}: external-secrets/eingabe/{path.name} namensraeume must include 'core-gateway' "
+                        "when spec.core.models declares auth.secretName"
+                    )
+                for m_sec in model_secrets:
+                    for section in ("namensraeume", "uebernahme", "erzeugen"):
+                        sec_entry = dig(es_doc, section, "core-gateway")
+                        if isinstance(sec_entry, (list, dict)) and m_sec in sec_entry:
+                            out.append(
+                                f"{path.name}: external-secrets/eingabe/{path.name} {section}.core-gateway "
+                                f"must not declare {m_sec!r} (owned solely by infra/external-secrets)"
+                            )
         if port is not None:
             if port in ports:
                 out.append(f"{path.name}: tunnelPort {port} is also used by {ports[port]}")

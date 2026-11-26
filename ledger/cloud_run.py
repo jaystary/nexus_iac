@@ -13,7 +13,12 @@ from datetime import datetime, timedelta, timezone
 
 # Set by configure() from the publisher's input (eingabe.schema.json); the run names no installation of its own.
 ACCOUNT = REGION = CELL = FACTORY = BUCKET = EXPORT = RESULTS = TASK = NAT_TYP = WORKGROUP = RAW_SCHEMA = SCHEMA = None
+TARGET_CURRENCY = "USD"
+FX_RATE = None
+MODEL_PRICES = None
+PROVIDER_INVOICES = []
 INPUT_FIELDS = frozenset(("installation", "factory", "account", "region", "natTyp", "deklaration", "zeitplan"))
+OPTIONAL_INPUT_FIELDS = frozenset(("cur_exclusions", "waehrung", "wechselkurs", "preise", "provider_rechnungen"))
 NAME = re.compile(r"[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
 VIEWS = frozenset(("cur_zeilen", "scad_parent", "model_aufrufe", "model_zuordnung", "kosten_ereignis",
                    "kosten_task_tag", "kosten_stream_tag", "abgleich_tag", "stream_bezug", "kosten_bezug_tag"))
@@ -25,6 +30,110 @@ EXCLUSION_FIELDS = frozenset(("eks_cluster", "task", "starts_after", "ends_befor
 EXCLUSION_ID = re.compile(r"[a-z0-9-]+")
 EXCLUSION_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z")
 MAX_EXCLUSION_WINDOW = timedelta(hours=24)
+CURRENCIES = frozenset(("USD", "EUR"))
+MODEL_NAME = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
+PROVIDER_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+MONTH_PATTERN = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
+DATE_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
+INVOICE_AMOUNT = re.compile(r"(0|[1-9][0-9]{0,15})(\.[0-9]{1,6})?")
+
+
+def _check_date(value, field):
+    if not isinstance(value, str) or not DATE_PATTERN.fullmatch(value):
+        raise ValueError(f"{field} must be YYYY-MM-DD")
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError(f"{field} is not a calendar date") from None
+    return value
+
+
+def _check_source(value, field):
+    if not isinstance(value, str) or not value.strip() or len(value) > 200 or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError(f"{field} must be a non-empty single-line string without control chars (max 200 chars)")
+    return value
+
+
+def validate_fx(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) != {"von", "nach", "kurs", "quelle", "datum"}:
+        raise ValueError("wechselkurs must have exactly von, nach, kurs, quelle and datum")
+    von, nach, kurs = raw["von"], raw["nach"], raw["kurs"]
+    if von not in CURRENCIES or nach not in CURRENCIES or von == nach:
+        raise ValueError("wechselkurs von and nach must be distinct supported currencies")
+    if isinstance(kurs, bool) or not isinstance(kurs, (int, float)) or not (0 < kurs < 1e9):
+        raise ValueError("wechselkurs kurs must be a positive finite number")
+    return {
+        "von": von,
+        "nach": nach,
+        "kurs": kurs,
+        "quelle": _check_source(raw["quelle"], "wechselkurs.quelle"),
+        "datum": _check_date(raw["datum"], "wechselkurs.datum"),
+    }
+
+
+def validate_prices(raw, target_currency, fx):
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) != {"waehrung", "modelle"}:
+        raise ValueError("preise must have exactly waehrung and modelle")
+    currency, models = raw["waehrung"], raw["modelle"]
+    if currency not in CURRENCIES:
+        raise ValueError("preise.waehrung must be USD or EUR")
+    if not isinstance(models, dict) or not models:
+        raise ValueError("preise.modelle must be a non-empty mapping")
+    if currency != target_currency and (fx is None or fx["von"] != currency or fx["nach"] != target_currency):
+        raise ValueError(f"preise.waehrung ({currency}) differs from target currency ({target_currency}) without a matching wechselkurs")
+    out = {}
+    for model_name, entry in models.items():
+        if not isinstance(model_name, str) or not MODEL_NAME.fullmatch(model_name):
+            raise ValueError(f"preise.modelle key {model_name!r} is invalid")
+        if not isinstance(entry, dict) or set(entry) != {"inputNano", "cachedInputNano", "outputNano", "quelle", "datum"}:
+            raise ValueError(f"preise.modelle[{model_name!r}] must have inputNano, cachedInputNano, outputNano, quelle and datum")
+        cleaned = {}
+        for k in ("inputNano", "cachedInputNano", "outputNano"):
+            v = entry[k]
+            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                raise ValueError(f"preise.modelle[{model_name!r}].{k} must be a non-negative integer")
+            cleaned[k] = v
+        cleaned["quelle"] = _check_source(entry["quelle"], f"preise.modelle[{model_name!r}].quelle")
+        cleaned["datum"] = _check_date(entry["datum"], f"preise.modelle[{model_name!r}].datum")
+        out[model_name] = cleaned
+    return {"waehrung": currency, "modelle": out}
+
+
+def validate_provider_invoices(raw):
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("provider_rechnungen must be a list")
+    seen, out = set(), []
+    for entry in raw:
+        if not isinstance(entry, dict) or set(entry) != {"monat", "provider", "waehrung", "betrag", "quelle", "datum"}:
+            raise ValueError("provider_rechnungen entry must have monat, provider, waehrung, betrag, quelle and datum")
+        monat, provider, waehrung, betrag = entry["monat"], entry["provider"], entry["waehrung"], entry["betrag"]
+        if not isinstance(monat, str) or not MONTH_PATTERN.fullmatch(monat):
+            raise ValueError("provider_rechnungen.monat must be YYYY-MM")
+        if not isinstance(provider, str) or not PROVIDER_NAME.fullmatch(provider):
+            raise ValueError("provider_rechnungen.provider is invalid")
+        if waehrung not in CURRENCIES:
+            raise ValueError("provider_rechnungen.waehrung must be USD or EUR")
+        if not isinstance(betrag, str) or not INVOICE_AMOUNT.fullmatch(betrag):
+            raise ValueError("provider_rechnungen.betrag must be a non-negative decimal string")
+        key = (monat, provider)
+        if key in seen:
+            raise ValueError(f"provider_rechnungen duplicates ({monat}, {provider})")
+        seen.add(key)
+        out.append({
+            "monat": monat,
+            "provider": provider,
+            "waehrung": waehrung,
+            "betrag": betrag,
+            "quelle": _check_source(entry["quelle"], "provider_rechnungen.quelle"),
+            "datum": _check_date(entry["datum"], "provider_rechnungen.datum"),
+        })
+    return out
 
 
 def timestamp(value):
@@ -38,7 +147,8 @@ def configure(value):
     """Binds the run to the installation of the input: its export, bucket, workgroup, Glue databases, account and region.
     Every name is the installation's own, by the same rule as ledger/aws and infra/cell/kosten.tf."""
     global ACCOUNT, REGION, CELL, FACTORY, BUCKET, EXPORT, RESULTS, TASK, NAT_TYP, WORKGROUP, RAW_SCHEMA, SCHEMA
-    if not isinstance(value, dict) or not INPUT_FIELDS <= set(value) <= INPUT_FIELDS | {"cur_exclusions"}:
+    global TARGET_CURRENCY, FX_RATE, MODEL_PRICES, PROVIDER_INVOICES
+    if not isinstance(value, dict) or not INPUT_FIELDS <= set(value) <= INPUT_FIELDS | OPTIONAL_INPUT_FIELDS:
         raise ValueError("input fields differ from ledger/eingabe.schema.json")
     installation, factory, account = value["installation"], value["factory"], value["account"]
     if (not all(isinstance(v, str) and NAME.fullmatch(v) for v in (installation, factory))
@@ -46,12 +156,20 @@ def configure(value):
             or not isinstance(value["region"], str) or not re.fullmatch(r"[a-z]{2}(-[a-z]+)+-[0-9]", value["region"])
             or not isinstance(value["natTyp"], str) or not re.fullmatch(r"[a-z0-9]+\.[a-z0-9]+", value["natTyp"])):
         raise ValueError("input names an invalid installation, Factory, account, region or NAT type")
+    target_currency = value.get("waehrung", "USD")
+    if target_currency not in CURRENCIES:
+        raise ValueError("input waehrung must be USD or EUR")
+    fx = validate_fx(value.get("wechselkurs"))
+    prices = validate_prices(value.get("preise"), target_currency, fx)
+    invoices = validate_provider_invoices(value.get("provider_rechnungen"))
+    exclusions = validate_exclusions(value.get("cur_exclusions", []), installation)
     ACCOUNT, REGION, CELL, FACTORY, NAT_TYP = account, value["region"], installation, factory, value["natTyp"]
     BUCKET, EXPORT, WORKGROUP = f"{CELL}-{ACCOUNT}-kosten", f"{CELL}-kosten", f"{CELL}-kosten"
     RAW_SCHEMA, SCHEMA = f"{CELL.replace('-', '_')}_kosten_roh", f"{CELL.replace('-', '_')}_kosten"
     RESULTS = f"s3://{BUCKET}/athena-results/"
     TASK = f"kosten/{CELL}"
-    return validate_exclusions(value.get("cur_exclusions", []), CELL)
+    TARGET_CURRENCY, FX_RATE, MODEL_PRICES, PROVIDER_INVOICES = target_currency, fx, prices, invoices
+    return exclusions
 
 
 def prepare_manifest(data, modified):
