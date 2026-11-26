@@ -3430,6 +3430,15 @@ For an installation that runs an older layer pin and has Streams without `boardI
 
 **Why this order.** The new controller refuses every pull request whose head holds a Stream file without `boardItem` (`stream-board-item-missing`), changed by the pull request or not; the old controller refuses `boardItem` as an unknown field (its `stream.schema.json` has `additionalProperties: false`). So the field cannot come first, and from step 6 (the new controller) until the pull request of step 7 merges, **every pull request to the declaration repository fails**. Everything else is done before step 6: the board, the token and the artifacts (steps 1 to 4), and `installation.yaml` (step 5), whose pull request the old controller still judges and which would fail after step 6. The window then holds exactly one pull request, opened at once after step 6, and it passes because a Stream without `boardItem` on base is admitted. Run steps 6 and 7 together when no other merge is expected.
 
+**0. The mirror's build project** (issue #90, `docs/SPEC.md` 4.9), only with `spec.registry.art: eigen`, before anything that needs `make spiegel` (a new host chart version such as `0.1.24`, a new line of `infra/spiegel/images.txt`). Until this apply has run, `make spiegel` stops before any push with `make spiegel: infra/cell has no output spiegel_projekt to read: apply it from this checkout first …`.
+
+```sh
+TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION="$I"
+TG_FILTER=./infra/cell make ausrollen INSTALLATION="$I"
+```
+
+The plan must show `Plan: 6 to add, 0 to change, 0 to destroy.` with exactly `aws_cloudwatch_log_group.spiegel[0]`, `aws_iam_policy.spiegel_boundary[0]`, `aws_iam_role.spiegel[0]`, `aws_iam_role_policy.spiegel[0]`, `aws_security_group.spiegel[0]` and `aws_codebuild_project.spiegel[0]`, and the new output `spiegel_projekt`; anything else, stop. The apply ends `Apply complete! Resources: 6 added, 0 changed, 0 destroyed.` Nothing that runs changes. Then `make spiegel INSTALLATION="$I"` only when a chart or a line is new; every line already mirrored prints `present <ref>`.
+
 **1. Board, issues unit and the controller's token** (`infra/forgejo-bau/bootstrap.py`, `docs/SPEC.md` 4.8). Record the hash of `git-token` first, then read the dry run:
 
 ```sh
@@ -3437,7 +3446,13 @@ GH=$(kubectl --context "$I" -n "$CTRL_NS" get secret git-token -o jsonpath='{.me
 python3 infra/forgejo-bau/bootstrap.py --dry-run "$I"
 ```
 
-The dry run shows `plan: POST /repos/<owner>/<repository>/labels` twice (`kind/epic`, `kind/task`), `plan: PATCH /teams/<id>` (the issues unit of team `deklaration`), `plan: PATCH /repos/<owner>/<repository>` only if the issues unit is off, and for `workspace-controller-git` alone the line `token of workspace-controller-git: scopes differ from read:issue,write:repository; …`, `plan: DELETE /admin/users/workspace-controller-git`, `plan: POST /admin/users`, `plan: PUT /repos/<owner>/<repository>/collaborators/workspace-controller-git` and `plan: token for workspace-controller-git -> secretsmanager`. If `argocd-deklaration` or `nexus-kernel-git` shows the same lines, stop: their tokens carry other scopes than declared, which this order does not expect. Then `python3 infra/forgejo-bau/bootstrap.py "$I"`: it prints `issued: token workspace-controller-git-…` and `done`. From this run until step 2 has rolled the controller, the controller's old token is gone and it posts no status, so run steps 1 and 2 together.
+The dry run shows `plan: POST /repos/<owner>/<repository>/labels` twice (`kind/epic`, `kind/task`), `plan: PATCH /teams/<id>` (the issues unit of team `deklaration`), `plan: PATCH /repos/<owner>/<repository>` only if the issues unit is off, and for `workspace-controller-git` alone the line `token of workspace-controller-git: scopes differ from read:issue,write:repository; …`, `plan: DELETE /admin/users/workspace-controller-git`, `plan: POST /admin/users`, `plan: PUT /repos/<owner>/<repository>/collaborators/workspace-controller-git` and `plan: token for workspace-controller-git -> secretsmanager`. If `argocd-deklaration` or `nexus-kernel-git` shows the same lines, stop: their tokens carry other scopes than declared, which this order does not expect. Then `python3 infra/forgejo-bau/bootstrap.py "$I"`: it prints `issued: token workspace-controller-git-…` and `done`. At once a second dry run, which must find nothing left to do:
+
+```sh
+python3 infra/forgejo-bau/bootstrap.py --dry-run "$I" | grep -E 'plan:|scopes differ' && echo "STOP: the bootstrap does not settle" || echo "settled"
+```
+
+Expected: `settled`. Any `plan:` line or `scopes differ` means the scope comparison does not match what Forgejo stored, and every further run would replace that account's token again: stop, run the bootstrap no third time, and bring the printed lines to the issue. From the real run until step 2 has rolled the controller, the controller's old token is gone and it posts no status, so run steps 1 and 2 together.
 
 The person who owns the cost of the existing Streams makes their task (or one per Stream; a person's step, in the browser with the label `kind/task`, or with `TOK`):
 
@@ -3471,7 +3486,7 @@ TG_FILTER=./infra/installation make ausrollen INSTALLATION="$I" KEYCLOAK_PROXY=h
 make installation-diff INSTALLATION="$I"
 ```
 
-The plan shows no resource, only the output `installation_yaml` changed; `jv` prints `instance /tmp/installation.yaml: ok`; `make installation-diff` exits 1 and its diff holds only the `boundaryChart` line of each raised ring (`…/charts/boundary:<ver>-<commit7>@sha256:…`). Open and merge the pull request:
+The plan shows no resource, only the output `installation_yaml` changed; `jv` prints `instance /tmp/installation.yaml: ok`; `make installation-diff` exits 1 and its diff holds only the `boundaryChart` line of each raised ring (`…/charts/boundary:<ver>-<commit7>@sha256:…`) and, with `spec.core`, the `adapterChart` line under `core.adapters` (`…/charts/adapter:<ver>-<commit7>@sha256:…`). Open and merge the pull request:
 
 ```sh
 FILE_SHA=$(fapi "$U/contents/installation.yaml?ref=main" | jq -er '.sha')
@@ -3501,16 +3516,21 @@ The plan must show `helm_release.installation[0]` updated in place, its values c
 FIRST=1
 for P in $(fapi "$U/contents/streams?ref=main" | jq -r '.[] | select(.type == "file") | .path'); do
   J=$(fapi "$U/contents/$P?ref=main"); S=$(printf '%s' "$J" | jq -er .sha)
-  C=$(printf '%s' "$J" | jq -er .content | base64 -d | awk -v n="$ITEM" '{print} /^stream:$/ {print "  boardItem: " n}' | base64 | tr -d '\n')
+  C=$(printf '%s' "$J" | jq -er .content | base64 -d | awk -v n="$ITEM" '{print} /^stream:[[:space:]]*(#.*)?$/ {print "  boardItem: " n}' | base64 | tr -d '\n')
   if [ "$FIRST" = 1 ]; then B='{sha:$s,branch:"main",new_branch:"board-items",message:"feat: name the board item of every Stream",content:$c}'; FIRST=0
   else B='{sha:$s,branch:"board-items",message:"feat: name the board item of every Stream",content:$c}'; fi
   SHA=$(fapi -X PUT -d "$(jq -nc --arg s "$S" --arg c "$C" "$B")" "$U/contents/$P" | jq -er .commit.sha)
 done
-PR=$(fapi -X POST -d '{"title":"Board item of every Stream","head":"board-items","base":"main"}' "$U/pulls" | jq -er '.number')
+N=0; ONE=0
+for P in $(fapi "$U/contents/streams?ref=board-items" | jq -r '.[] | select(.type == "file") | .path'); do
+  N=$((N + 1)); [ "$(fapi "$U/contents/$P?ref=board-items" | jq -er .content | base64 -d | grep -c '^  boardItem: ')" = 1 ] && ONE=$((ONE + 1))
+done
+echo "Stream files: $N, with exactly one boardItem: $ONE"
+[ "$N" = "$ONE" ] && PR=$(fapi -X POST -d '{"title":"Board item of every Stream","head":"board-items","base":"main"}' "$U/pulls" | jq -er '.number')
 for _ in $(seq 60); do fapi "$U/commits/$SHA/status" | jq -r '.statuses[]? | "\(.context) \(.status // .state)"'; echo; sleep 10; done | grep -m1 -E '/check (success|failure|error)'
 ```
 
-Expected: `<statusContext>/check success`; merge as in step 5 (with `spec.core` after one approval and `<statusContext>/gate success`). The controller reads the item of every Stream file the pull request changes, here all of them. Afterwards each `Application/stream-<name>` syncs once (its values now carry `boardItem`) and stays `Synced/Healthy`, its objects unchanged:
+Expected: the two counts equal, then `<statusContext>/check success`. If they differ, no pull request is opened: stop, fix the file without its line on the branch `board-items` by hand, and run only the count and the pull request again. Merge as in step 5 (with `spec.core` after one approval and `<statusContext>/gate success`). The controller reads the item of every Stream file the pull request changes, here all of them. Afterwards each `Application/stream-<name>` syncs once (its values now carry `boardItem`) and stays `Synced/Healthy`, its objects unchanged:
 
 ```sh
 kubectl --context "$I" -n argocd get application -l '<labelPrefix>/stream' -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status}{"\n"}{end}'
