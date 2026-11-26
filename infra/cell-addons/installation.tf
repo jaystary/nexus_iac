@@ -9,7 +9,7 @@ locals {
   controller_image   = try(local.spec.workspaces.controller.image, null)
   installation_rings = try(local.spec.workspaces.rings, {})
   adapter_chart      = try(local.spec.core.adapterChart, null)
-  core_adapters      = coalesce(try(local.spec.core.adapters, null), [])
+  core_adapters      = [for a in try([for x in local.spec.core.adapters : x], []) : { name = a.name, port = a.port }]
   connect_cfg        = try(local.spec.workspaces.connect, null)
   connect_secret     = local.connect_cfg == null ? null : coalesce(try(local.connect_cfg.credentialsSecretName, null), "workspace-connect-oauth2")
   app_domain         = try(local.spec.eintritt.appDomain, null)

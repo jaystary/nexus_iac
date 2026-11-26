@@ -1595,6 +1595,191 @@ class CoreKeys(unittest.TestCase):
             spec["kosten"] = k
         one(self, dup_price_date, "duplicates effective date '2026-11-02'")
 
+    def test_schema_pg_rds_adapter_validation(self):
+        import shutil
+        import tempfile
+        from unittest import mock
+
+        self.assertEqual(check.schema_findings(SCHEMA), [])
+        # Current pinned layer schema (48b7ffc) predates NW-1 (charts/adapter + A9 + ResourceQuota for schema-pg-rds).
+        self.assertFalse(check.layer_schema_supports_schema_pg_rds())
+
+        valid_rds = {
+            "ready": False,
+            "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64},
+            "schemaConfigMap": "enterprise-schema-bundle",
+            "schemaFile": "schema-bundle.json",
+            "catalogConfigMap": "enterprise-catalog-bundle",
+            "catalogFile": "catalog.json",
+            "bundleRevision": "2026-11-26-r1",
+            "sealKeyVersion": 1,
+            "migrationDeadlineSeconds": 240,
+            "catalogSyncDeadlineSeconds": 240,
+        }
+
+        def add_rds_adapter(spec):
+            spec["core"] = sample_core()
+            spec["core"]["adapterChart"] = {"version": "0.1.0", "digest": "sha256:" + "d" * 64}
+            spec["core"]["adapters"] = [{
+                "name": "enterprise-store",
+                "port": 8443,
+                "kind": "schema-pg-rds",
+                "rds": copy.deepcopy(valid_rds),
+            }]
+
+        # M3 fail-closed guard: against current 48b7ffc layer schema, kind: schema-pg-rds is refused.
+        one(self, add_rds_adapter, "admits schema-pg-rds alongside NW-1")
+
+        # Simulate NW-1 layer schema admitting kind: schema-pg-rds to exercise all positive & negative NIAC-1 checks.
+        nw1_schema = json.loads(check.LAYER_SCHEMA.read_text(encoding="utf-8"))
+        nw1_schema["$defs"]["coreAdapterDeclared"]["properties"]["kind"] = {
+            "type": "string",
+            "enum": ["gateway", "reference-pg", "schema-pg", "schema-pg-rds"],
+        }
+        with tempfile.TemporaryDirectory(prefix="nw-rds-layer-schema-") as schema_tmp:
+            nw1_schema_path = pathlib.Path(schema_tmp) / "installation.schema.json"
+            nw1_schema_path.write_text(json.dumps(nw1_schema), encoding="utf-8")
+            with mock.patch.object(check, "LAYER_SCHEMA", nw1_schema_path):
+                self.assertTrue(check.layer_schema_supports_schema_pg_rds())
+                self.assertEqual(findings(add_rds_adapter), [])
+
+                def ready_with_kernel_ready(spec):
+                    add_rds_adapter(spec)
+                    spec["core"].pop("keyList", None)
+                    spec["core"]["kernelReady"] = True
+                    spec["core"]["signer"] = {"kms": True, "key": "node-1"}
+                    spec["core"]["adapters"][0]["rds"]["ready"] = True
+                self.assertEqual(findings(ready_with_kernel_ready), [])
+
+                def ready_without_kernel_ready(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["kernelReady"] = False
+                    spec["core"]["adapters"][0]["rds"]["ready"] = True
+                one(self, ready_without_kernel_ready, "rds.ready requires spec.core.kernelReady: true")
+
+                def missing_rds_block(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0].pop("rds")
+                one(self, missing_rds_block, "rds is required when kind is 'schema-pg-rds'")
+
+                def rds_on_reference_pg(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0]["kind"] = "reference-pg"
+                one(self, rds_on_reference_pg, "rds is only allowed when kind is 'schema-pg-rds'")
+
+                def two_rds_adapters(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"].append({
+                        "name": "enterprise-two",
+                        "port": 8444,
+                        "kind": "schema-pg-rds",
+                        "rds": copy.deepcopy(valid_rds),
+                    })
+                one(self, two_rds_adapters, "at most one may target the shared RDS logical database enterprise")
+
+                def too_long_rds_name(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0]["name"] = "a" * 33
+                one(self, too_long_rds_name, "exceeds 32 chars")
+
+                def old_pg_version(spec):
+                    add_rds_adapter(spec)
+                    spec["datenbank"]["version"] = "17.9"
+                one(self, old_pg_version, "must be PostgreSQL 18 or newer")
+
+                def deadline_sum_exceeds_540(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0]["rds"]["migrationDeadlineSeconds"] = 300
+                    spec["core"]["adapters"][0]["rds"]["catalogSyncDeadlineSeconds"] = 300
+                one(self, deadline_sum_exceeds_540, "exceeds 540s budget")
+
+                def zero_image_digest(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0]["rds"]["image"]["digest"] = "sha256:" + "0" * 64
+                one(self, zero_image_digest, "$.spec.core.adapters[0].rds.image.digest")
+
+                def traversal_schema_file(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0]["rds"]["schemaFile"] = "..data"
+                one(self, traversal_schema_file, "$.spec.core.adapters[0].rds.schemaFile")
+
+                def oversized_seal_key_ver(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0]["rds"]["sealKeyVersion"] = 9007199254740992
+                one(self, oversized_seal_key_ver, "$.spec.core.adapters[0].rds.sealKeyVersion")
+
+                # M2: external-secrets/eingabe/<inst>.yaml must declare adapter-<name> in namensraeume, ALL three DB
+                # secrets in uebernahme (and never in namensraeume/erzeugen), and never declare enterprise-seal-key.
+                with tempfile.TemporaryDirectory(prefix="nw-rds-es-") as tmp:
+                    base = pathlib.Path(tmp)
+                    (base / "installationen").mkdir()
+                    (base / "konten").mkdir()
+                    (base / "external-secrets" / "eingabe").mkdir(parents=True)
+                    shutil.copy2(HERE.parent / "konten" / "999988887777.yaml", base / "konten" / "999988887777.yaml")
+                    harbor_text = (HERE / "harbor.yaml").read_text(encoding="utf-8")
+                    harbor_text += (
+                        "    adapterChart:\n"
+                        "      version: 0.1.0\n"
+                        f"      digest: sha256:{'d' * 64}\n"
+                        "    adapters:\n"
+                        "      - name: enterprise-store\n"
+                        "        port: 8443\n"
+                        "        kind: schema-pg-rds\n"
+                        "        rds:\n"
+                        "          image:\n"
+                        "            tag: 0.1.0\n"
+                        f"            digest: sha256:{'e' * 64}\n"
+                        "          schemaConfigMap: enterprise-schema-bundle\n"
+                    )
+                    (base / "installationen" / "harbor.yaml").write_text(harbor_text, encoding="utf-8")
+
+                    for label, body, want_parts in (
+                        (
+                            "missing-adapter-ns-and-uebernahme",
+                            "namensraeume:\n  core:\n    - forge-token\n",
+                            ("namensraeume must include 'adapter-enterprise-store'", "uebernahme.adapter-enterprise-store must include 'enterprise-owner-db'"),
+                        ),
+                        (
+                            "missing-uebernahme-entries",
+                            "namensraeume:\n  core:\n    - forge-token\n  adapter-enterprise-store: []\n",
+                            ("uebernahme.adapter-enterprise-store must include 'enterprise-owner-db'", "uebernahme.adapter-enterprise-store must include 'enterprise-api-db'", "uebernahme.adapter-enterprise-store must include 'catalog-writer-db'"),
+                        ),
+                        (
+                            "db-secret-in-namensraeume-container",
+                            "namensraeume:\n  core:\n    - forge-token\n  adapter-enterprise-store:\n    - enterprise-owner-db\nuebernahme:\n  adapter-enterprise-store:\n    - enterprise-owner-db\n    - enterprise-api-db\n    - catalog-writer-db\n",
+                            ("namensraeume.adapter-enterprise-store must not declare 'enterprise-owner-db'",),
+                        ),
+                        (
+                            "seal-key-in-uebernahme",
+                            "namensraeume:\n  core:\n    - forge-token\n  adapter-enterprise-store: []\nuebernahme:\n  adapter-enterprise-store:\n    - enterprise-owner-db\n    - enterprise-api-db\n    - catalog-writer-db\n    - enterprise-seal-key\n",
+                            ("uebernahme.adapter-enterprise-store must not declare 'enterprise-seal-key'",),
+                        ),
+                    ):
+                        with self.subTest(case=label):
+                            (base / "external-secrets" / "eingabe" / "harbor.yaml").write_text(
+                                "installation: harbor\n" + body, encoding="utf-8"
+                            )
+                            found = check.manifest_findings([base / "installationen" / "harbor.yaml"], SCHEMA)
+                            self.assertTrue(found, label)
+                            joined = "\n".join(found)
+                            for part in want_parts:
+                                self.assertIn(part, joined, f"{label}: missing {part!r} in {joined}")
+
+                    (base / "external-secrets" / "eingabe" / "harbor.yaml").write_text(
+                        "installation: harbor\n"
+                        "namensraeume:\n"
+                        "  core:\n"
+                        "    - forge-token\n"
+                        "  adapter-enterprise-store: []\n"
+                        "uebernahme:\n"
+                        "  adapter-enterprise-store:\n"
+                        "    - enterprise-owner-db\n"
+                        "    - enterprise-api-db\n"
+                        "    - catalog-writer-db\n",
+                        encoding="utf-8",
+                    )
+                    self.assertEqual(check.manifest_findings([base / "installationen" / "harbor.yaml"], SCHEMA), [])
+
 
 class HarborExample(unittest.TestCase):
     def test_harbor_and_nordwind_pass_together_and_keep_distinct_data_classes(self):

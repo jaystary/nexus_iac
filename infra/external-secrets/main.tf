@@ -62,10 +62,18 @@ locals {
   # instance restored from it to a minute, <installation>-zentrale-<YYYYMMDDHHMM> (spec.datenbank.endpunkt). IAM's ? matches
   # any character, so the pattern allows any twelve; infra/installationen/check.py refuses an installation name with
   # -zentrale-, so no other installation's instance has such a name.
-  rds_master             = try(local.eingabe.rdsMaster, false)
-  has_core               = try(local.spec.core, null) != null
-  kern_views_key_name    = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
-  kern_views_key_version = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
+  rds_master                   = try(local.eingabe.rdsMaster, false)
+  has_core                     = try(local.spec.core, null) != null
+  core_adapters_list_valid     = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  enterprise_rds_adapters      = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
+  has_enterprise_db            = length(local.enterprise_rds_adapters) > 0
+  layer_supports_schema_pg_rds = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
+  enterprise_adapter_ns        = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null
+  enterprise_db_secret_names   = ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"]
+  enterprise_seal_key_name     = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-seal-key" : null
+  enterprise_seal_key_ver      = local.has_enterprise_db ? coalesce(try(local.enterprise_rds_adapters[0].rds.sealKeyVersion, null), 1) : 1
+  kern_views_key_name          = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
+  kern_views_key_version       = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
   core_gateway_model_secrets = local.has_core ? toset(compact([
     try(local.spec.core.models.hosted.auth.secretName, ""),
     try(local.spec.core.models.selfHosted.auth.secretName, ""),
@@ -163,6 +171,36 @@ data "aws_eks_cluster" "cell" {
       )
       error_message = "With spec.core.models auth.secretName declared, namensraeume must include core-gateway and must not duplicate model secret names in namensraeume, uebernahme, or erzeugen (containers owned declaratively by this root)."
     }
+    precondition {
+      condition     = local.core_adapters_list_valid
+      error_message = "spec.core.adapters must be a list when present."
+    }
+    precondition {
+      condition     = length(local.enterprise_rds_adapters) <= 1
+      error_message = "At most one spec.core.adapters entry may declare kind: schema-pg-rds for the shared RDS logical database enterprise."
+    }
+    precondition {
+      condition     = !local.has_enterprise_db || local.layer_supports_schema_pg_rds
+      error_message = "kind: schema-pg-rds is refused until infra/installation/schema/installation.schema.json admits schema-pg-rds alongside NW-1 (charts/adapter, A9 admission policies, ResourceQuota)."
+    }
+    precondition {
+      condition = !local.has_enterprise_db || (
+        contains(keys(local.eingabe.namensraeume), local.enterprise_adapter_ns) &&
+        alltrue([for n in local.enterprise_db_secret_names :
+          contains(try(local.uebernahme[local.enterprise_adapter_ns], []), n) &&
+          !contains(keys(local.secrets), "${local.enterprise_adapter_ns}/${n}") &&
+          !contains(keys(local.erzeugen), "${local.enterprise_adapter_ns}/${n}")
+        ]) &&
+        !contains(keys(local.secrets), "${local.enterprise_adapter_ns}/enterprise-seal-key") &&
+        !contains(keys(local.erzeugen), "${local.enterprise_adapter_ns}/enterprise-seal-key") &&
+        !contains(try(local.uebernahme[local.enterprise_adapter_ns], []), "enterprise-seal-key")
+      )
+      error_message = "With a kind: schema-pg-rds adapter declared, namensraeume must include adapter-<name>, uebernahme[adapter-<name>] must include enterprise-owner-db, enterprise-api-db, and catalog-writer-db (absent from namensraeume/erzeugen), and enterprise-seal-key must not be declared in namensraeume, uebernahme, or erzeugen (owned declaratively by this root)."
+    }
+    precondition {
+      condition     = !local.has_enterprise_db || (floor(local.enterprise_seal_key_ver) == local.enterprise_seal_key_ver && local.enterprise_seal_key_ver >= 1 && local.enterprise_seal_key_ver <= 9007199254740991)
+      error_message = "spec.core.adapters[].rds.sealKeyVersion must be an integer in 1..9007199254740991."
+    }
   }
 }
 
@@ -231,6 +269,16 @@ resource "aws_iam_policy" "leser" {
       Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
       Resource = [for n in ["kern-migration-db", "kern-node-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/core/${n}-??????"]
     }] : [],
+    local.has_enterprise_db && each.key == "zentrale" ? [{
+      # When a kind: schema-pg-rds adapter is declared, the Job datenbank-rollen in namespace zentrale bootstraps
+      # enterprise_owner, enterprise_api, catalog_writer, and NOLOGIN siegel_eigner (bootstrap-enterprise.sql) using its
+      # RDS master access, so neither core nor adapter-<name> ever holds rds!db-*. Scoped strictly to those three DB role
+      # password entries (never adapter-<name>/*).
+      Sid      = "ReadEnterpriseDbRoles"
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+      Resource = [for n in ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/${n}-??????"]
+    }] : [],
     local.has_core && each.key == "core" ? [{
       # core/kern-views-key is encrypted under the installation's KMS key (ebs_key_arn); grant kms:Decrypt strictly
       # through Secrets Manager for this exact secret ARN so ESO in namespace core can read it (Issue #71).
@@ -242,6 +290,20 @@ resource "aws_iam_policy" "leser" {
         StringEquals = {
           "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"
           "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.kern_views_key[0].arn
+        }
+      }
+    }] : [],
+    local.has_enterprise_db && each.key == local.enterprise_adapter_ns ? [{
+      # adapter-<name>/enterprise-seal-key is encrypted under the installation's KMS key (ebs_key_arn); grant
+      # kms:Decrypt strictly through Secrets Manager for this exact secret ARN so ESO in adapter-<name> can read it (Issue #119).
+      Sid      = "DecryptEnterpriseSealKey"
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt"]
+      Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"
+          "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.enterprise_seal_key[0].arn
         }
       }
     }] : [],
@@ -337,6 +399,31 @@ resource "aws_secretsmanager_secret_version" "kern_views_key" {
   secret_id                = aws_secretsmanager_secret.kern_views_key[0].id
   secret_string_wo         = jsonencode({ key = sha256(ephemeral.aws_secretsmanager_random_password.kern_views_key[0].random_password) })
   secret_string_wo_version = local.kern_views_key_version
+}
+
+# Enterprise schema-pg-rds transaction sealing key (Issue #119, NV2-3 ADAPTER_SEAL_KEY_FILE): 64 lowercase hex digits
+# (32 random bytes derived via sha256 over a 64-char CSPRNG password), kept in Secrets Manager under the installation's
+# KMS key (ebs_key_arn), written write-only so the key never enters OpenTofu state or plan output. Raise
+# spec.core.adapters[].rds.sealKeyVersion to rotate.
+resource "aws_secretsmanager_secret" "enterprise_seal_key" {
+  count                   = local.has_enterprise_db ? 1 : 0
+  name                    = local.enterprise_seal_key_name
+  description             = "Transaction sealing key (64 lower-hex) for schema-pg-rds adapter in ${local.enterprise_adapter_ns} of ${local.installation} (Issue #119)."
+  kms_key_id              = data.terraform_remote_state.cell[0].outputs.ebs_key_arn
+  recovery_window_in_days = var.endet ? 0 : 7
+  tags                    = merge(local.tags, { "fabrik.example.org/namespace" = local.enterprise_adapter_ns })
+}
+
+ephemeral "aws_secretsmanager_random_password" "enterprise_seal_key" {
+  count           = local.has_enterprise_db ? 1 : 0
+  password_length = 64
+}
+
+resource "aws_secretsmanager_secret_version" "enterprise_seal_key" {
+  count                    = local.has_enterprise_db ? 1 : 0
+  secret_id                = aws_secretsmanager_secret.enterprise_seal_key[0].id
+  secret_string_wo         = jsonencode({ key = sha256(ephemeral.aws_secretsmanager_random_password.enterprise_seal_key[0].random_password) })
+  secret_string_wo_version = local.enterprise_seal_key_ver
 }
 
 # Model provider credential containers for core-gateway (Issue #107): empty KMS-encrypted Secrets Manager containers

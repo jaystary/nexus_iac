@@ -42,6 +42,12 @@ locals {
   kern_service_account = "nexus-kernel-node"
   kern_blobs_role_name = "${var.installation}-kern-blobs"
   kern_blobs_role_arn  = "arn:aws:iam::${local.spec.account}:role/${local.kern_blobs_role_name}"
+  # Fourth logical database enterprise on the installation's RDS instance when a spec.core.adapters entry declares
+  # kind: schema-pg-rds (SPEC 4.11, 6.7, Issue #119); bootstrapped by zentrale's datenbank-rollen Job.
+  core_adapters_list_valid = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  enterprise_rds_adapters  = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
+  has_enterprise_db        = length(local.enterprise_rds_adapters) > 0
+  enterprise_rds_adapter   = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
 }
 
 provider "aws" {
@@ -75,6 +81,18 @@ data "aws_vpc" "cell" {
     precondition {
       condition     = local.tage >= 1 && local.tage <= 35
       error_message = "spec.datenbank.sicherungTage is 1 to 35 days."
+    }
+    precondition {
+      condition     = local.core_adapters_list_valid
+      error_message = "spec.core.adapters must be a list when present."
+    }
+    precondition {
+      condition     = length(local.enterprise_rds_adapters) <= 1
+      error_message = "At most one spec.core.adapters entry may declare kind: schema-pg-rds for the shared RDS logical database enterprise."
+    }
+    precondition {
+      condition     = !local.has_enterprise_db || tonumber(local.major) >= 18
+      error_message = "kind: schema-pg-rds requires PostgreSQL 18 or newer (spec.datenbank.version >= 18) for btree_gist bitemporal tables."
     }
   }
 }
@@ -490,4 +508,22 @@ output "kern_signer" {
     condition     = !local.has_core || module.kern_signer_pubkey[0].valid
     error_message = "Failed to decode a valid non-zero 32-byte Ed25519 public key from aws_kms_public_key.kern_signer."
   }
+}
+
+output "enterprise_database" {
+  description = "Logical enterprise database contract on the installation's RDS instance when a spec.core.adapters entry declares kind: schema-pg-rds; null otherwise (never holds credentials)."
+  value = local.has_enterprise_db ? {
+    database             = "enterprise"
+    adapter_name         = local.enterprise_rds_adapter.name
+    adapter_namespace    = "adapter-${local.enterprise_rds_adapter.name}"
+    secret_prefix        = "fabrik/${local.spec.factory}/${var.installation}/adapter-${local.enterprise_rds_adapter.name}"
+    extensions           = ["btree_gist"]
+    owner_role           = "enterprise_owner"
+    api_role             = "enterprise_api"
+    catalog_writer_role  = "catalog_writer"
+    seal_owner_role      = "siegel_eigner"
+    address              = aws_db_instance.zentrale.address
+    port                 = aws_db_instance.zentrale.port
+    bootstrap_sql_sha256 = filesha256("${path.module}/bootstrap-enterprise.sql")
+  } : null
 }

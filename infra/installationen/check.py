@@ -553,6 +553,18 @@ def layer_schema_supports_core_adapters(schema_path=None):
     return isinstance(dig(schema, "properties", "installation", "properties", "core", "properties", "adapters"), dict)
 
 
+def layer_schema_supports_schema_pg_rds(schema_path=None):
+    """True once the pinned workspace layer schema admits kind: schema-pg-rds (landing alongside NW-1 /
+    nexus-workspaces#149 updates to charts/adapter, A9 admission policies, and ResourceQuota)."""
+    path = LAYER_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    declared_item = dig(schema, "$defs", "coreAdapterDeclared") or dig(
+        schema, "properties", "installation", "properties", "core", "properties", "adapters", "properties", "declared", "items"
+    )
+    kind_enum = dig(declared_item, "properties", "kind", "enum")
+    return isinstance(kind_enum, list) and "schema-pg-rds" in kind_enum
+
+
 def layer_schema_supports_gateway_appproject(schema_path=None):
     """True once the pinned layer schema includes installation.budgets (landing alongside AppProject/workspace-gateway,
     which removes Secrets, Jobs, Services, and RBAC in core-gateway from AppProject/workspace-host)."""
@@ -1050,19 +1062,78 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                 out.append(f"{name}: spec.core.adapterChart is required when spec.core.adapters is non-empty")
             declared_streams = set(s for s in (dig(spec, "identity", "streams") or []) if isinstance(s, str))
             seen_adapter_names = set()
+            rds_adapters = []
+            inst_name = dig(doc, "metadata", "name") or ""
             for idx, entry in enumerate(adapters):
                 if not isinstance(entry, dict):
                     continue
                 a_name = entry.get("name")
-                if not isinstance(a_name, str):
-                    continue
-                if a_name in seen_adapter_names:
-                    out.append(f"{name}: spec.core.adapters[{idx}].name {a_name!r} is duplicated")
-                seen_adapter_names.add(a_name)
-                if a_name in RESERVED_HOST_NAMESPACES or (isinstance(ctrl_ns, str) and a_name == ctrl_ns):
-                    out.append(f"{name}: spec.core.adapters[{idx}].name {a_name!r} collides with a reserved host namespace")
-                if a_name in declared_streams:
-                    out.append(f"{name}: spec.core.adapters[{idx}].name {a_name!r} collides with Stream {a_name!r} in spec.identity.streams")
+                a_kind = entry.get("kind")
+                a_rds = entry.get("rds")
+                if isinstance(a_name, str):
+                    if a_name in seen_adapter_names:
+                        out.append(f"{name}: spec.core.adapters[{idx}].name {a_name!r} is duplicated")
+                    seen_adapter_names.add(a_name)
+                    if a_name in RESERVED_HOST_NAMESPACES or (isinstance(ctrl_ns, str) and a_name == ctrl_ns):
+                        out.append(f"{name}: spec.core.adapters[{idx}].name {a_name!r} collides with a reserved host namespace")
+                    if a_name in declared_streams:
+                        out.append(f"{name}: spec.core.adapters[{idx}].name {a_name!r} collides with Stream {a_name!r} in spec.identity.streams")
+                if a_kind == "schema-pg-rds":
+                    rds_adapters.append((idx, a_name))
+                    if not layer_schema_supports_schema_pg_rds():
+                        pin_commit = layer_pin_commit()
+                        out.append(
+                            f"{name}: spec.core.adapters[{idx}] kind 'schema-pg-rds' is refused until the pinned "
+                            f"workspace layer schema (infra/installation/schema/installation.schema.json, commit {pin_commit}) "
+                            "admits schema-pg-rds alongside NW-1 (charts/adapter, A9 admission policies, ResourceQuota)"
+                        )
+                    if not isinstance(a_rds, dict):
+                        out.append(f"{name}: spec.core.adapters[{idx}].rds is required when kind is 'schema-pg-rds'")
+                    else:
+                        if a_rds.get("ready") is True and core.get("kernelReady") is not True:
+                            out.append(
+                                f"{name}: spec.core.adapters[{idx}].rds.ready requires spec.core.kernelReady: true"
+                            )
+                        mig_d = a_rds.get("migrationDeadlineSeconds", 240)
+                        cat_d = a_rds.get("catalogSyncDeadlineSeconds", 240)
+                        if (
+                            isinstance(a_rds.get("catalogConfigMap"), str)
+                            and a_rds["catalogConfigMap"]
+                            and isinstance(mig_d, int)
+                            and not isinstance(mig_d, bool)
+                            and isinstance(cat_d, int)
+                            and not isinstance(cat_d, bool)
+                            and mig_d + cat_d > 540
+                        ):
+                            out.append(
+                                f"{name}: spec.core.adapters[{idx}].rds migrationDeadlineSeconds ({mig_d}) + "
+                                f"catalogSyncDeadlineSeconds ({cat_d}) exceeds 540s budget inside Argo CD's 600s sync timeout"
+                            )
+                    if isinstance(a_name, str):
+                        if len(f"adapter-{a_name}") > 40:
+                            out.append(
+                                f"{name}: spec.core.adapters[{idx}].name {a_name!r} exceeds 32 chars "
+                                "(namespace adapter-<name> must be <= 40 chars for infra/external-secrets)"
+                            )
+                        if isinstance(inst_name, str) and len(f"{inst_name}-eso-adapter-{a_name}") > 64:
+                            out.append(
+                                f"{name}: spec.core.adapters[{idx}].name {a_name!r} produces ESO IAM role "
+                                f"'{inst_name}-eso-adapter-{a_name}' exceeding AWS's 64-character limit"
+                            )
+                elif a_rds is not None:
+                    out.append(f"{name}: spec.core.adapters[{idx}].rds is only allowed when kind is 'schema-pg-rds'")
+            if len(rds_adapters) > 1:
+                out.append(
+                    f"{name}: spec.core.adapters declares {len(rds_adapters)} kind: schema-pg-rds entries; "
+                    "at most one may target the shared RDS logical database enterprise"
+                )
+            if rds_adapters:
+                db_ver = dig(spec, "datenbank", "version")
+                if isinstance(db_ver, str) and re.fullmatch(r"[0-9]+\.[0-9]+", db_ver) and int(db_ver.split(".", 1)[0]) < 18:
+                    out.append(
+                        f"{name}: spec.datenbank.version {db_ver!r} must be PostgreSQL 18 or newer when "
+                        "spec.core.adapters declares kind: schema-pg-rds"
+                    )
         if has_adapters_slot and isinstance(gate, dict) and isinstance(gate.get("rules"), dict):
             cls_map = gate["rules"].get("classes")
             for cls_key, min_cls in W1_ADAPTER_GATE_CLASS_FLOORS:
@@ -1222,6 +1293,40 @@ def manifest_findings(paths, schema):
                                 f"{path.name}: external-secrets/eingabe/{path.name} {section}.core-gateway "
                                 f"must not declare {m_sec!r} (owned solely by infra/external-secrets)"
                             )
+            rds_adapters = [
+                a for a in (dig(doc, "spec", "core", "adapters") or [])
+                if isinstance(a, dict) and a.get("kind") == "schema-pg-rds" and isinstance(a.get("name"), str)
+            ]
+            for rds_adapter in rds_adapters:
+                adapter_ns = f"adapter-{rds_adapter['name']}"
+                if not isinstance(dig(es_doc, "namensraeume"), dict) or adapter_ns not in es_doc["namensraeume"]:
+                    out.append(
+                        f"{path.name}: external-secrets/eingabe/{path.name} namensraeume must include {adapter_ns!r} "
+                        "when spec.core.adapters declares kind: schema-pg-rds"
+                    )
+                ueb_entry = dig(es_doc, "uebernahme", adapter_ns)
+                ueb_list = ueb_entry if isinstance(ueb_entry, list) else []
+                for db_sec in ("enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"):
+                    if db_sec not in ueb_list:
+                        out.append(
+                            f"{path.name}: external-secrets/eingabe/{path.name} uebernahme.{adapter_ns} "
+                            f"must include {db_sec!r} when spec.core.adapters declares kind: schema-pg-rds "
+                            "(required for Day-0 PushSecret CreateSecret/TagResource)"
+                        )
+                    for section in ("namensraeume", "erzeugen"):
+                        sec_entry = dig(es_doc, section, adapter_ns)
+                        if isinstance(sec_entry, (list, dict)) and db_sec in sec_entry:
+                            out.append(
+                                f"{path.name}: external-secrets/eingabe/{path.name} {section}.{adapter_ns} "
+                                f"must not declare {db_sec!r} (owned by PushSecret via uebernahme)"
+                            )
+                for section in ("namensraeume", "uebernahme", "erzeugen"):
+                    sec_entry = dig(es_doc, section, adapter_ns)
+                    if isinstance(sec_entry, (list, dict)) and "enterprise-seal-key" in sec_entry:
+                        out.append(
+                            f"{path.name}: external-secrets/eingabe/{path.name} {section}.{adapter_ns} "
+                            "must not declare 'enterprise-seal-key' (owned solely by infra/external-secrets)"
+                        )
         if port is not None:
             if port in ports:
                 out.append(f"{path.name}: tunnelPort {port} is also used by {ports[port]}")

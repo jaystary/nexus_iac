@@ -55,15 +55,29 @@ data "terraform_remote_state" "cell" {
 }
 
 locals {
-  has_core           = local.standalone && try(local.spec.core, null) != null
-  kernel_ready       = local.has_core && try(local.spec.core.kernelReady, false)
-  kernel_signer_kms  = local.has_core && try(local.spec.core.signer.kms, false)
-  kernel_chart       = try(local.spec.core.kernelChart, null)
-  kernel_image       = try(local.spec.core.kernelImage, null)
-  kernel_pin_commit  = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
-  kernel_pin_version = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
-  kernel_chart_repo  = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
-  kernel_image_repo  = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
+  has_core                     = local.standalone && try(local.spec.core, null) != null
+  kernel_ready                 = local.has_core && try(local.spec.core.kernelReady, false)
+  kernel_signer_kms            = local.has_core && try(local.spec.core.signer.kms, false)
+  kernel_chart                 = try(local.spec.core.kernelChart, null)
+  kernel_image                 = try(local.spec.core.kernelImage, null)
+  kernel_pin_commit            = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
+  kernel_pin_version           = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
+  kernel_chart_repo            = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
+  kernel_image_repo            = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
+  core_adapters_list_valid     = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  enterprise_rds_adapters      = [for a in try([for x in local.spec.core.adapters : x], []) : a if local.standalone && try(a.kind, null) == "schema-pg-rds"]
+  has_enterprise_db            = length(local.enterprise_rds_adapters) > 0
+  layer_supports_schema_pg_rds = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
+  enterprise_rds_adapter       = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
+  enterprise_rds_ready         = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.ready, false)
+  enterprise_adapter_repo      = "${local.ecr_pfad}spiegel/nexus-v2/schema-pg-adapter"
+  enterprise_adapter_pin_valid = !local.has_enterprise_db ? true : (
+    try(local.enterprise_rds_adapter.rds.image.tag, null) != null &&
+    can(regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", local.enterprise_rds_adapter.rds.image.tag)) &&
+    try(local.enterprise_rds_adapter.rds.image.digest, null) != null &&
+    can(regex("^sha256:[0-9a-f]{64}$", local.enterprise_rds_adapter.rds.image.digest)) &&
+    local.enterprise_rds_adapter.rds.image.digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  )
   kernel_pin_valid = !local.has_core ? true : (
     can(regex("^[0-9a-f]{40}$", local.kernel_chart.commit)) &&
     can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", local.kernel_chart.version)) &&
@@ -108,6 +122,12 @@ data "aws_ecr_image" "kernel_image" {
   count           = local.kernel_ready && local.kernel_pin_valid ? 1 : 0
   repository_name = local.kernel_image_repo
   image_tag       = local.kernel_image.tag
+}
+
+data "aws_ecr_image" "enterprise_adapter" {
+  count           = local.enterprise_rds_ready && local.enterprise_adapter_pin_valid ? 1 : 0
+  repository_name = local.enterprise_adapter_repo
+  image_tag       = local.enterprise_rds_adapter.rds.image.tag
 }
 
 data "kubernetes_resources" "zertifikat" {
@@ -344,6 +364,26 @@ resource "helm_release" "host" {
     precondition {
       condition     = !local.kernel_ready || (local.kernel_pin_valid && try(data.aws_ecr_image.kernel_chart[0].image_digest == local.kernel_chart.digest, false) && try(data.aws_ecr_image.kernel_image[0].image_digest == local.kernel_image.digest, false))
       error_message = "spec.core.kernelReady is true, but spec.core.kernelChart.digest or spec.core.kernelImage.digest does not match ECR under spiegel/nexus-v2/{charts/nexus-kernel,kernel-node}."
+    }
+    precondition {
+      condition     = local.core_adapters_list_valid
+      error_message = "spec.core.adapters must be a list when present."
+    }
+    precondition {
+      condition     = !local.has_enterprise_db || local.layer_supports_schema_pg_rds
+      error_message = "kind: schema-pg-rds is refused until infra/installation/schema/installation.schema.json admits schema-pg-rds alongside NW-1 (charts/adapter, A9 admission policies, ResourceQuota)."
+    }
+    precondition {
+      condition     = !local.enterprise_rds_ready || local.kernel_ready
+      error_message = "spec.core.adapters[].rds.ready is true, but spec.core.kernelReady must also be true so RDS endpoint outputs are populated."
+    }
+    precondition {
+      condition     = !local.enterprise_rds_ready || (local.enterprise_adapter_pin_valid && try(data.aws_ecr_image.enterprise_adapter[0].image_digest == local.enterprise_rds_adapter.rds.image.digest, false))
+      error_message = "spec.core.adapters[].rds.ready is true, but rds.image.digest does not match ECR under spiegel/nexus-v2/schema-pg-adapter."
+    }
+    precondition {
+      condition     = !local.enterprise_rds_ready || (try(local.datenbank_out.enterprise_database.database == "enterprise", false) && try(local.datenbank_out.enterprise_database.adapter_name == local.enterprise_rds_adapter.name, false))
+      error_message = "spec.core.adapters[].rds.ready is true, but infra/datenbank output enterprise_database is missing or targets a different adapter; apply infra/datenbank and infra/zentrale/wurzel first."
     }
     precondition {
       condition     = !local.kernel_ready || (try(local.datenbank_out.kern_blobs.bucket, null) != null && local.rds_host != null)

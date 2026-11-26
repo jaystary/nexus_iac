@@ -40,16 +40,22 @@ def konto(ns):
 
 def gut():
     ref = {"kind": "SecretStore", "name": "secrets-manager"}
+    hook_anns = {
+        "helm.sh/hook": "pre-install,pre-upgrade",
+        "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded,hook-failed",
+    }
+    ephemeral_target = {"creationPolicy": "Owner", "deletionPolicy": "Delete"}
     # Avoid duplicating zentrale's ServiceAccount and SecretStore when zentrale is the only uebernahme namespace.
     base = [konto("zentrale"), store("zentrale"), store("argocd")]
     if PUSH_NS != "zentrale":
         base += [konto(PUSH_NS), store(PUSH_NS)]
     return base + [
-        {"kind": "ExternalSecret", "metadata": {"name": "keycloak-db", "namespace": "zentrale"},
-         "spec": {"secretStoreRef": ref, "dataFrom": [{"extract": {"key": PREFIX("zentrale") + "keycloak-db"}}],
+        {"kind": "ExternalSecret", "metadata": {"name": "keycloak-db", "namespace": "zentrale", "annotations": hook_anns},
+         "spec": {"secretStoreRef": ref, "target": ephemeral_target,
+                  "dataFrom": [{"extract": {"key": PREFIX("zentrale") + "keycloak-db"}}],
                   "data": [{"secretKey": "m", "remoteRef": {"key": MASTER}}]}},
         {"kind": "PushSecret", "metadata": {"name": "p", "namespace": PUSH_NS},
-         "spec": {"secretStoreRefs": [ref], "data": [{"match": {"remoteRef": {"remoteKey": PREFIX(PUSH_NS) + E["uebernahme"][PUSH_NS][0]}}}]}}]
+         "spec": {"updatePolicy": "IfNotExists", "deletionPolicy": "None", "secretStoreRefs": [ref], "data": [{"match": {"remoteRef": {"remoteKey": PREFIX(PUSH_NS) + E["uebernahme"][PUSH_NS][0]}}}]}}]
 
 
 def render(docs):
@@ -74,6 +80,30 @@ class Root(unittest.TestCase):
                 '[for n in ["kern-migration-db", "kern-node-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/core/${n}-??????"]',
                 '["arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/core/*"]',
             ),
+            "enterprise DB roles widened to adapter/*": TF.replace(
+                '[for n in ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/${n}-??????"]',
+                '["arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/*"]',
+            ),
+            "enterprise DB roles granted to every namespace": TF.replace(
+                'local.has_enterprise_db && each.key == "zentrale"',
+                "local.has_enterprise_db",
+            ),
+            "enterprise adapter namespace widened": TF.replace(
+                'enterprise_adapter_ns        = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null',
+                'enterprise_adapter_ns        = local.has_enterprise_db ? "*" : null',
+            ),
+            "enterprise seal key KMS decrypt for every namespace": TF.replace(
+                "local.has_enterprise_db && each.key == local.enterprise_adapter_ns",
+                "local.has_enterprise_db",
+            ),
+            "enterprise seal key KMS decrypt without SecretARN condition": TF.replace(
+                '          "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.enterprise_seal_key[0].arn\n',
+                "",
+            ),
+            "enterprise seal key secret name moved out of adapter": TF.replace(
+                'enterprise_seal_key_name     = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-seal-key" : null',
+                'enterprise_seal_key_name     = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/zentrale/enterprise-seal-key" : null',
+            ),
             "kern views key KMS decrypt for every namespace": TF.replace('local.has_core && each.key == "core"', "local.has_core"),
             "kern views key KMS decrypt widened to key/*": TF.replace(
                 "Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]",
@@ -92,8 +122,8 @@ class Root(unittest.TestCase):
                 "",
             ),
             "kern views key secret name moved out of core": TF.replace(
-                'kern_views_key_name    = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
-                'kern_views_key_name    = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
+                'kern_views_key_name          = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
+                'kern_views_key_name          = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
             ),
             "core-gateway model KMS decrypt for every namespace": TF.replace(
                 'length(local.core_gateway_model_secrets) > 0 && each.key == "core-gateway"',
@@ -153,6 +183,10 @@ class Render(unittest.TestCase):
             "push through a cluster store": an("PushSecret", PUSH_NS, lambda d: d["spec"]["secretStoreRefs"][0].update(kind="ClusterSecretStore")),
             "RDS master of another account": an("ExternalSecret", "zentrale", lambda d: d["spec"]["data"][0]["remoteRef"].update(key=MASTER.replace(str(SPEC["account"]), OTHER))),
             "RDS master of another region": an("ExternalSecret", "zentrale", lambda d: d["spec"]["data"][0]["remoteRef"].update(key=MASTER.replace(SPEC["region"], "us-east-1"))),
+            "standing RDS master ExternalSecret in zentrale": an("ExternalSecret", "zentrale", lambda d: d["metadata"].pop("annotations")),
+            "retained RDS master hook ExternalSecret in zentrale": an("ExternalSecret", "zentrale", lambda d: d["spec"]["target"].update(deletionPolicy="Retain")),
+            "PushSecret overwrites existing secret": an("PushSecret", PUSH_NS, lambda d: d["spec"].update(updatePolicy="Replace")),
+            "PushSecret deletes secret on permanent installation": an("PushSecret", PUSH_NS, lambda d: d["spec"].update(deletionPolicy="Delete")),
         }
         for was, docs in planted.items():
             self.assertTrue(render(docs), was)
@@ -182,7 +216,7 @@ class Render(unittest.TestCase):
             {"kind": "ExternalSecret", "metadata": {"name": "kern-views-key", "namespace": "core"},
              "spec": {"secretStoreRef": ref, "data": [{"secretKey": "key", "remoteRef": {"key": PREFIX("core") + "kern-views-key", "property": "key"}}]}},
             {"kind": "PushSecret", "metadata": {"name": "kern-node-db", "namespace": "core"},
-             "spec": {"secretStoreRefs": [ref], "dataTo": [{"remoteKey": PREFIX("core") + "kern-node-db"}]}},
+             "spec": {"updatePolicy": "IfNotExists", "deletionPolicy": "None", "secretStoreRefs": [ref], "dataTo": [{"remoteKey": PREFIX("core") + "kern-node-db"}]}},
             {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-kern-owner", "namespace": "zentrale", "annotations": hook_anns},
              "spec": {"secretStoreRef": ref, "target": copy.deepcopy(ephemeral_target), "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX("core") + "kern-migration-db"}}]}},
             {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-kern-node", "namespace": "zentrale", "annotations": hook_anns},
@@ -223,6 +257,68 @@ class Render(unittest.TestCase):
              "spec": {"secretStoreRef": ref, "data": [{"secretKey": "p", "remoteRef": {"key": MASTER}}]}},
         ]
         self.assertTrue(ac.render_findings(e_core, spec_core, argocd_master, HOST_TF), "argocd read RDS master")
+
+    def test_enterprise_rds_adapter_isolation_and_rds_master_denied(self):
+        ref = {"kind": "SecretStore", "name": "secrets-manager"}
+        hook_anns = {
+            "helm.sh/hook": "pre-install,pre-upgrade",
+            "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded,hook-failed",
+        }
+        ephemeral_target = {"creationPolicy": "Owner", "deletionPolicy": "Delete"}
+        adapter_ns = "adapter-enterprise-store"
+        e_rds = copy.deepcopy(E)
+        e_rds["namensraeume"][adapter_ns] = []
+        e_rds["uebernahme"][adapter_ns] = ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"]
+        spec_rds = copy.deepcopy(SPEC)
+        spec_rds["core"] = {
+            "kernelAudience": "nexus-kernel",
+            "adapters": [{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds"}],
+        }
+
+        rds_docs = gut() + [
+            konto(adapter_ns),
+            store(adapter_ns),
+            {"kind": "ExternalSecret", "metadata": {"name": "enterprise-api-db", "namespace": adapter_ns},
+             "spec": {"secretStoreRef": ref, "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX(adapter_ns) + "enterprise-api-db"}}]}},
+            {"kind": "PushSecret", "metadata": {"name": "enterprise-api-db", "namespace": adapter_ns},
+             "spec": {"updatePolicy": "IfNotExists", "deletionPolicy": "None", "secretStoreRefs": [ref], "dataTo": [{"remoteKey": PREFIX(adapter_ns) + "enterprise-api-db"}]}},
+            {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-enterprise-owner", "namespace": "zentrale", "annotations": hook_anns},
+             "spec": {"secretStoreRef": ref, "target": copy.deepcopy(ephemeral_target), "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX(adapter_ns) + "enterprise-owner-db"}}]}},
+            {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-enterprise-api", "namespace": "zentrale", "annotations": hook_anns},
+             "spec": {"secretStoreRef": ref, "target": copy.deepcopy(ephemeral_target), "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX(adapter_ns) + "enterprise-api-db"}}]}},
+            {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-catalog-writer", "namespace": "zentrale", "annotations": hook_anns},
+             "spec": {"secretStoreRef": ref, "target": copy.deepcopy(ephemeral_target), "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX(adapter_ns) + "catalog-writer-db"}}]}},
+        ]
+        self.assertEqual(ac.render_findings(e_rds, spec_rds, rds_docs, HOST_TF), [])
+
+        # adapter-<name> must NEVER read RDS master, core/*, or zentrale/*.
+        adapter_master = copy.deepcopy(rds_docs) + [
+            {"kind": "ExternalSecret", "metadata": {"name": "bad-rds-master", "namespace": adapter_ns, "annotations": hook_anns},
+             "spec": {"secretStoreRef": ref, "target": copy.deepcopy(ephemeral_target), "data": [{"secretKey": "password", "remoteRef": {"key": MASTER}}]}},
+        ]
+        self.assertTrue(ac.render_findings(e_rds, spec_rds, adapter_master, HOST_TF), "adapter read RDS master")
+        adapter_cross_core = copy.deepcopy(rds_docs)
+        adapter_cross_core[-5]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("core") + "kern-node-db"
+        self.assertTrue(ac.render_findings(e_rds, spec_rds, adapter_cross_core, HOST_TF), "adapter read core secret")
+
+        # Without kind: schema-pg-rds declared, zentrale may NOT read adapter-<name> DB role passwords.
+        spec_no_rds = copy.deepcopy(SPEC)
+        spec_no_rds["core"] = {"kernelAudience": "nexus-kernel", "adapters": [{"name": "enterprise-store", "port": 8443}]}
+        self.assertTrue(ac.render_findings(e_rds, spec_no_rds, rds_docs, HOST_TF), "zentrale read adapter DB roles without kind: schema-pg-rds")
+
+        # Standing (non-hook) or retained hook ExternalSecret in zentrale must fail.
+        standing_ent = copy.deepcopy(rds_docs)
+        standing_ent[-1]["metadata"].pop("annotations")
+        self.assertTrue(ac.render_findings(e_rds, spec_rds, standing_ent, HOST_TF), "standing zentrale ExternalSecret read enterprise DB role")
+        retained_ent = copy.deepcopy(rds_docs)
+        retained_ent[-1]["spec"]["target"]["deletionPolicy"] = "Retain"
+        self.assertTrue(ac.render_findings(e_rds, spec_rds, retained_ent, HOST_TF), "retained zentrale hook ExternalSecret read enterprise DB role")
+
+        # zentrale may NOT read arbitrary secrets under adapter-<name>/* (including enterprise-seal-key).
+        for bad_leaf in ("other-secret", "enterprise-seal-key"):
+            other_ent = copy.deepcopy(rds_docs)
+            other_ent[-1]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX(adapter_ns) + bad_leaf
+            self.assertTrue(ac.render_findings(e_rds, spec_rds, other_ent, HOST_TF), f"zentrale read {bad_leaf}")
 
     def test_a_render_without_objects_of_external_secrets_fails(self):
         with tempfile.TemporaryDirectory() as d:

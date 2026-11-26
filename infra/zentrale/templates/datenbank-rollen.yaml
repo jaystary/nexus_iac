@@ -22,7 +22,20 @@
 {{- $kernPrefix = required "datenbank.kernSecretPraefix is fabrik/<factory>/<installation>/core when coreEnabled is true" $d.kernSecretPraefix }}
 {{- if not (regexMatch "^fabrik/[a-z0-9-]+/[a-z0-9-]+/core$" $kernPrefix) }}{{ fail "datenbank.kernSecretPraefix must match fabrik/<factory>/<installation>/core" }}{{- end }}
 {{- end }}
+{{- $enterpriseSql := "" }}
+{{- $enterprisePrefix := "" }}
+{{- if .Values.enterpriseDbEnabled }}
+{{- if not .Values.coreEnabled }}{{ fail "enterpriseDbEnabled requires coreEnabled to be true" }}{{- end }}
+{{- $enterpriseSql = required "datenbank.enterpriseRollenSQL is infra/datenbank/bootstrap-enterprise.sql when enterpriseDbEnabled is true" $d.enterpriseRollenSQL }}
+{{- $enterprisePrefix = required "datenbank.enterpriseSecretPraefix is fabrik/<factory>/<installation>/adapter-<name> when enterpriseDbEnabled is true" $d.enterpriseSecretPraefix }}
+{{- if not (regexMatch "^fabrik/[a-z0-9-]+/[a-z0-9-]+/adapter-[a-z]([a-z0-9-]{0,30}[a-z0-9])?$" $enterprisePrefix) }}{{ fail "datenbank.enterpriseSecretPraefix must match fabrik/<factory>/<installation>/adapter-<name> (namespace <= 40 chars)" }}{{- end }}
+{{- end }}
 {{- /* Values reach the script only as shell words the patterns above allow; secrets only as mounted files. */}}
+{{- $pgpassExtra := "" }}
+{{- if .Values.enterpriseDbEnabled }}
+{{- $pgpassExtra = `
+printf '%s:5432:enterprise:%s:%s\n' "$host" "$(maskiert "$r/master/username")" "$(maskiert "$r/master/password")" >>/tmp/pgpass` }}
+{{- end }}
 {{- $kernStep := "" }}
 {{- if .Values.coreEnabled }}
 {{- $kernStep = `
@@ -32,13 +45,22 @@ for rolle in kern-owner kern-node; do
   printf '%s\n%s\n' "$(cat "$r/$rolle/password")" "$(cat "$r/$rolle/password")"
 done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/bootstrap-kern.sql"` }}
 {{- end }}
+{{- $enterpriseStep := "" }}
+{{- if .Values.enterpriseDbEnabled }}
+{{- $enterpriseStep = `
+# When a kind: schema-pg-rds adapter is declared, bootstrap database enterprise (with btree_gist) and its four
+# least-privilege roles in this same zentrale Job so neither core nor adapter-<name> ever holds the RDS master password.
+for rolle in enterprise-owner enterprise-api catalog-writer; do
+  printf '%s\n%s\n' "$(cat "$r/$rolle/password")" "$(cat "$r/$rolle/password")"
+done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/bootstrap-enterprise.sql"` }}
+{{- end }}
 {{- $script := printf `set -euo pipefail
 umask 077
 r=/run/datenbank-rollen
 host=%s
 # A backslash or colon ends a pgpass field; the master password may hold both.
 maskiert() { sed 's/[\\:]/\\&/g' "$1"; }
-printf '%%s:5432:postgres:%%s:%%s\n' "$host" "$(maskiert "$r/master/username")" "$(maskiert "$r/master/password")" >/tmp/pgpass
+printf '%%s:5432:postgres:%%s:%%s\n' "$host" "$(maskiert "$r/master/username")" "$(maskiert "$r/master/password")" >/tmp/pgpass%s
 export PGPASSFILE=/tmp/pgpass PGSSLMODE=verify-full PGSSLROOTCERT="$r/sql/ca.crt" PGCONNECT_TIMEOUT=10
 # A new instance or a modification can keep the endpoint away for minutes; wait for it instead of spending the retries.
 for i in $(seq 60); do pg_isready -q -h "$host" -p 5432 -d postgres && break; [ "$i" -lt 60 ] || exit 1; sleep 5; done
@@ -46,13 +68,16 @@ for i in $(seq 60); do pg_isready -q -h "$host" -p 5432 -d postgres && break; [ 
 # stands in a statement or an argument.
 for rolle in keycloak forgejo; do
   printf '%%s\n%%s\n' "$(cat "$r/$rolle/password")" "$(cat "$r/$rolle/password")"
-done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/bootstrap.sql"%s
+done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/bootstrap.sql"%s%s
 echo 'datenbank-rollen ok'
-` $d.host $kernStep }}
+` $d.host $pgpassExtra $kernStep $enterpriseStep }}
 {{- /* The chart never sees the role passwords; a rotation (SPEC 6.8) changes .Values.rotation, which renames the Job. */}}
 {{- $hashInput := printf "%s\n%s\n%s\n%s\n%d" $script $sql $d.caPEM $d.masterSecretARN (int .Values.rotation) }}
 {{- if .Values.coreEnabled }}
 {{- $hashInput = printf "%s\n%s\n%s" $hashInput $kernSql $kernPrefix }}
+{{- end }}
+{{- if .Values.enterpriseDbEnabled }}
+{{- $hashInput = printf "%s\n%s\n%s" $hashInput $enterpriseSql $enterprisePrefix }}
 {{- end }}
 {{- $job := printf "datenbank-rollen-%s" (sha256sum $hashInput | trunc 12) }}
 # The public certificate bundle of RDS in the region; Keycloak, Forgejo and the Jobs verify the database with it.
@@ -133,6 +158,32 @@ spec:
     - secretKey: password
       remoteRef: {key: {{ printf "%s/kern-node-db" $kernPrefix | quote }}, property: password}
 {{- end }}
+{{- if .Values.enterpriseDbEnabled }}
+{{- range $entry := list (dict "name" "enterprise-owner" "leaf" "enterprise-owner-db") (dict "name" "enterprise-api" "leaf" "enterprise-api-db") (dict "name" "catalog-writer" "leaf" "catalog-writer-db") }}
+---
+# Ephemeral hook Secret for {{ $entry.name }} password (read via ReadEnterpriseDbRoles in infra/external-secrets);
+# deleted on both hook-succeeded and hook-failed alongside datenbank-rollen-master (siegel_eigner is NOLOGIN).
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: datenbank-rollen-{{ $entry.name }}
+  namespace: zentrale
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+  labels:
+    app.kubernetes.io/name: datenbank-rollen
+    {{- include "zentrale.labels" $ | nindent 4 }}
+spec:
+  refreshInterval: 0s
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target: {name: datenbank-rollen-{{ $entry.name }}, creationPolicy: Owner, deletionPolicy: Delete}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ printf "%s/%s" $enterprisePrefix $entry.leaf | quote }}, property: password}
+{{- end }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -150,6 +201,9 @@ data:
   bootstrap.sql: {{ $sql | quote }}
 {{- if .Values.coreEnabled }}
   bootstrap-kern.sql: {{ $kernSql | quote }}
+{{- end }}
+{{- if .Values.enterpriseDbEnabled }}
+  bootstrap-enterprise.sql: {{ $enterpriseSql | quote }}
 {{- end }}
   ca.crt: {{ $d.caPEM | quote }}
 ---
@@ -207,6 +261,11 @@ spec:
             - {name: kern-owner, mountPath: /run/datenbank-rollen/kern-owner, readOnly: true}
             - {name: kern-node, mountPath: /run/datenbank-rollen/kern-node, readOnly: true}
             {{- end }}
+            {{- if .Values.enterpriseDbEnabled }}
+            - {name: enterprise-owner, mountPath: /run/datenbank-rollen/enterprise-owner, readOnly: true}
+            - {name: enterprise-api, mountPath: /run/datenbank-rollen/enterprise-api, readOnly: true}
+            - {name: catalog-writer, mountPath: /run/datenbank-rollen/catalog-writer, readOnly: true}
+            {{- end }}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: sql
@@ -225,6 +284,15 @@ spec:
         {{- end }}
         {{- if .Values.coreEnabled }}
         {{- range $rolle := list "kern-owner" "kern-node" }}
+        - name: {{ $rolle }}
+          secret:
+            secretName: datenbank-rollen-{{ $rolle }}
+            defaultMode: 0440
+            items: [{key: password, path: password}]
+        {{- end }}
+        {{- end }}
+        {{- if .Values.enterpriseDbEnabled }}
+        {{- range $rolle := list "enterprise-owner" "enterprise-api" "catalog-writer" }}
         - name: {{ $rolle }}
           secret:
             secretName: datenbank-rollen-{{ $rolle }}

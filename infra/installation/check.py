@@ -634,6 +634,35 @@ class InstallationRootTests(unittest.TestCase):
             self.assertEqual(empty_adapters_cfg["declared"], [])
             self.assertEqual(empty_adapters_cfg["nodeSelector"], {"eks.amazonaws.com/nodegroup": "system-ondemand"})
 
+            # M1 regression guard: mixing a plain {name, port} adapter with a kind: schema-pg-rds adapter (carrying rds)
+            # must render cleanly through Terragrunt + OpenTofu without coalesce() heterogeneous-tuple failure.
+            mixed_manifest = copy.deepcopy(manifest)
+            mixed_manifest["spec"]["core"]["adapters"] = [
+                {"name": "bestand-adapter", "port": 8443},
+                {
+                    "name": "enterprise-store",
+                    "port": 9444,
+                    "kind": "schema-pg-rds",
+                    "rds": {
+                        "ready": False,
+                        "image": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "e" * 64},
+                        "schemaConfigMap": "enterprise-schema-bundle",
+                        "catalogConfigMap": "enterprise-catalog-bundle",
+                    },
+                },
+            ]
+            rc_m, rendered_m, err_m = render_with_tofu(self.tofu, self._render_manifest_inputs(mixed_manifest))
+            self.assertEqual(rc_m, 0, err_m)
+            jv_m_rc, jv_m_out = jv_validate(self.jv, w1_schema, rendered_m)
+            self.assertEqual(jv_m_rc, 0, jv_m_out)
+            self.assertEqual(
+                yaml.safe_load(rendered_m)["installation"]["core"]["adapters"]["declared"],
+                [
+                    {"name": "bestand-adapter", "port": 8443},
+                    {"name": "enterprise-store", "port": 9444},
+                ],
+            )
+
         # Negative OpenTofu variable validation guards.
         bad_cases = (
             ("missing-adapter-chart", lambda inp: inp["core"].update(adapterChart=None), "core.adapters"),

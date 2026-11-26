@@ -248,6 +248,11 @@
       "default": false,
       "description": "true when spec.core is declared: admits model-gateway in core-gateway and nexus-kernel in core to Keycloak 8443, nexus-kernel in core to Forgejo 8444, and bootstraps RDS database kern and roles kern_owner/kern_node in datenbank-rollen (SPEC 4.11, Issue #13)."
     },
+    "enterpriseDbEnabled": {
+      "type": "boolean",
+      "default": false,
+      "description": "true when a spec.core.adapters entry declares kind: schema-pg-rds: bootstraps logical RDS database enterprise (with btree_gist) and least-privilege roles enterprise_owner, enterprise_api, catalog_writer, and NOLOGIN siegel_eigner in datenbank-rollen (SPEC 4.11, 6.7, Issue #119)."
+    },
     "datenbank": {
       "type": "object",
       "additionalProperties": false,
@@ -290,6 +295,17 @@
           "default": "",
           "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/core)?$",
           "description": "Secrets Manager prefix fabrik/<factory>/<installation>/core for kern-migration-db and kern-node-db when coreEnabled is true; empty in standalone mode."
+        },
+        "enterpriseRollenSQL": {
+          "type": "string",
+          "default": "",
+          "description": "infra/datenbank/bootstrap-enterprise.sql when enterpriseDbEnabled is true; empty otherwise."
+        },
+        "enterpriseSecretPraefix": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/adapter-[a-z]([a-z0-9-]{0,30}[a-z0-9])?)?$",
+          "description": "Secrets Manager prefix fabrik/<factory>/<installation>/adapter-<name> for enterprise-owner-db, enterprise-api-db, and catalog-writer-db when enterpriseDbEnabled is true; empty otherwise."
         }
       }
     },
