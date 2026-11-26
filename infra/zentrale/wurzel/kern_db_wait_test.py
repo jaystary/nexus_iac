@@ -122,8 +122,10 @@ class KernDbWaitGuardTest(unittest.TestCase):
     def setUpClass(cls):
         cls.main_text = MAIN_TF.read_text(encoding="utf-8")
         cls.wait_block = extract_resource_block(cls.main_text, "terraform_data", "kern_db_secrets")
+        cls.ent_wait_block = extract_resource_block(cls.main_text, "terraform_data", "enterprise_db_secrets")
         cls.helm_block = extract_resource_block(cls.main_text, "helm_release", "zentrale")
         cls.script = extract_wait_script(cls.wait_block)
+        cls.ent_script = extract_wait_script(cls.ent_wait_block)
 
     def test_no_secret_value_read_anywhere_in_root(self):
         # Access rule (no secret held): zero get-secret-value or secret_version reads anywhere in infra/zentrale/wurzel/*.tf.
@@ -174,11 +176,23 @@ class KernDbWaitGuardTest(unittest.TestCase):
         self.assertRegex(helm_code, r"depends_on\s*=\s*\[[^\]]*terraform_data\.kern_db_secrets[^\]]*\]")
 
     def test_wait_script_heredoc_and_posix_syntax(self):
-        syntax = subprocess.run(["/bin/sh", "-n"], input=self.script, text=True, capture_output=True)
-        self.assertEqual(syntax.returncode, 0, syntax.stderr)
-        py_match = re.search(r"python3 -c '\n(.*?)\n'\s+\"\$REGION\"", self.script, re.S)
-        self.assertIsNotNone(py_match, "inline python3 metadata parser not found")
-        compile(py_match.group(1), "<kern_db_secrets>", "exec")
+        for label, script in (("kern_db_secrets", self.script), ("enterprise_db_secrets", self.ent_script)):
+            syntax = subprocess.run(["/bin/sh", "-n"], input=script, text=True, capture_output=True)
+            self.assertEqual(syntax.returncode, 0, f"{label}: {syntax.stderr}")
+            py_match = re.search(r"python3 -c '\n(.*?)\n'\s+\"\$REGION\"", script, re.S)
+            self.assertIsNotNone(py_match, f"{label}: inline python3 metadata parser not found")
+            compile(py_match.group(1), f"<{label}>", "exec")
+
+    def test_enterprise_db_secrets_wait_gating_and_release_ordering(self):
+        code = strip_comments(self.ent_wait_block)
+        self.assertRegex(code, r"(?m)^\s*count\s*=\s*local\.has_enterprise_db\s*\?\s*1\s*:\s*0\s*$")
+        self.assertIn('aws secretsmanager describe-secret', self.ent_script)
+        self.assertIn('AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = "true"', code)
+        self.assertIn('prefix  = "fabrik/${local.spec.factory}/${local.name}/adapter-${local.enterprise_rds_adapter.name}"', code)
+        self.assertIn('secrets = ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"]', code)
+        self.assertNotIn("siegel_eigner", code)
+        helm_code = strip_comments(self.helm_block)
+        self.assertRegex(helm_code, r"depends_on\s*=\s*\[[^\]]*terraform_data\.enterprise_db_secrets[^\]]*\]")
 
 
 if __name__ == "__main__":

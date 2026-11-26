@@ -220,6 +220,17 @@ variable "core" {
     adapters = optional(list(object({
       name = string
       port = number
+      kind = optional(string)
+      rds = optional(object({
+        image = object({
+          tag    = string
+          digest = string
+        })
+        schemaConfigMap            = string
+        catalogConfigMap           = optional(string)
+        migrationDeadlineSeconds   = optional(number)
+        catalogSyncDeadlineSeconds = optional(number)
+      }))
     })), [])
   })
   default     = null

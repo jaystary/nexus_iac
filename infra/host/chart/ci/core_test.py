@@ -596,8 +596,8 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertIn('oci://${local.registry}/nexus-v2/charts/nexus-kernel', source_repos_block)
         self.assertIn('jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit', host_tf)
         self.assertIn('yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version', host_tf)
-        self.assertIn("try(local.kernel_chart.commit == local.kernel_pin_commit, false)", host_tf)
-        self.assertIn("try(local.kernel_chart.version == local.kernel_pin_version, false)", host_tf)
+        self.assertIn("!local.has_core || try(local.kernel_chart.commit == local.kernel_pin_commit, false)", host_tf)
+        self.assertIn("!local.has_core || try(local.kernel_chart.version == local.kernel_pin_version, false)", host_tf)
         pin_doc = json.loads((KERNEL_CONTRACT_DIR / "PIN.json").read_text(encoding="utf-8"))
         pin_commit = pin_doc["commit"]
         pin_image_digest = pin_doc["imageDigest"]
@@ -1952,6 +1952,219 @@ class CoreHostChartTest(unittest.TestCase):
         manifest["core"] = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))["spec"]["core"]
         host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
         self.assertEqual(ac.render_findings(e, manifest, self.core + zentrale_core, host_tf), [])
+
+    def test_schema_pg_rds_eso_netpol_migration_and_catalog_sync_hooks(self):
+        """Verify NIAC-1 (#119): kind: schema-pg-rds renders namespace/ESO under fabrik/<factory>/<inst>/adapter-<name>/,
+        zero RDS master creds in core or adapter-<name>, RDS 5432 CiliumNetworkPolicy + exact L7 DNS, and pre-upgrade
+        schema-migrate + catalog-sync hook Jobs mirroring kernel-contract/templates/migrate.yaml:33-95."""
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        rds_overlay = copy.deepcopy(base_core)
+        rds_overlay["spec"]["core"]["adapterChart"] = {"version": "0.1.0", "digest": "sha256:" + "d" * 64}
+        rds_overlay["spec"]["core"]["adapters"] = [{
+            "name": "enterprise-store",
+            "port": 8443,
+            "kind": "schema-pg-rds",
+            "rds": {
+                "image": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "e" * 64},
+                "schemaConfigMap": "enterprise-schema-bundle",
+                "catalogConfigMap": "enterprise-catalog-bundle",
+                "migrationDeadlineSeconds": 420,
+                "catalogSyncDeadlineSeconds": 360,
+            },
+        }]
+        adapter_ns = "adapter-enterprise-store"
+        with tempfile.TemporaryDirectory(prefix="niac1-host-contract-") as tmp:
+            overlay_file = pathlib.Path(tmp) / "rds-overlay.yaml"
+            overlay_file.write_text(yaml.safe_dump(rds_overlay), encoding="utf-8")
+            rendered = render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, overlay_file)
+            docs = by_id(rendered)
+
+            # Namespace carries restricted PSS and adapter labels matching charts/adapter.
+            ns_doc = docs[("Namespace", None, adapter_ns)]
+            self.assertEqual(ns_doc["metadata"]["labels"]["pod-security.kubernetes.io/enforce"], "restricted")
+            self.assertEqual(ns_doc["metadata"]["labels"]["ws.nordwind.example.org/adapter-kind"], "schema-pg-rds")
+            self.assertEqual(ns_doc["metadata"]["labels"]["ws.nordwind.example.org/adapter"], "enterprise-store")
+
+            # ESO ServiceAccount, SecretStore, Password, PushSecret, ExternalSecret scoped strictly to adapter-<name>.
+            sa = docs[("ServiceAccount", adapter_ns, "external-secrets")]
+            self.assertIs(sa["automountServiceAccountToken"], False)
+            self.assertEqual(
+                sa["metadata"]["annotations"]["eks.amazonaws.com/role-arn"],
+                f"arn:aws:iam::999988887777:role/nordwind-eso-{adapter_ns}",
+            )
+            for secret_name, pg_role in (
+                ("enterprise-owner-db", "enterprise_owner"),
+                ("enterprise-api-db", "enterprise_api"),
+                ("catalog-writer-db", "catalog_writer"),
+            ):
+                ps = docs[("PushSecret", adapter_ns, secret_name)]
+                self.assertEqual(ps["spec"]["updatePolicy"], "IfNotExists")
+                self.assertEqual(ps["spec"]["dataTo"][0]["remoteKey"], f"fabrik/werk/nordwind/{adapter_ns}/{secret_name}")
+                es = docs[("ExternalSecret", adapter_ns, secret_name)]
+                self.assertEqual(es["spec"]["data"][0]["remoteRef"]["key"], f"fabrik/werk/nordwind/{adapter_ns}/{secret_name}")
+                url_tpl = es["spec"]["target"]["template"]["data"]["url"]
+                self.assertIn(f"postgresql://{pg_role}:", url_tpl)
+                self.assertIn(":5432/enterprise?sslmode=verify-full", url_tpl)
+
+            # Zero RDS master credentials anywhere in core or adapter-<name>; zero static credential Secrets.
+            for d in rendered:
+                if d["kind"] == "ExternalSecret" and d["metadata"].get("namespace") in ("core", adapter_ns):
+                    for item in d["spec"].get("data") or []:
+                        self.assertNotIn("rds!db-", item["remoteRef"]["key"])
+                if d["kind"] == "Secret" and d["metadata"].get("namespace") == adapter_ns:
+                    self.fail(f"unexpected static Secret in {adapter_ns}: {d['metadata']['name']}")
+            ca_cm = docs[("ConfigMap", adapter_ns, "enterprise-rds-ca")]
+            self.assertIn("BEGIN CERTIFICATE", ca_cm["data"]["ca.pem"])
+            self.assertNotIn("PRIVATE KEY", ca_cm["data"]["ca.pem"])
+
+            # RDS 5432 CiliumNetworkPolicy egress + exact L7 DNS solely for rdsHost, plus zero-ingress migrate NetPol.
+            cnp = docs[("CiliumNetworkPolicy", adapter_ns, "enterprise-rds-egress")]
+            self.assertEqual(cnp["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "-3")
+            self.assertEqual(
+                cnp["spec"]["endpointSelector"]["matchExpressions"],
+                [{"key": "app.kubernetes.io/name", "operator": "In", "values": ["binding-adapter", "schema-migrate", "catalog-sync"]}],
+            )
+            self.assertEqual(
+                cnp["spec"]["egress"][0],
+                {"toCIDR": ["10.61.0.0/16"], "toPorts": [{"ports": [{"port": "5432", "protocol": "TCP"}]}]},
+            )
+            dns_rule = cnp["spec"]["egress"][1]
+            self.assertEqual(
+                dns_rule["toEndpoints"],
+                [{"matchLabels": {"k8s:io.kubernetes.pod.namespace": "kube-system", "k8s:k8s-app": "kube-dns"}}],
+            )
+            dns_names = [r["matchName"] for r in dns_rule["toPorts"][0]["rules"]["dns"]]
+            self.assertIn("nordwind-zentrale.example.eu-central-1.rds.amazonaws.com", dns_names)
+            mig_np = docs[("NetworkPolicy", adapter_ns, "enterprise-store-migrate-ingress-deny")]
+            self.assertEqual(mig_np["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "-3")
+            self.assertEqual(mig_np["spec"]["policyTypes"], ["Ingress"])
+            self.assertEqual(mig_np["spec"]["ingress"], [])
+
+            # Ordered Argo CD Sync hook Jobs strictly after wave -3 NetPols and wave 0 ExternalSecrets (zero PreSync deadlock):
+            # schema-migrate (wave 1, enterprise_owner) -> catalog-sync (wave 2, catalog_writer).
+            for job_name, wave, deadline, secret_name, cmd_sub, bundle_cm, bundle_mount in (
+                ("enterprise-store-schema-migrate", "1", 420, "enterprise-owner-db", "migrate", "enterprise-schema-bundle", "/etc/adapter-schema"),
+                ("enterprise-store-catalog-sync", "2", 360, "catalog-writer-db", "catalog-sync", "enterprise-catalog-bundle", "/etc/adapter-catalog"),
+            ):
+                job = docs[("Job", adapter_ns, job_name)]
+                anns = job["metadata"]["annotations"]
+                self.assertEqual(anns["argocd.argoproj.io/hook"], "Sync")
+                self.assertEqual(anns["argocd.argoproj.io/sync-wave"], wave)
+                self.assertEqual(anns["argocd.argoproj.io/hook-delete-policy"], "BeforeHookCreation")
+                self.assertNotIn("helm.sh/hook", anns)
+                self.assertEqual(job["spec"]["backoffLimit"], 3)
+                self.assertEqual(job["spec"]["activeDeadlineSeconds"], deadline)
+                pspec = job["spec"]["template"]["spec"]
+                self.assertEqual(pspec["restartPolicy"], "Never")
+                self.assertIs(pspec["automountServiceAccountToken"], False)
+                self.assertIs(pspec["enableServiceLinks"], False)
+                self.assertEqual(pspec["nodeSelector"], {"eks.amazonaws.com/nodegroup": "system-ondemand"})
+                self.assertIs(pspec["securityContext"]["runAsNonRoot"], True)
+                self.assertEqual(pspec["securityContext"]["runAsUser"], 65532)
+                self.assertEqual(pspec["securityContext"]["seccompProfile"]["type"], "RuntimeDefault")
+                c = pspec["containers"][0]
+                self.assertEqual(c["image"], f"999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/schema-pg-adapter@sha256:{'e' * 64}")
+                self.assertEqual(c["command"], ["/usr/local/bin/schema-pg-adapter", cmd_sub])
+                self.assertIs(c["securityContext"]["allowPrivilegeEscalation"], False)
+                self.assertIs(c["securityContext"]["readOnlyRootFilesystem"], True)
+                self.assertEqual(c["securityContext"]["capabilities"]["drop"], ["ALL"])
+                env_by_name = {e_item["name"]: e_item for e_item in c["env"]}
+                self.assertEqual(env_by_name["ADAPTER_PG"]["valueFrom"]["secretKeyRef"], {"name": secret_name, "key": "url"})
+                self.assertEqual(env_by_name["PGSSLMODE"]["value"], "verify-full")
+                self.assertEqual(env_by_name["PGSSLROOTCERT"]["value"], "/etc/adapter-db-ca/ca.pem")
+                mounts = {m["mountPath"]: m for m in c["volumeMounts"]}
+                self.assertIs(mounts["/etc/adapter-db-ca"]["readOnly"], True)
+                self.assertIs(mounts[bundle_mount]["readOnly"], True)
+                vols = {v["name"]: v for v in pspec["volumes"]}
+                self.assertEqual(vols["database-ca"]["configMap"]["name"], "enterprise-rds-ca")
+                self.assertIn(bundle_cm, [v["configMap"]["name"] for v in pspec["volumes"] if "configMap" in v])
+
+            # Cross-check render_check.py and access_check.py with enterpriseDbEnabled zentrale render.
+            render_path = pathlib.Path(tmp) / "host-rds.yaml"
+            render_path.write_text(yaml.safe_dump_all(rendered), encoding="utf-8")
+            rc_proc = subprocess.run(
+                [sys.executable, str(ROOT / "tools/ausrollen/render_check.py"), str(HOST_VALUES), str(render_path)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(rc_proc.returncode, 0, rc_proc.stdout + rc_proc.stderr)
+
+            z_vals = yaml.safe_load((ZENTRALE_CHART / "ci/nordwind-values.yaml").read_text(encoding="utf-8"))
+            z_vals["coreEnabled"] = True
+            z_vals["enterpriseDbEnabled"] = True
+            z_vals["datenbank"]["kernRollenSQL"] = (ROOT / "infra/datenbank/bootstrap-kern.sql").read_text(encoding="utf-8")
+            z_vals["datenbank"]["kernSecretPraefix"] = "fabrik/werk/nordwind/core"
+            z_vals["datenbank"]["enterpriseRollenSQL"] = (ROOT / "infra/datenbank/bootstrap-enterprise.sql").read_text(encoding="utf-8")
+            z_vals["datenbank"]["enterpriseSecretPraefix"] = f"fabrik/werk/nordwind/{adapter_ns}"
+            z_file = pathlib.Path(tmp) / "z-ent.yaml"
+            z_file.write_text(yaml.safe_dump(z_vals), encoding="utf-8")
+            zentrale_ent = render_helm(ZENTRALE_CHART, "zentrale", z_file)
+
+            spec_ac = importlib.util.spec_from_file_location("access_check", ROOT / "infra/external-secrets/access_check.py")
+            ac = importlib.util.module_from_spec(spec_ac)
+            spec_ac.loader.exec_module(ac)
+            e = copy.deepcopy(yaml.safe_load((ROOT / "infra/external-secrets/eingabe/nordwind.yaml").read_text(encoding="utf-8")))
+            e["namensraeume"]["core"] = ["forge-token"]
+            e["uebernahme"]["core"] = ["kern-migration-db", "kern-node-db"]
+            e["namensraeume"][adapter_ns] = []
+            e["uebernahme"][adapter_ns] = ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"]
+            manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))["spec"]
+            manifest["core"] = rds_overlay["spec"]["core"]
+            host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
+            self.assertEqual(ac.render_findings(e, manifest, rendered + zentrale_ent, host_tf), [])
+
+            # Omitting catalogConfigMap renders schema-migrate only (no catalog-sync Job).
+            no_cat = copy.deepcopy(rds_overlay)
+            no_cat["spec"]["core"]["adapters"][0]["rds"].pop("catalogConfigMap")
+            no_cat_file = pathlib.Path(tmp) / "no-cat.yaml"
+            no_cat_file.write_text(yaml.safe_dump(no_cat), encoding="utf-8")
+            no_cat_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, no_cat_file))
+            self.assertIn(("Job", adapter_ns, "enterprise-store-schema-migrate"), no_cat_docs)
+            self.assertNotIn(("Job", adapter_ns, "enterprise-store-catalog-sync"), no_cat_docs)
+
+            # Before rdsHost is ready (kernelReady: false), enterprise-rds-eso renders PushSecrets while
+            # enterprise-rds-db waits cleanly via <<rueck:rdsHost>>.
+            pre_rds = copy.deepcopy(rds_overlay)
+            pre_rds["rueck"].pop("rdsHost")
+            pre_rds_file = pathlib.Path(tmp) / "pre-rds.yaml"
+            pre_rds_file.write_text(yaml.safe_dump(pre_rds), encoding="utf-8")
+            pre_rds_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, pre_rds_file))
+            self.assertIn(("PushSecret", adapter_ns, "enterprise-owner-db"), pre_rds_docs)
+            self.assertNotIn(("ExternalSecret", adapter_ns, "enterprise-owner-db"), pre_rds_docs)
+            self.assertNotIn(("Job", adapter_ns, "enterprise-store-schema-migrate"), pre_rds_docs)
+
+        # Negative guards: missing rds block, rds on non-schema-pg-rds, and >1 schema-pg-rds adapters fail closed.
+        for label, expected_part, mutate in (
+            ("rds-missing-block", "rds is required when kind is schema-pg-rds", lambda c: c["spec"]["core"].update(
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds"}],
+            )),
+            ("rds-on-reference-pg", "rds is only allowed when kind is schema-pg-rds", lambda c: c["spec"]["core"].update(
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "reference-pg", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s"}}],
+            )),
+            ("two-schema-pg-rds", "at most one kind: schema-pg-rds", lambda c: c["spec"]["core"].update(
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[
+                    {"name": "ent-a", "port": 8443, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s"}},
+                    {"name": "ent-b", "port": 8444, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s"}},
+                ],
+            )),
+            ("rds-name-too-long", "exceeds 40 characters", lambda c: c["spec"]["core"].update(
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[{"name": "a" * 33, "port": 8443, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s"}}],
+            )),
+        ):
+            bad = copy.deepcopy(base_core)
+            mutate(bad)
+            with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+                yaml.safe_dump(bad, f)
+                f.flush()
+                proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", f.name],
+                    capture_output=True, text=True, check=False,
+                )
+            self.assertNotEqual(proc.returncode, 0, f"expected host chart to refuse {label}")
+            self.assertIn(expected_part, proc.stdout + proc.stderr, label)
 
 
 if __name__ == "__main__":

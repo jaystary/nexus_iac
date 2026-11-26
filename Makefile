@@ -74,6 +74,7 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) infra/helm_registry_test.py
 	$(PYTHON) infra/spire/aws/destroy_exclude_test.py
 	$(PYTHON) infra/datenbank/destroy_exclude_test.py
+	$(PYTHON) infra/datenbank/bootstrap_enterprise_test.py
 	$(PYTHON) tools/ausrollen/vergleich.py --check
 	$(PYTHON) tools/ausrollen/person_check.py --selftest
 	$(PYTHON) tools/ausrollen/person_check_test.py
@@ -141,12 +142,17 @@ pre-ci: toolchain $(LEDGER_VENV)
 	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml \
 	  --set coreEnabled=true --set-file datenbank.kernRollenSQL=infra/datenbank/bootstrap-kern.sql \
 	  --set datenbank.kernSecretPraefix=fabrik/werk/$(BEISPIEL)/core >"$(WORK)/zentrale-core.yaml"
-	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml "$(WORK)/zentrale.yaml" "$(WORK)/zentrale-core.yaml"
+	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml \
+	  --set coreEnabled=true --set-file datenbank.kernRollenSQL=infra/datenbank/bootstrap-kern.sql \
+	  --set datenbank.kernSecretPraefix=fabrik/werk/$(BEISPIEL)/core \
+	  --set enterpriseDbEnabled=true --set-file datenbank.enterpriseRollenSQL=infra/datenbank/bootstrap-enterprise.sql \
+	  --set datenbank.enterpriseSecretPraefix=fabrik/werk/$(BEISPIEL)/adapter-enterprise-store >"$(WORK)/zentrale-enterprise.yaml"
+	$(PYTHON) tools/ausrollen/render_check.py infra/host/chart/ci/$(BEISPIEL)-values.yaml "$(WORK)/zentrale.yaml" "$(WORK)/zentrale-core.yaml" "$(WORK)/zentrale-enterprise.yaml"
 	@# Every line of the mirror list has a consumer, and every mirror reference of the tree and the renders is a line of it.
 	@# The Zentrale renders once more with the Forgejo admin Job, which the example input leaves out; any CIDR renders it.
 	helm template zentrale --namespace zentrale infra/zentrale -f infra/zentrale/ci/$(BEISPIEL)-values.yaml \
 	  --set forgejoAdmin.enabled=true --set forgejoAdmin.netzCIDR=10.0.0.0/16 >"$(WORK)/zentrale-admin.yaml"
-	$(PYTHON) infra/spiegel/consumers.py infra/spiegel/images.txt $(HOST_GOLDEN) $(HOST_CORE_GOLDEN) "$(WORK)/core-observability.yaml" "$(WORK)"/children/*.yaml "$(WORK)/zentrale-admin.yaml" "$(WORK)/zentrale-core.yaml" \
+	$(PYTHON) infra/spiegel/consumers.py infra/spiegel/images.txt $(HOST_GOLDEN) $(HOST_CORE_GOLDEN) "$(WORK)/core-observability.yaml" "$(WORK)"/children/*.yaml "$(WORK)/zentrale-admin.yaml" "$(WORK)/zentrale-core.yaml" "$(WORK)/zentrale-enterprise.yaml" \
 	  "$(WORK)/second.yaml" "$(WORK)/second-observability.yaml"
 	$(PYTHON) infra/external-secrets/access_check.py $(BEISPIEL) $(HOST_GOLDEN) "$(WORK)/zentrale.yaml"
 	$(PYTHON) infra/host/chart/ci/core_test.py

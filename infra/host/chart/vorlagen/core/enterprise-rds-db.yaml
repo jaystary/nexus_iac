@@ -1,0 +1,334 @@
+{{- /* Standing enterprise DB ExternalSecrets, RDS 5432 CiliumNetworkPolicy egress, zero-ingress NetworkPolicy, and
+     ordered Argo CD Sync hook Jobs (schema-migrate wave 1, optional catalog-sync wave 2) for a declared
+     kind: schema-pg-rds W1 binding adapter (SPEC 4.11, 6.7, 6.11, Issue #119).
+     Waits cleanly via <<rueck:rdsHost>> until spec.core.kernelReady is true (after infra/datenbank and zentrale's
+     datenbank-rollen Job have bootstrapped logical database enterprise, btree_gist, and the four least-privilege roles).
+     Uses Argo CD Sync hooks at waves "1" and "2" (never PreSync) so wave -3 NetworkPolicies, wave -2 ConfigMap/CA,
+     wave -1 SecretStore, and wave 0 ExternalSecrets always land before schema-migrate runs, mirroring
+     infra/host/chart/ci/kernel-contract/templates/migrate.yaml:33-95: restricted PSS, read-only rootfs,
+     non-root 65532, system-ondemand placement, separate owner vs writer vs runtime secrets, and zero RDS master creds. */ -}}
+{{- if .Values.spec.core }}
+{{- $adapters := .Values.spec.core.adapters | default list }}
+{{- $rdsAdapters := list }}
+{{- range $adapter := $adapters }}
+{{- if eq ($adapter.kind | default "") "schema-pg-rds" }}
+{{- $rdsAdapters = append $rdsAdapters $adapter }}
+{{- end }}
+{{- end }}
+{{- if eq (len $rdsAdapters) 1 }}
+{{- $adapter := index $rdsAdapters 0 }}
+{{- $rds := $adapter.rds }}
+{{- $ns := printf "adapter-%s" $adapter.name }}
+{{- $prefix := .Values.installation.labelPrefix }}
+{{- $rdsHost := .Values.rueck.rdsHost | default "<<rueck:rdsHost>>" }}
+{{- $migDeadline := int ($rds.migrationDeadlineSeconds | default 300) }}
+{{- $catDeadline := int ($rds.catalogSyncDeadlineSeconds | default 300) }}
+{{- $adapterImage := printf "%s/spiegel/nexus-v2/schema-pg-adapter@%s" .Values.installation.registry $rds.image.digest }}
+{{- $rawDnsNames := list
+      $rdsHost
+      (printf "%s.%s.svc.cluster.local" $rdsHost $ns)
+      (printf "%s.svc.cluster.local" $rdsHost)
+      (printf "%s.cluster.local" $rdsHost) }}
+{{- $rdsDnsNames := list }}
+{{- range $cand := $rawDnsNames }}
+{{- if le (len $cand) 253 }}
+{{- $rdsDnsNames = append $rdsDnsNames $cand }}
+{{- end }}
+{{- end }}
+{{- $rdsDnsNames = uniq $rdsDnsNames }}
+{{- range $role := list
+      (dict "secret" "enterprise-owner-db" "user" "enterprise_owner")
+      (dict "secret" "enterprise-api-db" "user" "enterprise_api")
+      (dict "secret" "catalog-writer-db" "user" "catalog_writer") }}
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $role.secret }}
+  namespace: {{ $ns | quote }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1126-enterprise-db
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: {{ $role.secret }}
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ $.Values.installation.factory }}
+          fabrik.example.org/installation: {{ $.Values.installation.name }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1126-enterprise-db
+      data:
+        username: {{ $role.user }}
+        password: '{{ `{{ .password }}` }}'
+        url: 'postgresql://{{ $role.user }}:{{ `{{ .password }}` }}@{{ $rdsHost }}:5432/enterprise?sslmode=verify-full'
+  data:
+    - secretKey: password
+      remoteRef:
+        key: {{ printf "%s/%s/%s" $.Values.installation.secretPraefix $ns $role.secret }}
+        property: password
+---
+{{- end }}
+# RDS PostgreSQL TCP 5432 egress (strictly inside the installation VPC CIDR) plus exact L7 DNS resolution of the RDS
+# endpoint hostname for binding-adapter, schema-migrate, and catalog-sync pods of this kind: schema-pg-rds adapter.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: enterprise-rds-egress
+  namespace: {{ $ns | quote }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1126-enterprise-db
+    {{ printf "%s/adapter" $prefix | quote }}: {{ $adapter.name | quote }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $adapter.name | quote }}
+      {{ printf "%s/adapter" $prefix | quote }}: {{ $adapter.name | quote }}
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - binding-adapter
+          - schema-migrate
+          - catalog-sync
+  egress:
+    - toCIDR:
+        - {{ .Values.installation.vpcCidr | quote }}
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            "k8s:k8s-app": kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              {{- range $dnsName := $rdsDnsNames }}
+              - matchName: {{ $dnsName | quote }}
+              {{- end }}
+---
+# Zero-ingress NetworkPolicy for schema-migrate and catalog-sync hook pods (wave -3, matching migrate.yaml:12-31).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "%s-migrate-ingress-deny" $adapter.name | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1126-enterprise-db
+    {{ printf "%s/adapter" $prefix | quote }}: {{ $adapter.name | quote }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $adapter.name | quote }}
+      {{ printf "%s/adapter" $prefix | quote }}: {{ $adapter.name | quote }}
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - schema-migrate
+          - catalog-sync
+  policyTypes:
+    - Ingress
+  ingress: []
+---
+# Ordered Sync schema migration hook Job (wave "1" strictly after wave -3 NetworkPolicies and wave 0 ExternalSecrets;
+# authenticates strictly as enterprise_owner, never enterprise_api or RDS master; mirrors migrate.yaml:33-95).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-schema-migrate" $adapter.name | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/name: schema-migrate
+    app.kubernetes.io/instance: {{ $adapter.name | quote }}
+    app.kubernetes.io/component: migrate
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1126-enterprise-db
+    {{ printf "%s/adapter" $prefix | quote }}: {{ $adapter.name | quote }}
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: {{ $migDeadline }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: schema-migrate
+        app.kubernetes.io/instance: {{ $adapter.name | quote }}
+        app.kubernetes.io/component: migrate
+        fabrik.example.org/agent: bootstrap
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/installation: {{ .Values.installation.name }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1126-enterprise-db
+        {{ printf "%s/adapter" $prefix | quote }}: {{ $adapter.name | quote }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        {{ include "host.basis" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: schema-migrate
+          image: {{ $adapterImage | quote }}
+          imagePullPolicy: IfNotPresent
+          command: [/usr/local/bin/schema-pg-adapter, migrate]
+          env:
+            - name: ADAPTER_PG
+              valueFrom:
+                secretKeyRef:
+                  name: enterprise-owner-db
+                  key: url
+            - name: PGSSLMODE
+              value: verify-full
+            - name: PGSSLROOTCERT
+              value: /etc/adapter-db-ca/ca.pem
+            - name: ENTERPRISE_API_ROLE
+              value: enterprise_api
+            - name: CATALOG_WRITER_ROLE
+              value: catalog_writer
+            - name: SIEGEL_EIGNER_ROLE
+              value: siegel_eigner
+            - name: SCHEMA_BUNDLE_DIR
+              value: /etc/adapter-schema
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: database-ca, mountPath: /etc/adapter-db-ca, readOnly: true}
+            - {name: schema-bundle, mountPath: /etc/adapter-schema, readOnly: true}
+      volumes:
+        - name: database-ca
+          configMap: {name: enterprise-rds-ca, defaultMode: 0444}
+        - name: schema-bundle
+          configMap: {name: {{ $rds.schemaConfigMap | quote }}, defaultMode: 0444}
+{{- if $rds.catalogConfigMap }}
+---
+# Ordered Sync retry-idempotent catalog-sync hook Job (runs strictly after schema-migrate via sync-wave "2",
+# authenticates strictly as catalog_writer NOBYPASSRLS, never enterprise_owner or RDS master).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-catalog-sync" $adapter.name | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/name: catalog-sync
+    app.kubernetes.io/instance: {{ $adapter.name | quote }}
+    app.kubernetes.io/component: catalog-sync
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1126-enterprise-db
+    {{ printf "%s/adapter" $prefix | quote }}: {{ $adapter.name | quote }}
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: {{ $catDeadline }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: catalog-sync
+        app.kubernetes.io/instance: {{ $adapter.name | quote }}
+        app.kubernetes.io/component: catalog-sync
+        fabrik.example.org/agent: bootstrap
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/installation: {{ .Values.installation.name }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1126-enterprise-db
+        {{ printf "%s/adapter" $prefix | quote }}: {{ $adapter.name | quote }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        {{ include "host.basis" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: catalog-sync
+          image: {{ $adapterImage | quote }}
+          imagePullPolicy: IfNotPresent
+          command: [/usr/local/bin/schema-pg-adapter, catalog-sync]
+          env:
+            - name: ADAPTER_PG
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-writer-db
+                  key: url
+            - name: PGSSLMODE
+              value: verify-full
+            - name: PGSSLROOTCERT
+              value: /etc/adapter-db-ca/ca.pem
+            - name: CATALOG_BUNDLE_DIR
+              value: /etc/adapter-catalog
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: database-ca, mountPath: /etc/adapter-db-ca, readOnly: true}
+            - {name: catalog-bundle, mountPath: /etc/adapter-catalog, readOnly: true}
+      volumes:
+        - name: database-ca
+          configMap: {name: enterprise-rds-ca, defaultMode: 0444}
+        - name: catalog-bundle
+          configMap: {name: {{ $rds.catalogConfigMap | quote }}, defaultMode: 0444}
+{{- end }}
+{{- end }}
+{{- end }}

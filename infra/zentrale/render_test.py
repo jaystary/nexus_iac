@@ -240,6 +240,65 @@ class Render(unittest.TestCase):
             self.assertEqual(len(cms), 1, name)
             self.assertIn("bootstrap-kern.sql:", cms[0])
 
+    def test_enterprise_db_enabled_bootstraps_four_roles_and_btree_gist_in_zentrale_hooks(self):
+        kern_sql = (ROOT / "infra" / "datenbank" / "bootstrap-kern.sql").read_text(encoding="utf-8")
+        ent_sql = (ROOT / "infra" / "datenbank" / "bootstrap-enterprise.sql").read_text(encoding="utf-8")
+        for name, docs in self.docs.items():
+            # Standalone renders zero enterprise DB role ExternalSecrets or bootstrap-enterprise.sql.
+            standalone_text = "\n---\n".join(docs)
+            for absent in (
+                "datenbank-rollen-enterprise-owner",
+                "datenbank-rollen-enterprise-api",
+                "datenbank-rollen-catalog-writer",
+                "bootstrap-enterprise.sql",
+            ):
+                self.assertNotIn(absent, standalone_text, name)
+
+            v_ent = values(name)
+            v_ent["coreEnabled"] = True
+            v_ent["enterpriseDbEnabled"] = True
+            v_ent["datenbank"] = dict(
+                v_ent["datenbank"],
+                kernRollenSQL=kern_sql,
+                kernSecretPraefix=f"fabrik/{v_ent['factory']}/{name}/core",
+                enterpriseRollenSQL=ent_sql,
+                enterpriseSecretPraefix=f"fabrik/{v_ent['factory']}/{name}/adapter-enterprise-store",
+            )
+            with_ent = render_values(v_ent)
+            for es_name, key_suffix in (
+                ("datenbank-rollen-enterprise-owner", "enterprise-owner-db"),
+                ("datenbank-rollen-enterprise-api", "enterprise-api-db"),
+                ("datenbank-rollen-catalog-writer", "catalog-writer-db"),
+            ):
+                es = [d for d in with_ent if kind_name(d) == ("ExternalSecret", es_name)]
+                self.assertEqual(len(es), 1, (name, es_name))
+                self.assertIn("helm.sh/hook: pre-install,pre-upgrade", es[0])
+                self.assertIn("hook-succeeded,hook-failed", es[0])
+                self.assertIn("creationPolicy: Owner", es[0])
+                self.assertIn("deletionPolicy: Delete", es[0])
+                self.assertIn(f"fabrik/{v_ent['factory']}/{name}/adapter-enterprise-store/{key_suffix}", es[0])
+            # siegel_eigner is strictly NOLOGIN: zero ExternalSecret or password volume exists for it.
+            self.assertNotIn("datenbank-rollen-siegel-eigner", "\n---\n".join(with_ent), name)
+            jobs = [d for d in with_ent if kind_name(d)[0] == "Job" and kind_name(d)[1].startswith("datenbank-rollen-")]
+            self.assertEqual(len(jobs), 1, name)
+            self.assertIn("bootstrap-enterprise.sql", jobs[0])
+            self.assertIn(":5432:enterprise:", jobs[0])
+            self.assertIn("datenbank-rollen-enterprise-owner", jobs[0])
+            self.assertIn("datenbank-rollen-enterprise-api", jobs[0])
+            self.assertIn("datenbank-rollen-catalog-writer", jobs[0])
+            cms = [d for d in with_ent if kind_name(d)[0] == "ConfigMap" and kind_name(d)[1] == kind_name(jobs[0])[1]]
+            self.assertEqual(len(cms), 1, name)
+            self.assertIn("bootstrap-enterprise.sql:", cms[0])
+            self.assertIn("CREATE EXTENSION IF NOT EXISTS btree_gist;", cms[0])
+
+            # Negative: enterpriseDbEnabled without coreEnabled or with non-adapter prefix fails closed.
+            bad_no_core = dict(v_ent, coreEnabled=False)
+            with self.assertRaises(AssertionError):
+                render_values(bad_no_core)
+            bad_prefix = dict(v_ent, datenbank=dict(v_ent["datenbank"], enterpriseSecretPraefix=f"fabrik/{v_ent['factory']}/{name}/core"))
+            with self.assertRaises(AssertionError):
+                render_values(bad_prefix)
+
     def test_argo_cd_reads_the_declaration_repository_with_its_token(self):
         for name, docs in self.docs.items():
             es = [d for d in docs if kind_name(d) == ("ExternalSecret", "deklaration-repo")]

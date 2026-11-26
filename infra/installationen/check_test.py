@@ -1595,6 +1595,99 @@ class CoreKeys(unittest.TestCase):
             spec["kosten"] = k
         one(self, dup_price_date, "duplicates effective date '2026-11-02'")
 
+    def test_schema_pg_rds_adapter_validation(self):
+        import shutil
+        import tempfile
+
+        self.assertEqual(check.schema_findings(SCHEMA), [])
+
+        valid_rds = {
+            "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64},
+            "schemaConfigMap": "enterprise-schema-bundle",
+            "catalogConfigMap": "enterprise-catalog-bundle",
+            "migrationDeadlineSeconds": 420,
+            "catalogSyncDeadlineSeconds": 360,
+        }
+
+        def add_rds_adapter(spec):
+            spec["core"] = sample_core()
+            spec["core"]["adapterChart"] = {"version": "0.1.0", "digest": "sha256:" + "d" * 64}
+            spec["core"]["adapters"] = [{
+                "name": "enterprise-store",
+                "port": 8443,
+                "kind": "schema-pg-rds",
+                "rds": copy.deepcopy(valid_rds),
+            }]
+
+        self.assertEqual(findings(add_rds_adapter), [])
+
+        def missing_rds_block(spec):
+            add_rds_adapter(spec)
+            spec["core"]["adapters"][0].pop("rds")
+        one(self, missing_rds_block, "rds is required when kind is 'schema-pg-rds'")
+
+        def rds_on_reference_pg(spec):
+            add_rds_adapter(spec)
+            spec["core"]["adapters"][0]["kind"] = "reference-pg"
+        one(self, rds_on_reference_pg, "rds is only allowed when kind is 'schema-pg-rds'")
+
+        def two_rds_adapters(spec):
+            add_rds_adapter(spec)
+            spec["core"]["adapters"].append({
+                "name": "enterprise-two",
+                "port": 8444,
+                "kind": "schema-pg-rds",
+                "rds": copy.deepcopy(valid_rds),
+            })
+        one(self, two_rds_adapters, "at most one may target the shared RDS logical database enterprise")
+
+        def too_long_rds_name(spec):
+            add_rds_adapter(spec)
+            spec["core"]["adapters"][0]["name"] = "a" * 33
+        one(self, too_long_rds_name, "exceeds 32 chars")
+
+        def old_pg_version(spec):
+            add_rds_adapter(spec)
+            spec["datenbank"]["version"] = "17.9"
+        one(self, old_pg_version, "must be PostgreSQL 18 or newer")
+
+        # When external-secrets/eingabe/<inst>.yaml exists, namensraeume must include adapter-<name>.
+        with tempfile.TemporaryDirectory(prefix="nw-rds-es-") as tmp:
+            base = pathlib.Path(tmp)
+            (base / "installationen").mkdir()
+            (base / "konten").mkdir()
+            (base / "external-secrets" / "eingabe").mkdir(parents=True)
+            shutil.copy2(HERE.parent / "konten" / "999988887777.yaml", base / "konten" / "999988887777.yaml")
+            harbor_text = (HERE / "harbor.yaml").read_text(encoding="utf-8")
+            harbor_text += (
+                "    adapterChart:\n"
+                "      version: 0.1.0\n"
+                f"      digest: sha256:{'d' * 64}\n"
+                "    adapters:\n"
+                "      - name: enterprise-store\n"
+                "        port: 8443\n"
+                "        kind: schema-pg-rds\n"
+                "        rds:\n"
+                "          image:\n"
+                "            tag: 0.1.0\n"
+                f"            digest: sha256:{'e' * 64}\n"
+                "          schemaConfigMap: enterprise-schema-bundle\n"
+            )
+            (base / "installationen" / "harbor.yaml").write_text(harbor_text, encoding="utf-8")
+            (base / "external-secrets" / "eingabe" / "harbor.yaml").write_text(
+                "installation: harbor\nnamensraeume:\n  core:\n    - forge-token\n",
+                encoding="utf-8",
+            )
+            found = check.manifest_findings([base / "installationen" / "harbor.yaml"], SCHEMA)
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("namensraeume must include 'adapter-enterprise-store'", found[0])
+
+            (base / "external-secrets" / "eingabe" / "harbor.yaml").write_text(
+                "installation: harbor\nnamensraeume:\n  core:\n    - forge-token\n  adapter-enterprise-store: []\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check.manifest_findings([base / "installationen" / "harbor.yaml"], SCHEMA), [])
+
 
 class HarborExample(unittest.TestCase):
     def test_harbor_and_nordwind_pass_together_and_keep_distinct_data_classes(self):

@@ -62,10 +62,13 @@ locals {
   # instance restored from it to a minute, <installation>-zentrale-<YYYYMMDDHHMM> (spec.datenbank.endpunkt). IAM's ? matches
   # any character, so the pattern allows any twelve; infra/installationen/check.py refuses an installation name with
   # -zentrale-, so no other installation's instance has such a name.
-  rds_master             = try(local.eingabe.rdsMaster, false)
-  has_core               = try(local.spec.core, null) != null
-  kern_views_key_name    = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
-  kern_views_key_version = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
+  rds_master              = try(local.eingabe.rdsMaster, false)
+  has_core                = try(local.spec.core, null) != null
+  enterprise_rds_adapters = local.has_core ? [for a in coalesce(try(local.spec.core.adapters, null), []) : a if try(a.kind, null) == "schema-pg-rds"] : []
+  has_enterprise_db       = length(local.enterprise_rds_adapters) > 0
+  enterprise_adapter_ns   = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null
+  kern_views_key_name     = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
+  kern_views_key_version  = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
   core_gateway_model_secrets = local.has_core ? toset(compact([
     try(local.spec.core.models.hosted.auth.secretName, ""),
     try(local.spec.core.models.selfHosted.auth.secretName, ""),
@@ -163,6 +166,14 @@ data "aws_eks_cluster" "cell" {
       )
       error_message = "With spec.core.models auth.secretName declared, namensraeume must include core-gateway and must not duplicate model secret names in namensraeume, uebernahme, or erzeugen (containers owned declaratively by this root)."
     }
+    precondition {
+      condition     = length(local.enterprise_rds_adapters) <= 1
+      error_message = "At most one spec.core.adapters entry may declare kind: schema-pg-rds for the shared RDS logical database enterprise."
+    }
+    precondition {
+      condition     = !local.has_enterprise_db || contains(keys(local.eingabe.namensraeume), local.enterprise_adapter_ns)
+      error_message = "With a kind: schema-pg-rds adapter declared, namensraeume must include its adapter-<name> namespace."
+    }
   }
 }
 
@@ -230,6 +241,16 @@ resource "aws_iam_policy" "leser" {
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
       Resource = [for n in ["kern-migration-db", "kern-node-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/core/${n}-??????"]
+    }] : [],
+    local.has_enterprise_db && each.key == "zentrale" ? [{
+      # When a kind: schema-pg-rds adapter is declared, the Job datenbank-rollen in namespace zentrale bootstraps
+      # enterprise_owner, enterprise_api, catalog_writer, and NOLOGIN siegel_eigner (bootstrap-enterprise.sql) using its
+      # RDS master access, so neither core nor adapter-<name> ever holds rds!db-*. Scoped strictly to those three DB role
+      # password entries (never adapter-<name>/*).
+      Sid      = "ReadEnterpriseDbRoles"
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+      Resource = [for n in ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/${n}-??????"]
     }] : [],
     local.has_core && each.key == "core" ? [{
       # core/kern-views-key is encrypted under the installation's KMS key (ebs_key_arn); grant kms:Decrypt strictly

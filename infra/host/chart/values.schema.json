@@ -691,7 +691,28 @@
                 "required": ["name", "port"],
                 "properties": {
                   "name": {"type": "string", "minLength": 1, "maxLength": 45, "pattern": "^[a-z]([a-z0-9-]{0,43}[a-z0-9])?$"},
-                  "port": {"type": "integer", "minimum": 1024, "maximum": 65535}
+                  "port": {"type": "integer", "minimum": 1024, "maximum": 65535},
+                  "kind": {"type": "string", "enum": ["reference-pg", "schema-pg", "schema-pg-rds"]},
+                  "rds": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["image", "schemaConfigMap"],
+                    "properties": {
+                      "image": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["tag", "digest"],
+                        "properties": {
+                          "tag": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"},
+                          "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}}
+                        }
+                      },
+                      "schemaConfigMap": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$", "maxLength": 253},
+                      "catalogConfigMap": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$", "maxLength": 253},
+                      "migrationDeadlineSeconds": {"type": "integer", "minimum": 60, "maximum": 1800},
+                      "catalogSyncDeadlineSeconds": {"type": "integer", "minimum": 60, "maximum": 1800}
+                    }
+                  }
                 }
               }
             },

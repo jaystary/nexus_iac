@@ -1757,7 +1757,8 @@ Verify the handover checksums on the build server (`(cd /opt/nexus-kernel/e91d8e
   set -euo pipefail
   I="<installation>"; R="<region>"; KERNEL_DIR="<kernelDir>"
   KERNEL_COMMIT="e91d8e064203493dc288b13484c86234a773a49c"   # exact commit pinned in infra/host/chart/ci/kernel-contract/PIN.json
-  KERNEL_IMAGE_TAR="<kernelImageTar>"   # copied from /opt/nexus-kernel-image/$KERNEL_COMMIT/kernel.tar
+  KERNEL_IMAGE_TAR="<kernelImageTar>"   # copied from handover kernel.tar, or leave empty to retag existing verified ECR digest
+  KERNEL_IMAGE_DIGEST="sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236"
   TOOLCHAIN=$(python3 tools/toolchain/fetch.py --dir)
   export PATH="$TOOLCHAIN/bin:$PATH"
   REGISTRY=$(cd infra/cell && INSTALLATION=$I terragrunt output -raw registry)
@@ -1769,11 +1770,14 @@ Verify the handover checksums on the build server (`(cd /opt/nexus-kernel/e91d8e
   WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
   mkdir -p "$WORK/docker" "$WORK/charts" "$WORK/node-oci"
 
-  tar -xf "$KERNEL_IMAGE_TAR" -C "$WORK/node-oci"
-
   export DOCKER_CONFIG="$WORK/docker"
   aws ecr get-login-password --region "$R" | crane auth login "${REGISTRY%%/*}" -u AWS --password-stdin
-  crane push "$WORK/node-oci" "$REGISTRY/spiegel/nexus-v2/kernel-node:$IMG_TAG"
+  if [ -n "$KERNEL_IMAGE_TAR" ]; then
+    tar -xf "$KERNEL_IMAGE_TAR" -C "$WORK/node-oci"
+    crane push "$WORK/node-oci" "$REGISTRY/spiegel/nexus-v2/kernel-node:$IMG_TAG"
+  else
+    crane copy "$REGISTRY/spiegel/nexus-v2/kernel-node@$KERNEL_IMAGE_DIGEST" "$REGISTRY/spiegel/nexus-v2/kernel-node:$IMG_TAG"
+  fi
 
   helm package "$KERNEL_DIR/kernel/deploy" --destination "$WORK/charts"
   helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/nexus-kernel-$CHART_VER.tgz" "oci://$REGISTRY/spiegel/nexus-v2/charts"

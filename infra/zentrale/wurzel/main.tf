@@ -55,8 +55,11 @@ locals {
 
   chart = "${path.module}/.."
   # cert-manager and gp3 come before Forgejo without Argo CD (infra/installationen/installation.schema.json).
-  grundlage_vor_forgejo = try(local.spec.grundlageVorForgejo, false)
-  has_core              = try(local.spec.core, null) != null
+  grundlage_vor_forgejo   = try(local.spec.grundlageVorForgejo, false)
+  has_core                = try(local.spec.core, null) != null
+  enterprise_rds_adapters = local.has_core ? [for a in coalesce(try(local.spec.core.adapters, null), []) : a if try(a.kind, null) == "schema-pg-rds"] : []
+  has_enterprise_db       = length(local.enterprise_rds_adapters) > 0
+  enterprise_rds_adapter  = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
   # The provider does not see a change inside a local chart; the hash in the release description turns one into a plan.
   chart_sha256 = sha256(join("", [for f in sort(fileset(local.chart, "{Chart.yaml,values.yaml,values.schema.json,templates/*}")) : "${f}=${filesha256("${local.chart}/${f}")}\n" if !endswith(f, ".terragrunt-source-manifest")]))
 
@@ -109,6 +112,15 @@ locals {
         kernSecretPraefix = "fabrik/${local.spec.factory}/${local.name}/core"
       }
     })] : [],
+    # When a spec.core.adapters entry declares kind: schema-pg-rds, bootstrap logical database enterprise (with
+    # btree_gist) and its four least-privilege roles inside zentrale's existing datenbank-rollen Job (Issue #119).
+    local.has_enterprise_db ? [yamlencode({
+      enterpriseDbEnabled = true
+      datenbank = {
+        enterpriseRollenSQL     = file("${path.module}/../../datenbank/bootstrap-enterprise.sql")
+        enterpriseSecretPraefix = "fabrik/${local.spec.factory}/${local.name}/adapter-${local.enterprise_rds_adapter.name}"
+      }
+    })] : [],
     # The Job reaches RDS in the installation's network (spec.netz.cidr); the API server by Cilium's entity.
     try(local.eingabe.forgejoAdmin, false) ? [yamlencode({ forgejoAdmin = {
       enabled  = true
@@ -147,6 +159,10 @@ data "aws_eks_cluster" "cell" {
     precondition {
       condition     = !var.abbau || var.endet
       error_message = "abbau is true only for a throw-away installation (endet = true)."
+    }
+    precondition {
+      condition     = length(local.enterprise_rds_adapters) <= 1
+      error_message = "At most one spec.core.adapters entry may declare kind: schema-pg-rds for the shared RDS logical database enterprise."
     }
     postcondition {
       condition     = !self.vpc_config[0].endpoint_public_access
@@ -414,6 +430,197 @@ resource "terraform_data" "kern_db_secrets" {
   }
 }
 
+# When a spec.core.adapters entry declares kind: schema-pg-rds, datenbank-rollen's pre-install/pre-upgrade
+# ExternalSecrets read adapter-<name>/{enterprise-owner-db,enterprise-api-db,catalog-writer-db}, which
+# Application/host's PushSecrets write asynchronously after infra/cell-addons applies. Wait metadata-only via
+# describe-secret (never reading secret values) before Helm runs the hook. Zero resources when absent.
+resource "terraform_data" "enterprise_db_secrets" {
+  count = local.has_enterprise_db ? 1 : 0
+
+  triggers_replace = [
+    local.chart_sha256,
+    try(local.eingabe.rotation, 0),
+    sha256(jsonencode(local.zentrale_values)),
+    local.zentrale_release.timeout,
+    local.zentrale_release.max_history,
+    local.zentrale_release.replace,
+    local.zentrale_release.wait_for_jobs,
+  ]
+
+  input = {
+    account = local.spec.account
+    region  = local.spec.region
+    prefix  = "fabrik/${local.spec.factory}/${local.name}/adapter-${local.enterprise_rds_adapter.name}"
+    secrets = ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"]
+  }
+
+  provisioner "local-exec" {
+    interpreter = ["/bin/sh", "-c"]
+    environment = {
+      AWS_PAGER                           = ""
+      AWS_CLI_AUTO_PROMPT                 = "off"
+      AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = "true"
+      ACCOUNT                             = self.input.account
+      REGION                              = self.input.region
+      PREFIX                              = self.input.prefix
+      SECRETS                             = join(" ", self.input.secrets)
+    }
+    command = <<-EOT
+      set -efu
+      TIMEOUT="$${ENTERPRISE_DB_WAIT_TIMEOUT:-300}"
+      INTERVAL="$${ENTERPRISE_DB_WAIT_INTERVAL:-5}"
+      ACCOUNT="$${ACCOUNT:-}"
+      REGION="$${REGION:-}"
+      PREFIX="$${PREFIX:-}"
+      SECRETS="$${SECRETS:-}"
+
+      if [ -z "$ACCOUNT" ] || [ -z "$REGION" ] || [ -z "$PREFIX" ] || [ -z "$SECRETS" ]; then
+        printf 'enterprise-db-secrets wait: ACCOUNT, REGION, PREFIX, and SECRETS must be non-empty\n' >&2
+        exit 1
+      fi
+      case "$TIMEOUT" in
+        ''|*[!0-9]*|0?*)
+          printf 'enterprise-db-secrets wait: ENTERPRISE_DB_WAIT_TIMEOUT must be a non-negative decimal integer without leading zeros, got %s\n' "$TIMEOUT" >&2
+          exit 1
+          ;;
+      esac
+      case "$INTERVAL" in
+        ''|*[!0-9]*|0*)
+          printf 'enterprise-db-secrets wait: ENTERPRISE_DB_WAIT_INTERVAL must be a positive decimal integer without leading zeros, got %s\n' "$INTERVAL" >&2
+          exit 1
+          ;;
+      esac
+
+      tmpdir=$(mktemp -d)
+      cleanup() { rm -rf "$tmpdir"; }
+      trap cleanup EXIT
+      trap 'cleanup; exit 130' INT
+      trap 'cleanup; exit 143' TERM
+
+      start=$(date +%s)
+      deadline=$((start + TIMEOUT))
+
+      while :; do
+        pending=""
+        ready=""
+        for name in $SECRETS; do
+          id="$PREFIX/$name"
+          out_file="$tmpdir/out"
+          err_file="$tmpdir/err"
+          rc=0
+          aws secretsmanager describe-secret \
+            --region "$REGION" \
+            --secret-id "$id" \
+            --output json >"$out_file" 2>"$err_file" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            if grep -Fq '(ResourceNotFoundException)' "$err_file"; then
+              pending="$${pending:+$pending, }$id (not found)"
+              continue
+            fi
+            if grep -Fq \
+              -e '(ThrottlingException)' \
+              -e '(InternalServiceError)' \
+              -e 'ServiceUnavailable' \
+              -e 'Service Unavailable' "$err_file" || {
+                [ "$rc" -eq 255 ] && grep -Fq \
+                  -e 'Could not connect to the endpoint URL' \
+                  -e 'Connect timeout' \
+                  -e 'Read timeout' \
+                  -e 'Read timed out' \
+                  -e 'ConnectTimeoutError' \
+                  -e 'ReadTimeoutError' \
+                  -e 'Connection was closed before we received a valid response' \
+                  -e 'EndpointConnectionError' \
+                  -e 'ConnectionClosedError' "$err_file"
+              }; then
+              err_msg=$(LC_ALL=C tr '\n' ' ' <"$err_file")
+              pending="$${pending:+$pending, }$id (transient AWS error: $err_msg)"
+              continue
+            fi
+            err_msg=$(LC_ALL=C tr '\n' ' ' <"$err_file")
+            printf 'enterprise-db-secrets wait: aws secretsmanager describe-secret failed for %s (exit %s): %s\n' \
+              "$id" "$rc" "$err_msg" >&2
+            exit 1
+          fi
+          p_rc=0
+          status=$(python3 -c '
+      import json, sys
+      region, account, secret_id = sys.argv[1], sys.argv[2], sys.argv[3]
+      try:
+          doc = json.load(sys.stdin)
+      except Exception as exc:
+          print(f"invalid_json:{exc}")
+          sys.exit(2)
+      if not isinstance(doc, dict):
+          print("invalid_json:expected object")
+          sys.exit(2)
+      arn = doc.get("ARN")
+      want_prefix = f"arn:aws:secretsmanager:{region}:{account}:secret:{secret_id}-"
+      if not isinstance(arn, str) or not arn.startswith(want_prefix):
+          print(f"invalid_response:unexpected ARN {arn!r}")
+          sys.exit(2)
+      name = doc.get("Name")
+      if name != secret_id:
+          print(f"invalid_response:unexpected Name {name!r}")
+          sys.exit(2)
+      deleted = doc.get("DeletedDate")
+      if deleted is not None and deleted != "":
+          print(f"deleted:{deleted}")
+          sys.exit(0)
+      stages = doc.get("VersionIdsToStages")
+      if isinstance(stages, dict) and any(
+          isinstance(v, list) and "AWSCURRENT" in v for v in stages.values()
+      ):
+          print("ready")
+          sys.exit(0)
+      print("no_current")
+      ' "$REGION" "$ACCOUNT" "$id" <"$out_file") || p_rc=$?
+          if [ "$p_rc" -ne 0 ]; then
+            printf 'enterprise-db-secrets wait: invalid describe-secret metadata for %s: %s\n' "$id" "$status" >&2
+            exit 1
+          fi
+          case "$status" in
+            ready)
+              ready="$${ready:+$ready }$id"
+              ;;
+            deleted:*)
+              printf 'enterprise-db-secrets wait: secret %s is scheduled for deletion (DeletedDate=%s); restore or force-delete it and ensure Application/host syncs PushSecret/%s\n' \
+                "$id" "$${status#deleted:}" "$name" >&2
+              exit 1
+              ;;
+            no_current)
+              pending="$${pending:+$pending, }$id (no AWSCURRENT version)"
+              ;;
+            *)
+              printf 'enterprise-db-secrets wait: unexpected metadata status for %s: %s\n' "$id" "$status" >&2
+              exit 1
+              ;;
+          esac
+        done
+
+        if [ -z "$pending" ]; then
+          printf 'enterprise-db-secrets ready: %s\n' "$ready"
+          exit 0
+        fi
+
+        now=$(date +%s)
+        if [ "$now" -ge "$deadline" ]; then
+          printf 'enterprise-db-secrets wait timed out after %ss; still missing or not ready: %s. Verify Application/host has synced the enterprise DB PushSecrets before applying infra/zentrale/wurzel.\n' \
+            "$TIMEOUT" "$pending" >&2
+          exit 1
+        fi
+
+        rem=$((deadline - now))
+        if [ "$rem" -lt "$INTERVAL" ]; then
+          sleep "$rem"
+        else
+          sleep "$INTERVAL"
+        fi
+      done
+    EOT
+  }
+}
+
 resource "helm_release" "zentrale" {
   name      = "zentrale"
   namespace = "zentrale"
@@ -426,7 +633,7 @@ resource "helm_release" "zentrale" {
   replace          = local.zentrale_release.replace
   max_history      = local.zentrale_release.max_history
   timeout          = local.zentrale_release.timeout
-  depends_on       = [terraform_data.kern_db_secrets]
+  depends_on       = [terraform_data.kern_db_secrets, terraform_data.enterprise_db_secrets]
   lifecycle {
     precondition {
       condition     = !var.abbau

@@ -1,0 +1,169 @@
+{{- /* Namespace, Secrets Manager access, generated enterprise DB role credentials, and public RDS CA ConfigMap
+     for a declared kind: schema-pg-rds W1 binding adapter (SPEC 4.11, 6.7, 6.8, Issue #119).
+     Rendered strictly when spec.core.adapters[] contains a kind: schema-pg-rds entry (at most one per installation).
+     Separate passwords for enterprise_owner (schema-migrate), enterprise_api (runtime adapter), and catalog_writer
+     (catalog-sync); siegel_eigner is strictly NOLOGIN with zero credentials. PushSecret IfNotExists preserves existing
+     passwords across rebuilds; RDS master credentials never leave namespace zentrale. */ -}}
+{{- if .Values.spec.core }}
+{{- $adapters := .Values.spec.core.adapters | default list }}
+{{- $rdsAdapters := list }}
+{{- range $adapter := $adapters }}
+{{- $kind := $adapter.kind | default "" }}
+{{- if eq $kind "schema-pg-rds" }}
+{{- if empty $adapter.rds }}
+{{- fail (printf "spec.core.adapters[%s].rds is required when kind is schema-pg-rds" $adapter.name) }}
+{{- end }}
+{{- $rdsAdapters = append $rdsAdapters $adapter }}
+{{- else if not (empty $adapter.rds) }}
+{{- fail (printf "spec.core.adapters[%s].rds is only allowed when kind is schema-pg-rds" $adapter.name) }}
+{{- end }}
+{{- end }}
+{{- if gt (len $rdsAdapters) 1 }}
+{{- fail "spec.core.adapters may declare at most one kind: schema-pg-rds adapter for the shared RDS database enterprise" }}
+{{- end }}
+{{- if eq (len $rdsAdapters) 1 }}
+{{- $adapter := index $rdsAdapters 0 }}
+{{- $ns := printf "adapter-%s" $adapter.name }}
+{{- if gt (len $ns) 40 }}
+{{- fail (printf "adapter namespace %q exceeds 40 characters required by infra/external-secrets" $ns) }}
+{{- end }}
+{{- $esoRoleName := printf "%s-eso-%s" .Values.installation.name $ns }}
+{{- if gt (len $esoRoleName) 64 }}
+{{- fail (printf "ESO IAM role name %q exceeds AWS's 64-character limit" $esoRoleName) }}
+{{- end }}
+{{- $prefix := .Values.installation.labelPrefix }}
+{{- $psaVer := printf "v%s" .Values.spec.kubernetes.minor }}
+{{- $rdsCa := .Values.rueck.rdsCa | default "<<rueck:rdsCa>>" }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    {{ printf "%s/installation" $prefix | quote }}: {{ .Values.installation.name | quote }}
+    {{ printf "%s/adapter" $prefix | quote }}: {{ $adapter.name | quote }}
+    {{ printf "%s/adapter-kind" $prefix | quote }}: schema-pg-rds
+    {{ printf "%s/role" $prefix | quote }}: binding-adapter
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: {{ $psaVer | quote }}
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: {{ $psaVer | quote }}
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: {{ $psaVer | quote }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-secrets
+  namespace: {{ $ns | quote }}
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.installation.konto }}:role/{{ $esoRoleName }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: external-secrets-token
+  namespace: {{ $ns | quote }}
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [external-secrets]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: external-secrets-token
+  namespace: {{ $ns | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: external-secrets-token
+subjects:
+  - kind: ServiceAccount
+    name: external-secrets
+    namespace: external-secrets
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: secrets-manager
+  namespace: {{ $ns | quote }}
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+{{- if include "eintrag.speicherLoescht" (list . $ns "enterprise-owner-db" "enterprise-api-db" "catalog-writer-db") }}
+      secretsManager: {forceDeleteWithoutRecovery: true}
+{{- end }}
+      region: {{ .Values.installation.region }}
+      auth:
+        jwt:
+          serviceAccountRef:
+            name: external-secrets
+{{- range $role := list
+      (dict "secret" "enterprise-owner-db" "user" "enterprise_owner")
+      (dict "secret" "enterprise-api-db" "user" "enterprise_api")
+      (dict "secret" "catalog-writer-db" "user" "catalog_writer") }}
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: {{ $role.secret }}
+  namespace: {{ $ns | quote }}
+spec:
+  length: 43
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata:
+  name: {{ $role.secret }}
+  namespace: {{ $ns | quote }}
+spec:
+  refreshInterval: 1h
+  updatePolicy: IfNotExists
+  deletionPolicy: {{ include "eintrag.loeschen" (list $ $ns $role.secret) }}
+  secretStoreRefs:
+    - kind: SecretStore
+      name: secrets-manager
+  selector:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
+      name: {{ $role.secret }}
+  template:
+    engineVersion: v2
+    data:
+      username: {{ $role.user }}
+      password: '{{ `{{ .password }}` }}'
+  dataTo:
+    - storeRef:
+        name: secrets-manager
+        kind: SecretStore
+      remoteKey: {{ printf "%s/%s/%s" $.Values.installation.secretPraefix $ns $role.secret }}
+      conversionStrategy: None
+{{- end }}
+---
+# Public regional AWS RDS CA bundle (zero private keys or credentials) for verify-full TLS connections to database enterprise.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: enterprise-rds-ca
+  namespace: {{ $ns | quote }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1126-enterprise-db
+data:
+  ca.pem: |
+{{ $rdsCa | trim | indent 4 }}
+{{- end }}
+{{- end }}

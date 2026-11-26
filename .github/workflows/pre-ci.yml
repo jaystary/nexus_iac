@@ -17,7 +17,7 @@ concurrency:
 jobs:
   pre-ci:
     runs-on: [self-hosted, nexus-build]
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,3 +28,34 @@ jobs:
       # keeps it outside the checkout.
       - run: git clean -ffdx
       - run: make pre-ci
+      - name: Live PG18 enterprise DB bootstrap proof
+        run: |
+          set -euo pipefail
+          PG_IMAGE=$(awk '/^ghcr\.io\/cloudnative-pg\/postgresql:18\./ {print; exit}' infra/spiegel/images.txt)
+          test -n "$PG_IMAGE"
+          CID="niac1-pg18-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-$$"
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then docker logs "$CID" 2>&1 || true; fi; docker rm -fv "$CID" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$CID" --network=none \
+            -v "$PWD:/work:ro" \
+            "$PG_IMAGE" \
+            bash -c '
+              set -euo pipefail
+              printf "%s\n" "BootstrapSuper18" > /tmp/pwfile
+              chmod 0600 /tmp/pwfile
+              initdb -D /tmp/pgdata -U postgres --auth-local=trust --auth-host=scram-sha-256 --pwfile=/tmp/pwfile >/dev/null
+              rm -f /tmp/pwfile
+              exec postgres -D /tmp/pgdata -c listen_addresses=127.0.0.1 -p 5432 -c unix_socket_directories=/tmp -c password_encryption=scram-sha-256
+            ' >/dev/null
+          for _ in $(seq 1 60); do
+            if docker exec "$CID" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
+          docker exec "$CID" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null
+          docker exec "$CID" psql -X -v ON_ERROR_STOP=1 -h /tmp -U postgres -d postgres \
+            -c "CREATE ROLE rds_master_sim LOGIN NOSUPERUSER CREATEDB CREATEROLE INHERIT PASSWORD 'MasterPass18';"
+          NIAC1_PG18_CONTAINER="$CID" \
+          NIAC1_PG18_EXPECT_NON_SUPERUSER=1 \
+          NIAC1_PG18_URL="postgresql://rds_master_sim:MasterPass18@127.0.0.1:5432/postgres" \
+          python3 infra/datenbank/bootstrap_enterprise_test.py -v
