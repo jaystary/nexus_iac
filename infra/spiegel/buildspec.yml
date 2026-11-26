@@ -1,0 +1,28 @@
+# The copy of make spiegel, run by the CodeBuild project <installation>-spiegel of infra/cell inside AWS. Each line of the
+# list goes to exactly one worker and is skipped when the registry already holds its digest. Every variable but ERWARTET
+# is the project's, written by infra/cell from infra/spiegel/images.txt and tools/toolchain/versions.json.
+version: 0.2
+env:
+  shell: bash
+phases:
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        [ "${ERWARTET:-}" = "$LISTE_SHA256" ] || { echo "spiegel: the project holds another images.txt; apply infra/cell from this checkout first" >&2; exit 1; }
+        curl --fail --silent --show-error --location --output /tmp/crane.tgz "$CRANE_URL"
+        echo "$CRANE_SHA256  /tmp/crane.tgz" | sha256sum --check --quiet
+        tar -xzf /tmp/crane.tgz -C /usr/local/bin crane
+        aws ecr get-login-password --region "$AWS_REGION" | crane auth login "${REGISTRY%%/*}" -u AWS --password-stdin
+        kopie() {
+          local src=$1 digest=${1##*@} dst="$REGISTRY/spiegel/${1%@*}"
+          if [ "$(crane digest "$dst" 2>/dev/null)" = "$digest" ]; then echo "present $dst"; return; fi
+          crane copy "$src" "$dst"
+          [ "$(crane digest "$dst")" = "$digest" ] || { echo "digest mismatch for $dst" >&2; return 1; }
+          echo "copied  $dst"
+        }
+        export -f kopie
+        export REGISTRY
+        start=$(date +%s)
+        printf '%s\n' $LISTE | xargs -P "$PARALLEL" -n 1 bash -c 'kopie "$0"'
+        echo "spiegel: $(wc -w <<<"$LISTE") lines in $(( $(date +%s) - start )) s"

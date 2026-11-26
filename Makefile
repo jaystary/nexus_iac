@@ -218,12 +218,21 @@ abbauen: toolchain
 	  "last) are NOT destroyed and still cost money. Fix the cause, run make abbauen again, then count what is left with" \
 	  "tools/ausrollen/ausserhalb-iac.md, Teardown of an installation, step 6." >&2; exit 1; }
 
-# Copies the charts without OCI upstream, this checkout's host and observability charts and the images of
-# infra/spiegel/images.txt into the installation's registry, after infra/cell is applied. The digests printed for
-# paket/host-chart and paket/observability are spec.host.chart.digest and spec.host.observability.digest.
+# Copies the charts without OCI upstream and this checkout's host and observability charts into the installation's
+# registry, then starts the CodeBuild project of infra/cell, which copies the images of infra/spiegel/images.txt inside
+# AWS, and prints its log; after infra/cell is applied from this checkout. The digests printed for paket/host-chart and
+# paket/observability are spec.host.chart.digest and spec.host.observability.digest.
 spiegel: toolchain
 	@test -n "$(INSTALLATION)" || { echo "usage: make $@ INSTALLATION=<installation>" >&2; exit 2; }
-	@set -eu; registry=$$(cd infra/cell && terragrunt output -raw registry); \
+	@set -eu; registry=$$(cd infra/cell && terragrunt output -raw registry); projekt=$$(cd infra/cell && terragrunt output -raw spiegel_projekt); \
 	  region=$$($(PYTHON) -c 'import sys; sys.path.insert(0, "infra/installationen"); import check; print(check.parse_yaml(open(sys.argv[1]).read())["spec"]["region"])' "infra/installationen/$(INSTALLATION).yaml"); \
+	  $(PYTHON) infra/spiegel/age.py infra/spiegel/images.txt >/dev/null; \
 	  for chart in vcluster spire host observability; do infra/spiegel/chart-oci.sh "$$registry" $$chart; done; \
-	  infra/spiegel.sh "$$registry" "$$region"
+	  liste=$$($(PYTHON) -c 'import hashlib, sys; l = [x.strip() for x in open(sys.argv[1]).read().split("\n")]; print(hashlib.sha256(" ".join(x for x in l if x and not x.startswith("#")).encode()).hexdigest())' infra/spiegel/images.txt); \
+	  id=$$(aws codebuild start-build --region "$$region" --project-name "$$projekt" --query build.id --output text \
+	    --environment-variables-override "name=ERWARTET,value=$$liste,type=PLAINTEXT"); \
+	  echo "spiegel: build $$id started $$(date -u +%H:%M:%S)"; \
+	  while :; do status=$$(aws codebuild batch-get-builds --region "$$region" --ids "$$id" --query 'builds[0].buildStatus' --output text); \
+	    [ "$$status" != IN_PROGRESS ] && break; sleep 20; done; \
+	  aws logs tail --region "$$region" "/aws/codebuild/$$projekt" --log-stream-names "$${id#*:}" --since 1d --format short; \
+	  echo "spiegel: build $$status $$(date -u +%H:%M:%S)"; [ "$$status" = SUCCEEDED ]
