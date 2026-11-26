@@ -331,8 +331,8 @@ def sample_core():
             "storage": {"name": "workspace-storage", "unit": "gib-h"},
             "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
         },
-        "kernelChart": {"commit": check.kernel_pin_commit(), "version": "0.2.2", "digest": "sha256:" + "a" * 64},
-        "kernelImage": {"tag": "0.2.2-84a131f", "digest": "sha256:" + "b" * 64},
+        "kernelChart": {"commit": check.kernel_pin_commit(), "version": "0.2.3", "digest": "sha256:" + "a" * 64},
+        "kernelImage": {"tag": "0.2.3-e91d8e0", "digest": "sha256:" + "b" * 64},
         "keyList": {
             "digest": "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4",
             "list": {
@@ -370,6 +370,37 @@ class CoreKeys(unittest.TestCase):
             spec["core"] = sample_core()
             spec["core"]["kernelChart"]["commit"] = "60f28c5"
         one(self, short_commit, "$.spec.core.kernelChart.commit")
+
+    def test_kernel_modules_configmaps_validated(self):
+        def empty_modules(spec):
+            spec["core"] = sample_core()
+            spec["core"]["modules"] = {"configMaps": []}
+        self.assertEqual(findings(empty_modules), [])
+
+        def valid_modules(spec):
+            spec["core"] = sample_core()
+            spec["core"]["modules"] = {"configMaps": ["enterprise-modules-00", "enterprise-modules.v1"]}
+        self.assertEqual(findings(valid_modules), [])
+
+        def dup_modules(spec):
+            spec["core"] = sample_core()
+            spec["core"]["modules"] = {"configMaps": ["enterprise-modules-00", "enterprise-modules-00"]}
+        one(self, dup_modules, "$.spec.core.modules.configMaps")
+
+        def bad_module_name(spec):
+            spec["core"] = sample_core()
+            spec["core"]["modules"] = {"configMaps": ["Bad_Module"]}
+        one(self, bad_module_name, "$.spec.core.modules.configMaps[0]")
+
+        def extra_modules_field(spec):
+            spec["core"] = sample_core()
+            spec["core"]["modules"] = {"configMaps": [], "extra": True}
+        one(self, extra_modules_field, "additional properties 'extra' not allowed")
+
+        def missing_configmaps_field(spec):
+            spec["core"] = sample_core()
+            spec["core"]["modules"] = {}
+        one(self, missing_configmaps_field, "missing property 'configMaps'")
 
     def test_spiffe_paths_forbid_stream_prefix_and_collision(self):
         def set_stream(spec):

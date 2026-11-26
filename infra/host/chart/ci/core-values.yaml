@@ -21,11 +21,11 @@ spec:
         name: workspace-own-node
         unit: node-s
     kernelChart:
-      commit: 84a131fefdb4e421f5f71ba495c3fcd6a28383c1
-      version: 0.2.2
+      commit: e91d8e064203493dc288b13484c86234a773a49c
+      version: 0.2.3
       digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     kernelImage:
-      tag: 0.2.2-84a131f
+      tag: 0.2.3-e91d8e0
       digest: sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236
     # AWS KMS Ed25519 signing under EKS Pod Identity (nexus_v2@1dc0962 N60, Issue #45 / #73): spec.core.keyList
     # and spec.core.signer.kinds omitted so the public key flows from infra/datenbank and the chart default kinds

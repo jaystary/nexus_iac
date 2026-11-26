@@ -160,7 +160,7 @@ class BaseWorkloads(unittest.TestCase):
         self.assertEqual(apps["spire"]["spec"]["source"]["helm"]["valuesObject"]["spire-server"]["nodeSelector"], BASIS)
 
     def test_kernel_is_placed_natively_by_chart_without_mutating_policy(self):
-        # nexus-kernel 0.2.2 (#248) renders native nodeSelector and topologySpreadConstraints directly on Deployment
+        # nexus-kernel >= 0.2.2 renders native nodeSelector and topologySpreadConstraints directly on Deployment
         # and migration Job; MutatingAdmissionPolicy/basis-platz-core is retired from the host chart (docs/SPEC.md 4.1).
         for golden in ("nordwind-golden.yaml", "core-golden.yaml"):
             self.assertFalse(
@@ -180,7 +180,7 @@ class BaseWorkloads(unittest.TestCase):
             rendered = render_helm(chart, "core", values)
         workloads = [d for d in rendered if d["kind"] in WORKLOADS]
         self.assertEqual(sorted(d["kind"] for d in workloads), ["Deployment", "Job"])
-        self.assert_placed(workloads, "nexus-kernel 0.2.2")
+        self.assert_placed(workloads, "nexus-kernel 0.2.3")
         node_doc = next(d for d in workloads if d["kind"] == "Deployment")
         node_spec = pod_spec(node_doc)
         self.assertTrue(hostname_spread(node_spec), "kernel node Deployment lacks hostname spread")

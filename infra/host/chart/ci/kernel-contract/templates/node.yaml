@@ -217,6 +217,11 @@ spec:
             {{- if .Values.objectStore.roots }}
             - {name: object-store-roots, mountPath: /etc/nexus/object-store, readOnly: true}
             {{- end }}
+            {{- with .Values.modules }}
+            {{- if .configMaps }}
+            - {name: modules, mountPath: /var/run/nexus/modules, readOnly: true}
+            {{- end }}
+            {{- end }}
       volumes:
         {{- if $split }}
         - name: input
@@ -264,6 +269,17 @@ spec:
         {{- if .Values.objectStore.roots }}
         - name: object-store-roots
           configMap: {name: {{ .Values.objectStore.roots | quote }}}
+        {{- end }}
+        {{- with .Values.modules }}
+        {{- if .configMaps }}
+        - name: modules
+          projected:
+            defaultMode: 0444
+            sources:
+              {{- range .configMaps }}
+              - configMap: {name: {{ . | quote }}, optional: false}
+              {{- end }}
+        {{- end }}
         {{- end }}
 {{- if .Values.spire.helper }}
 ---

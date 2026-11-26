@@ -355,11 +355,11 @@ class InstallationRootTests(unittest.TestCase):
                 "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
             },
             "kernelChart": {
-                "commit": "84a131fefdb4e421f5f71ba495c3fcd6a28383c1",
-                "version": "0.2.2",
+                "commit": "e91d8e064203493dc288b13484c86234a773a49c",
+                "version": "0.2.3",
                 "digest": "sha256:" + "a" * 64,
             },
-            "kernelImage": {"tag": "0.2.2-84a131f", "digest": "sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236"},
+            "kernelImage": {"tag": "0.2.3-e91d8e0", "digest": "sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236"},
             "signer": {"kms": True, "key": "node-1"},
         }
         return self._render_manifest_inputs(manifest)
@@ -531,11 +531,11 @@ class InstallationRootTests(unittest.TestCase):
                 "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
             },
             "kernelChart": {
-                "commit": "84a131fefdb4e421f5f71ba495c3fcd6a28383c1",
-                "version": "0.2.2",
+                "commit": "e91d8e064203493dc288b13484c86234a773a49c",
+                "version": "0.2.3",
                 "digest": "sha256:" + "a" * 64,
             },
-            "kernelImage": {"tag": "0.2.2-84a131f", "digest": "sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236"},
+            "kernelImage": {"tag": "0.2.3-e91d8e0", "digest": "sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236"},
             "signer": {"kms": True, "key": "node-1"},
             "adapterChart": {"version": "0.1.0", "digest": "sha256:" + "d" * 64},
             "adapters": [
@@ -697,7 +697,7 @@ class InstallationRootTests(unittest.TestCase):
         )
 
     def test_budgets_configuration_renders_and_validates_against_pinned_schema(self):
-        """Optional spec.workspaces.budgets emits installation.budgets cleanly and passes pinned 130b155 schema."""
+        """Optional spec.workspaces.budgets emits installation.budgets cleanly and passes pinned layer schema."""
         manifest_min = second_installation_manifest()
         manifest_min["spec"]["workspaces"]["budgets"] = {"required": True}
         rc, rendered, err = render_with_tofu(self.tofu, self._render_manifest_inputs(manifest_min))
