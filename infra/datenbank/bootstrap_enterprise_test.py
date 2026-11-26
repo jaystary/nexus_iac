@@ -3,20 +3,25 @@
 
 Always runs offline checks:
 - infra/datenbank/bootstrap-enterprise.sql syntax/contract invariants (client-side \\password order, zero plaintext
-  passwords, NOLOGIN PASSWORD NULL on siegel_eigner, NOBYPASSRLS on all four roles, \\connect enterprise,
-  CREATE EXTENSION IF NOT EXISTS btree_gist, and DO $verify$ assertions);
-- infra/datenbank/main.tf validates cleanly with the real pinned OpenTofu binary against a manifest declaring a
-  kind: schema-pg-rds adapter and exposes output "enterprise_database" without holding credentials.
+  passwords, NOLOGIN PASSWORD NULL on siegel_eigner, WITH INHERIT FALSE, SET TRUE, ADMIN FALSE, cross-DB REVOKE
+  CONNECT, REVOKE CREATE ON SCHEMA public, pre-login DO $verify$ checking ownership/grants/DELETE/TRUNCATE BEFORE
+  \\password + LOGIN, and post-login DO $verify_logins$);
+- real pinned OpenTofu validate + console evaluation against a manifest declaring MIXED heterogeneous
+  spec.core.adapters[] ([{name, port}, {name, port, kind: "schema-pg-rds", rds: {...}}]) across infra/datenbank,
+  infra/external-secrets, infra/zentrale/wurzel, and infra/cell-addons (catching heterogeneous tuple coalesce() bugs).
 
-When NIAC1_PG18_URL (a PostgreSQL 18 superuser/rds_superuser connection URL pointing at database postgres) is set,
+When NIAC1_PG18_URL (a PostgreSQL 18 superuser/rds_superuser connection URL pointing at database postgres) is set
+— guarded strictly by NIAC1_PG18_CONTAINER or (NIAC1_PG18_ALLOW_DESTRUCTIVE=1 + loopback host + empty cluster) —
 also runs the live local PG18 integration proof:
 - executes bootstrap.sql, bootstrap-kern.sql, and bootstrap-enterprise.sql twice (proving strict idempotency);
 - verifies btree_gist is installed in database enterprise and enforces a real bitemporal GiST EXCLUDE constraint;
-- verifies enterprise_owner owns database enterprise and can SET ROLE siegel_eigner to transfer SECURITY DEFINER
-  function ownership without RDS master credentials;
+- verifies enterprise_owner owns database enterprise and can SET LOCAL ROLE siegel_eigner without RDS master creds;
 - verifies enterprise_api and catalog_writer have rolcanlogin = true, rolbypassrls = false, rolsuper = false,
-  rolcreatedb = false, rolcreaterole = false, zero membership in enterprise_owner/siegel_eigner, and zero DELETE
-  grants (confirming DELETE fails with permission denied even on tables where SELECT/INSERT/UPDATE are granted);
+  rolcreatedb = false, rolcreaterole = false, zero membership in enterprise_owner/siegel_eigner, and zero
+  DELETE/TRUNCATE grants;
+- proves FORCE ROW LEVEL SECURITY filters rows for both enterprise_api and catalog_writer (NOBYPASSRLS proven live);
+- proves drifted privileges (ADMIN TRUE, role-to-role membership, cross-DB CONNECT, public CREATE) are repaired on
+  rerun, while drifted DELETE or TRUNCATE grants fail closed BEFORE rotating passwords or mutating LOGIN;
 - verifies siegel_eigner has rolcanlogin = false, rolbypassrls = false, rolsuper = false, and cannot log in.
 """
 
@@ -50,12 +55,12 @@ def _replace_db_and_creds(base_url, dbname, user=None, password=None):
 def _run_psql(url, *, sql_file=None, sql_cmd=None, stdin_text=None):
     container = os.environ.get("NIAC1_PG18_CONTAINER")
     if container:
-        cmd = ["docker", "exec", "-i", container, "psql", "-X", "-v", "ON_ERROR_STOP=1", "-At", url]
+        cmd = ["docker", "exec", "-i", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-At", url]
         if sql_file is not None:
             rel = pathlib.Path(sql_file).resolve().relative_to(ROOT).as_posix()
             cmd += ["-f", f"/work/{rel}"]
     else:
-        cmd = ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-At", url]
+        cmd = ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-At", url]
         if sql_file is not None:
             cmd += ["-f", str(sql_file)]
     if sql_cmd is not None:
@@ -72,6 +77,15 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
         self.assertNotIn("\\password siegel_eigner", text)
         self.assertNotRegex(text, r"(?i)\bPASSWORD\s+'")
 
+        # Pre-login DO $verify$ must execute strictly BEFORE \password and ALTER ROLE ... LOGIN.
+        verify_pos = text.index("DO $verify$")
+        pw_pos = text.index("\\password enterprise_owner")
+        login_pos = text.index("ALTER ROLE enterprise_owner LOGIN")
+        post_verify_pos = text.index("DO $verify_logins$")
+        self.assertLess(verify_pos, pw_pos, "DO $verify$ must run before \\password")
+        self.assertLess(pw_pos, login_pos, "\\password must run before ALTER ROLE ... LOGIN")
+        self.assertLess(login_pos, post_verify_pos, "DO $verify_logins$ must run after ALTER ROLE ... LOGIN")
+
         for required in (
             "\\set ON_ERROR_STOP on",
             "ARRAY['enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner']",
@@ -80,19 +94,30 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
             "ALTER ROLE catalog_writer LOGIN NOCREATEDB NOCREATEROLE;",
             "ALTER ROLE siegel_eigner NOLOGIN PASSWORD NULL NOCREATEDB NOCREATEROLE;",
             "GRANT enterprise_owner TO CURRENT_USER;",
-            "GRANT siegel_eigner TO enterprise_owner WITH INHERIT FALSE, SET TRUE;",
+            "GRANT siegel_eigner TO enterprise_owner WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;",
+            "REVOKE enterprise_owner FROM enterprise_api, catalog_writer;",
+            "REVOKE siegel_eigner FROM enterprise_api, catalog_writer;",
+            "REVOKE enterprise_api FROM catalog_writer;",
+            "REVOKE catalog_writer FROM enterprise_api;",
             "SELECT 'CREATE DATABASE enterprise OWNER enterprise_owner'",
             "REVOKE ALL ON DATABASE enterprise FROM PUBLIC;",
             "GRANT CONNECT ON DATABASE enterprise TO enterprise_api, catalog_writer;",
+            "REVOKE CONNECT ON DATABASE %I FROM enterprise_owner, enterprise_api, catalog_writer, siegel_eigner",
             "\\connect enterprise",
             "CREATE EXTENSION IF NOT EXISTS btree_gist;",
-            "REVOKE CREATE ON SCHEMA public FROM PUBLIC;",
+            "REVOKE CREATE ON SCHEMA public FROM PUBLIC, enterprise_api, catalog_writer;",
             "AND NOT rolbypassrls",
+            "has_database_privilege('public', 'enterprise', 'CONNECT')",
             "has_table_privilege(r.rolname, c.oid, 'DELETE')",
+            "has_table_privilege(r.rolname, c.oid, 'TRUNCATE')",
+            "AND m.admin_option",
         ):
             self.assertIn(required, text, f"bootstrap-enterprise.sql missing {required!r}")
 
-    def test_datenbank_main_tf_validates_with_schema_pg_rds_manifest(self):
+    def test_mixed_adapters_evaluate_and_validate_across_all_roots_without_coalesce_crash(self):
+        """Evaluate heterogeneous spec.core.adapters[] ([{name, port}, {name, port, kind: schema-pg-rds, rds: ...}])
+        via real pinned OpenTofu validate + console across infra/datenbank, infra/external-secrets,
+        infra/zentrale/wurzel, and infra/cell-addons (M1 regression guard)."""
         main_tf = (HERE / "main.tf").read_text(encoding="utf-8")
         for required in (
             'enterprise_rds_adapters',
@@ -111,7 +136,7 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
             check=True, capture_output=True, text=True,
         ).stdout.strip()
         tofu = str(pathlib.Path(toolchain) / "bin" / "tofu")
-        with tempfile.TemporaryDirectory(prefix="niac1-db-validate-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="niac1-mixed-eval-") as tmp:
             tmp_path = pathlib.Path(tmp)
             repo = tmp_path / "repo"
             files = subprocess.run(
@@ -123,6 +148,7 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
                     (repo / rel).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(ROOT / rel, repo / rel)
 
+            # Mix an ordinary {name, port} adapter with a kind: schema-pg-rds adapter (heterogeneous tuple in HCL).
             manifest_path = repo / "infra/installationen/nordwind.yaml"
             rds_core_block = (
                 "  core:\n"
@@ -158,10 +184,13 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
                 "      version: 0.1.0\n"
                 "      digest: sha256:" + "d" * 64 + "\n"
                 "    adapters:\n"
+                "      - name: legacy-adapter\n"
+                "        port: 8444\n"
                 "      - name: enterprise-store\n"
                 "        port: 8443\n"
                 "        kind: schema-pg-rds\n"
                 "        rds:\n"
+                "          ready: false\n"
                 "          image:\n"
                 "            tag: 0.1.0-abc1234\n"
                 "            digest: sha256:" + "e" * 64 + "\n"
@@ -169,27 +198,126 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
                 "          catalogConfigMap: enterprise-catalog\n"
             )
             manifest_path.write_text(manifest_path.read_text(encoding="utf-8") + rds_core_block, encoding="utf-8")
+
+            # 1. Validate infra/datenbank with real pinned OpenTofu against the mixed-adapter manifest.
+            plugin_cache = pathlib.Path(toolchain).parent / "plugins"
+            plugin_cache.mkdir(parents=True, exist_ok=True)
             env = os.environ.copy()
             env["TF_DATA_DIR"] = str(tmp_path / "tf-data")
             env["TF_WORKSPACE"] = "nordwind"
-            env["TF_PLUGIN_CACHE_DIR"] = str(pathlib.Path(toolchain).parent / "plugins")
+            env["TF_PLUGIN_CACHE_DIR"] = str(plugin_cache)
             subprocess.run(
-                [tofu, "-chdir=" + str(repo / "infra/datenbank"), "init", "-backend=false", "-input=false", "-lockfile=readonly", "-no-color"],
+                [tofu, f"-chdir={repo / 'infra/datenbank'}", "init", "-backend=false", "-input=false", "-lockfile=readonly", "-no-color"],
                 check=True, env=env, capture_output=True,
             )
             val = subprocess.run(
-                [tofu, "-chdir=" + str(repo / "infra/datenbank"), "validate", "-no-color"],
+                [tofu, f"-chdir={repo / 'infra/datenbank'}", "validate", "-no-color"],
                 env=env, capture_output=True, text=True,
             )
             self.assertEqual(val.returncode, 0, val.stdout + val.stderr)
 
+            # 2. Extract the exact committed adapter-extraction expressions from all 5 Terraform files and evaluate
+            #    them verbatim in real pinned `tofu console` against BOTH mixed heterogeneous adapters and omitted
+            #    adapters (proving zero heterogeneous-tuple coalesce() crash without needing AWS credentials).
+            tf_expr_checks = (
+                ("infra/datenbank/main.tf", "enterprise_rds_adapters", 1, "enterprise-store"),
+                ("infra/external-secrets/main.tf", "enterprise_rds_adapters", 1, "enterprise-store"),
+                ("infra/zentrale/wurzel/main.tf", "enterprise_rds_adapters", 1, "enterprise-store"),
+                ("infra/cell-addons/host.tf", "enterprise_rds_adapters", 1, "enterprise-store"),
+                ("infra/cell-addons/installation.tf", "core_adapters", 2, "legacy-adapter"),
+            )
+            eval_lines = [
+                'locals {',
+                f'  spec     = yamldecode(file("{manifest_path.as_posix()}")).spec',
+                '  has_core = true',
+                '  standalone = true',
+            ]
+            console_queries = []
+            want_results = []
+            for idx, (rel_tf, local_name, want_len, want_first_name) in enumerate(tf_expr_checks):
+                tf_text = (ROOT / rel_tf).read_text(encoding="utf-8")
+                m = re.search(rf"(?m)^\s*{re.escape(local_name)}\s*=\s*(.+)$", tf_text)
+                self.assertIsNotNone(m, f"{rel_tf}: missing local {local_name}")
+                eval_lines.append(f"  check_{idx} = {m.group(1)}")
+                console_queries.append(f"length(local.check_{idx})")
+                console_queries.append(f"local.check_{idx}[0].name")
+                want_results.extend([str(want_len), f'"{want_first_name}"'])
+            eval_lines.append("}")
+
+            eval_dir = tmp_path / "console-eval"
+            eval_dir.mkdir()
+            (eval_dir / "main.tf").write_text("\n".join(eval_lines) + "\n", encoding="utf-8")
+            con = subprocess.run(
+                [tofu, f"-chdir={eval_dir}", "console", "-no-color"],
+                input="\n".join(console_queries) + "\n",
+                capture_output=True, text=True,
+            )
+            self.assertEqual(con.returncode, 0, f"mixed-adapter tofu console failed:\n{con.stdout}{con.stderr}")
+            self.assertEqual(
+                [ln.strip() for ln in con.stdout.strip().splitlines() if ln.strip()],
+                want_results,
+                f"mixed-adapter console output mismatch: {con.stdout!r}",
+            )
+
+            # Also verify omitted spec.core.adapters evaluates cleanly to empty lists across all 5 expressions.
+            omitted_manifest = tmp_path / "nordwind-no-adapters.yaml"
+            omitted_manifest.write_text(
+                (ROOT / "infra/installationen/nordwind.yaml").read_text(encoding="utf-8")
+                + "  core:\n    kernelReady: false\n",
+                encoding="utf-8",
+            )
+            eval_lines_empty = [
+                ln.replace(manifest_path.as_posix(), omitted_manifest.as_posix())
+                for ln in eval_lines
+            ]
+            eval_dir_empty = tmp_path / "console-eval-empty"
+            eval_dir_empty.mkdir()
+            (eval_dir_empty / "main.tf").write_text("\n".join(eval_lines_empty) + "\n", encoding="utf-8")
+            con_empty = subprocess.run(
+                [tofu, f"-chdir={eval_dir_empty}", "console", "-no-color"],
+                input="\n".join(f"length(local.check_{i})" for i in range(len(tf_expr_checks))) + "\n",
+                capture_output=True, text=True,
+            )
+            self.assertEqual(con_empty.returncode, 0, f"empty-adapter tofu console failed:\n{con_empty.stdout}{con_empty.stderr}")
+            self.assertEqual(
+                [ln.strip() for ln in con_empty.stdout.strip().splitlines() if ln.strip()],
+                ["0"] * len(tf_expr_checks),
+            )
+
 
 @unittest.skipUnless(os.environ.get("NIAC1_PG18_URL"), "set NIAC1_PG18_URL to run live PostgreSQL 18 bootstrap proof")
 class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
-    def test_live_pg18_bootstrap_idempotency_btree_gist_and_least_privilege(self):
+    def _assert_safe_ephemeral_target(self, base_url):
+        """M8 safety guard: refuse destructive live PG18 bootstrap against any non-ephemeral server."""
+        if os.environ.get("NIAC1_PG18_CONTAINER"):
+            return
+        self.assertEqual(
+            os.environ.get("NIAC1_PG18_ALLOW_DESTRUCTIVE"),
+            "1",
+            "direct NIAC1_PG18_URL without NIAC1_PG18_CONTAINER requires NIAC1_PG18_ALLOW_DESTRUCTIVE=1",
+        )
+        parsed = urlparse(base_url)
+        self.assertIn(
+            parsed.hostname,
+            ("127.0.0.1", "localhost", "::1"),
+            f"refusing destructive PG18 bootstrap against non-loopback host {parsed.hostname!r}",
+        )
+        existing = _run_psql(
+            base_url,
+            sql_cmd="SELECT datname FROM pg_database WHERE datname IN ('keycloak', 'forgejo', 'kern', 'enterprise') ORDER BY datname;",
+        )
+        self.assertEqual(existing.returncode, 0, existing.stderr)
+        self.assertEqual(
+            existing.stdout.strip(),
+            "",
+            f"refusing destructive PG18 bootstrap against non-empty target with existing DBs: {existing.stdout.strip()}",
+        )
+
+    def test_live_pg18_bootstrap_idempotency_btree_gist_rls_drift_and_least_privilege(self):
         base_url = os.environ["NIAC1_PG18_URL"]
         if not os.environ.get("NIAC1_PG18_CONTAINER"):
             self.assertIsNotNone(shutil.which("psql"), "psql must be on PATH for live PG18 bootstrap test")
+        self._assert_safe_ephemeral_target(base_url)
 
         # Verify server major version is PostgreSQL 18+.
         ver = _run_psql(base_url, sql_cmd="SHOW server_version_num;")
@@ -208,6 +336,11 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
             "EntApiPass06\nEntApiPass06\n"
             "CatWriterPass07\nCatWriterPass07\n"
         )
+        pw_ent_alt = (
+            "EntOwnerAlt99\nEntOwnerAlt99\n"
+            "EntApiAlt99\nEntApiAlt99\n"
+            "CatWriterAlt99\nCatWriterAlt99\n"
+        )
 
         # Run all three bootstrap scripts twice (proving full idempotency across all four logical databases).
         for run_idx in (1, 2):
@@ -224,6 +357,19 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
         ent_api_url = _replace_db_and_creds(base_url, "enterprise", "enterprise_api", "EntApiPass06")
         cat_writer_url = _replace_db_and_creds(base_url, "enterprise", "catalog_writer", "CatWriterPass07")
         siegel_url = _replace_db_and_creds(base_url, "enterprise", "siegel_eigner", "AnyPass")
+
+        # Always clean up probe schemas even if an assertion fails mid-test (M8).
+        def _drop_probe_schemas():
+            _run_psql(
+                ent_owner_url,
+                sql_cmd=(
+                    "DROP SCHEMA IF EXISTS niac1_probe CASCADE; "
+                    "SET LOCAL ROLE siegel_eigner; "
+                    "DROP SCHEMA IF EXISTS niac1_siegel CASCADE; "
+                    "RESET ROLE;"
+                ),
+            )
+        self.addCleanup(_drop_probe_schemas)
 
         # 1. Verify btree_gist is installed in enterprise.
         ext = _run_psql(ent_admin_url, sql_cmd="SELECT extname FROM pg_extension WHERE extname = 'btree_gist';")
@@ -252,23 +398,26 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
             ],
         )
 
-        # Confirm enterprise_owner has non-inherited SET membership in siegel_eigner (INHERIT FALSE, SET TRUE).
+        # Confirm enterprise_owner has non-inherited, non-ADMIN SET membership in siegel_eigner.
         mem = _run_psql(
             ent_admin_url,
             sql_cmd=(
                 "SELECT pg_has_role('enterprise_owner', 'siegel_eigner', 'USAGE') || ':' || "
-                "pg_has_role('enterprise_owner', 'siegel_eigner', 'SET');"
+                "pg_has_role('enterprise_owner', 'siegel_eigner', 'SET') || ':' || "
+                "EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid "
+                "JOIN pg_roles mem ON mem.oid = m.member WHERE r.rolname = 'siegel_eigner' "
+                "AND mem.rolname = 'enterprise_owner' AND m.admin_option);"
             ),
         )
         self.assertEqual(mem.returncode, 0, mem.stderr)
-        self.assertEqual(mem.stdout.strip(), "false:true")
+        self.assertEqual(mem.stdout.strip(), "false:true:false")
 
         # 3. Verify siegel_eigner cannot log in.
         siegel_login = _run_psql(siegel_url, sql_cmd="SELECT 1;")
         self.assertNotEqual(siegel_login.returncode, 0, "NOLOGIN role siegel_eigner must not be allowed to log in")
 
         # 4. Verify enterprise_owner owns enterprise, can create a bitemporal btree_gist EXCLUDE table,
-        #    and can create schema siegel owned by siegel_eigner + SECURITY DEFINER seal function via SET ROLE without superuser.
+        #    a FORCE ROW LEVEL SECURITY table, and schema niac1_siegel owned by siegel_eigner + SECURITY DEFINER fn.
         ddl_probe = """
         CREATE SCHEMA IF NOT EXISTS niac1_probe;
         CREATE TABLE niac1_probe.catalog_id (
@@ -289,6 +438,17 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
                 tstzrange(erfasst_ab, COALESCE(erfasst_bis, 'infinity'::timestamptz), '[)') WITH &&
             )
         );
+        CREATE TABLE niac1_probe.scoped_records (
+            id integer PRIMARY KEY,
+            unit_id text NOT NULL,
+            payload text NOT NULL
+        );
+        INSERT INTO niac1_probe.scoped_records VALUES (1, 'unit-a', 'alpha'), (2, 'unit-b', 'beta');
+        ALTER TABLE niac1_probe.scoped_records ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE niac1_probe.scoped_records FORCE ROW LEVEL SECURITY;
+        CREATE POLICY unit_isolation ON niac1_probe.scoped_records
+            USING (unit_id = current_setting('app.unit_id', true))
+            WITH CHECK (unit_id = current_setting('app.unit_id', true));
         CREATE SCHEMA IF NOT EXISTS niac1_siegel AUTHORIZATION siegel_eigner;
         SET LOCAL ROLE siegel_eigner;
         CREATE FUNCTION niac1_siegel.seal_probe() RETURNS boolean
@@ -297,6 +457,7 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
         GRANT USAGE ON SCHEMA niac1_probe TO enterprise_api, catalog_writer;
         GRANT SELECT, INSERT, UPDATE ON niac1_probe.catalog_id, niac1_probe.catalog_item TO catalog_writer;
         GRANT SELECT ON niac1_probe.catalog_id, niac1_probe.catalog_item TO enterprise_api;
+        GRANT SELECT, INSERT, UPDATE ON niac1_probe.scoped_records TO enterprise_api, catalog_writer;
         """
         ddl_res = _run_psql(ent_owner_url, sql_cmd=ddl_probe)
         self.assertEqual(ddl_res.returncode, 0, ddl_res.stderr)
@@ -335,7 +496,30 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
         self.assertNotEqual(ins_overlap.returncode, 0, "overlapping bitemporal interval must fail EXCLUDE USING gist")
         self.assertIn("exclusion constraint", ins_overlap.stderr.lower())
 
-        # 6. Verify ZERO DELETE grants for enterprise_api and catalog_writer (both metadata query AND live DELETE attempt).
+        # 6. Prove NOBYPASSRLS live under ENABLE + FORCE ROW LEVEL SECURITY for both enterprise_api and catalog_writer (M7).
+        for role_name, url, unit_id, want_payload, other_unit in (
+            ("enterprise_api", ent_api_url, "unit-a", "alpha", "unit-b"),
+            ("catalog_writer", cat_writer_url, "unit-b", "beta", "unit-a"),
+        ):
+            rls_unset = _run_psql(url, sql_cmd="SELECT count(*) FROM niac1_probe.scoped_records;")
+            self.assertEqual(rls_unset.returncode, 0, f"{role_name}: {rls_unset.stderr}")
+            self.assertEqual(rls_unset.stdout.strip(), "0", f"{role_name} must see 0 rows without app.unit_id")
+
+            rls_scoped = _run_psql(
+                url,
+                sql_cmd=f"SET app.unit_id = '{unit_id}'; SELECT payload FROM niac1_probe.scoped_records;",
+            )
+            self.assertEqual(rls_scoped.returncode, 0, f"{role_name}: {rls_scoped.stderr}")
+            self.assertEqual(rls_scoped.stdout.strip().splitlines(), [want_payload], f"{role_name} RLS read leak")
+
+            rls_cross_write = _run_psql(
+                url,
+                sql_cmd=f"SET app.unit_id = '{unit_id}'; INSERT INTO niac1_probe.scoped_records VALUES (99, '{other_unit}', 'leak');",
+            )
+            self.assertNotEqual(rls_cross_write.returncode, 0, f"{role_name} must be denied cross-unit INSERT by RLS")
+            self.assertIn("row-level security", rls_cross_write.stderr.lower())
+
+        # 7. Verify ZERO DELETE and ZERO TRUNCATE grants for enterprise_api and catalog_writer (metadata + live attempts).
         del_grants = _run_psql(
             ent_admin_url,
             sql_cmd=(
@@ -343,7 +527,7 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
                 "CROSS JOIN unnest(ARRAY['enterprise_api', 'catalog_writer']) AS r(rolname) "
                 "WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') "
                 "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
-                "AND has_table_privilege(r.rolname, c.oid, 'DELETE');"
+                "AND (has_table_privilege(r.rolname, c.oid, 'DELETE') OR has_table_privilege(r.rolname, c.oid, 'TRUNCATE'));"
             ),
         )
         self.assertEqual(del_grants.returncode, 0, del_grants.stderr)
@@ -353,18 +537,56 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
             del_try = _run_psql(url, sql_cmd="DELETE FROM niac1_probe.catalog_item;")
             self.assertNotEqual(del_try.returncode, 0, f"{role_name} must be denied DELETE")
             self.assertIn("permission denied", del_try.stderr.lower())
-            # Also confirm neither role can SET ROLE enterprise_owner or siegel_eigner.
+            trunc_try = _run_psql(url, sql_cmd="TRUNCATE TABLE niac1_probe.catalog_item;")
+            self.assertNotEqual(trunc_try.returncode, 0, f"{role_name} must be denied TRUNCATE")
+            self.assertIn("permission denied", trunc_try.stderr.lower())
             for priv_role in ("enterprise_owner", "siegel_eigner"):
                 esc = _run_psql(url, sql_cmd=f"SET ROLE {priv_role};")
                 self.assertNotEqual(esc.returncode, 0, f"{role_name} must not escalate to {priv_role}")
 
-        # 7. Clean up probe schemas (requires explicit SET LOCAL ROLE siegel_eigner because INHERIT FALSE!)
-        #    and re-run bootstrap-enterprise.sql one final time to confirm clean verify block.
-        cleanup = _run_psql(
-            ent_owner_url,
-            sql_cmd="DROP SCHEMA niac1_probe CASCADE; SET LOCAL ROLE siegel_eigner; DROP SCHEMA niac1_siegel CASCADE; RESET ROLE;",
+        # 8. M7 drifted-privilege repair test: inject ADMIN TRUE, role-to-role membership, cross-DB CONNECT on kern,
+        #    and public schema CREATE, then confirm bootstrap-enterprise.sql strips every drift cleanly on rerun.
+        drift_res = _run_psql(
+            base_url,
+            sql_cmd=(
+                "GRANT siegel_eigner TO enterprise_owner WITH ADMIN TRUE; "
+                "GRANT enterprise_api TO catalog_writer; "
+                "GRANT CONNECT ON DATABASE kern TO enterprise_api; "
+            ),
         )
-        self.assertEqual(cleanup.returncode, 0, cleanup.stderr)
+        self.assertEqual(drift_res.returncode, 0, drift_res.stderr)
+        pub_drift = _run_psql(ent_admin_url, sql_cmd="GRANT CREATE ON SCHEMA public TO enterprise_api;")
+        self.assertEqual(pub_drift.returncode, 0, pub_drift.stderr)
+
+        repaired = _run_psql(base_url, sql_file=SQL_FILE, stdin_text=pw_ent)
+        self.assertEqual(repaired.returncode, 0, f"drift repair failed:\n{repaired.stdout}\n{repaired.stderr}")
+
+        # 9. M7 fail-closed pre-login verification test: drifted DELETE or TRUNCATE grant must raise EXCEPTION in
+        #    DO $verify$ BEFORE \password executes (proving original password stays active and alt password is NOT set).
+        for grant_priv, target_role in (("DELETE", "enterprise_api"), ("TRUNCATE", "catalog_writer")):
+            g_res = _run_psql(
+                ent_owner_url,
+                sql_cmd=f"GRANT {grant_priv} ON niac1_probe.catalog_item TO {target_role};",
+            )
+            self.assertEqual(g_res.returncode, 0, g_res.stderr)
+            try:
+                fail_run = _run_psql(base_url, sql_file=SQL_FILE, stdin_text=pw_ent_alt)
+                self.assertNotEqual(fail_run.returncode, 0, f"drifted {grant_priv} grant must fail bootstrap-enterprise.sql")
+                self.assertIn("not as declared", fail_run.stderr)
+                # Original password must STILL work (alt password was never applied because DO $verify$ aborted first).
+                orig_ok = _run_psql(ent_owner_url, sql_cmd="SELECT 1;")
+                self.assertEqual(orig_ok.returncode, 0, f"password mutated despite pre-login failure ({grant_priv})")
+                alt_url = _replace_db_and_creds(base_url, "enterprise", "enterprise_owner", "EntOwnerAlt99")
+                alt_fail = _run_psql(alt_url, sql_cmd="SELECT 1;")
+                self.assertNotEqual(alt_fail.returncode, 0, f"alt password applied despite pre-login failure ({grant_priv})")
+            finally:
+                _run_psql(
+                    ent_owner_url,
+                    sql_cmd=f"REVOKE {grant_priv} ON niac1_probe.catalog_item FROM {target_role};",
+                )
+
+        # 10. Clean up probe schemas explicitly and confirm final idempotent rerun succeeds cleanly.
+        _drop_probe_schemas()
         rerun = _run_psql(base_url, sql_file=SQL_FILE, stdin_text=pw_ent)
         self.assertEqual(rerun.returncode, 0, rerun.stderr)
 

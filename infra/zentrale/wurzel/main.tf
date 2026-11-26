@@ -57,7 +57,7 @@ locals {
   # cert-manager and gp3 come before Forgejo without Argo CD (infra/installationen/installation.schema.json).
   grundlage_vor_forgejo   = try(local.spec.grundlageVorForgejo, false)
   has_core                = try(local.spec.core, null) != null
-  enterprise_rds_adapters = local.has_core ? [for a in coalesce(try(local.spec.core.adapters, null), []) : a if try(a.kind, null) == "schema-pg-rds"] : []
+  enterprise_rds_adapters = try([for a in local.spec.core.adapters : a if try(a.kind, null) == "schema-pg-rds"], [])
   has_enterprise_db       = length(local.enterprise_rds_adapters) > 0
   enterprise_rds_adapter  = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
   # The provider does not see a change inside a local chart; the hash in the release description turns one into a plan.
@@ -204,6 +204,10 @@ data "aws_db_instance" "zentrale" {
       condition     = length(self.master_user_secret) == 1
       error_message = "The instance has no RDS-managed master secret (manage_master_user_password of infra/datenbank)."
     }
+    postcondition {
+      condition     = !local.has_enterprise_db || try(tonumber(split(".", self.engine_version)[0]) >= 18, false)
+      error_message = "The RDS instance engine_version must be PostgreSQL 18 or newer when spec.core.adapters declares kind: schema-pg-rds (including PITR spec.datenbank.endpunkt)."
+    }
   }
 }
 
@@ -222,8 +226,8 @@ data "terraform_remote_state" "cell" {
 }
 
 locals {
-  # Shared between helm_release.zentrale and terraform_data.kern_db_secrets.triggers_replace so changing a release-only
-  # setting also reruns the core DB secret readiness wait before Helm upgrades.
+  # Shared between helm_release.zentrale and terraform_data.{kern,enterprise}_db_secrets.triggers_replace so changing
+  # a release-only setting also reruns the DB secret readiness waits before Helm upgrades.
   zentrale_release = {
     wait_for_jobs = true
     # A first install that failed late leaves a failed record the state does not know: the next create installs over it. Helm
@@ -234,6 +238,165 @@ locals {
     # shortcut: one install brought the database roles, Keycloak and Forgejo up in 20 min on one small node; raise if a probe waits longer.
     timeout = 1200
   }
+
+  # Shared metadata-only Secrets Manager readiness wait script used by both kern_db_secrets and enterprise_db_secrets
+  # (never reads secret values; verifies exact ARN prefix, Name == id, non-deleted status, and AWSCURRENT stage).
+  db_secrets_wait_script = <<-EOT
+    set -efu
+    WAIT_LABEL="$${WAIT_LABEL:-db-secrets}"
+    WAIT_NAMESPACE="$${WAIT_NAMESPACE:-}"
+    TIMEOUT="$${WAIT_TIMEOUT:-$${KERN_DB_WAIT_TIMEOUT:-$${ENTERPRISE_DB_WAIT_TIMEOUT:-300}}}"
+    INTERVAL="$${WAIT_INTERVAL:-$${KERN_DB_WAIT_INTERVAL:-$${ENTERPRISE_DB_WAIT_INTERVAL:-5}}}"
+    ACCOUNT="$${ACCOUNT:-}"
+    REGION="$${REGION:-}"
+    PREFIX="$${PREFIX:-}"
+    SECRETS="$${SECRETS:-}"
+
+    if [ -z "$ACCOUNT" ] || [ -z "$REGION" ] || [ -z "$PREFIX" ] || [ -z "$SECRETS" ]; then
+      printf '%s wait: ACCOUNT, REGION, PREFIX, and SECRETS must be non-empty\n' "$WAIT_LABEL" >&2
+      exit 1
+    fi
+    # Reject leading zeros so POSIX $((...)) never parses octal or crashes on 08/09.
+    case "$TIMEOUT" in
+      ''|*[!0-9]*|0?*)
+        printf '%s wait: timeout must be a non-negative decimal integer without leading zeros, got %s\n' "$WAIT_LABEL" "$TIMEOUT" >&2
+        exit 1
+        ;;
+    esac
+    case "$INTERVAL" in
+      ''|*[!0-9]*|0*)
+        printf '%s wait: interval must be a positive decimal integer without leading zeros, got %s\n' "$WAIT_LABEL" "$INTERVAL" >&2
+        exit 1
+        ;;
+    esac
+
+    tmpdir=$(mktemp -d)
+    cleanup() { rm -rf "$tmpdir"; }
+    trap cleanup EXIT
+    trap 'cleanup; exit 130' INT
+    trap 'cleanup; exit 143' TERM
+
+    start=$(date +%s)
+    deadline=$((start + TIMEOUT))
+
+    while :; do
+      pending=""
+      ready=""
+      for name in $SECRETS; do
+        id="$PREFIX/$name"
+        out_file="$tmpdir/out"
+        err_file="$tmpdir/err"
+        rc=0
+        aws secretsmanager describe-secret \
+          --region "$REGION" \
+          --secret-id "$id" \
+          --output json >"$out_file" 2>"$err_file" || rc=$?
+        if [ "$rc" -ne 0 ]; then
+          if grep -Fq '(ResourceNotFoundException)' "$err_file"; then
+            pending="$${pending:+$pending, }$id (not found)"
+            continue
+          fi
+          if grep -Fq \
+            -e '(ThrottlingException)' \
+            -e '(InternalServiceError)' \
+            -e 'ServiceUnavailable' \
+            -e 'Service Unavailable' "$err_file" || {
+              [ "$rc" -eq 255 ] && grep -Fq \
+                -e 'Could not connect to the endpoint URL' \
+                -e 'Connect timeout' \
+                -e 'Read timeout' \
+                -e 'Read timed out' \
+                -e 'ConnectTimeoutError' \
+                -e 'ReadTimeoutError' \
+                -e 'Connection was closed before we received a valid response' \
+                -e 'EndpointConnectionError' \
+                -e 'ConnectionClosedError' "$err_file"
+            }; then
+            err_msg=$(LC_ALL=C tr '\n' ' ' <"$err_file")
+            pending="$${pending:+$pending, }$id (transient AWS error: $err_msg)"
+            continue
+          fi
+          err_msg=$(LC_ALL=C tr '\n' ' ' <"$err_file")
+          printf '%s wait: aws secretsmanager describe-secret failed for %s (exit %s): %s\n' \
+            "$WAIT_LABEL" "$id" "$rc" "$err_msg" >&2
+          exit 1
+        fi
+        p_rc=0
+        status=$(python3 -c '
+    import json, sys
+    region, account, secret_id = sys.argv[1], sys.argv[2], sys.argv[3]
+    try:
+        doc = json.load(sys.stdin)
+    except Exception as exc:
+        print(f"invalid_json:{exc}")
+        sys.exit(2)
+    if not isinstance(doc, dict):
+        print("invalid_json:expected object")
+        sys.exit(2)
+    arn = doc.get("ARN")
+    want_prefix = f"arn:aws:secretsmanager:{region}:{account}:secret:{secret_id}-"
+    if not isinstance(arn, str) or not arn.startswith(want_prefix):
+        print(f"invalid_response:unexpected ARN {arn!r}")
+        sys.exit(2)
+    name = doc.get("Name")
+    if name != secret_id:
+        print(f"invalid_response:unexpected Name {name!r}")
+        sys.exit(2)
+    deleted = doc.get("DeletedDate")
+    if deleted is not None and deleted != "":
+        print(f"deleted:{deleted}")
+        sys.exit(0)
+    stages = doc.get("VersionIdsToStages")
+    if isinstance(stages, dict) and any(
+        isinstance(v, list) and "AWSCURRENT" in v for v in stages.values()
+    ):
+        print("ready")
+        sys.exit(0)
+    print("no_current")
+    ' "$REGION" "$ACCOUNT" "$id" <"$out_file") || p_rc=$?
+        if [ "$p_rc" -ne 0 ]; then
+          printf '%s wait: invalid describe-secret metadata for %s: %s\n' "$WAIT_LABEL" "$id" "$status" >&2
+          exit 1
+        fi
+        case "$status" in
+          ready)
+            ready="$${ready:+$ready }$id"
+            ;;
+          deleted:*)
+            printf '%s wait: secret %s is scheduled for deletion (DeletedDate=%s); restore or force-delete it and ensure Application/host syncs PushSecret/%s in namespace %s\n' \
+              "$WAIT_LABEL" "$id" "$${status#deleted:}" "$name" "$WAIT_NAMESPACE" >&2
+            exit 1
+            ;;
+          no_current)
+            pending="$${pending:+$pending, }$id (no AWSCURRENT version)"
+            ;;
+          *)
+            printf '%s wait: unexpected metadata status for %s: %s\n' "$WAIT_LABEL" "$id" "$status" >&2
+            exit 1
+            ;;
+        esac
+      done
+
+      if [ -z "$pending" ]; then
+        printf '%s ready: %s\n' "$WAIT_LABEL" "$ready"
+        exit 0
+      fi
+
+      now=$(date +%s)
+      if [ "$now" -ge "$deadline" ]; then
+        printf '%s wait timed out after %ss; still missing or not ready: %s. Verify Application/host has synced the PushSecrets in namespace %s before applying infra/zentrale/wurzel.\n' \
+          "$WAIT_LABEL" "$TIMEOUT" "$pending" "$WAIT_NAMESPACE" >&2
+        exit 1
+      fi
+
+      rem=$((deadline - now))
+      if [ "$rem" -lt "$INTERVAL" ]; then
+        sleep "$rem"
+      else
+        sleep "$INTERVAL"
+      fi
+    done
+  EOT
 }
 
 # When spec.core is declared, datenbank-rollen's pre-install/pre-upgrade ExternalSecrets read core/kern-migration-db and
@@ -268,165 +431,14 @@ resource "terraform_data" "kern_db_secrets" {
       AWS_PAGER                           = ""
       AWS_CLI_AUTO_PROMPT                 = "off"
       AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = "true"
+      WAIT_LABEL                          = "kern-db-secrets"
+      WAIT_NAMESPACE                      = "core"
       ACCOUNT                             = self.input.account
       REGION                              = self.input.region
       PREFIX                              = self.input.prefix
       SECRETS                             = join(" ", self.input.secrets)
     }
-    command = <<-EOT
-      set -efu
-      TIMEOUT="$${KERN_DB_WAIT_TIMEOUT:-300}"
-      INTERVAL="$${KERN_DB_WAIT_INTERVAL:-5}"
-      ACCOUNT="$${ACCOUNT:-}"
-      REGION="$${REGION:-}"
-      PREFIX="$${PREFIX:-}"
-      SECRETS="$${SECRETS:-}"
-
-      if [ -z "$ACCOUNT" ] || [ -z "$REGION" ] || [ -z "$PREFIX" ] || [ -z "$SECRETS" ]; then
-        printf 'kern-db-secrets wait: ACCOUNT, REGION, PREFIX, and SECRETS must be non-empty\n' >&2
-        exit 1
-      fi
-      # Reject leading zeros so POSIX $((...)) never parses octal or crashes on 08/09.
-      case "$TIMEOUT" in
-        ''|*[!0-9]*|0?*)
-          printf 'kern-db-secrets wait: KERN_DB_WAIT_TIMEOUT must be a non-negative decimal integer without leading zeros, got %s\n' "$TIMEOUT" >&2
-          exit 1
-          ;;
-      esac
-      case "$INTERVAL" in
-        ''|*[!0-9]*|0*)
-          printf 'kern-db-secrets wait: KERN_DB_WAIT_INTERVAL must be a positive decimal integer without leading zeros, got %s\n' "$INTERVAL" >&2
-          exit 1
-          ;;
-      esac
-
-      tmpdir=$(mktemp -d)
-      cleanup() { rm -rf "$tmpdir"; }
-      trap cleanup EXIT
-      trap 'cleanup; exit 130' INT
-      trap 'cleanup; exit 143' TERM
-
-      start=$(date +%s)
-      deadline=$((start + TIMEOUT))
-
-      while :; do
-        pending=""
-        ready=""
-        for name in $SECRETS; do
-          id="$PREFIX/$name"
-          out_file="$tmpdir/out"
-          err_file="$tmpdir/err"
-          rc=0
-          aws secretsmanager describe-secret \
-            --region "$REGION" \
-            --secret-id "$id" \
-            --output json >"$out_file" 2>"$err_file" || rc=$?
-          if [ "$rc" -ne 0 ]; then
-            if grep -Fq '(ResourceNotFoundException)' "$err_file"; then
-              pending="$${pending:+$pending, }$id (not found)"
-              continue
-            fi
-            if grep -Fq \
-              -e '(ThrottlingException)' \
-              -e '(InternalServiceError)' \
-              -e 'ServiceUnavailable' \
-              -e 'Service Unavailable' "$err_file" || {
-                [ "$rc" -eq 255 ] && grep -Fq \
-                  -e 'Could not connect to the endpoint URL' \
-                  -e 'Connect timeout' \
-                  -e 'Read timeout' \
-                  -e 'Read timed out' \
-                  -e 'ConnectTimeoutError' \
-                  -e 'ReadTimeoutError' \
-                  -e 'Connection was closed before we received a valid response' \
-                  -e 'EndpointConnectionError' \
-                  -e 'ConnectionClosedError' "$err_file"
-              }; then
-              err_msg=$(LC_ALL=C tr '\n' ' ' <"$err_file")
-              pending="$${pending:+$pending, }$id (transient AWS error: $err_msg)"
-              continue
-            fi
-            err_msg=$(LC_ALL=C tr '\n' ' ' <"$err_file")
-            printf 'kern-db-secrets wait: aws secretsmanager describe-secret failed for %s (exit %s): %s\n' \
-              "$id" "$rc" "$err_msg" >&2
-            exit 1
-          fi
-          p_rc=0
-          status=$(python3 -c '
-      import json, sys
-      region, account, secret_id = sys.argv[1], sys.argv[2], sys.argv[3]
-      try:
-          doc = json.load(sys.stdin)
-      except Exception as exc:
-          print(f"invalid_json:{exc}")
-          sys.exit(2)
-      if not isinstance(doc, dict):
-          print("invalid_json:expected object")
-          sys.exit(2)
-      arn = doc.get("ARN")
-      want_prefix = f"arn:aws:secretsmanager:{region}:{account}:secret:{secret_id}-"
-      if not isinstance(arn, str) or not arn.startswith(want_prefix):
-          print(f"invalid_response:unexpected ARN {arn!r}")
-          sys.exit(2)
-      name = doc.get("Name")
-      if name != secret_id:
-          print(f"invalid_response:unexpected Name {name!r}")
-          sys.exit(2)
-      deleted = doc.get("DeletedDate")
-      if deleted is not None and deleted != "":
-          print(f"deleted:{deleted}")
-          sys.exit(0)
-      stages = doc.get("VersionIdsToStages")
-      if isinstance(stages, dict) and any(
-          isinstance(v, list) and "AWSCURRENT" in v for v in stages.values()
-      ):
-          print("ready")
-          sys.exit(0)
-      print("no_current")
-      ' "$REGION" "$ACCOUNT" "$id" <"$out_file") || p_rc=$?
-          if [ "$p_rc" -ne 0 ]; then
-            printf 'kern-db-secrets wait: invalid describe-secret metadata for %s: %s\n' "$id" "$status" >&2
-            exit 1
-          fi
-          case "$status" in
-            ready)
-              ready="$${ready:+$ready }$id"
-              ;;
-            deleted:*)
-              printf 'kern-db-secrets wait: secret %s is scheduled for deletion (DeletedDate=%s); restore or force-delete it and ensure Application/host syncs PushSecret/%s in namespace core\n' \
-                "$id" "$${status#deleted:}" "$name" >&2
-              exit 1
-              ;;
-            no_current)
-              pending="$${pending:+$pending, }$id (no AWSCURRENT version)"
-              ;;
-            *)
-              printf 'kern-db-secrets wait: unexpected metadata status for %s: %s\n' "$id" "$status" >&2
-              exit 1
-              ;;
-          esac
-        done
-
-        if [ -z "$pending" ]; then
-          printf 'kern-db-secrets ready: %s\n' "$ready"
-          exit 0
-        fi
-
-        now=$(date +%s)
-        if [ "$now" -ge "$deadline" ]; then
-          printf 'kern-db-secrets wait timed out after %ss; still missing or not ready: %s. Verify Application/host has synced PushSecret/kern-migration-db and PushSecret/kern-node-db in namespace core before applying infra/zentrale/wurzel.\n' \
-            "$TIMEOUT" "$pending" >&2
-          exit 1
-        fi
-
-        rem=$((deadline - now))
-        if [ "$rem" -lt "$INTERVAL" ]; then
-          sleep "$rem"
-        else
-          sleep "$INTERVAL"
-        fi
-      done
-    EOT
+    command = local.db_secrets_wait_script
   }
 }
 
@@ -460,164 +472,14 @@ resource "terraform_data" "enterprise_db_secrets" {
       AWS_PAGER                           = ""
       AWS_CLI_AUTO_PROMPT                 = "off"
       AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = "true"
+      WAIT_LABEL                          = "enterprise-db-secrets"
+      WAIT_NAMESPACE                      = "adapter-${local.enterprise_rds_adapter.name}"
       ACCOUNT                             = self.input.account
       REGION                              = self.input.region
       PREFIX                              = self.input.prefix
       SECRETS                             = join(" ", self.input.secrets)
     }
-    command = <<-EOT
-      set -efu
-      TIMEOUT="$${ENTERPRISE_DB_WAIT_TIMEOUT:-300}"
-      INTERVAL="$${ENTERPRISE_DB_WAIT_INTERVAL:-5}"
-      ACCOUNT="$${ACCOUNT:-}"
-      REGION="$${REGION:-}"
-      PREFIX="$${PREFIX:-}"
-      SECRETS="$${SECRETS:-}"
-
-      if [ -z "$ACCOUNT" ] || [ -z "$REGION" ] || [ -z "$PREFIX" ] || [ -z "$SECRETS" ]; then
-        printf 'enterprise-db-secrets wait: ACCOUNT, REGION, PREFIX, and SECRETS must be non-empty\n' >&2
-        exit 1
-      fi
-      case "$TIMEOUT" in
-        ''|*[!0-9]*|0?*)
-          printf 'enterprise-db-secrets wait: ENTERPRISE_DB_WAIT_TIMEOUT must be a non-negative decimal integer without leading zeros, got %s\n' "$TIMEOUT" >&2
-          exit 1
-          ;;
-      esac
-      case "$INTERVAL" in
-        ''|*[!0-9]*|0*)
-          printf 'enterprise-db-secrets wait: ENTERPRISE_DB_WAIT_INTERVAL must be a positive decimal integer without leading zeros, got %s\n' "$INTERVAL" >&2
-          exit 1
-          ;;
-      esac
-
-      tmpdir=$(mktemp -d)
-      cleanup() { rm -rf "$tmpdir"; }
-      trap cleanup EXIT
-      trap 'cleanup; exit 130' INT
-      trap 'cleanup; exit 143' TERM
-
-      start=$(date +%s)
-      deadline=$((start + TIMEOUT))
-
-      while :; do
-        pending=""
-        ready=""
-        for name in $SECRETS; do
-          id="$PREFIX/$name"
-          out_file="$tmpdir/out"
-          err_file="$tmpdir/err"
-          rc=0
-          aws secretsmanager describe-secret \
-            --region "$REGION" \
-            --secret-id "$id" \
-            --output json >"$out_file" 2>"$err_file" || rc=$?
-          if [ "$rc" -ne 0 ]; then
-            if grep -Fq '(ResourceNotFoundException)' "$err_file"; then
-              pending="$${pending:+$pending, }$id (not found)"
-              continue
-            fi
-            if grep -Fq \
-              -e '(ThrottlingException)' \
-              -e '(InternalServiceError)' \
-              -e 'ServiceUnavailable' \
-              -e 'Service Unavailable' "$err_file" || {
-                [ "$rc" -eq 255 ] && grep -Fq \
-                  -e 'Could not connect to the endpoint URL' \
-                  -e 'Connect timeout' \
-                  -e 'Read timeout' \
-                  -e 'Read timed out' \
-                  -e 'ConnectTimeoutError' \
-                  -e 'ReadTimeoutError' \
-                  -e 'Connection was closed before we received a valid response' \
-                  -e 'EndpointConnectionError' \
-                  -e 'ConnectionClosedError' "$err_file"
-              }; then
-              err_msg=$(LC_ALL=C tr '\n' ' ' <"$err_file")
-              pending="$${pending:+$pending, }$id (transient AWS error: $err_msg)"
-              continue
-            fi
-            err_msg=$(LC_ALL=C tr '\n' ' ' <"$err_file")
-            printf 'enterprise-db-secrets wait: aws secretsmanager describe-secret failed for %s (exit %s): %s\n' \
-              "$id" "$rc" "$err_msg" >&2
-            exit 1
-          fi
-          p_rc=0
-          status=$(python3 -c '
-      import json, sys
-      region, account, secret_id = sys.argv[1], sys.argv[2], sys.argv[3]
-      try:
-          doc = json.load(sys.stdin)
-      except Exception as exc:
-          print(f"invalid_json:{exc}")
-          sys.exit(2)
-      if not isinstance(doc, dict):
-          print("invalid_json:expected object")
-          sys.exit(2)
-      arn = doc.get("ARN")
-      want_prefix = f"arn:aws:secretsmanager:{region}:{account}:secret:{secret_id}-"
-      if not isinstance(arn, str) or not arn.startswith(want_prefix):
-          print(f"invalid_response:unexpected ARN {arn!r}")
-          sys.exit(2)
-      name = doc.get("Name")
-      if name != secret_id:
-          print(f"invalid_response:unexpected Name {name!r}")
-          sys.exit(2)
-      deleted = doc.get("DeletedDate")
-      if deleted is not None and deleted != "":
-          print(f"deleted:{deleted}")
-          sys.exit(0)
-      stages = doc.get("VersionIdsToStages")
-      if isinstance(stages, dict) and any(
-          isinstance(v, list) and "AWSCURRENT" in v for v in stages.values()
-      ):
-          print("ready")
-          sys.exit(0)
-      print("no_current")
-      ' "$REGION" "$ACCOUNT" "$id" <"$out_file") || p_rc=$?
-          if [ "$p_rc" -ne 0 ]; then
-            printf 'enterprise-db-secrets wait: invalid describe-secret metadata for %s: %s\n' "$id" "$status" >&2
-            exit 1
-          fi
-          case "$status" in
-            ready)
-              ready="$${ready:+$ready }$id"
-              ;;
-            deleted:*)
-              printf 'enterprise-db-secrets wait: secret %s is scheduled for deletion (DeletedDate=%s); restore or force-delete it and ensure Application/host syncs PushSecret/%s\n' \
-                "$id" "$${status#deleted:}" "$name" >&2
-              exit 1
-              ;;
-            no_current)
-              pending="$${pending:+$pending, }$id (no AWSCURRENT version)"
-              ;;
-            *)
-              printf 'enterprise-db-secrets wait: unexpected metadata status for %s: %s\n' "$id" "$status" >&2
-              exit 1
-              ;;
-          esac
-        done
-
-        if [ -z "$pending" ]; then
-          printf 'enterprise-db-secrets ready: %s\n' "$ready"
-          exit 0
-        fi
-
-        now=$(date +%s)
-        if [ "$now" -ge "$deadline" ]; then
-          printf 'enterprise-db-secrets wait timed out after %ss; still missing or not ready: %s. Verify Application/host has synced the enterprise DB PushSecrets before applying infra/zentrale/wurzel.\n' \
-            "$TIMEOUT" "$pending" >&2
-          exit 1
-        fi
-
-        rem=$((deadline - now))
-        if [ "$rem" -lt "$INTERVAL" ]; then
-          sleep "$rem"
-        else
-          sleep "$INTERVAL"
-        fi
-      done
-    EOT
+    command = local.db_secrets_wait_script
   }
 }
 

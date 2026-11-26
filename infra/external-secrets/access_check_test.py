@@ -40,13 +40,19 @@ def konto(ns):
 
 def gut():
     ref = {"kind": "SecretStore", "name": "secrets-manager"}
+    hook_anns = {
+        "helm.sh/hook": "pre-install,pre-upgrade",
+        "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded,hook-failed",
+    }
+    ephemeral_target = {"creationPolicy": "Owner", "deletionPolicy": "Delete"}
     # Avoid duplicating zentrale's ServiceAccount and SecretStore when zentrale is the only uebernahme namespace.
     base = [konto("zentrale"), store("zentrale"), store("argocd")]
     if PUSH_NS != "zentrale":
         base += [konto(PUSH_NS), store(PUSH_NS)]
     return base + [
-        {"kind": "ExternalSecret", "metadata": {"name": "keycloak-db", "namespace": "zentrale"},
-         "spec": {"secretStoreRef": ref, "dataFrom": [{"extract": {"key": PREFIX("zentrale") + "keycloak-db"}}],
+        {"kind": "ExternalSecret", "metadata": {"name": "keycloak-db", "namespace": "zentrale", "annotations": hook_anns},
+         "spec": {"secretStoreRef": ref, "target": ephemeral_target,
+                  "dataFrom": [{"extract": {"key": PREFIX("zentrale") + "keycloak-db"}}],
                   "data": [{"secretKey": "m", "remoteRef": {"key": MASTER}}]}},
         {"kind": "PushSecret", "metadata": {"name": "p", "namespace": PUSH_NS},
          "spec": {"secretStoreRefs": [ref], "data": [{"match": {"remoteRef": {"remoteKey": PREFIX(PUSH_NS) + E["uebernahme"][PUSH_NS][0]}}}]}}]
@@ -83,8 +89,20 @@ class Root(unittest.TestCase):
                 "local.has_enterprise_db",
             ),
             "enterprise adapter namespace widened": TF.replace(
-                'enterprise_adapter_ns   = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null',
-                'enterprise_adapter_ns   = local.has_enterprise_db ? "*" : null',
+                'enterprise_adapter_ns      = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null',
+                'enterprise_adapter_ns      = local.has_enterprise_db ? "*" : null',
+            ),
+            "enterprise seal key KMS decrypt for every namespace": TF.replace(
+                "local.has_enterprise_db && each.key == local.enterprise_adapter_ns",
+                "local.has_enterprise_db",
+            ),
+            "enterprise seal key KMS decrypt without SecretARN condition": TF.replace(
+                '          "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.enterprise_seal_key[0].arn\n',
+                "",
+            ),
+            "enterprise seal key secret name moved out of adapter": TF.replace(
+                'enterprise_seal_key_name   = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-seal-key" : null',
+                'enterprise_seal_key_name   = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/zentrale/enterprise-seal-key" : null',
             ),
             "kern views key KMS decrypt for every namespace": TF.replace('local.has_core && each.key == "core"', "local.has_core"),
             "kern views key KMS decrypt widened to key/*": TF.replace(
@@ -104,8 +122,8 @@ class Root(unittest.TestCase):
                 "",
             ),
             "kern views key secret name moved out of core": TF.replace(
-                'kern_views_key_name     = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
-                'kern_views_key_name     = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
+                'kern_views_key_name        = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
+                'kern_views_key_name        = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
             ),
             "core-gateway model KMS decrypt for every namespace": TF.replace(
                 'length(local.core_gateway_model_secrets) > 0 && each.key == "core-gateway"',
@@ -165,6 +183,8 @@ class Render(unittest.TestCase):
             "push through a cluster store": an("PushSecret", PUSH_NS, lambda d: d["spec"]["secretStoreRefs"][0].update(kind="ClusterSecretStore")),
             "RDS master of another account": an("ExternalSecret", "zentrale", lambda d: d["spec"]["data"][0]["remoteRef"].update(key=MASTER.replace(str(SPEC["account"]), OTHER))),
             "RDS master of another region": an("ExternalSecret", "zentrale", lambda d: d["spec"]["data"][0]["remoteRef"].update(key=MASTER.replace(SPEC["region"], "us-east-1"))),
+            "standing RDS master ExternalSecret in zentrale": an("ExternalSecret", "zentrale", lambda d: d["metadata"].pop("annotations")),
+            "retained RDS master hook ExternalSecret in zentrale": an("ExternalSecret", "zentrale", lambda d: d["spec"]["target"].update(deletionPolicy="Retain")),
         }
         for was, docs in planted.items():
             self.assertTrue(render(docs), was)
@@ -292,10 +312,11 @@ class Render(unittest.TestCase):
         retained_ent[-1]["spec"]["target"]["deletionPolicy"] = "Retain"
         self.assertTrue(ac.render_findings(e_rds, spec_rds, retained_ent, HOST_TF), "retained zentrale hook ExternalSecret read enterprise DB role")
 
-        # zentrale may NOT read arbitrary secrets under adapter-<name>/*.
-        other_ent = copy.deepcopy(rds_docs)
-        other_ent[-1]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX(adapter_ns) + "other-secret"
-        self.assertTrue(ac.render_findings(e_rds, spec_rds, other_ent, HOST_TF), "zentrale read arbitrary adapter secret")
+        # zentrale may NOT read arbitrary secrets under adapter-<name>/* (including enterprise-seal-key).
+        for bad_leaf in ("other-secret", "enterprise-seal-key"):
+            other_ent = copy.deepcopy(rds_docs)
+            other_ent[-1]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX(adapter_ns) + bad_leaf
+            self.assertTrue(ac.render_findings(e_rds, spec_rds, other_ent, HOST_TF), f"zentrale read {bad_leaf}")
 
     def test_a_render_without_objects_of_external_secrets_fails(self):
         with tempfile.TemporaryDirectory() as d:

@@ -44,7 +44,7 @@ locals {
   kern_blobs_role_arn  = "arn:aws:iam::${local.spec.account}:role/${local.kern_blobs_role_name}"
   # Fourth logical database enterprise on the installation's RDS instance when a spec.core.adapters entry declares
   # kind: schema-pg-rds (SPEC 4.11, 6.7, Issue #119); bootstrapped by zentrale's datenbank-rollen Job.
-  enterprise_rds_adapters = local.has_core ? [for a in coalesce(try(local.spec.core.adapters, null), []) : a if try(a.kind, null) == "schema-pg-rds"] : []
+  enterprise_rds_adapters = try([for a in local.spec.core.adapters : a if try(a.kind, null) == "schema-pg-rds"], [])
   has_enterprise_db       = length(local.enterprise_rds_adapters) > 0
   enterprise_rds_adapter  = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
 }

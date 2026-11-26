@@ -1,14 +1,22 @@
-{{- /* Namespace, Secrets Manager access, generated enterprise DB role credentials, and public RDS CA ConfigMap
-     for a declared kind: schema-pg-rds W1 binding adapter (SPEC 4.11, 6.7, 6.8, Issue #119).
+{{- /* Secrets Manager access, generated enterprise DB role credentials, KMS transaction seal key ExternalSecret,
+     hook ServiceAccounts, and tracked public RDS CA ConfigMap for a declared kind: schema-pg-rds W1 binding adapter
+     (SPEC 4.11, 6.7, 6.8, Issue #119).
+     Namespace/adapter-<name> is owned solely by charts/adapter (NW-1, zero dual Namespace writer).
      Rendered strictly when spec.core.adapters[] contains a kind: schema-pg-rds entry (at most one per installation).
      Separate passwords for enterprise_owner (schema-migrate), enterprise_api (runtime adapter), and catalog_writer
      (catalog-sync); siegel_eigner is strictly NOLOGIN with zero credentials. PushSecret IfNotExists preserves existing
-     passwords across rebuilds; RDS master credentials never leave namespace zentrale. */ -}}
+     passwords across rebuilds; RDS master credentials never leave namespace zentrale.
+     ConfigMap/enterprise-rds-ca carries tracked non-hook annotation fabrik.example.org/migration-revision so image,
+     ConfigMap, bundleRevision, or sealKeyVersion updates always dirty Application/host and trigger Argo CD Sync hooks. */ -}}
 {{- if .Values.spec.core }}
 {{- $adapters := .Values.spec.core.adapters | default list }}
 {{- $rdsAdapters := list }}
+{{- $validKinds := list "" "reference-pg" "schema-pg" "schema-pg-rds" }}
 {{- range $adapter := $adapters }}
 {{- $kind := $adapter.kind | default "" }}
+{{- if not (has $kind $validKinds) }}
+{{- fail (printf "spec.core.adapters[%s].kind %q must be one of reference-pg, schema-pg, schema-pg-rds" $adapter.name $kind) }}
+{{- end }}
 {{- if eq $kind "schema-pg-rds" }}
 {{- if empty $adapter.rds }}
 {{- fail (printf "spec.core.adapters[%s].rds is required when kind is schema-pg-rds" $adapter.name) }}
@@ -23,6 +31,23 @@
 {{- end }}
 {{- if eq (len $rdsAdapters) 1 }}
 {{- $adapter := index $rdsAdapters 0 }}
+{{- $rds := $adapter.rds }}
+{{- $dbVer := dig "datenbank" "version" "" .Values.spec }}
+{{- if or (not (regexMatch "^[0-9]+\\.[0-9]+$" $dbVer)) (lt (int (index (splitList "." $dbVer) 0)) 18) }}
+{{- fail (printf "spec.datenbank.version %q must be PostgreSQL 18 or newer when kind: schema-pg-rds is declared" $dbVer) }}
+{{- end }}
+{{- $imgDigest := dig "image" "digest" "" $rds }}
+{{- if or (not (regexMatch "^sha256:[0-9a-f]{64}$" $imgDigest)) (eq $imgDigest "sha256:0000000000000000000000000000000000000000000000000000000000000000") }}
+{{- fail (printf "spec.core.adapters[%s].rds.image.digest must be a non-zero sha256 digest" $adapter.name) }}
+{{- end }}
+{{- $schemaCm := $rds.schemaConfigMap | default "" }}
+{{- if empty $schemaCm }}
+{{- fail (printf "spec.core.adapters[%s].rds.schemaConfigMap must be non-empty" $adapter.name) }}
+{{- end }}
+{{- $sealKeyVer := int ($rds.sealKeyVersion | default 1) }}
+{{- if lt $sealKeyVer 1 }}
+{{- fail (printf "spec.core.adapters[%s].rds.sealKeyVersion must be >= 1" $adapter.name) }}
+{{- end }}
 {{- $ns := printf "adapter-%s" $adapter.name }}
 {{- if gt (len $ns) 40 }}
 {{- fail (printf "adapter namespace %q exceeds 40 characters required by infra/external-secrets" $ns) }}
@@ -31,28 +56,16 @@
 {{- if gt (len $esoRoleName) 64 }}
 {{- fail (printf "ESO IAM role name %q exceeds AWS's 64-character limit" $esoRoleName) }}
 {{- end }}
-{{- $prefix := .Values.installation.labelPrefix }}
-{{- $psaVer := printf "v%s" .Values.spec.kubernetes.minor }}
 {{- $rdsCa := .Values.rueck.rdsCa | default "<<rueck:rdsCa>>" }}
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: {{ $ns | quote }}
-  annotations:
-    argocd.argoproj.io/sync-options: Prune=false,Delete=false
-  labels:
-    fabrik.example.org/installation: {{ .Values.installation.name }}
-    {{ printf "%s/installation" $prefix | quote }}: {{ .Values.installation.name | quote }}
-    {{ printf "%s/adapter" $prefix | quote }}: {{ $adapter.name | quote }}
-    {{ printf "%s/adapter-kind" $prefix | quote }}: schema-pg-rds
-    {{ printf "%s/role" $prefix | quote }}: binding-adapter
-    pod-security.kubernetes.io/enforce: restricted
-    pod-security.kubernetes.io/enforce-version: {{ $psaVer | quote }}
-    pod-security.kubernetes.io/audit: restricted
-    pod-security.kubernetes.io/audit-version: {{ $psaVer | quote }}
-    pod-security.kubernetes.io/warn: restricted
-    pod-security.kubernetes.io/warn-version: {{ $psaVer | quote }}
----
+{{- $rdsReady := $rds.ready | default false }}
+{{- $schemaFile := $rds.schemaFile | default "schema-bundle.json" }}
+{{- $catalogCm := $rds.catalogConfigMap | default "" }}
+{{- $catalogFile := $rds.catalogFile | default "catalog.json" }}
+{{- $bundleRev := $rds.bundleRevision | default "" }}
+{{- $migRev := "pending" }}
+{{- if $rdsReady }}
+{{- $migRev = printf "sha256:%s" (sha256sum (printf "img=%s|scm=%s|sf=%s|ccm=%s|cf=%s|rev=%s|skv=%d" $imgDigest $schemaCm $schemaFile $catalogCm $catalogFile $bundleRev $sealKeyVer)) }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -61,6 +74,34 @@ metadata:
   annotations:
     eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.installation.konto }}:role/{{ $esoRoleName }}
 automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: schema-migrate
+  namespace: {{ $ns | quote }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1126-enterprise-db
+automountServiceAccountToken: false
+{{- if $catalogCm }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: catalog-sync
+  namespace: {{ $ns | quote }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1126-enterprise-db
+automountServiceAccountToken: false
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -150,12 +191,55 @@ spec:
       conversionStrategy: None
 {{- end }}
 ---
+# Transaction sealing key (64 lower-hex, NV2-3 ADAPTER_SEAL_KEY_FILE) generated write-only by infra/external-secrets
+# under the installation's KMS key (ebs_key_arn); mounted read-only by schema-migrate, catalog-sync, and binding-adapter.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: enterprise-seal-key
+  namespace: {{ $ns | quote }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1126-enterprise-db
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: enterprise-seal-key
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
+          fabrik.example.org/installation: {{ .Values.installation.name }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1126-enterprise-db
+      data:
+        key: '{{ `{{ .key }}` }}'
+  data:
+    - secretKey: key
+      remoteRef:
+        key: {{ printf "%s/%s/enterprise-seal-key" .Values.installation.secretPraefix $ns }}
+        property: key
+---
 # Public regional AWS RDS CA bundle (zero private keys or credentials) for verify-full TLS connections to database enterprise.
+# Also carries tracked non-hook annotation fabrik.example.org/migration-revision so Argo CD detects image/bundle updates
+# and runs the ordered Sync hook Jobs (schema-migrate -> catalog-sync) without needing an extra ConfigMap.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: enterprise-rds-ca
   namespace: {{ $ns | quote }}
+  annotations:
+    fabrik.example.org/migration-revision: {{ $migRev | quote }}
   labels:
     fabrik.example.org/agent: bootstrap
     fabrik.example.org/factory: {{ .Values.installation.factory }}

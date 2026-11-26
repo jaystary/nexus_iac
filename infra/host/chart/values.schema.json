@@ -698,6 +698,7 @@
                     "additionalProperties": false,
                     "required": ["image", "schemaConfigMap"],
                     "properties": {
+                      "ready": {"type": "boolean"},
                       "image": {
                         "type": "object",
                         "additionalProperties": false,
@@ -708,9 +709,13 @@
                         }
                       },
                       "schemaConfigMap": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$", "maxLength": 253},
+                      "schemaFile": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$", "not": {"enum": [".", ".."]}},
                       "catalogConfigMap": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$", "maxLength": 253},
-                      "migrationDeadlineSeconds": {"type": "integer", "minimum": 60, "maximum": 1800},
-                      "catalogSyncDeadlineSeconds": {"type": "integer", "minimum": 60, "maximum": 1800}
+                      "catalogFile": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$", "not": {"enum": [".", ".."]}},
+                      "bundleRevision": {"type": "string", "pattern": "^[A-Za-z0-9._:/-]{1,128}$"},
+                      "sealKeyVersion": {"type": "integer", "minimum": 1},
+                      "migrationDeadlineSeconds": {"type": "integer", "minimum": 30, "maximum": 540},
+                      "catalogSyncDeadlineSeconds": {"type": "integer", "minimum": 30, "maximum": 540}
                     }
                   }
                 }

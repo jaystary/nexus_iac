@@ -222,12 +222,17 @@ variable "core" {
       port = number
       kind = optional(string)
       rds = optional(object({
+        ready = optional(bool)
         image = object({
           tag    = string
           digest = string
         })
         schemaConfigMap            = string
+        schemaFile                 = optional(string)
         catalogConfigMap           = optional(string)
+        catalogFile                = optional(string)
+        bundleRevision             = optional(string)
+        sealKeyVersion             = optional(number)
         migrationDeadlineSeconds   = optional(number)
         catalogSyncDeadlineSeconds = optional(number)
       }))

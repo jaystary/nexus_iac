@@ -553,6 +553,18 @@ def layer_schema_supports_core_adapters(schema_path=None):
     return isinstance(dig(schema, "properties", "installation", "properties", "core", "properties", "adapters"), dict)
 
 
+def layer_schema_supports_schema_pg_rds(schema_path=None):
+    """True once the pinned workspace layer schema admits kind: schema-pg-rds (landing alongside NW-1 /
+    nexus-workspaces#149 updates to charts/adapter, A9 admission policies, and ResourceQuota)."""
+    path = LAYER_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    declared_item = dig(schema, "$defs", "coreAdapterDeclared") or dig(
+        schema, "properties", "installation", "properties", "core", "properties", "adapters", "properties", "declared", "items"
+    )
+    kind_enum = dig(declared_item, "properties", "kind", "enum")
+    return isinstance(kind_enum, list) and "schema-pg-rds" in kind_enum
+
+
 def layer_schema_supports_gateway_appproject(schema_path=None):
     """True once the pinned layer schema includes installation.budgets (landing alongside AppProject/workspace-gateway,
     which removes Secrets, Jobs, Services, and RBAC in core-gateway from AppProject/workspace-host)."""
@@ -1068,8 +1080,35 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                         out.append(f"{name}: spec.core.adapters[{idx}].name {a_name!r} collides with Stream {a_name!r} in spec.identity.streams")
                 if a_kind == "schema-pg-rds":
                     rds_adapters.append((idx, a_name))
+                    if not layer_schema_supports_schema_pg_rds():
+                        pin_commit = layer_pin_commit()
+                        out.append(
+                            f"{name}: spec.core.adapters[{idx}] kind 'schema-pg-rds' is refused until the pinned "
+                            f"workspace layer schema (infra/installation/schema/installation.schema.json, commit {pin_commit}) "
+                            "admits schema-pg-rds alongside NW-1 (charts/adapter, A9 admission policies, ResourceQuota)"
+                        )
                     if not isinstance(a_rds, dict):
                         out.append(f"{name}: spec.core.adapters[{idx}].rds is required when kind is 'schema-pg-rds'")
+                    else:
+                        if a_rds.get("ready") is True and core.get("kernelReady") is not True:
+                            out.append(
+                                f"{name}: spec.core.adapters[{idx}].rds.ready requires spec.core.kernelReady: true"
+                            )
+                        mig_d = a_rds.get("migrationDeadlineSeconds", 240)
+                        cat_d = a_rds.get("catalogSyncDeadlineSeconds", 240)
+                        if (
+                            isinstance(a_rds.get("catalogConfigMap"), str)
+                            and a_rds["catalogConfigMap"]
+                            and isinstance(mig_d, int)
+                            and not isinstance(mig_d, bool)
+                            and isinstance(cat_d, int)
+                            and not isinstance(cat_d, bool)
+                            and mig_d + cat_d > 540
+                        ):
+                            out.append(
+                                f"{name}: spec.core.adapters[{idx}].rds migrationDeadlineSeconds ({mig_d}) + "
+                                f"catalogSyncDeadlineSeconds ({cat_d}) exceeds 540s budget inside Argo CD's 600s sync timeout"
+                            )
                     if isinstance(a_name, str):
                         if len(f"adapter-{a_name}") > 40:
                             out.append(
@@ -1265,6 +1304,29 @@ def manifest_findings(paths, schema):
                         f"{path.name}: external-secrets/eingabe/{path.name} namensraeume must include {adapter_ns!r} "
                         "when spec.core.adapters declares kind: schema-pg-rds"
                     )
+                ueb_entry = dig(es_doc, "uebernahme", adapter_ns)
+                ueb_list = ueb_entry if isinstance(ueb_entry, list) else []
+                for db_sec in ("enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"):
+                    if db_sec not in ueb_list:
+                        out.append(
+                            f"{path.name}: external-secrets/eingabe/{path.name} uebernahme.{adapter_ns} "
+                            f"must include {db_sec!r} when spec.core.adapters declares kind: schema-pg-rds "
+                            "(required for Day-0 PushSecret CreateSecret/TagResource)"
+                        )
+                    for section in ("namensraeume", "erzeugen"):
+                        sec_entry = dig(es_doc, section, adapter_ns)
+                        if isinstance(sec_entry, (list, dict)) and db_sec in sec_entry:
+                            out.append(
+                                f"{path.name}: external-secrets/eingabe/{path.name} {section}.{adapter_ns} "
+                                f"must not declare {db_sec!r} (owned by PushSecret via uebernahme)"
+                            )
+                for section in ("namensraeume", "uebernahme", "erzeugen"):
+                    sec_entry = dig(es_doc, section, adapter_ns)
+                    if isinstance(sec_entry, (list, dict)) and "enterprise-seal-key" in sec_entry:
+                        out.append(
+                            f"{path.name}: external-secrets/eingabe/{path.name} {section}.{adapter_ns} "
+                            "must not declare 'enterprise-seal-key' (owned solely by infra/external-secrets)"
+                        )
         if port is not None:
             if port in ports:
                 out.append(f"{path.name}: tunnelPort {port} is also used by {ports[port]}")

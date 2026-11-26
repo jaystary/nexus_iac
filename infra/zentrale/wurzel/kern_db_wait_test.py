@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
-"""Offline guard tests for the spec.core Secrets Manager readiness wait in infra/zentrale/wurzel/main.tf (Issue #13).
+"""Offline guard & behavioral tests for the shared DB Secrets Manager readiness wait in infra/zentrale/wurzel/main.tf
+(Issues #13, #119).
 
-Runtime polling, retry, and timeout behaviour against AWS Secrets Manager is proven live on the probe
-(tools/ausrollen/ausserhalb-iac.md B6.2 bullet 1 and B3.6). Offline tests cover only guards:
+Covers:
 - Access rule (no secret held): zero get-secret-value or aws_secretsmanager_secret_version anywhere in
   infra/zentrale/wurzel/*.tf; describe-secret stays metadata-only with endpoint overrides disabled and checks both the
   ARN prefix and exact Name == id.
-- Wiring and ordering guard: terraform_data.kern_db_secrets has count = local.has_core ? 1 : 0, triggers_replace covers
-  chart_sha256, rotation, local.zentrale_values, and helm_release.zentrale's own settings (timeout, max_history,
-  replace, wait_for_jobs — shared via local.zentrale_release) without redundant local.has_core, input holds metadata
-  names only, and helm_release.zentrale depends_on terraform_data.kern_db_secrets.
-- Template lint: the <<-EOT wait command has no unescaped HCL interpolations/directives, passes POSIX /bin/sh -n, and
-  its inline Python metadata validator compiles cleanly.
+- Wiring and ordering guard: shared local.db_secrets_wait_script is used by both terraform_data.kern_db_secrets
+  (count = local.has_core ? 1 : 0) and terraform_data.enterprise_db_secrets (count = local.has_enterprise_db ? 1 : 0),
+  triggers_replace covers chart_sha256, rotation, local.zentrale_values, and helm_release.zentrale's own settings,
+  data.aws_db_instance.zentrale enforces PG18+ when has_enterprise_db, and helm_release.zentrale depends_on both waits.
+- Template lint + shared behavioral tests against a local stub aws binary for both kern and enterprise wait configs
+  (ready, ResourceNotFound retry -> ready, DeletedDate fail-closed, ARN mismatch fail-closed, timeout).
 """
 
+import os
 import pathlib
 import re
+import stat
 import subprocess
+import tempfile
 import textwrap
 import unittest
 
@@ -46,12 +49,10 @@ def strip_comments(text):
     return "\n".join(out)
 
 
-def extract_resource_block(text, rtype, rname):
-    """Return the exact resource block (including header and closing brace) from HCL text."""
-    pattern = re.compile(rf'(?m)^resource\s+"{re.escape(rtype)}"\s+"{re.escape(rname)}"\s*\{{')
-    match = pattern.search(text)
+def extract_block(text, header_re, label):
+    match = re.search(header_re, text, re.M)
     if not match:
-        raise AssertionError(f'resource "{rtype}" "{rname}" not found')
+        raise AssertionError(f"{label} not found")
     depth = 0
     in_str, escape, in_block_comment = False, False, False
     heredoc = None
@@ -101,19 +102,22 @@ def extract_resource_block(text, rtype, rname):
             j += 1
         if depth == 0 and heredoc is None and not in_block_comment:
             return "".join(collected)
-    raise AssertionError(f'unterminated resource "{rtype}" "{rname}"')
+    raise AssertionError(f"unterminated {label}")
 
 
-def extract_wait_script(block_text):
-    """Extract and HCL-unescape the <<-EOT command heredoc from terraform_data.kern_db_secrets."""
-    match = re.search(r"(?m)^\s*command\s*=\s*<<-([A-Za-z_][A-Za-z0-9_]*)\n(.*?)\n\s*\1\s*$", block_text, re.S)
+def extract_shared_wait_script(main_text):
+    match = re.search(
+        r"(?m)^\s*db_secrets_wait_script\s*=\s*<<-([A-Za-z_][A-Za-z0-9_]*)\n(.*?)\n\s*\1\s*$",
+        main_text,
+        re.S,
+    )
     if not match:
-        raise AssertionError("command <<-MARKER heredoc not found in terraform_data.kern_db_secrets")
+        raise AssertionError("local.db_secrets_wait_script <<-MARKER heredoc not found")
     raw = textwrap.dedent(match.group(2))
     if re.search(r"(?<!\$)\$\{", raw):
-        raise AssertionError("unexpected unescaped HCL interpolation inside local-exec command heredoc")
+        raise AssertionError("unexpected unescaped HCL interpolation inside db_secrets_wait_script heredoc")
     if re.search(r"(?<!%)%\{", raw):
-        raise AssertionError("unexpected unescaped HCL directive inside local-exec command heredoc")
+        raise AssertionError("unexpected unescaped HCL directive inside db_secrets_wait_script heredoc")
     return raw.replace("$${", "${").replace("%%{", "%{")
 
 
@@ -121,78 +125,145 @@ class KernDbWaitGuardTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.main_text = MAIN_TF.read_text(encoding="utf-8")
-        cls.wait_block = extract_resource_block(cls.main_text, "terraform_data", "kern_db_secrets")
-        cls.ent_wait_block = extract_resource_block(cls.main_text, "terraform_data", "enterprise_db_secrets")
-        cls.helm_block = extract_resource_block(cls.main_text, "helm_release", "zentrale")
-        cls.script = extract_wait_script(cls.wait_block)
-        cls.ent_script = extract_wait_script(cls.ent_wait_block)
+        cls.wait_block = extract_block(cls.main_text, r'^resource\s+"terraform_data"\s+"kern_db_secrets"\s*\{', "terraform_data.kern_db_secrets")
+        cls.ent_wait_block = extract_block(cls.main_text, r'^resource\s+"terraform_data"\s+"enterprise_db_secrets"\s*\{', "terraform_data.enterprise_db_secrets")
+        cls.db_data_block = extract_block(cls.main_text, r'^data\s+"aws_db_instance"\s+"zentrale"\s*\{', "data.aws_db_instance.zentrale")
+        cls.helm_block = extract_block(cls.main_text, r'^resource\s+"helm_release"\s+"zentrale"\s*\{', "helm_release.zentrale")
+        cls.script = extract_shared_wait_script(cls.main_text)
 
     def test_no_secret_value_read_anywhere_in_root(self):
-        # Access rule (no secret held): zero get-secret-value or secret_version reads anywhere in infra/zentrale/wurzel/*.tf.
         for tf_path in sorted(HERE.glob("*.tf")):
             tf_text = tf_path.read_text(encoding="utf-8")
             self.assertNotIn("get-secret-value", tf_text, tf_path.name)
             self.assertNotIn("aws_secretsmanager_secret_version", tf_text, tf_path.name)
 
-        code = strip_comments(self.wait_block)
         self.assertIn("aws secretsmanager describe-secret", self.script)
-        self.assertIn('AWS_PAGER                           = ""', code)
-        self.assertIn('AWS_CLI_AUTO_PROMPT                 = "off"', code)
-        self.assertIn('AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = "true"', code)
-        # Identity check: verify both ARN prefix (region/account/secret_id) and exact Name == secret_id.
         self.assertIn('arn.startswith(want_prefix)', self.script)
         self.assertIn('doc.get("Name")', self.script)
         self.assertIn('name != secret_id', self.script)
         self.assertIn('doc.get("DeletedDate")', self.script)
+        for label, block in (("kern_db_secrets", self.wait_block), ("enterprise_db_secrets", self.ent_wait_block)):
+            code = strip_comments(block)
+            self.assertIn('AWS_PAGER                           = ""', code, label)
+            self.assertIn('AWS_CLI_AUTO_PROMPT                 = "off"', code, label)
+            self.assertIn('AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = "true"', code, label)
+            self.assertIn("command = local.db_secrets_wait_script", code, label)
 
-    def test_has_core_gating_triggers_and_release_ordering(self):
-        code = strip_comments(self.wait_block)
-        self.assertRegex(code, r"(?m)^\s*count\s*=\s*local\.has_core\s*\?\s*1\s*:\s*0\s*$")
-
-        tr_match = re.search(r"triggers_replace\s*=\s*\[(.*?)\]", code, re.S)
-        self.assertIsNotNone(tr_match, "triggers_replace list not found")
-        triggers_body = tr_match.group(1)
-        for token in (
-            "local.chart_sha256",
-            "try(local.eingabe.rotation, 0)",
-            "sha256(jsonencode(local.zentrale_values))",
-            "local.zentrale_release.timeout",
-            "local.zentrale_release.max_history",
-            "local.zentrale_release.replace",
-            "local.zentrale_release.wait_for_jobs",
+    def test_gating_triggers_pg18_postcondition_and_release_ordering(self):
+        for label, block, count_expr, prefix_str, secrets_str in (
+            (
+                "kern_db_secrets",
+                self.wait_block,
+                r"local\.has_core\s*\?\s*1\s*:\s*0",
+                'prefix  = "fabrik/${local.spec.factory}/${local.name}/core"',
+                'secrets = ["kern-migration-db", "kern-node-db"]',
+            ),
+            (
+                "enterprise_db_secrets",
+                self.ent_wait_block,
+                r"local\.has_enterprise_db\s*\?\s*1\s*:\s*0",
+                'prefix  = "fabrik/${local.spec.factory}/${local.name}/adapter-${local.enterprise_rds_adapter.name}"',
+                'secrets = ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"]',
+            ),
         ):
-            self.assertIn(token, triggers_body, f"triggers_replace missing {token}")
-        self.assertNotIn("local.has_core", triggers_body, "local.has_core is redundant under count = local.has_core ? 1 : 0")
+            code = strip_comments(block)
+            self.assertRegex(code, rf"(?m)^\s*count\s*=\s*{count_expr}\s*$", label)
+            tr_match = re.search(r"triggers_replace\s*=\s*\[(.*?)\]", code, re.S)
+            self.assertIsNotNone(tr_match, f"{label}: triggers_replace not found")
+            triggers_body = tr_match.group(1)
+            for token in (
+                "local.chart_sha256",
+                "try(local.eingabe.rotation, 0)",
+                "sha256(jsonencode(local.zentrale_values))",
+                "local.zentrale_release.timeout",
+                "local.zentrale_release.max_history",
+                "local.zentrale_release.replace",
+                "local.zentrale_release.wait_for_jobs",
+            ):
+                self.assertIn(token, triggers_body, f"{label}: triggers_replace missing {token}")
+            self.assertIn("account = local.spec.account", code, label)
+            self.assertIn(prefix_str, code, label)
+            self.assertIn(secrets_str, code, label)
+            self.assertIn('interpreter = ["/bin/sh", "-c"]', code, label)
 
-        self.assertIn("account = local.spec.account", code)
-        self.assertIn('prefix  = "fabrik/${local.spec.factory}/${local.name}/core"', code)
-        self.assertIn('secrets = ["kern-migration-db", "kern-node-db"]', code)
-        self.assertIn('interpreter = ["/bin/sh", "-c"]', code)
+        self.assertNotIn("siegel_eigner", strip_comments(self.ent_wait_block))
+        db_code = strip_comments(self.db_data_block)
+        self.assertIn("!local.has_enterprise_db || try(tonumber(split(\".\", self.engine_version)[0]) >= 18, false)", db_code)
 
-        # Drift guard: helm_release.zentrale binds its settings to the same local.zentrale_release fields and depends_on the wait.
         helm_code = strip_comments(self.helm_block)
         for field in ("wait_for_jobs", "replace", "max_history", "timeout"):
             self.assertRegex(helm_code, rf"(?m)^\s*{field}\s*=\s*local\.zentrale_release\.{field}\s*$")
         self.assertRegex(helm_code, r"depends_on\s*=\s*\[[^\]]*terraform_data\.kern_db_secrets[^\]]*\]")
-
-    def test_wait_script_heredoc_and_posix_syntax(self):
-        for label, script in (("kern_db_secrets", self.script), ("enterprise_db_secrets", self.ent_script)):
-            syntax = subprocess.run(["/bin/sh", "-n"], input=script, text=True, capture_output=True)
-            self.assertEqual(syntax.returncode, 0, f"{label}: {syntax.stderr}")
-            py_match = re.search(r"python3 -c '\n(.*?)\n'\s+\"\$REGION\"", script, re.S)
-            self.assertIsNotNone(py_match, f"{label}: inline python3 metadata parser not found")
-            compile(py_match.group(1), f"<{label}>", "exec")
-
-    def test_enterprise_db_secrets_wait_gating_and_release_ordering(self):
-        code = strip_comments(self.ent_wait_block)
-        self.assertRegex(code, r"(?m)^\s*count\s*=\s*local\.has_enterprise_db\s*\?\s*1\s*:\s*0\s*$")
-        self.assertIn('aws secretsmanager describe-secret', self.ent_script)
-        self.assertIn('AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = "true"', code)
-        self.assertIn('prefix  = "fabrik/${local.spec.factory}/${local.name}/adapter-${local.enterprise_rds_adapter.name}"', code)
-        self.assertIn('secrets = ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"]', code)
-        self.assertNotIn("siegel_eigner", code)
-        helm_code = strip_comments(self.helm_block)
         self.assertRegex(helm_code, r"depends_on\s*=\s*\[[^\]]*terraform_data\.enterprise_db_secrets[^\]]*\]")
+
+    def test_wait_script_posix_syntax_and_shared_behavior(self):
+        syntax = subprocess.run(["/bin/sh", "-n"], input=self.script, text=True, capture_output=True)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        py_match = re.search(r"python3 -c '\n(.*?)\n'\s+\"\$REGION\"", self.script, re.S)
+        self.assertIsNotNone(py_match, "inline python3 metadata parser not found")
+        compile(py_match.group(1), "<db_secrets_wait_script>", "exec")
+
+        with tempfile.TemporaryDirectory(prefix="db-wait-beh-") as tmp:
+            bin_dir = pathlib.Path(tmp) / "bin"
+            bin_dir.mkdir()
+            state_file = pathlib.Path(tmp) / "calls"
+            stub_aws = bin_dir / "aws"
+            stub_aws.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "args = sys.argv[1:]\n"
+                "sid = args[args.index('--secret-id') + 1]\n"
+                "mode = os.environ['STUB_MODE']\n"
+                "if mode == 'retry_once':\n"
+                "    sf = os.environ['STUB_STATE']\n"
+                "    n = int(open(sf).read()) if os.path.exists(sf) else 0\n"
+                "    open(sf, 'w').write(str(n + 1))\n"
+                "    if n == 0:\n"
+                "        sys.stderr.write('An error occurred (ResourceNotFoundException)\\n')\n"
+                "        sys.exit(254)\n"
+                "elif mode == 'not_found':\n"
+                "    sys.stderr.write('An error occurred (ResourceNotFoundException)\\n')\n"
+                "    sys.exit(254)\n"
+                "acct = ('1' * 12) if mode == 'bad_arn' else '999988887777'\n"
+                "doc = {'ARN': f'arn:aws:secretsmanager:eu-central-1:{acct}:secret:{sid}-AbCdEf', 'Name': sid, 'VersionIdsToStages': {'v1': ['AWSCURRENT']}}\n"
+                "if mode == 'deleted':\n"
+                "    doc['DeletedDate'] = '2026-11-26T00:00:00Z'\n"
+                "print(json.dumps(doc))\n",
+                encoding="utf-8",
+            )
+            stub_aws.chmod(stub_aws.stat().st_mode | stat.S_IXUSR)
+
+            for label, ns, prefix, secrets in (
+                ("kern-db-secrets", "core", "fabrik/werk/nordwind/core", "kern-migration-db kern-node-db"),
+                ("enterprise-db-secrets", "adapter-enterprise-store", "fabrik/werk/nordwind/adapter-enterprise-store", "enterprise-owner-db enterprise-api-db catalog-writer-db"),
+            ):
+                base_env = {
+                    **os.environ,
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "STUB_STATE": str(state_file),
+                    "WAIT_LABEL": label,
+                    "WAIT_NAMESPACE": ns,
+                    "WAIT_TIMEOUT": "3",
+                    "WAIT_INTERVAL": "1",
+                    "ACCOUNT": "999988887777",
+                    "REGION": "eu-central-1",
+                    "PREFIX": prefix,
+                    "SECRETS": secrets,
+                }
+                for mode, want_rc, want_out in (
+                    ("ready", 0, f"{label} ready:"),
+                    ("retry_once", 0, f"{label} ready:"),
+                    ("deleted", 1, "scheduled for deletion"),
+                    ("bad_arn", 1, "unexpected ARN"),
+                    ("not_found", 1, "timed out"),
+                ):
+                    state_file.unlink(missing_ok=True)
+                    env = {**base_env, "STUB_MODE": mode}
+                    if mode == "not_found":
+                        env["WAIT_TIMEOUT"] = "0"
+                    res = subprocess.run(["/bin/sh", "-c", self.script], env=env, text=True, capture_output=True)
+                    self.assertEqual(res.returncode, want_rc, f"{label}/{mode}: {res.stdout}{res.stderr}")
+                    self.assertIn(want_out, res.stdout + res.stderr, f"{label}/{mode}")
 
 
 if __name__ == "__main__":
