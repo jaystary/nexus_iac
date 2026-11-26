@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sleep and wake of a permanent Cell.
+"""Sleep and wake of a permanent installation.
 
 usage:
   schlaf.py vorher INSTALLATION STAND_JSON        before sleep: exit 1 with named reasons, else writes the stand to STAND_JSON
