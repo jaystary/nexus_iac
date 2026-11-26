@@ -1345,7 +1345,7 @@ class CoreKeys(unittest.TestCase):
                 },
             }
 
-        # Pinned layer 130b155 (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
+        # Pinned layer 48b7ffc (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
         # alongside installation.budgets, so auth.secretName is admitted directly against the pinned schema.
         self.assertTrue(check.layer_schema_supports_gateway_appproject())
         self.assertEqual(findings(valid_models), [])
@@ -1415,7 +1415,7 @@ class CoreKeys(unittest.TestCase):
             check.schema_findings(bad_one_of_schema),
         )
 
-        # Schema, TLS, and ESO dual-writer guards directly on the pinned 130b155 schema.
+        # Schema, TLS, and ESO dual-writer guards directly on the pinned 48b7ffc schema.
         def hosted_missing_auth(spec):
             valid_models(spec)
             spec["core"]["models"]["hosted"].pop("auth")
