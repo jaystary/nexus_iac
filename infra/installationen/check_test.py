@@ -4,6 +4,7 @@ import copy
 import json
 import pathlib
 import re
+import tempfile
 import unittest
 
 import check
@@ -1280,6 +1281,29 @@ class HarborExample(unittest.TestCase):
         self.assertEqual(harbor["spec"]["core"]["kernelPath"], "core/kernel")
         self.assertEqual(harbor["spec"]["core"]["controllerPath"], "workspace-controller")
         self.assertIs(harbor["spec"]["core"]["kernelReady"], False)
+
+
+class EndWhileAsleep(unittest.TestCase):
+    """check.py --ende, the runbook's first teardown check, names the wake while an installation sleeps (docs/SPEC.md 7.1)."""
+
+    def end(self, betrieb):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "infra" / "installationen").mkdir(parents=True)
+            (root / "infra" / "konten").mkdir()
+            extra = f"  betrieb: {betrieb}\n" if betrieb else ""
+            (root / "infra" / "installationen" / "probe.yaml").write_text(
+                f"metadata:\n  name: probe\nspec:\n  account: \"999988887777\"\n  lebensdauer: \"2099-12-31\"\n{extra}", encoding="utf-8")
+            (root / "infra" / "konten" / "999988887777.yaml").write_text("spec:\n  kontoObjekte: vorhanden\n", encoding="utf-8")
+            return check.ende_von(root, "probe")
+
+    def test_awake_installation_with_an_end_may_go(self):
+        self.assertEqual(str(self.end(None)), "2099-12-31")
+        self.assertEqual(str(self.end("wach")), "2099-12-31")
+
+    def test_asleep_installation_is_woken_first(self):
+        with self.assertRaisesRegex(ValueError, "wake it first"):
+            self.end("schlaf")
 
 
 if __name__ == "__main__":

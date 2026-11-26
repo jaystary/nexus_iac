@@ -553,10 +553,10 @@
           }
         },
         "betrieb": {
-          "description": "Betrieb der Cell: wach, oder schlaf außerhalb der Arbeitssitzungen. schlaf setzt desired_size und min_size jeder Node Group von infra/cell auf 0 (max_size bleibt) und stoppt die NAT-Instanz; Control Plane, Volumes, EFS, S3, KMS, ECR und State bleiben, nichts wird gelöscht. Zurück ist wach. Plan und Apply brauchen keinen Tunnel; vorher und nachher laufen die Prüfungen von infra/installationen/schlaf.py. Eine Wegwerfprobe bleibt wach.",
+          "description": "Run state of the installation: wach, or schlaf outside working hours (docs/SPEC.md 7.1). Every installation may sleep except a disposable rebuild (wiederaufbauVon), which stays wach. schlaf takes NodePool shared out of the host chart, so Karpenter removes its nodes, then sets desired_size and min_size of each node group of infra/cell to 0 (max_size stays) and stops the NAT instance; the Streams sleep first. Control plane, RDS instance, volumes, S3, KMS, ECR and state stay, nothing is deleted. Back is wach. infra/cell-addons applies while the cluster is awake (sleep: before infra/cell, wake: after it); infra/installationen/schlaf.py checks before, between and after.",
           "enum": ["wach", "schlaf"],
           "default": "wach",
-          "x-wirkung": {"kosten": "schlaf spart die Knoten und die NAT-Instanz; es bleiben die Control Plane mit 0,10 USD je Stunde und der Speicher. Schlaf- und Wach-Plan müssen in spec.kapazitaet der Account-Datei passen", "riskClass": null, "aenderbar": "jederzeit"}
+          "x-wirkung": {"kosten": "schlaf saves the nodes of the node groups and of NodePool shared and the NAT instance; the EKS control plane (0.10 USD per hour under standard support, aws.amazon.com/eks/pricing, read 2026-11-26), the RDS instance, the volumes and snapshots keep costing. Sleep and wake plans must fit spec.kapazitaet of the account file", "riskClass": null, "aenderbar": "jederzeit"}
         },
         "ecrHistorie": {
           "description": "Zahl der neuesten Bauten, die jedes spiegel/- und paket/-Repository behält (ein Image git-*-amd64, drei Images git-* oder ein Image os-patch-* je Bau); ältere Images ohne keep-Tag verfallen. Gilt in jeder Wurzel, die ein solches Repository deklariert (ECR-Historie).",

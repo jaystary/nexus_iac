@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""Sleep and wake of a permanent installation.
+"""Sleep and wake of an installation (docs/SPEC.md 7.1); a disposable rebuild (spec.wiederaufbauVon) never sleeps.
 
 usage:
-  schlaf.py vorher INSTALLATION STAND_JSON        before sleep: exit 1 with named reasons, else writes the stand to STAND_JSON
-  schlaf.py wach INSTALLATION STAND_JSON START    after wake: waits until all of the stand is back (exit 0) or the deadline (exit 1);
-                                          START is the UTC epoch second taken before the apply
-Reads only: `aws ... describe-*`, `kubectl get`; no model. Standard library only. The database is the RDS instance of
-infra/datenbank (or the restored instance spec.datenbank.endpunkt): sleep leaves it running, waking finds it as before.
+  schlaf.py vorher INSTALLATION STAND_JSON        before infra/cell-addons applies schlaf: exit 1 with named reasons,
+                                                  else writes the stand to STAND_JSON
+  schlaf.py leer INSTALLATION                     before infra/cell applies schlaf: waits until NodePool shared, every
+                                                  NodeClaim and every Karpenter node are gone (exit 0), or 45 minutes after
+                                                  its own start (exit 1); run again, it starts its clock again
+  schlaf.py wach INSTALLATION STAND_JSON START    after both units applied wach: waits until all of the stand is back
+                                                  (exit 0) or the deadline (exit 1); START is the UTC epoch second taken
+                                                  before the apply of infra/cell
+Reads only: `aws ... describe-*`, `kubectl get`;
+no model. Standard library only. The database is the RDS instance of infra/datenbank (or the restored instance
+spec.datenbank.endpunkt): sleep leaves it running, waking finds it as before.
 """
 import collections
 import json
@@ -18,6 +24,8 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 BASE_GROUPS = {"system-ondemand", "steuerung-ondemand"}
+SHARED = "shared"  # the NodePool of the host chart (vorlagen/karpenter/pools.yaml)
+QUIET = {"sleeping", "detached"}  # lifecycles of a Stream with no pod and no node (layer W33)
 TAKT, FRIST = 20, 45 * 60  # seconds (Vorschlag)
 
 
@@ -73,6 +81,35 @@ def name(item):
     return f"{meta['namespace']}/{meta['name']}" if meta.get("namespace") else meta["name"]
 
 
+def outside(fleet, cell, pool=None):
+    """Instances that are neither a node of the two groups, the NAT instance nor a Karpenter node of pool."""
+    out = []
+    for item in fleet:
+        found = tags(item)
+        if found.get("eks:nodegroup-name") in BASE_GROUPS or found.get("Name") == f"{cell}-nat":
+            continue
+        if pool is not None and found.get("karpenter.sh/nodepool") == pool:
+            continue
+        what = (f"Karpenter-Knoten des Pools {found['karpenter.sh/nodepool']}" if "karpenter.sh/nodepool" in found
+                else found.get("Name") or found.get("eks:nodegroup-name") or "ohne Namen")
+        out.append(f"instanz: {item['InstanceId']} {what}")
+    return out
+
+
+def streams(read, prefix):
+    """Namespace and lifecycle per Stream, from the labels the layer's boundary chart writes on its namespace."""
+    out = {}
+    for ns in items(read, "namespaces"):
+        labels = ns["metadata"].get("labels") or {}
+        if f"{prefix}/stream" in labels:
+            out[labels[f"{prefix}/stream"]] = (ns["metadata"]["name"], labels.get(f"{prefix}/lifecycle"))
+    return out
+
+
+def pools(read):
+    return {item["metadata"]["name"]: item for item in items(read, "nodepools.karpenter.sh")}
+
+
 def revisions(apps):
     """Revision, sync and health status per Application; the revision is the commit Argo CD read from Forgejo."""
     out = {}
@@ -96,8 +133,8 @@ def datenbank(read, identifier):
     return found[0]["DBInstanceStatus"]
 
 
-def snapshot(read, cell, fleet, apps, db):
-    """What must come back: nodes, volumes, ready workloads, the database, Argo CD revisions."""
+def snapshot(read, cell, fleet, apps, db, found_streams):
+    """What must come back: nodes, volumes, ready workloads, the database, Argo CD revisions, the Streams' lifecycles."""
     groups = [tags(item).get("eks:nodegroup-name") for item in fleet]
     return {
         "cell": cell,
@@ -109,20 +146,32 @@ def snapshot(read, cell, fleet, apps, db):
                       for item in items(read, "deployments,statefulsets", "-A") if item["spec"].get("replicas")},
         "datenbank": {db: datenbank(read, db)},
         "argocd": revisions(apps),
+        "streams": {stream: lifecycle for stream, (_, lifecycle) in found_streams.items()},
     }
 
 
-def vorher(read, cell, db):
-    """Reasons that refuse the sleep, and the stand to compare after waking; db is the RDS instance's identifier."""
-    reasons = []
+def vorher(read, cell, db, prefix):
+    """Reasons that refuse the sleep, and the stand to compare after waking; db is the RDS instance's identifier, prefix
+    the layer's labelPrefix. Awake, the installation's own workloads may run on a node of NodePool shared."""
     fleet = instances(read, cell)
-    for item in fleet:
-        found = tags(item)
-        if found.get("eks:nodegroup-name") in BASE_GROUPS or found.get("Name") == f"{cell}-nat":
-            continue
-        what = (f"Karpenter-Knoten des Pools {found['karpenter.sh/nodepool']}" if "karpenter.sh/nodepool" in found
-                else found.get("Name") or found.get("eks:nodegroup-name") or "ohne Namen")
-        reasons.append(f"instanz: {item['InstanceId']} {what}")
+    reasons = outside(fleet, cell, SHARED)
+    found_streams = streams(read, prefix)
+    for stream, (namespace, lifecycle) in sorted(found_streams.items()):
+        if lifecycle not in QUIET:
+            reasons.append(f"stream: {stream} ist {lifecycle}, nicht sleeping oder detached")
+    namespaces = {namespace for namespace, _ in found_streams.values()}
+    for pod in items(read, "pods", "-A"):
+        labels = pod["metadata"].get("labels") or {}
+        if (pod["metadata"]["namespace"] in namespaces and pod.get("status", {}).get("phase") not in {"Succeeded", "Failed"}
+                and (labels.get("app") == "vcluster" or "vcluster.loft.sh/managed-by" in labels)):
+            reasons.append(f"stream: Pod {name(pod)} läuft noch")
+    if SHARED not in pools(read):
+        reasons.append(f"pool: NodePool {SHARED} fehlt (schläft infra/cell-addons schon?)")
+    # Karpenter copies terminationGracePeriod into a NodeClaim when it creates it; an older claim would drain without it.
+    for claim in items(read, "nodeclaims.karpenter.sh"):
+        if ((claim["metadata"].get("labels") or {}).get("karpenter.sh/nodepool") == SHARED
+                and not claim.get("spec", {}).get("terminationGracePeriod")):
+            reasons.append(f"nodeclaim: {claim['metadata']['name']} ohne terminationGracePeriod: auf den Drift-Ersatz warten")
     apps = items(read, "applications.argoproj.io", "-n", "argocd")
     for app in apps:
         if app.get("status", {}).get("operationState", {}).get("phase") == "Running":
@@ -131,10 +180,22 @@ def vorher(read, cell, db):
         status = budget.get("status", {})
         if status.get("expectedPods", 0) > 0 and status.get("disruptionsAllowed", 0) == 0:
             reasons.append(f"pdb: {name(budget)} erlaubt keine Unterbrechung")
-    return reasons, snapshot(read, cell, fleet, apps, db)
+    return reasons, snapshot(read, cell, fleet, apps, db, found_streams)
 
 
-def offen(read, cell, stand):
+def leer(read, cell):
+    """What still stands of Karpenter's capacity; an empty list lets infra/cell take the node groups to 0."""
+    out = outside(instances(read, cell), cell)
+    found = pools(read).get(SHARED)
+    if found is not None:
+        out.append(f"pool: NodePool {SHARED} " + ("wird gelöscht" if found["metadata"].get("deletionTimestamp") else "besteht"))
+    out += [f"nodeclaim: {claim['metadata']['name']} des Pools "
+            f"{(claim['metadata'].get('labels') or {}).get('karpenter.sh/nodepool', '?')}"
+            for claim in items(read, "nodeclaims.karpenter.sh")]
+    return out
+
+
+def offen(read, cell, stand, prefix):
     """What has not come back yet; an empty list means awake with the data of the stand."""
     out = []
     fleet = instances(read, cell)
@@ -155,22 +216,29 @@ def offen(read, cell, stand):
         workloads = {f"{item['kind']} {name(item)}": item.get("status", {}).get("readyReplicas", 0)
                      for item in items(read, "deployments,statefulsets", "-A")}
         apps = revisions(items(read, "applications.argoproj.io", "-n", "argocd"))
+        shared = SHARED in pools(read)
+        now_streams = {stream: lifecycle for stream, (_, lifecycle) in streams(read, prefix).items()}
     except Refused:
         return out + ["kubectl: Cluster nicht erreichbar (Tunnel?)"]
+    if not shared:
+        out.append(f"pool: NodePool {SHARED} fehlt (infra/cell-addons mit wach angewandt?)")
     out += [f"volume: {key} hat {volumes.get(key) or 'kein gebundenes PV'} statt {pv}"
             for key, pv in sorted(stand["volumes"].items()) if volumes.get(key) != pv]
     out += [f"workload: {key} bereit {workloads.get(key, 0)} von {ready}"
             for key, ready in sorted(stand["workloads"].items()) if workloads.get(key, 0) < ready]
     out += [f"argocd: {key} {apps.get(key)} statt {before}" for key, before in sorted(stand["argocd"].items())
             if not back(apps.get(key), before)]
+    out += [f"stream: {stream} {now_streams.get(stream) or 'fehlt'} statt {lifecycle}"
+            for stream, lifecycle in sorted(stand.get("streams", {}).items()) if now_streams.get(stream) != lifecycle]
     return out
 
 
-def wach(read, cell, stand, start, now=time.time, sleep=time.sleep):
+def warten(step, done, probe, start, now=time.time, sleep=time.sleep):
+    """Asks probe every TAKT seconds; exit 0 once it names nothing, exit 1 FRIST seconds after start."""
     last = None
     while True:
         try:
-            missing = offen(read, cell, stand)
+            missing = probe()
         except (Refused, KeyError, IndexError, TypeError) as error:
             missing = [f"lesen: {type(error).__name__}: {error}"]
         elapsed = int(now() - start)
@@ -178,12 +246,21 @@ def wach(read, cell, stand, start, now=time.time, sleep=time.sleep):
             print(f"+{elapsed // 60}:{elapsed % 60:02d} offen: {len(missing)}", *missing, sep="\n  ")
             last = missing
         if not missing:
-            print(f"wach: alles zurück, {elapsed // 60} min {elapsed % 60} s nach dem Start des Apply")
+            print(f"{step}: {done}, {elapsed // 60} min {elapsed % 60} s nach dem Start")
             return 0
         if elapsed >= FRIST:
-            print(f"wach: Frist von {FRIST // 60} min abgelaufen, {len(missing)} Punkt(e) offen", file=sys.stderr)
+            print(f"{step}: Frist von {FRIST // 60} min abgelaufen, {len(missing)} Punkt(e) offen", file=sys.stderr)
             return 1
         sleep(TAKT)
+
+
+def leer_warten(read, cell, now=time.time, sleep=time.sleep):
+    """leer every TAKT seconds; the deadline counts from this call, so a run after a time-out has its full time again."""
+    return warten("leer", "keine Karpenter-Knoten mehr", lambda: leer(read, cell), now(), now, sleep)
+
+
+def wach(read, cell, stand, start, prefix, now=time.time, sleep=time.sleep):
+    return warten("wach", "alles zurück", lambda: offen(read, cell, stand, prefix), start, now, sleep)
 
 
 def spec_of(cell):
@@ -199,19 +276,22 @@ def db_of(cell, spec):
 
 
 def main(argv):
+    if len(argv) == 2 and argv[0] == "leer" and re.fullmatch(r"[a-z][a-z0-9-]{0,19}[a-z0-9]", argv[1]):
+        return leer_warten(reader(argv[1], spec_of(argv[1])["region"]), argv[1])
     if (len(argv) == 3 and argv[0] == "vorher" or len(argv) == 4 and argv[0] == "wach" and argv[3].isdigit()) and \
             re.fullmatch(r"[a-z][a-z0-9-]{0,19}[a-z0-9]", argv[1]):
         cell, path = argv[1], pathlib.Path(argv[2])
         spec = spec_of(cell)
         read = reader(cell, spec["region"])
+        prefix = spec["workspaces"]["labelPrefix"]
         if argv[0] == "wach":
             stand = json.loads(path.read_text())
             if stand.get("cell") != cell:
                 print(f"stand {path} belongs to {stand.get('cell')!r}, not {cell}", file=sys.stderr)
                 return 2
-            return wach(read, cell, stand, int(argv[3]))
+            return wach(read, cell, stand, int(argv[3]), prefix)
         try:
-            reasons, stand = vorher(read, cell, db_of(cell, spec))
+            reasons, stand = vorher(read, cell, db_of(cell, spec), prefix)
         except (Refused, KeyError, IndexError, TypeError, ValueError, subprocess.SubprocessError) as error:
             reasons, stand = [f"lesen: {type(error).__name__}: {error}"], None
         if reasons:
@@ -220,7 +300,7 @@ def main(argv):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(stand, indent=1, sort_keys=True) + "\n")
         print(f"Schlaf frei: Stand mit {len(stand['volumes'])} Volumes, {len(stand['workloads'])} Workloads, "
-              f"{len(stand['argocd'])} Applications in {path}")
+              f"{len(stand['argocd'])} Applications, {len(stand['streams'])} Streams in {path}")
         return 0
     print(__doc__, file=sys.stderr)
     return 2

@@ -1,13 +1,10 @@
 # Karpenter 1.15.0 controller: namespace, RBAC, Service, Deployment (image by digest from the mirror, the index of both
 # architectures), PDB and network rule. It runs on the node group of infra/cell, never on a node it started itself.
+# Kept by hand here: its renderer (the Factory's infra/ci/render.py) is bound to another account, so its provenance
+# annotations are gone; the upstream chart's priorityClassName is back, its CriticalAddonsOnly toleration is not (no node here carries that taint).
 apiVersion: v1
 kind: Namespace
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     fabrik.example.org/agent: karpenter
     fabrik.example.org/factory: {{ .Values.installation.factory }}
@@ -20,11 +17,6 @@ metadata:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -48,11 +40,6 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -76,11 +63,6 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -113,11 +95,6 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -160,11 +137,6 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -335,10 +307,6 @@ kind: ServiceAccount
 metadata:
   annotations:
     eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.installation.konto }}:role/{{ .Values.installation.name }}-karpenter
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -355,11 +323,6 @@ metadata:
 apiVersion: v1
 kind: Service
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -386,16 +349,12 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  annotations:
 {{- if .Values.installation.wegwerf }}
+  annotations:
     # The one operator of the chart that acts on its objects' finalizers (NodePool, NodeClaim, EC2NodeClass): it goes after
     # them and before its means (templates/_welle.tpl).
     argocd.argoproj.io/sync-wave: "-1"
 {{- end }}
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -420,11 +379,6 @@ spec:
       maxUnavailable: 1
   template:
     metadata:
-      annotations:
-        fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-        fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-        fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-        fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
       labels:
         app.kubernetes.io/instance: karpenter
         app.kubernetes.io/name: karpenter
@@ -550,6 +504,8 @@ spec:
       dnsPolicy: Default
       nodeSelector:
         kubernetes.io/os: linux
+      # The upstream chart's default: after a sleep it must find room on the fresh system node (docs/SPEC.md 7.1).
+      priorityClassName: system-cluster-critical
       schedulerName: default-scheduler
       securityContext:
         fsGroup: 65532
@@ -560,11 +516,6 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     fabrik.example.org/agent: karpenter
     fabrik.example.org/factory: {{ .Values.installation.factory }}
@@ -580,11 +531,6 @@ spec:
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -607,11 +553,6 @@ spec:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -636,11 +577,6 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -680,11 +616,6 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm
@@ -710,11 +641,6 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  annotations:
-    fabrik.example.org/input-sha256: 072ac49143f8929f32f17efdcecc30f8d1397cc30c122230f9bb321558c37027
-    fabrik.example.org/renderer-sha256: 6200751cc8c789cdd5212f2f6f5a1afb25f06e2c07b4bd520055114a3109ea88
-    fabrik.example.org/source-commit: ad5674465275033cdad7377fea5f2848e6b4453a
-    fabrik.example.org/upstream-sha256: f1064e373f93bf265f49044328235ed940abb83e6336554f41dde98a55f114b1
   labels:
     app.kubernetes.io/instance: karpenter
     app.kubernetes.io/managed-by: Helm

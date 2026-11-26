@@ -60,8 +60,8 @@ terraform {
   }
 }
 
-# Only an installation with an end is ever destroyed.
-prevent_destroy = !local.endet
+# Only an installation with an end is ever destroyed, and only awake.
+prevent_destroy = !include.root.locals.abbaubar
 
 # Override file (not checked in): a plan that would remove an object of this root from an installation without an end stops
 # with "Instance cannot be destroyed" and cannot be applied. An installation with an end gets a file without blocks, so a file

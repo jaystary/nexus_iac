@@ -329,6 +329,9 @@ def ende_von(root, cell, identitaet=None):
     reason = ende_grund(doc, konto)
     if reason:
         raise ValueError(reason)
+    if dig(doc, "spec", "betrieb") == "schlaf":
+        raise ValueError(f"{cell} sleeps (spec.betrieb: schlaf) and its teardown needs the cluster: wake it first "
+                         f"(tools/ausrollen/ausserhalb-iac.md, Sleeping and waking an installation)")
     if identitaet is not None:
         stored, given = identitaet.get("lebensdauer", "dauerhaft"), doc["spec"]["lebensdauer"]
         if identitaet.get("name") != cell or stored != given:

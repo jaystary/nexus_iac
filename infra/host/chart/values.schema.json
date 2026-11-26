@@ -264,6 +264,10 @@
           "type": "string",
           "minLength": 1
         },
+        "betrieb": {
+          "description": "wach, or schlaf: asleep, NodePool shared is not rendered and Argo CD prunes it (docs/SPEC.md 7.1). Absent is wach.",
+          "enum": ["wach", "schlaf"]
+        },
         "grundlageVorForgejo": {
           "description": "true: the release of infra/zentrale/wurzel writes the StorageClass gp3, so this chart does not (one writer). Absent is false.",
           "type": "boolean"

@@ -57,12 +57,17 @@ spec:
           podPidsLimit: {{ $i.knoten.podPidsLimit | default 4096 }}
 ---
 {{- end }}
+{{- /* Asleep the pool leaves the render and Argo CD prunes it; Karpenter then drains and ends its nodes (docs/SPEC.md 7.1). */}}
+{{- if ne ($.Values.spec.betrieb | default "wach") "schlaf" }}
 apiVersion: karpenter.sh/v1
 kind: NodePool
 metadata:
   name: shared
   labels:
     fabrik.example.org/installation: {{ $i.name }}
+  annotations:
+    # Overrides the Application's Prune=false for this object only: it holds no data.
+    argocd.argoproj.io/sync-options: Prune=true
 spec:
   disruption:
     consolidateAfter: 5m
@@ -79,6 +84,8 @@ spec:
         group: karpenter.k8s.aws
         kind: EC2NodeClass
         name: default
+      # (proposal) a drain blocked by a PodDisruptionBudget with nowhere to go ends after this time.
+      terminationGracePeriod: 10m
       requirements:
       - {key: kubernetes.io/arch, operator: In, values: [arm64]}
       - {key: kubernetes.io/os, operator: In, values: [linux]}
@@ -86,3 +93,4 @@ spec:
       # (proposal) burstable Graviton, from 2 vCPU and 8 GiB up
       - {key: karpenter.k8s.aws/instance-family, operator: In, values: [t4g]}
       - {key: karpenter.k8s.aws/instance-size, operator: In, values: [large, xlarge, 2xlarge]}
+{{- end }}

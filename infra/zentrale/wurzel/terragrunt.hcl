@@ -22,8 +22,8 @@ dependency "datenbank" {
   skip_outputs = true
 }
 
-# Only an installation with an end is ever destroyed.
-prevent_destroy = !local.endet
+# Only an installation with an end is ever destroyed, and only awake.
+prevent_destroy = !include.root.locals.abbaubar
 
 terraform {
   # Every command runs in the installation's workspace (state installations/<installation>/zentrale.tfstate) and its own data

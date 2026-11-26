@@ -220,7 +220,8 @@ abbauen-plan: toolchain
 abbauen: toolchain
 	$(TERRAGRUNT_ALLE) -- destroy || { echo "make abbauen FAILED: the unit named above and every unit it depends on (infra/cell" \
 	  "last) are NOT destroyed and still cost money. Fix the cause, run make abbauen again, then count what is left with" \
-	  "tools/ausrollen/ausserhalb-iac.md, Teardown of an installation, step 6." >&2; exit 1; }
+	  "tools/ausrollen/ausserhalb-iac.md, Teardown of an installation, step 6. prevent_destroy on every unit: the" \
+	  "installation has no end, or it sleeps (spec.betrieb: schlaf): wake it first (Sleeping and waking an installation)." >&2; exit 1; }
 
 # Copies the charts without OCI upstream and this checkout's host and observability charts into the installation's
 # registry, then starts the CodeBuild project of infra/cell, which copies the images of infra/spiegel/images.txt inside
