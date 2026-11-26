@@ -1,4 +1,4 @@
-# Admission guard of cert-manager v1.21.2.
+# Admission guard of cert-manager v1.21.3 (the EKS add-on, spec.kubernetes.addons.certManager).
 # Wave -1: the Application host applies the guard before the workloads it syncs.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
