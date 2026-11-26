@@ -371,7 +371,7 @@ Needs: A6.3 (`<decl>` cloned at `.artifacts/ausrollen/<installation>/deklaration
 make installation-diff INSTALLATION=<installation>
 ```
 
-Expected output: empty output, exit `0` (compares a fresh `tofu plan`/`show` render of `infra/installation`'s inputs against `origin/main:installation.yaml`; exits `1` with unified diff on any drift). Subsequent changes to `installation.yaml` go through a pull request on the declaration repository.
+Expected output: empty output, exit `0` (compares a fresh `tofu plan`/`show` render of `infra/installation`'s inputs against `origin/main:installation.yaml`; on any drift its recipe exits `1` after the unified diff; `make` itself then exits 2, as for any recipe that fails: a drift shows as `make: *** [installation-diff] Error 1` below a unified diff whose header is `--- origin/main:installation.yaml`; any other `Error <n>` without a diff (a missing clone or a wrong origin is `Error 2`) is a real error, not a drift). Subsequent changes to `installation.yaml` go through a pull request on the declaration repository.
 
 Then fact 4 of "Installation ready" (`docs/SPEC.md` section 3): from a temporary pod in host namespace `zentrale` (admitted by `NetworkPolicy/zentrale-keycloak`), the realm's discovery document answers `200` under the installation CA, and its `issuer` equals `installation.identity.issuer` of `installation.yaml` on `main` (read from `<decl>`). The CA comes from public `ConfigMap/<controllerNs>/git-ca` over stdin; the `EXIT` trap removes the pod:
 
@@ -3449,10 +3449,12 @@ python3 infra/forgejo-bau/bootstrap.py --dry-run "$I"
 The dry run shows `plan: POST /repos/<owner>/<repository>/labels` twice (`kind/epic`, `kind/task`), `plan: PATCH /teams/<id>` (the issues unit of team `deklaration`), `plan: PATCH /repos/<owner>/<repository>` only if the issues unit is off, and for `workspace-controller-git` alone the line `token of workspace-controller-git: scopes differ from read:issue,write:repository; …`, `plan: DELETE /admin/users/workspace-controller-git`, `plan: POST /admin/users`, `plan: PUT /repos/<owner>/<repository>/collaborators/workspace-controller-git` and `plan: token for workspace-controller-git -> secretsmanager`. If `argocd-deklaration` or `nexus-kernel-git` shows the same lines, stop: their tokens carry other scopes than declared, which this order does not expect. Then `python3 infra/forgejo-bau/bootstrap.py "$I"`: it prints `issued: token workspace-controller-git-…` and `done`. At once a second dry run, which must find nothing left to do:
 
 ```sh
-python3 infra/forgejo-bau/bootstrap.py --dry-run "$I" | grep -E 'plan:|scopes differ' && echo "STOP: the bootstrap does not settle" || echo "settled"
+if ! OUT=$(python3 infra/forgejo-bau/bootstrap.py --dry-run "$I" 2>&1); then printf '%s\n' "$OUT"; echo "STOP: the dry run failed"
+elif printf '%s\n' "$OUT" | grep -E 'plan:|scopes differ'; then echo "STOP: the bootstrap does not settle"
+else echo "settled"; fi
 ```
 
-Expected: `settled`. Any `plan:` line or `scopes differ` means the scope comparison does not match what Forgejo stored, and every further run would replace that account's token again: stop, run the bootstrap no third time, and bring the printed lines to the issue. From the real run until step 2 has rolled the controller, the controller's old token is gone and it posts no status, so run steps 1 and 2 together.
+Expected: `settled`. `STOP: the dry run failed` (with its output above) means the dry run itself did not run through: stop and bring its output to the issue. Any `plan:` line or `scopes differ` means the scope comparison does not match what Forgejo stored, and every further run would replace that account's token again: stop, run the bootstrap no third time, and bring the printed lines to the issue. From the real run until step 2 has rolled the controller, the controller's old token is gone and it posts no status, so run steps 1 and 2 together.
 
 The person who owns the cost of the existing Streams makes their task (or one per Stream; a person's step, in the browser with the label `kind/task`, or with `TOK`):
 
@@ -3474,7 +3476,7 @@ Expected output: `deployment "workspace-controller" successfully rolled out`, an
 
 **3. Build and push the layer's artifacts:** A6.1 as it stands, with `<layerDir>` a checkout of `nexus-workspaces` that holds the pinned commit. Expected output: `commit: <PIN commit>`, `installationChart: <ver>-<commit7>@sha256:…`, `boundaryChart: <ver>-<commit7>@sha256:…`, `controller.image: <installation chart ver>-<commit7>@sha256:… (linux/arm64)`, and with `spec.core` `adapterChart: <ver>-<commit7>@sha256:…`. Every tag is new, so no push meets an existing one.
 
-**4. The manifest.** Set in `infra/installationen/<installation>.yaml` (not committed): `spec.workspaces.installationChart` `{commit, version, digest}`, `spec.workspaces.controller.image` `{tag, digest}`, `boundaryChart` `{version, digest}` of each ring you raise now (ring `"0"`; a ring left alone keeps its pin, layer `SPEC.md` 10.3), and with `spec.core` `spec.core.adapterChart` `{version, digest}`. Then `python3 infra/installationen/check.py infra/installationen/<installation>.yaml` prints `0 finding(s)`.
+**4. The manifest.** Set in `infra/installationen/<installation>.yaml` (not committed): `spec.workspaces.installationChart` `{commit, version, digest}`, `spec.workspaces.controller.image` `{tag, digest}`, `boundaryChart` `{version, digest}` of each ring you raise now (ring `"0"`; a ring left alone keeps its pin, layer `SPEC.md` 10.3), and `spec.core.adapterChart` `{version, digest}` only where the manifest already has it or binding adapters are wanted (W1; the field is optional, and the run of 2026-11-26 set none). Then `python3 infra/installationen/check.py infra/installationen/<installation>.yaml` prints `0 finding(s)`.
 
 **5. `installation.yaml` while the old controller judges.** Only `infra/installation` (an output, no resource), so `infra/cell-addons` does not yet switch the controller:
 
@@ -3486,7 +3488,7 @@ TG_FILTER=./infra/installation make ausrollen INSTALLATION="$I" KEYCLOAK_PROXY=h
 make installation-diff INSTALLATION="$I"
 ```
 
-The plan shows no resource, only the output `installation_yaml` changed; `jv` prints `instance /tmp/installation.yaml: ok`; `make installation-diff` exits 1 and its diff holds only the `boundaryChart` line of each raised ring (`…/charts/boundary:<ver>-<commit7>@sha256:…`) and, with `spec.core`, the `adapterChart` line under `core.adapters` (`…/charts/adapter:<ver>-<commit7>@sha256:…`). Open and merge the pull request:
+The plan shows no resource, only the output `installation_yaml` changed; `jv` prints `instance /tmp/installation.yaml: ok`; `make installation-diff` ends `make: *** [installation-diff] Error 1` (its recipe exits 1 on a drift; `make` itself then exits 2, as for any recipe that fails: a drift shows as `make: *** [installation-diff] Error 1` below a unified diff whose header is `--- origin/main:installation.yaml`; any other `Error <n>` without a diff (a missing clone or a wrong origin is `Error 2`) is a real error, not a drift), and its diff holds only the `boundaryChart` line of each raised ring (`…/charts/boundary:<ver>-<commit7>@sha256:…`); plus the `adapterChart` line under `core.adapters` (`…/charts/adapter:<ver>-<commit7>@sha256:…`) only where the manifest had one; and where `spec.core.adapterChart` is set for the first time, the whole new block `core.adapters` with its keys `adapterChart`, `spiffeHelperImage`, `podSecurityVersion`, `declared` and `nodeSelector` (`infra/installation/main.tf`). On the run of 2026-11-26 it held only the `boundaryChart` line. Open and merge the pull request:
 
 ```sh
 FILE_SHA=$(fapi "$U/contents/installation.yaml?ref=main" | jq -er '.sha')
@@ -3496,19 +3498,23 @@ PR=$(fapi -X POST -d '{"title":"Raise the workspace layer","head":"layer-pin","b
 for _ in $(seq 60); do fapi "$U/commits/$SHA/status" | jq -r '.statuses[]? | "\(.context) \(.status // .state)"'; echo; sleep 10; done | grep -m1 -E '/check (success|failure|error)'
 ```
 
-Expected: `<statusContext>/check success` (with `spec.core` then the approvals and `<statusContext>/gate success`); merge with `fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' "$U/pulls/$PR/merge"`. Then `make installation-diff INSTALLATION="$I"` exits 0. Each `Application/stream-<name>` of a raised ring syncs to the new boundary digest and stays `Synced/Healthy`; its objects do not change for a Stream without `applications`, and no virtual cluster restarts.
+The wait loops of this section end on `grep -m1`, which closes the pipe once it has its line: under `set -o pipefail` the pipeline then returns 141 although `grep` found the line, so run them without `pipefail` (`set +o pipefail`), where the status is `grep`'s. Expected: `<statusContext>/check success` (with `spec.core` then the approvals and `<statusContext>/gate success`); merge with `fapi -X POST -d '{"Do":"merge","delete_branch_after_merge":true}' "$U/pulls/$PR/merge"`. Then `make installation-diff INSTALLATION="$I"` exits 0. Each `Application/stream-<name>` of a raised ring syncs to the new boundary digest and stays `Synced/Healthy`; its objects do not change for a Stream without `applications`, and no virtual cluster restarts.
 
 **6. The controller and the installation chart.**
 
 ```sh
 TG_FILTER=./infra/cell-addons make ausrollen-plan INSTALLATION="$I"
 TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"
+TAG=$(python3 -c 'import sys; sys.path.insert(0, "infra/installationen"); import check; print(check.parse_yaml(open(sys.argv[1]).read())["spec"]["workspaces"]["controller"]["image"]["tag"])' "infra/installationen/$I.yaml")
+i=0; until kubectl --context "$I" -n "$CTRL_NS" get deploy workspace-controller -o jsonpath='{..image}' | grep -q ":$TAG@" \
+  && [ "$(kubectl --context "$I" -n argocd get application installation -o jsonpath='{.status.sync.status}/{.status.health.status}')" = Synced/Healthy ]; do
+  i=$((i + 1)); [ "$i" -lt 60 ] || { echo "the new controller did not arrive" >&2; break; }; sleep 10; done
 kubectl --context "$I" -n argocd get application installation -o jsonpath='{.status.sync.status}/{.status.health.status}{"\n"}'
 kubectl --context "$I" -n "$CTRL_NS" rollout status deploy/workspace-controller --timeout=300s
 kubectl --context "$I" -n "$CTRL_NS" get deploy workspace-controller -o jsonpath='{..image}{"\n"}'
 ```
 
-The plan must show `helm_release.installation[0]` updated in place, its values changing only the installation chart's digest and the controller's tag and digest, the `data.aws_ecr_image` reads, and `0 to add, 1 to change, 0 to destroy`; anything else, stop. Expected: `Synced/Healthy`, the rollout done, and the image `…/nexus-workspaces/workspace-controller:<ver>-<commit7>@sha256:…`. From here on every pull request fails until step 7 merges.
+The plan must show `helm_release.installation[0]` updated in place, its values changing only the installation chart's digest and the controller's tag and digest, and the `data.aws_ecr_image` reads. `helm_release.host[0]` changes too wherever it exists, that is wherever the manifest has no `spec.wiederaufbauVon` (`count = local.standalone` in `infra/cell-addons/host.tf`): its values carry the whole manifest (`merge(local.manifest, …)`), so exactly the lines step 4 changed change there, the installation chart's `{commit, version, digest}`, the controller's `{tag, digest}` and each raised ring's boundary chart `{version, digest}` (14 lines on the run of 2026-11-26), and the plan is `0 to add, 2 to change, 0 to destroy`. Only a throw-away rebuild (`spec.wiederaufbauVon`) has no host release and shows `0 to add, 1 to change, 0 to destroy`; anything else, stop. The loop waits until the Deployment runs the new tag and Application `installation` is `Synced/Healthy` (a `rollout status` right after the apply passes on the old Deployment); the three lines after it are read only then. Expected: `Synced/Healthy`, the rollout done, and the image `…/nexus-workspaces/workspace-controller:<ver>-<commit7>@sha256:…`. From here on every pull request fails until step 7 merges.
 
 **7. At once: every existing Stream names its board item,** in one pull request:
 
@@ -3526,32 +3532,38 @@ for P in $(fapi "$U/contents/streams?ref=board-items" | jq -r '.[] | select(.typ
   N=$((N + 1)); [ "$(fapi "$U/contents/$P?ref=board-items" | jq -er .content | base64 -d | grep -c '^  boardItem: ')" = 1 ] && ONE=$((ONE + 1))
 done
 echo "Stream files: $N, with exactly one boardItem: $ONE"
-[ "$N" = "$ONE" ] && PR=$(fapi -X POST -d '{"title":"Board item of every Stream","head":"board-items","base":"main"}' "$U/pulls" | jq -er '.number')
-for _ in $(seq 60); do fapi "$U/commits/$SHA/status" | jq -r '.statuses[]? | "\(.context) \(.status // .state)"'; echo; sleep 10; done | grep -m1 -E '/check (success|failure|error)'
+if [ "$N" = "$ONE" ]; then
+  PR=$(fapi -X POST -d '{"title":"Board item of every Stream","head":"board-items","base":"main"}' "$U/pulls" | jq -er '.number')
+  for _ in $(seq 60); do fapi "$U/commits/$SHA/status" | jq -r '.statuses[]? | "\(.context) \(.status // .state)"'; echo; sleep 10; done | grep -m1 -E '/check (success|failure|error)'
+else echo "STOP: no pull request opened"; fi
 ```
 
-Expected: the two counts equal, then `<statusContext>/check success`. If they differ, no pull request is opened: stop, fix the file without its line on the branch `board-items` by hand, and run only the count and the pull request again. Merge as in step 5 (with `spec.core` after one approval and `<statusContext>/gate success`). The controller reads the item of every Stream file the pull request changes, here all of them. Afterwards each `Application/stream-<name>` syncs once (its values now carry `boardItem`) and stays `Synced/Healthy`, its objects unchanged:
+Expected: the two counts equal, then `<statusContext>/check success`. If they differ, no pull request is opened and nothing is waited for (`STOP: no pull request opened`): stop, fix the file without its line on the branch `board-items` by hand, and run only the count and the pull request again. Merge as in step 5 (with `spec.core` after one approval and `<statusContext>/gate success`). The controller reads the item of every Stream file the pull request changes, here all of them. Afterwards each `Application/stream-<name>` syncs once (its values now carry `boardItem`) and stays `Synced/Healthy`, its objects unchanged:
 
 ```sh
 kubectl --context "$I" -n argocd get application -l '<labelPrefix>/stream' -o jsonpath='{range .items[*]}{.metadata.name}={.status.sync.status}/{.status.health.status}{"\n"}{end}'
 for P in $(fapi "$U/contents/streams?ref=main" | jq -r '.[] | select(.type == "file") | .path'); do fapi "$U/contents/$P?ref=main" | jq -er .content | base64 -d | grep -H --label="$P" '^  boardItem:'; done
 ```
 
-**8. Close.** `make ausrollen-plan INSTALLATION="$I" KEYCLOAK_PROXY=http://127.0.0.1:<port>` shows no change except `infra/cell`'s output `manifest_sha256`, and no unit plans a change to an account-wide object; then `make ausrollen INSTALLATION="$I" KEYCLOAK_PROXY=http://127.0.0.1:<port>` (`0` resource changes) and `make installation-diff INSTALLATION="$I"` exits 0.
+**8. Close.** `make ausrollen-plan INSTALLATION="$I" KEYCLOAK_PROXY=http://127.0.0.1:<port>` shows no resource change and only `infra/cell`'s output `cell_identity` changing, in `manifest_sha256` and, where the installation has no end, `ownership.shared_manifest_sha256` (both the hash of the manifest, `infra/cell/identity.tf`), and no unit plans a change to an account-wide object; then `make ausrollen INSTALLATION="$I" KEYCLOAK_PROXY=http://127.0.0.1:<port>` (`0` resource changes) and `make installation-diff INSTALLATION="$I"` exits 0 with no output.
 
-**The board rule, shown by four pull requests** that are not merged (none makes a virtual cluster). Each declares a new Stream like A6.6 step 1; only the board item differs:
+**The board rule, shown by four pull requests** that are not merged and change only the board item of ONE existing Stream file `streams/<stream>.yaml` (fill in the name of a Stream of the declaration repository). A pull request that adds a Stream would not do: on an installation at its capacity it fails on `capacity-cpu-exceeded` (W38) first, and the status description names only the first finding. The four point `boardItem` at a new open `kind/task` issue made for it, drop it, point it at `999999`, and at an issue without a label:
 
 ```sh
-mk() {  # $1 Stream and branch name, $2 board item line or ""; prints the head commit
-  Y=$(printf 'schema: workspaces/v1\nstream:\n  name: %s\n  lifecycle: active\n  size: small\n  pool: shared\n  runtime: default\n  access: admin\n  usesKernel: false\n  dataClass: normal\n  modelTokensPerDay: 1000000\n  offers: []\n  reaches: []\n  ring: 0\n%s' "$1" "$2")
-  S=$(fapi -X POST -d "$(jq -nc --arg c "$(printf '%s\n' "$Y" | base64 | tr -d '\n')" --arg b "$1" '{branch:"main",new_branch:$b,message:"feat: board probe",content:$c}')" "$U/contents/streams/$1.yaml" | jq -er '.commit.sha')
-  fapi -X POST -d "$(jq -nc --arg b "$1" '{title:$b,head:$b,base:"main"}')" "$U/pulls" | jq -er '"PR #\(.number)"' >&2; echo "$S"; }
-st() { for _ in $(seq 30); do L=$(fapi "$U/commits/$1/status" | jq -r '.statuses[]? | select(.context | endswith("/check")) | "\(.status // .state) \(.description)"'); case "$L" in success*|failure*|error*) echo "$L"; return ;; esac; sleep 10; done; echo "pending"; }
+P=streams/<stream>.yaml
+J=$(fapi "$U/contents/$P?ref=main"); FS=$(printf '%s' "$J" | jq -er .sha)
+mk() {  # $1 branch, $2 replacement for the boardItem line or "" to drop it; prints the head commit
+  C=$(printf '%s' "$J" | jq -er .content | base64 -d | awk -v r="$2" '/^  boardItem: / { if (r != "") print r; next } { print }' | base64 | tr -d '\n')
+  HS=$(fapi -X PUT -d "$(jq -nc --arg s "$FS" --arg c "$C" --arg b "$1" '{sha:$s,branch:"main",new_branch:$b,message:"feat: board probe",content:$c}')" "$U/contents/$P" | jq -er '.commit.sha')
+  fapi -X POST -d "$(jq -nc --arg b "$1" '{title:$b,head:$b,base:"main"}')" "$U/pulls" | jq -er '"PR #\(.number)"' >&2; echo "$HS"; }
+st() { for _ in $(seq 30); do X=$(fapi "$U/commits/$1/status" | jq -r '.statuses[]? | select(.context | endswith("/check")) | "\(.status // .state) \(.description)"'); case "$X" in success*|failure*|error*) echo "$X"; return ;; esac; sleep 10; done; echo "pending"; }
+TL=$(fapi "$U/labels" | jq -er '.[] | select(.name == "kind/task") | .id')
+OK=$(fapi -X POST -d "$(jq -nc --argjson l "$TL" '{title:"Board probe task",labels:[$l]}')" "$U/issues" | jq -er '.number')
 NL=$(fapi -X POST -d '{"title":"Not on the board"}' "$U/issues" | jq -er '.number')
-st "$(mk board-ok "  boardItem: $ITEM")"
+st "$(mk board-ok "  boardItem: $OK")"
 st "$(mk board-none "")"
 st "$(mk board-missing "  boardItem: 999999")"
 st "$(mk board-unlabelled "  boardItem: $NL")"
 ```
 
-Expected, one line each: `success …`; `failure …stream-board-item-missing… streams/board-none.yaml`; `failure …board-item-not-found…`; `failure …board-item-not-epic-or-task…` (the layer's description names the first finding code and its file, its wording is the layer's proposal). Post the four lines at the issue. Then close each pull request without merging and delete its branch, and close the unlabelled issue: `fapi -X PATCH -d '{"state":"closed"}' "$U/pulls/<n>"`, `fapi -X DELETE "$U/branches/<branch>"`, `fapi -X PATCH -d '{"state":"closed"}' "$U/issues/$NL"`.
+Expected, one line each, as on the run of 2026-11-26: `success Declaration check passed (…)`; `failure … [stream-board-item-missing W43] streams/<stream>.yaml: …`; `failure … [board-item-not-found W44] …`; `failure … [board-item-not-epic-or-task W45] …` (the wording is the layer's proposal). Post the four lines at the issue. Then close each pull request without merging and delete its branch, and close the two issues made for the block: `fapi -X PATCH -d '{"state":"closed"}' "$U/pulls/<n>"`, `fapi -X DELETE "$U/branches/<branch>"`, `fapi -X PATCH -d '{"state":"closed"}' "$U/issues/$OK"`, `fapi -X PATCH -d '{"state":"closed"}' "$U/issues/$NL"`.
