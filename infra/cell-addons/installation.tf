@@ -191,6 +191,10 @@ resource "helm_release" "installation" {
       error_message = "spec.workspaces.installationChart.commit must equal infra/installation/schema/PIN.json commit so the built layer artifacts match the pinned schema."
     }
     precondition {
+      condition     = try(endswith(local.installation_chart.version, "-${substr(local.layer_pin_commit, 0, 7)}") && local.controller_image.tag == local.installation_chart.version, false)
+      error_message = "spec.workspaces.installationChart.version and spec.workspaces.controller.image.tag must both be <installation chart version>-<first 7 hex of the PIN.json commit>, the tag A6.1 pushes them under."
+    }
+    precondition {
       condition     = try(data.aws_ecr_image.installation_chart[0].image_digest == local.installation_chart.digest, false)
       error_message = "spec.workspaces.installationChart.digest does not match the digest stored in ECR under spiegel/nexus-workspaces/charts/installation for that version."
     }

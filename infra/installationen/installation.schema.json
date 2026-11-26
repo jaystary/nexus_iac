@@ -233,7 +233,7 @@
               "x-wirkung": {"kosten": "ECR storage of the chart, a few MB", "riskClass": 2, "aenderbar": "jederzeit"},
               "properties": {
                 "commit": {"description": "Full 40-hex commit SHA of nexus-workspaces from which the layer's installation chart, boundary chart, and controller image were built; must equal infra/installation/schema/PIN.json commit.", "type": "string", "pattern": "^[0-9a-f]{40}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                "version": {"description": "Chart version tag in ECR.", "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                "version": {"description": "Tag in ECR: the chart's Chart.yaml version and the first 7 hex of commit, <version>-<commit7>, the tag A6.1 packages and pushes it under.", "type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)-[0-9a-f]{7}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                 "digest": {"description": "Immutable OCI manifest digest Argo CD pulls.", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
               }
             },
@@ -256,7 +256,7 @@
                   "x-optional": true,
                   "x-wirkung": {"kosten": "ECR image storage", "riskClass": 2, "aenderbar": "jederzeit"},
                   "properties": {
-                    "tag": {"description": "Image tag in ECR.", "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "tag": {"description": "Image tag in ECR: equal to installationChart.version, <installation chart version>-<commit7>.", "type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)-[0-9a-f]{7}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "digest": {"description": "Immutable OCI image digest.", "type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
                   }
                 }

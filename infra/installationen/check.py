@@ -663,6 +663,16 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
             if chart_commit != pin_commit:
                 out.append(f"{name}: spec.workspaces.installationChart.commit {chart_commit} does not match "
                            f"infra/installation/schema/PIN.json ({pin_commit})")
+            # A6.1 pushes the layer's charts and image under <chart version>-<commit7>, so a changed chart never meets an
+            # existing immutable tag; the controller image carries the installation chart's tag.
+            chart_version = dig(ws, "installationChart", "version")
+            if isinstance(chart_version, str) and not chart_version.endswith(f"-{pin_commit[:7]}"):
+                out.append(f"{name}: spec.workspaces.installationChart.version {chart_version} must end with "
+                           f"-{pin_commit[:7]}, the pinned commit A6.1 pushes it under")
+            ctrl_tag = dig(ws, "controller", "image", "tag")
+            if isinstance(ctrl_tag, str) and isinstance(chart_version, str) and ctrl_tag != chart_version:
+                out.append(f"{name}: spec.workspaces.controller.image.tag {ctrl_tag} must equal "
+                           f"spec.workspaces.installationChart.version {chart_version}")
         if ws.get("installationReady") is True:
             for req in (("workspaces", "installationChart"), ("workspaces", "controller", "image"), ("git", "declarationRepo")):
                 if dig(spec, *req) is None:

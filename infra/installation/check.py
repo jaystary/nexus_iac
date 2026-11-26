@@ -163,14 +163,14 @@ def second_installation_manifest() -> dict:
         "installationReady": False,
         "installationChart": {
             "commit": pin["commit"],
-            "version": "0.1.5",
+            "version": f"0.1.5-{pin['commit'][:7]}",
             "digest": "sha256:" + "7" * 64,
         },
         "controller": {
             "namespace": "ctrl-suedsee",
             "serviceAccount": "suedsee-ctrl-sa",
             "webhookSecretName": "suedsee-webhook-hmac",
-            "image": {"tag": "0.1.0", "digest": "sha256:" + "8" * 64},
+            "image": {"tag": f"0.1.5-{pin['commit'][:7]}", "digest": "sha256:" + "8" * 64},
         },
         "connect": {
             "clientId": "suedsee-connect",
@@ -200,7 +200,7 @@ def second_installation_manifest() -> dict:
         "rings": {
             "0": {
                 "vclusterVersion": "0.38.0",
-                "boundaryChart": {"version": "0.1.0", "digest": "sha256:" + "5" * 64},
+                "boundaryChart": {"version": f"0.1.0-{pin['commit'][:7]}", "digest": "sha256:" + "5" * 64},
                 "kubernetesVersion": "1.35.10",
                 "corednsVersion": "1.15.0",
             },
