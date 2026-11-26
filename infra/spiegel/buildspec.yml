@@ -1,6 +1,8 @@
 # The copy of make spiegel, run by the CodeBuild project <installation>-spiegel of infra/cell inside AWS. Each line of the
 # list goes to exactly one worker and is skipped when the registry already holds its digest. Every variable but ERWARTET
-# is the project's, written by infra/cell from infra/spiegel/images.txt and tools/toolchain/versions.json.
+# is the project's, written by infra/cell from infra/spiegel/images.txt and tools/toolchain/versions.json; ERWARTET is
+# the hash make spiegel computes from the checkout over the list and crane's address and checksum, so a stale project or
+# a variable replaced at start-build stops the build. A replaced buildspec is not caught here (docs/SPEC.md 4.9).
 version: 0.2
 env:
   shell: bash
@@ -9,7 +11,8 @@ phases:
     commands:
       - |
         set -euo pipefail
-        [ "${ERWARTET:-}" = "$LISTE_SHA256" ] || { echo "spiegel: the project holds another images.txt; apply infra/cell from this checkout first" >&2; exit 1; }
+        [ "$(printf '%s\n' "$LISTE" "$CRANE_URL" "$CRANE_SHA256" | sha256sum | cut -c1-64)" = "${ERWARTET:-}" ] \
+          || { echo "spiegel: the project holds another list or crane than this checkout; apply infra/cell from it first" >&2; exit 1; }
         curl --fail --silent --show-error --location --output /tmp/crane.tgz "$CRANE_URL"
         echo "$CRANE_SHA256  /tmp/crane.tgz" | sha256sum --check --quiet
         tar -xzf /tmp/crane.tgz -C /usr/local/bin crane

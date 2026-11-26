@@ -227,11 +227,19 @@ abbauen: toolchain
 # paket/observability are spec.host.chart.digest and spec.host.observability.digest.
 spiegel: toolchain
 	@test -n "$(INSTALLATION)" || { echo "usage: make $@ INSTALLATION=<installation>" >&2; exit 2; }
-	@set -eu; registry=$$(cd infra/cell && terragrunt output -raw registry); projekt=$$(cd infra/cell && terragrunt output -raw spiegel_projekt); \
+	@set -eu; projekt=$$(cd infra/cell && terragrunt output -json spiegel_projekt 2>/dev/null) || { echo "make spiegel: infra/cell has no output" \
+	  "spiegel_projekt to read: apply it from this checkout first (TG_FILTER=./infra/cell make ausrollen INSTALLATION=$(INSTALLATION))," \
+	  "or log in to AWS" >&2; exit 1; }; \
+	  [ "$$projekt" != null ] || { echo "make spiegel: $(INSTALLATION) has no mirror project, its registry is not its own" \
+	  "(spec.registry.art is not eigen, or a rebuild uses its owner's): run make spiegel for the installation that owns it" >&2; exit 1; }; \
+	  projekt=$$(printf '%s' "$$projekt" | tr -d '"'); registry=$$(cd infra/cell && terragrunt output -raw registry); \
 	  region=$$($(PYTHON) -c 'import sys; sys.path.insert(0, "infra/installationen"); import check; print(check.parse_yaml(open(sys.argv[1]).read())["spec"]["region"])' "infra/installationen/$(INSTALLATION).yaml"); \
 	  $(PYTHON) infra/spiegel/age.py infra/spiegel/images.txt >/dev/null; \
 	  for chart in vcluster spire host observability; do infra/spiegel/chart-oci.sh "$$registry" $$chart; done; \
-	  liste=$$($(PYTHON) -c 'import hashlib, sys; l = [x.strip() for x in open(sys.argv[1]).read().split("\n")]; print(hashlib.sha256(" ".join(x for x in l if x and not x.startswith("#")).encode()).hexdigest())' infra/spiegel/images.txt); \
+	  liste=$$($(PYTHON) -c 'import hashlib, json, sys; l = [x.strip() for x in open(sys.argv[1]).read().split("\n")]; \
+	    c = [t for t in json.load(open(sys.argv[2]))["tools"] if t["name"] == "crane"][0]["platforms"]["linux_arm64"]; \
+	    s = "\n".join([" ".join(x for x in l if x and not x.startswith("#")), c["url"], c["sha256"]]) + "\n"; \
+	    print(hashlib.sha256(s.encode()).hexdigest())' infra/spiegel/images.txt tools/toolchain/versions.json); \
 	  id=$$(aws codebuild start-build --region "$$region" --project-name "$$projekt" --query build.id --output text \
 	    --environment-variables-override "name=ERWARTET,value=$$liste,type=PLAINTEXT"); \
 	  echo "spiegel: build $$id started $$(date -u +%H:%M:%S)"; \

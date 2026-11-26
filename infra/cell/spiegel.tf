@@ -49,73 +49,92 @@ output "registry" {
   value = local.registry
 }
 
-# The copy of make spiegel runs here, inside AWS, so the bytes never pass the operator's machine (docs/SPEC.md 6.4). The
-# project holds the list it copies; make spiegel starts it and refuses when the list differs from the checkout's.
+# The copy of make spiegel runs here, inside AWS, so the bytes never pass the operator's machine (docs/SPEC.md 4.9). The
+# project holds the list it copies; its build refuses a list whose hash is not the checkout's.
 locals {
   crane = one([for t in jsondecode(file("${path.module}/../../tools/toolchain/versions.json")).tools : t if t.name == "crane"]).platforms.linux_arm64
   # The private subnets egress through the NAT instance: Docker Hub counts its anonymous pulls per address, and the
   # shared addresses of CodeBuild outside a VPC run into that limit.
   spiegel_subnetze = [for s in aws_subnet.private : s.arn]
+  spiegel_projekt  = "${local.name}-spiegel"
+  spiegel_ecr      = "arn:aws:ecr:${local.spec.region}:${local.spec.account}:repository/${local.ecr_praefix}"
+  # One ARN per repository of a line of images.txt: the installation's own artifacts under spiegel/ (nexus-workspaces,
+  # nexus-v2, nexus-iac) are not the build's to write.
+  spiegel_push    = [for r in sort(tolist(local.spiegel_repos)) : "${local.spiegel_ecr}${r}"]
+  spiegel_eigene  = [for r in ["nexus-workspaces", "nexus-v2", "nexus-iac"] : "${local.spiegel_ecr}spiegel/${r}/*"]
+  spiegel_ecr_tun = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage"]
+  # The rest of the role's rights, in the form of the CodeBuild guide (Using identity-based policies for AWS CodeBuild,
+  # "Allow CodeBuild access to AWS services required to create a VPC network interface" and the fleet example's
+  # resource-level CreateNetworkInterface, read 2026-11-26), narrowed to this installation's VPC.
+  # Lists over the resources' splat, so nothing here is read where the installation has no project.
+  spiegel_statements = [
+    { Effect = "Allow", Action = ["ecr:GetAuthorizationToken"], Resource = "*" },
+    { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = [for a in aws_cloudwatch_log_group.spiegel[*].arn : "${a}:*"] },
+    {
+      Effect   = "Allow"
+      Action   = ["ec2:CreateNetworkInterface"]
+      Resource = concat(local.spiegel_subnetze, aws_security_group.spiegel[*].arn, ["arn:aws:ec2:${local.spec.region}:${local.spec.account}:network-interface/*"])
+    },
+    {
+      Effect    = "Allow"
+      Action    = ["ec2:DeleteNetworkInterface"]
+      Resource  = "arn:aws:ec2:${local.spec.region}:${local.spec.account}:network-interface/*"
+      Condition = { ArnEquals = { "ec2:Vpc" = aws_vpc.cell.arn } }
+    },
+    { Effect = "Allow", Action = ["ec2:DescribeDhcpOptions", "ec2:DescribeNetworkInterfaces", "ec2:DescribeSecurityGroups", "ec2:DescribeSubnets", "ec2:DescribeVpcs"], Resource = "*" },
+    {
+      Effect    = "Allow"
+      Action    = ["ec2:CreateNetworkInterfacePermission"]
+      Resource  = "arn:aws:ec2:${local.spec.region}:${local.spec.account}:network-interface/*"
+      Condition = { StringEquals = { "ec2:AuthorizedService" = "codebuild.amazonaws.com" }, ArnEquals = { "ec2:Subnet" = local.spiegel_subnetze } }
+    },
+    merge(local.eks_regional_deny, { Action = ["*"] }),
+  ]
 }
 
 resource "aws_cloudwatch_log_group" "spiegel" {
   count             = local.registry_eigen ? 1 : 0
-  name              = "/aws/codebuild/${local.name}-spiegel"
+  name              = "/aws/codebuild/${local.spiegel_projekt}"
   retention_in_days = 30 # (proposal) long enough to read a bring-up's mirror log afterwards
 }
 
-resource "aws_iam_policy" "spiegel" {
+# The role's rights: the exact repositories of the list. Inline, because a managed policy holds at most 6,144 characters
+# and the ARNs of a long installation path and a growing list come near that.
+resource "aws_iam_role_policy" "spiegel" {
+  count  = local.registry_eigen ? 1 : 0
+  name   = "spiegel"
+  role   = aws_iam_role.spiegel[0].name
+  policy = jsonencode({ Version = "2012-10-17", Statement = concat(local.spiegel_statements, [{ Effect = "Allow", Action = local.spiegel_ecr_tun, Resource = local.spiegel_push }]) })
+}
+
+# The ceiling, as for the other roles of this root: the same rights over the installation's spiegel/ without its own
+# artifacts, which it denies.
+resource "aws_iam_policy" "spiegel_boundary" {
   count = local.registry_eigen ? 1 : 0
-  name  = "${local.name}-spiegel"
-  # The role's rights and its boundary at once: push to this installation's spiegel/* only, its log group, and the network
-  # interfaces CodeBuild places in the private subnets.
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      { Effect = "Allow", Action = ["ecr:GetAuthorizationToken"], Resource = "*" },
-      {
-        Effect = "Allow"
-        Action = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:InitiateLayerUpload",
-        "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage"]
-        Resource = "arn:aws:ecr:${local.spec.region}:${local.spec.account}:repository/${local.ecr_praefix}spiegel/*"
-      },
-      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.spiegel[0].arn}:*" },
-      {
-        Effect = "Allow"
-        Action = ["ec2:CreateNetworkInterface", "ec2:DeleteNetworkInterface", "ec2:DescribeDhcpOptions", "ec2:DescribeNetworkInterfaces",
-        "ec2:DescribeSecurityGroups", "ec2:DescribeSubnets", "ec2:DescribeVpcs"]
-        Resource = "*"
-      },
-      {
-        Effect    = "Allow"
-        Action    = ["ec2:CreateNetworkInterfacePermission"]
-        Resource  = "arn:aws:ec2:${local.spec.region}:${local.spec.account}:network-interface/*"
-        Condition = { StringEquals = { "ec2:AuthorizedService" = "codebuild.amazonaws.com" }, ArnEquals = { "ec2:Subnet" = local.spiegel_subnetze } }
-      },
-      merge(local.eks_regional_deny, { Action = ["*"] }),
-    ]
-  })
+  name  = "${local.name}-spiegel-boundary"
+  policy = jsonencode({ Version = "2012-10-17", Statement = concat(local.spiegel_statements, [
+    { Effect = "Allow", Action = local.spiegel_ecr_tun, Resource = "${local.spiegel_ecr}spiegel/*" },
+    { Effect = "Deny", Action = local.spiegel_ecr_tun, Resource = local.spiegel_eigene },
+  ]) })
 }
 
 resource "aws_iam_role" "spiegel" {
   count = local.registry_eigen ? 1 : 0
-  name  = "${local.name}-spiegel"
+  name  = local.spiegel_projekt
+  # Only this project may take the role; its ARN is built from the name, so the role does not wait for the project.
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
       Action    = "sts:AssumeRole"
       Principal = { Service = "codebuild.amazonaws.com" }
-      Condition = { StringEquals = { "aws:SourceAccount" = local.spec.account } }
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = local.spec.account }
+        ArnLike      = { "aws:SourceArn" = "arn:aws:codebuild:${local.spec.region}:${local.spec.account}:project/${local.spiegel_projekt}" }
+      }
     }]
   })
-  permissions_boundary = aws_iam_policy.spiegel[0].arn
-}
-
-resource "aws_iam_role_policy_attachment" "spiegel" {
-  count      = local.registry_eigen ? 1 : 0
-  role       = aws_iam_role.spiegel[0].name
-  policy_arn = aws_iam_policy.spiegel[0].arn
+  permissions_boundary = aws_iam_policy.spiegel_boundary[0].arn
 }
 
 resource "aws_security_group" "spiegel" {
@@ -133,7 +152,7 @@ resource "aws_security_group" "spiegel" {
 
 resource "aws_codebuild_project" "spiegel" {
   count         = local.registry_eigen ? 1 : 0
-  name          = "${local.name}-spiegel"
+  name          = local.spiegel_projekt
   description   = "Copies infra/spiegel/images.txt by digest into the installation's ECR (make spiegel)"
   service_role  = aws_iam_role.spiegel[0].arn
   build_timeout = 60 # minutes (proposal): the slowest bring-up's copy through the operator's machine took 52
@@ -160,10 +179,6 @@ resource "aws_codebuild_project" "spiegel" {
       value = join(" ", local.spiegel)
     }
     environment_variable {
-      name  = "LISTE_SHA256"
-      value = sha256(join(" ", local.spiegel))
-    }
-    environment_variable {
       name  = "CRANE_URL"
       value = local.crane.url
     }
@@ -186,7 +201,7 @@ resource "aws_codebuild_project" "spiegel" {
       group_name = aws_cloudwatch_log_group.spiegel[0].name
     }
   }
-  depends_on = [aws_iam_role_policy_attachment.spiegel]
+  depends_on = [aws_iam_role_policy.spiegel]
 }
 
 output "spiegel_projekt" {
