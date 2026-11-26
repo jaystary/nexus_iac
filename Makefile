@@ -64,6 +64,7 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) infra/installationen/check.py
 	$(PYTHON) infra/konten/check.py
 	$(PYTHON) infra/installationen/check_test.py
+	$(PYTHON) infra/installationen/schlaf_test.py
 	$(PYTHON) infra/installation/check.py
 	$(PYTHON) infra/konten/vorhanden_test.py
 	$(PYTHON) infra/konten/check_test.py

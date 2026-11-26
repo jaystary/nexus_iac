@@ -5,7 +5,8 @@ usage:
   schlaf.py vorher INSTALLATION STAND_JSON        before sleep: exit 1 with named reasons, else writes the stand to STAND_JSON
   schlaf.py wach INSTALLATION STAND_JSON START    after wake: waits until all of the stand is back (exit 0) or the deadline (exit 1);
                                           START is the UTC epoch second taken before the apply
-Reads only: `aws ... describe-*`, `kubectl get`; no model. Standard library only.
+Reads only: `aws ... describe-*`, `kubectl get`; no model. Standard library only. The database is the RDS instance of
+infra/datenbank (or the restored instance spec.datenbank.endpunkt): sleep leaves it running, waking finds it as before.
 """
 import collections
 import json
@@ -17,7 +18,6 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 BASE_GROUPS = {"system-ondemand", "steuerung-ondemand"}
-HEALTHY_POSTGRES = "Cluster in healthy state"
 TAKT, FRIST = 20, 45 * 60  # seconds (Vorschlag)
 
 
@@ -89,8 +89,15 @@ def back(now, before):
             and now[2] in {before[2], "Healthy"})
 
 
-def snapshot(read, cell, fleet, apps):
-    """What must come back: nodes, volumes, ready workloads and databases, Argo CD revisions."""
+def datenbank(read, identifier):
+    """Status of the RDS instance by its identifier; a missing instance fails the read."""
+    found = read("aws", "rds", "describe-db-instances", "--db-instance-identifier", identifier)["DBInstances"]
+    require(len(found) == 1, f"expected one RDS instance {identifier}, found {len(found)}")
+    return found[0]["DBInstanceStatus"]
+
+
+def snapshot(read, cell, fleet, apps, db):
+    """What must come back: nodes, volumes, ready workloads, the database, Argo CD revisions."""
     groups = [tags(item).get("eks:nodegroup-name") for item in fleet]
     return {
         "cell": cell,
@@ -100,14 +107,13 @@ def snapshot(read, cell, fleet, apps):
                     if pvc.get("status", {}).get("phase") == "Bound"},
         "workloads": {f"{item['kind']} {name(item)}": item.get("status", {}).get("readyReplicas", 0)
                       for item in items(read, "deployments,statefulsets", "-A") if item["spec"].get("replicas")},
-        "postgres": {name(item): [item.get("status", {}).get("readyInstances", 0), item.get("status", {}).get("phase")]
-                     for item in items(read, "clusters.postgresql.cnpg.io", "-A")},
+        "datenbank": {db: datenbank(read, db)},
         "argocd": revisions(apps),
     }
 
 
-def vorher(read, cell):
-    """Reasons that refuse the sleep, and the stand to compare after waking."""
+def vorher(read, cell, db):
+    """Reasons that refuse the sleep, and the stand to compare after waking; db is the RDS instance's identifier."""
     reasons = []
     fleet = instances(read, cell)
     for item in fleet:
@@ -124,12 +130,8 @@ def vorher(read, cell):
     for budget in items(read, "poddisruptionbudgets", "-A"):
         status = budget.get("status", {})
         if status.get("expectedPods", 0) > 0 and status.get("disruptionsAllowed", 0) == 0:
-            meta = budget["metadata"]
-            cnpg = "cnpg.io/cluster" in meta.get("labels", {}) or any(
-                owner.get("apiVersion", "").startswith("postgresql.cnpg.io/") for owner in meta.get("ownerReferences", []))
-            hint = " (CNPG: postgresWartung: true in der Eingabe der Zentrale, Spec 10)" if cnpg else ""
-            reasons.append(f"pdb: {name(budget)} erlaubt keine Unterbrechung{hint}")
-    return reasons, snapshot(read, cell, fleet, apps)
+            reasons.append(f"pdb: {name(budget)} erlaubt keine Unterbrechung")
+    return reasons, snapshot(read, cell, fleet, apps, db)
 
 
 def offen(read, cell, stand):
@@ -142,12 +144,16 @@ def offen(read, cell, stand):
     counts = collections.Counter(found.get("eks:nodegroup-name") for found in running)
     out += [f"knoten: {group} {counts[group]} von {count}" for group, count in sorted(stand["knoten"].items())
             if counts[group] < count]
+    # Sleep does not touch the instance; one that was available before must be available again.
+    for db, before in sorted(stand["datenbank"].items()):
+        now = datenbank(read, db)
+        if before == "available" and now != before:
+            out.append(f"datenbank: {db} {now}")
     try:
         volumes = {name(pvc): pvc["spec"].get("volumeName") for pvc in items(read, "persistentvolumeclaims", "-A")
                    if pvc.get("status", {}).get("phase") == "Bound"}
         workloads = {f"{item['kind']} {name(item)}": item.get("status", {}).get("readyReplicas", 0)
                      for item in items(read, "deployments,statefulsets", "-A")}
-        clusters = items(read, "clusters.postgresql.cnpg.io", "-A")
         apps = revisions(items(read, "applications.argoproj.io", "-n", "argocd"))
     except Refused:
         return out + ["kubectl: Cluster nicht erreichbar (Tunnel?)"]
@@ -155,12 +161,6 @@ def offen(read, cell, stand):
             for key, pv in sorted(stand["volumes"].items()) if volumes.get(key) != pv]
     out += [f"workload: {key} bereit {workloads.get(key, 0)} von {ready}"
             for key, ready in sorted(stand["workloads"].items()) if workloads.get(key, 0) < ready]
-    postgres = {name(item): item.get("status", {}) for item in clusters}
-    for key, (ready, phase) in sorted(stand["postgres"].items()):
-        status = postgres.get(key, {})
-        # Healthy is required only of a cluster the stand recorded healthy, like sync and health of Argo CD.
-        if status.get("readyInstances", 0) < ready or phase == HEALTHY_POSTGRES and status.get("phase") != HEALTHY_POSTGRES:
-            out.append(f"postgres: {key} {status.get('phase', 'fehlt')}, bereit {status.get('readyInstances', 0)} von {ready}")
     out += [f"argocd: {key} {apps.get(key)} statt {before}" for key, before in sorted(stand["argocd"].items())
             if not back(apps.get(key), before)]
     return out
@@ -186,18 +186,24 @@ def wach(read, cell, stand, start, now=time.time, sleep=time.sleep):
         sleep(TAKT)
 
 
-def region_of(cell):
+def spec_of(cell):
     sys.path.insert(0, str(HERE))
     import check  # the manifest reader of this directory, standard library only
 
-    return check.parse_yaml((HERE / f"{cell}.yaml").read_text(encoding="utf-8"))["spec"]["region"]
+    return check.parse_yaml((HERE / f"{cell}.yaml").read_text(encoding="utf-8"))["spec"]
+
+
+def db_of(cell, spec):
+    """The instance infra/zentrale/wurzel connects to (SPEC 6.7)."""
+    return spec.get("datenbank", {}).get("endpunkt") or f"{cell}-zentrale"
 
 
 def main(argv):
     if (len(argv) == 3 and argv[0] == "vorher" or len(argv) == 4 and argv[0] == "wach" and argv[3].isdigit()) and \
             re.fullmatch(r"[a-z][a-z0-9-]{0,19}[a-z0-9]", argv[1]):
         cell, path = argv[1], pathlib.Path(argv[2])
-        read = reader(cell, region_of(cell))
+        spec = spec_of(cell)
+        read = reader(cell, spec["region"])
         if argv[0] == "wach":
             stand = json.loads(path.read_text())
             if stand.get("cell") != cell:
@@ -205,7 +211,7 @@ def main(argv):
                 return 2
             return wach(read, cell, stand, int(argv[3]))
         try:
-            reasons, stand = vorher(read, cell)
+            reasons, stand = vorher(read, cell, db_of(cell, spec))
         except (Refused, KeyError, IndexError, TypeError, ValueError, subprocess.SubprocessError) as error:
             reasons, stand = [f"lesen: {type(error).__name__}: {error}"], None
         if reasons:
