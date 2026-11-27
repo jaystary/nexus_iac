@@ -1,12 +1,12 @@
 {
   "repo": "nexus-workspaces",
-  "commit": "48b7ffc0ef8707890524d966679ff264433805ea",
+  "commit": "93587201e81283877634161a446d8c87e0a3e7e7",
   "path": "charts/boundary",
   "files": {
     "Chart.yaml.pinned": "a02a4b5a53d1923b7ffe6c9a658669e468739886b17d29990e9ae5d17da58a21",
     "values.yaml": "40f799e1b6a3562204dc5b03db6f2d8673e57afffb4edd8f8e68deb9f97e4750",
-    "templates/_helpers.tpl": "a7f5fb8e60ab8b30dfad55d0d506e25519b82b1e6ff8f5d06c0f7d5d5cb3677e",
-    "templates/namespace.yaml": "277d7a780a3d76cbd86565addffe659ad3666421ee592eab8ee551a1c8875ade",
+    "templates/_helpers.tpl": "0f79c5e4b3cdd97374b9aa9ae3514d1896a05c30fa6a10861a1c30bf5aeea55f",
+    "templates/namespace.yaml": "b49dae188d1ee3cf2f1fc02dd6278fb09a6c6089558149e35e6b25fcef038479",
     "templates/applications.yaml": "52f78cfe38f858956d2d58772931075fdf1289ce8d7ace14f2d4be8413d9b893"
   }
 }

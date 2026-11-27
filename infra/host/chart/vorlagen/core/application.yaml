@@ -1,4 +1,4 @@
-{{- /* Argo CD Application for the kernel (nexus_v2 kernel/deploy @ e91d8e0, chart 0.2.3; SPEC 4.11, 6.11, Issues #13, #45, #46).
+{{- /* Argo CD Application for the kernel (nexus_v2 kernel/deploy @ 125cc96, chart 0.2.7; SPEC 4.11, 6.11, Issues #13, #45, #46).
      Multi-source composition matching Application/installation and W2 SPEC.md 8.4:
        - Source 0 (ref: declaration): git.declarationRepo on main supplying optional $declaration/kernel/enterprise.generated.yaml
          (ignoreMissingValueFiles: true) as Layer 1 (enterprise declarations.* and streams.reads only).
@@ -548,9 +548,10 @@ spec:
           image: {{ printf "%s/spiegel/nexus-v2/kernel-node@%s" .Values.installation.registry $core.kernelImage.digest | quote }}
           # Defence-in-depth pins (#46, W2 SPEC.md 8.4): Helm valuesObject overrides valueFiles so enterprise.generated.yaml
           # can never replace scalars, lists, or closed-schema infrastructure keys (input, imagePullPolicy, shutdown,
-          # resources, edgeKeys.otherOrigin, signer, installationCalls, declarations.{keys,gate.digest,publish}, etc.) even if
-          # allow-list checks were bypassed. Remaining open maps (installation.usageKinds) and optional unset members of the
-          # closed 21-member declarations allow-list remain guarded by workspace-controller check's fail-closed allow-list.
+          # resources, edgeKeys.otherOrigin, signer, installationCalls, installationAuthority, declarations.{keys,gate.digest,publish},
+          # secrets.{subjectHmacKeys,adapterAssertionKeys}, egress.advisor, etc.) even if allow-list checks were bypassed.
+          # Remaining open maps (installation.usageKinds) and optional unset members of the closed 24-member declarations
+          # allow-list remain guarded by workspace-controller check's fail-closed allow-list.
           imagePullPolicy: IfNotPresent
           input: ""
           replicas: 2
@@ -598,6 +599,10 @@ spec:
             # Cursor sealing key (Issue #71, nexus_v2@60f28c5 N21a): pinned to the installation's own Secret synced by
             # ExternalSecret/kern-views-key so declarations.views renders while enterprise values cannot substitute another Secret.
             viewsKey: kern-views-key
+            # Defence-in-depth pins (nexus-kernel 0.2.7, N11c/N21b): empty until provisioned by installation infrastructure so
+            # Layer-1 enterprise.generated.yaml cannot substitute arbitrary Secret names.
+            subjectHmacKeys: ""
+            adapterAssertionKeys: ""
           spire:
             helper: {{ printf "%s/spiegel/ghcr.io/spiffe/spiffe-helper@sha256:58f28329f6be32ab5a80248931845157d858f0aebdf7e462217a43f019e3452f" .Values.installation.registry | quote }}
             driver: csi.spiffe.io
@@ -637,7 +642,7 @@ spec:
             roots: kern-forge-roots
           telemetry:
             endpoint: http://otel-collector.observability.svc.cluster.local:4320
-          # Layer-2 defence-in-depth pin (nexus-kernel 0.2.3): optional read-only projected wasm-core/1 module ConfigMaps
+          # Layer-2 defence-in-depth pin (nexus-kernel 0.2.7): optional read-only projected wasm-core/1 module ConfigMaps
           # mounted at /var/run/nexus/modules on the node container only; empty omits the volume and mount.
           modules:
             {{- if $moduleConfigMaps }}
@@ -689,6 +694,9 @@ spec:
           installationAuthority:
             start:
 {{- toYaml $instAuthStart | nindent 14 }}
+          {{- else }}
+          installationAuthority:
+            start: []
           {{- end }}
           callers:
             - namespaceSelector:
@@ -882,6 +890,8 @@ spec:
                   - protocol: TCP
                     port: {{ int $adapter.port }}
               {{- end }}
+            # Defence-in-depth pin (nexus-kernel 0.2.7, N26b): closed until an installation-declared advisor endpoint is wired.
+            advisor: []
   destination:
     server: https://kubernetes.default.svc
     namespace: core

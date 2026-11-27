@@ -18,6 +18,8 @@ locals {
   layer_schema                    = jsondecode(file(local.schema_file))
   layer_gateway_props             = try(local.layer_schema["$defs"].coreGatewayEndpoint.properties, {})
   layer_supports_internal_gateway = try(local.layer_gateway_props.internalGatewayName, null) != null
+  layer_adapter_declared_props    = try(local.layer_schema["$defs"].coreAdapterDeclared.properties, {})
+  layer_supports_adapter_kind     = try(local.layer_adapter_declared_props.kind, null) != null
 
   mirror_lines = [
     for raw in split("\n", file(local.images_txt_file)) : trimspace(raw)
@@ -192,8 +194,13 @@ locals {
         adapterChart       = "oci://${local.spiegel_base}/nexus-workspaces/charts/adapter:${var.core.adapterChart.version}@${var.core.adapterChart.digest}"
         spiffeHelperImage  = "${local.spiegel_base}/${local.mirror_by_tag["ghcr.io/spiffe/spiffe-helper:0.12.3"]}"
         podSecurityVersion = "v${var.kubernetes_minor}"
-        declared           = [for a in coalesce(var.core.adapters, []) : { name = a.name, port = a.port }]
-        nodeSelector       = var.system_selector
+        declared = [
+          for a in coalesce(var.core.adapters, []) : merge(
+            { name = a.name, port = a.port },
+            local.layer_supports_adapter_kind && a.kind != null ? { kind = a.kind } : {},
+          )
+        ]
+        nodeSelector = var.system_selector
       }
     }
   )

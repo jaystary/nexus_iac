@@ -141,7 +141,9 @@
         "kernel": {"type": "string"},
         "issuer": {"type": "string"},
         "audience": {"type": "string"},
-        "usageKinds": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}
+        "usageKinds": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
+        "typ": {"type": "string", "enum": ["prod", "bau", "exp"]},
+        "clockMode": {"type": "string", "enum": ["system", "sim"]}
       }
     },
     "forge": {
@@ -178,6 +180,8 @@
       "additionalProperties": false,
       "properties": {
         "adapters": {"type": "object"},
+        "advisor": {"type": "object"},
+        "agent_templates": {"type": "array"},
         "authority": {"type": "object"},
         "bindings": {"type": "array"},
         "capabilities": {"type": "array"},
@@ -214,6 +218,26 @@
     "image": {"$ref": "#/definitions/image"},
     "imagePullPolicy": {"enum": ["IfNotPresent", "Never"]},
     "installationCalls": {"$comment": "Feature: N13i. The installation's own rights, checked where the input is rendered.", "type": "array", "items": {"type": "object"}},
+    "installationAuthority": {
+      "$comment": "Feature: N21b. Optional Layer-2 installation start rows merged beside declarations.authority without opening declarations.authority to arbitrary spiffe:// subjects.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["subject", "capability"],
+            "properties": {
+              "subject": {"type": "string", "minLength": 1},
+              "capability": {"type": "string", "minLength": 1},
+              "role": {"type": "string", "minLength": 1}
+            }
+          }
+        }
+      }
+    },
     "input": {"type": "string"},
     "replicas": {"type": "integer", "minimum": 1},
     "port": {"type": "integer", "minimum": 1024, "maximum": 65535},
@@ -333,7 +357,9 @@
         "databaseCa": {"$ref": "#/definitions/name"},
         "objectStore": {"$ref": "#/definitions/name"},
         "forgeToken": {"$ref": "#/definitions/name"},
-        "viewsKey": {"$ref": "#/definitions/name"}
+        "viewsKey": {"$ref": "#/definitions/name"},
+        "subjectHmacKeys": {"$ref": "#/definitions/name"},
+        "adapterAssertionKeys": {"$ref": "#/definitions/name"}
       }
     },
     "spire": {
@@ -399,7 +425,8 @@
         "keyService": {"$ref": "#/definitions/needed"},
         "objectStore": {"$ref": "#/definitions/rules"},
         "collector": {"$ref": "#/definitions/rules"},
-        "adapters": {"$ref": "#/definitions/rules"}
+        "adapters": {"$ref": "#/definitions/rules"},
+        "advisor": {"$ref": "#/definitions/rules"}
       }
     }
   },

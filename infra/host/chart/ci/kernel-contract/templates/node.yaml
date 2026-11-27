@@ -33,10 +33,14 @@ metadata:
 spec:
   replicas: {{ .Values.replicas }}
   strategy:
+    {{- if eq (dig "clockMode" "system" .Values.installation) "sim" }}
+    type: Recreate
+    {{- else }}
     type: RollingUpdate
     rollingUpdate:
       maxUnavailable: 0
       maxSurge: 1
+    {{- end }}
   selector:
     matchLabels:
       {{- include "nexus-kernel.selector" . | nindent 6 }}
@@ -150,6 +154,10 @@ spec:
             {{- end }}
             - {name: NEXUS_NODE_LISTEN, value: "0.0.0.0:{{ .Values.port }}"}
             - {name: NEXUS_NODE_SHUTDOWN_MS, value: {{ printf "%d" (int64 .Values.shutdown.drainMs) | quote }}}
+            - {name: NEXUS_INSTALLATION_TYP, value: {{ dig "typ" "prod" .Values.installation | quote }}}
+            {{- if eq (dig "clockMode" "system" .Values.installation) "sim" }}
+            - {name: NEXUS_CLOCK_MODE, value: "sim"}
+            {{- end }}
             {{- include "nexus-kernel.database" (dict "root" . "secret" .Values.secrets.database) | nindent 12 }}
             {{- with .Values.objectStore }}
             {{- if .bucket }}
@@ -211,6 +219,12 @@ spec:
             {{- if .Values.secrets.viewsKey }}
             - {name: views-key, mountPath: /var/run/nexus/views-key, readOnly: true}
             {{- end }}
+            {{- if .Values.secrets.subjectHmacKeys }}
+            - {name: subject-hmac-keys, mountPath: /var/run/nexus/subject-hmac, readOnly: true}
+            {{- end }}
+            {{- if .Values.secrets.adapterAssertionKeys }}
+            - {name: adapter-assertion-keys, mountPath: /var/run/nexus/adapter-assertion, readOnly: true}
+            {{- end }}
             {{- if .Values.secrets.databaseCa }}
             - {name: database-ca, mountPath: /etc/nexus/database, readOnly: true}
             {{- end }}
@@ -261,6 +275,14 @@ spec:
         {{- if .Values.secrets.viewsKey }}
         - name: views-key
           secret: {secretName: {{ .Values.secrets.viewsKey | quote }}, defaultMode: 0440}
+        {{- end }}
+        {{- if .Values.secrets.subjectHmacKeys }}
+        - name: subject-hmac-keys
+          secret: {secretName: {{ .Values.secrets.subjectHmacKeys | quote }}, defaultMode: 0440}
+        {{- end }}
+        {{- if .Values.secrets.adapterAssertionKeys }}
+        - name: adapter-assertion-keys
+          secret: {secretName: {{ .Values.secrets.adapterAssertionKeys | quote }}, defaultMode: 0440}
         {{- end }}
         {{- if .Values.secrets.databaseCa }}
         - name: database-ca

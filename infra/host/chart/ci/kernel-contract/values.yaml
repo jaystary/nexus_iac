@@ -21,6 +21,12 @@ installation:
   # Task `betrieb/<stream>` of a Stream: the installation gives the layer's names and units
   # (`core.usageKinds`) as they are; a kind the input does not name is refused.
   usageKinds: {}
+  # Feature: N61. Attested installation type (`prod` default; non-prod values such as `bau` or
+  # `exp` are required before `installation.clockMode: "sim"` / `NEXUS_CLOCK_MODE=sim` is admitted).
+  typ: "prod"
+  # Business clock mode: `"system"` (default) or `"sim"` (non-prod only; switches Deployment
+  # strategy to `Recreate` so `system` and `sim` replicas never overlap on one journal).
+  clockMode: "system"
 
 # The forge the Gate reads the facts of a change of kind `code` and, N13i, `authority` from:
 # `host:port`, the name its certificate carries, and the exact names of the repositories it
@@ -72,6 +78,11 @@ declarations:
 # `declarations.calls` and under its rules; added after them, so the generated values file and the
 # installation each write their own list and neither replaces the other.
 installationCalls: []
+
+# Feature: N21b. Optional Layer-2 installation start rows merged beside `declarations.authority`
+# without opening `declarations.authority` to arbitrary `spiffe://` subjects.
+installationAuthority:
+  start: []
 
 # Feature: N56b. The deployment unit.
 
@@ -131,6 +142,15 @@ secrets:
   # Feature: N21a. Optional, key `key`: the cursor key of the views, 64 lower-case hex digits;
   # needed with `declarations.views`, the same for every replica.
   viewsKey: ""
+  # Feature: N11c. Optional, key `keys.json`: Secret holding the versioned HMAC keyring
+  # (`{ "active": { "kid": "<kid>", "key": "<64-hex>" }, "previous"?: [{ "kid": "<kid>", "key": "<64-hex>" }] }`)
+  # for `pseudonym()` and `subject_digest()`.
+  subjectHmacKeys: ""
+  # Feature: N21b (C4). Optional, key `keys.json`: Secret holding the HMAC keyring in the same
+  # `{ "active": { "kid", "key" }, "previous"?: [{ "kid", "key" }] }` format for short-lived
+  # signed request authorization assertions sent to adapters over SPIFFE mTLS (required when
+  # `declarations.views` declares any `over: "object"` view).
+  adapterAssertionKeys: ""
 
 # The SVID from SPIRE in place of `secrets.svid`: spiffe-helper (spiffe/spiffe-helper) by
 # digest, which writes the three files of the SVID from the Workload API socket `socket` of the

@@ -601,9 +601,16 @@ def layer_contract_pin_commit():
 
 def layer_contract_supports_mcp_ingress(apps_path=None):
     """True once the pinned workspace layer boundary chart (`infra/host/chart/ci/layer-contract/templates/applications.yaml`)
-    renders both receiving-side MCP objects (`allow-app-mcp-ingress` and `allow-entry-mcp-backend`, companion UX-1a)."""
-    path = LAYER_CONTRACT_APPS if apps_path is None else pathlib.Path(apps_path)
-    text = path.read_text(encoding="utf-8")
+    passes PIN.json SHA-256 verification and renders both receiving-side MCP objects (`allow-app-mcp-ingress` and `allow-entry-mcp-backend`)."""
+    if apps_path is None:
+        raw = LAYER_CONTRACT_APPS.read_bytes()
+        pin = json.loads(LAYER_CONTRACT_PIN.read_text(encoding="utf-8"))
+        expected_sha = dig(pin, "files", "templates/applications.yaml")
+        if not isinstance(expected_sha, str) or hashlib.sha256(raw).hexdigest() != expected_sha:
+            return False
+        text = raw.decode("utf-8")
+    else:
+        text = pathlib.Path(apps_path).read_text(encoding="utf-8")
     return "allow-app-mcp-ingress" in text and "allow-entry-mcp-backend" in text
 
 
@@ -694,6 +701,10 @@ def kernel_pin_commit():
 
 def kernel_pin_version():
     return str(parse_yaml(KERNEL_CHART.read_text(encoding="utf-8"))["version"])
+
+
+def kernel_pin_image_digest():
+    return json.loads(KERNEL_PIN.read_text(encoding="utf-8"))["imageDigest"]
 
 
 # What the roots of the Zentrale (infra/datenbank, infra/zentrale/wurzel, infra/zentrale/keycloak) read from the manifest
@@ -991,6 +1002,18 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
             if k_chart_version != pin_version:
                 out.append(f"{name}: spec.core.kernelChart.version {k_chart_version} does not match "
                            f"infra/host/chart/ci/kernel-contract/Chart.yaml.pinned ({pin_version})")
+        k_img_tag = dig(core, "kernelImage", "tag")
+        if isinstance(k_img_tag, str):
+            want_img_tag = f"{kernel_pin_version()}-{kernel_pin_commit()[:7]}"
+            if k_img_tag != want_img_tag:
+                out.append(f"{name}: spec.core.kernelImage.tag {k_img_tag} does not match "
+                           f"pinned kernel contract ({want_img_tag})")
+        k_img_digest = dig(core, "kernelImage", "digest")
+        if isinstance(k_img_digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", k_img_digest):
+            pin_img_digest = kernel_pin_image_digest()
+            if k_img_digest != pin_img_digest:
+                out.append(f"{name}: spec.core.kernelImage.digest {k_img_digest} does not match "
+                           f"infra/host/chart/ci/kernel-contract/PIN.json imageDigest ({pin_img_digest})")
         k_path = core.get("kernelPath")
         c_path = core.get("controllerPath")
         for field_name, sp_path in (("kernelPath", k_path), ("controllerPath", c_path)):
@@ -1402,6 +1425,17 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                         f"{name}: spec.datenbank.version {db_ver!r} must be PostgreSQL 18 or newer when "
                         "spec.core.adapters declares kind: schema-pg-rds"
                     )
+                if isinstance(adapter_chart, dict):
+                    ac_ver = adapter_chart.get("version")
+                    pin7 = layer_pin_commit()[:7]
+                    if isinstance(ac_ver, str) and not re.fullmatch(
+                        rf"(?:[1-9][0-9]*\.[0-9]+\.[0-9]+|0\.(?:[2-9]|[1-9][0-9]+)\.[0-9]+)-{re.escape(pin7)}",
+                        ac_ver,
+                    ):
+                        out.append(
+                            f"{name}: spec.core.adapterChart.version {ac_ver!r} must be >= 0.2.0 and end with "
+                            f"-{pin7} when spec.core.adapters declares kind: schema-pg-rds"
+                        )
         if has_adapters_slot and isinstance(gate, dict) and isinstance(gate.get("rules"), dict):
             cls_map = gate["rules"].get("classes")
             for cls_key, min_cls in W1_ADAPTER_GATE_CLASS_FLOORS:

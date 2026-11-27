@@ -288,6 +288,7 @@ variable "core" {
         a.port != null &&
         floor(a.port) == a.port &&
         a.port >= 1024 && a.port <= 65535 &&
+        (a.kind == null || contains(["reference-pg", "schema-pg", "schema-pg-rds", "gateway"], a.kind)) &&
         !contains([
           "agentgateway-system", "argocd", "cert-manager", "core", "core-gateway", "default",
           "external-secrets", "karpenter", "kata-system", "kube-node-lease", "kube-public",
@@ -297,7 +298,7 @@ variable "core" {
         !contains(coalesce(var.identity.streams, []), a.name)
       ])
     )
-    error_message = "core.adapters must have unique 1..=45 char RFC 1035 names (not colliding with reserved host namespaces, controller.namespace, or identity.streams), integer ports 1024..=65535, and a valid non-zero core.adapterChart {version, digest} whenever non-empty."
+    error_message = "core.adapters must have unique 1..=45 char RFC 1035 names (not colliding with reserved host namespaces, controller.namespace, or identity.streams), integer ports 1024..=65535, valid optional kind (reference-pg, schema-pg, schema-pg-rds, or gateway), and a valid non-zero core.adapterChart {version, digest} whenever non-empty."
   }
   validation {
     condition = var.core == null ? true : (

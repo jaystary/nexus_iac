@@ -66,10 +66,21 @@ locals {
   kernel_pin_doc           = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json"))
   kernel_pin_commit        = local.kernel_pin_doc.commit
   kernel_pin_version       = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
+  kernel_pin_image_digest  = local.kernel_pin_doc.imageDigest
+  kernel_pin_image_tag     = "${local.kernel_pin_version}-${substr(local.kernel_pin_commit, 0, 7)}"
   kernel_schema_file       = "${path.module}/../host/chart/ci/kernel-contract/values.schema.json"
-  kernel_chart_repo        = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
-  kernel_image_repo        = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
-  core_adapters_list_valid = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  has_eintritt_mcp         = local.standalone && try(local.spec.eintritt.mcp, null) != null
+  layer_contract_pin_doc   = jsondecode(file("${path.module}/../host/chart/ci/layer-contract/PIN.json"))
+  layer_contract_apps_file = "${path.module}/../host/chart/ci/layer-contract/templates/applications.yaml"
+  layer_contract_apps_pin_valid = try(
+    filesha256(local.layer_contract_apps_file) == local.layer_contract_pin_doc.files["templates/applications.yaml"],
+    false,
+  )
+  layer_contract_apps_text    = file(local.layer_contract_apps_file)
+  layer_contract_supports_mcp = local.layer_contract_apps_pin_valid && strcontains(local.layer_contract_apps_text, "allow-app-mcp-ingress") && strcontains(local.layer_contract_apps_text, "allow-entry-mcp-backend")
+  kernel_chart_repo           = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
+  kernel_image_repo           = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
+  core_adapters_list_valid    = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
   core_schedulers_list_valid = (
     try(local.spec.core, null) == null ||
     !contains(try(keys(local.spec.core), []), "schedulers") ||
@@ -429,6 +440,22 @@ resource "helm_release" "host" {
       error_message = "spec.core.kernelChart.version must equal infra/host/chart/ci/kernel-contract/Chart.yaml.pinned version so the deployed nexus-kernel chart matches the pinned contract."
     }
     precondition {
+      condition     = !local.has_core || try(local.kernel_image.tag == local.kernel_pin_image_tag, false)
+      error_message = "spec.core.kernelImage.tag must equal <Chart.yaml.pinned version>-<first 7 hex of PIN.json commit> so the deployed kernel image matches the pinned contract."
+    }
+    precondition {
+      condition     = !local.has_core || try(local.kernel_image.digest == local.kernel_pin_image_digest, false)
+      error_message = "spec.core.kernelImage.digest must equal infra/host/chart/ci/kernel-contract/PIN.json imageDigest so the deployed kernel image matches the pinned contract."
+    }
+    precondition {
+      condition     = local.layer_contract_apps_pin_valid
+      error_message = "infra/host/chart/ci/layer-contract/templates/applications.yaml SHA-256 does not match PIN.json; pinned layer contract integrity failed."
+    }
+    precondition {
+      condition     = !local.has_eintritt_mcp || local.layer_contract_supports_mcp
+      error_message = "spec.eintritt.mcp is refused until infra/host/chart/ci/layer-contract/templates/applications.yaml renders allow-app-mcp-ingress and allow-entry-mcp-backend."
+    }
+    precondition {
       condition     = !local.kernel_ready || (local.kernel_pin_valid && try(data.aws_ecr_image.kernel_chart[0].image_digest == local.kernel_chart.digest, false) && try(data.aws_ecr_image.kernel_image[0].image_digest == local.kernel_image.digest, false))
       error_message = "spec.core.kernelReady is true, but spec.core.kernelChart.digest or spec.core.kernelImage.digest does not match ECR under spiegel/nexus-v2/{charts/nexus-kernel,kernel-node}."
     }
@@ -474,7 +501,11 @@ resource "helm_release" "host" {
     }
     precondition {
       condition     = !local.has_enterprise_db || local.layer_supports_schema_pg_rds
-      error_message = "kind: schema-pg-rds is refused until infra/installation/schema/installation.schema.json admits schema-pg-rds alongside NW-1 (charts/adapter, A9 admission policies, ResourceQuota)."
+      error_message = "kind: schema-pg-rds is refused until infra/installation/schema/installation.schema.json admits schema-pg-rds alongside charts/adapter 0.2.0+, A9 admission policies, and ResourceQuota."
+    }
+    precondition {
+      condition     = local.enterprise_adapter_chart_pin_valid
+      error_message = "spec.core.adapterChart.version must be >= 0.2.0 and end with -<first 7 hex of the PIN.json commit> whenever spec.core.adapters declares kind: schema-pg-rds so charts/adapter supports the RDS runtime profile."
     }
     precondition {
       condition     = !local.enterprise_rds_ready || local.kernel_ready

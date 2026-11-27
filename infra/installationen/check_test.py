@@ -256,7 +256,7 @@ class WorkspacesKeys(unittest.TestCase):
                 "maxRequestBytes": 10485760,
             },
         }
-        # Fail-closed layer-contract pin gate: refused while pinned at 48b7ffc (predating UX-1a receiving-side MCP objects).
+        # Fail-closed layer-contract pin gate: refused while pinned at 9358720 (predating Stage-2 UX-1a receiving-side MCP objects).
         self.assertFalse(check.layer_contract_supports_mcp_ingress())
         one(
             self,
@@ -270,6 +270,13 @@ class WorkspacesKeys(unittest.TestCase):
             p_full = pathlib.Path(tmp) / "full.yaml"
             p_full.write_text("name: allow-app-mcp-ingress\nname: allow-entry-mcp-backend\n", encoding="utf-8")
             self.assertTrue(check.layer_contract_supports_mcp_ingress(p_full))
+            tampered_pin = pathlib.Path(tmp) / "tampered-pin.json"
+            tampered_pin.write_text(
+                json.dumps({"commit": check.layer_contract_pin_commit(), "files": {"templates/applications.yaml": "0" * 64}}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(check, "LAYER_CONTRACT_APPS", p_full), mock.patch.object(check, "LAYER_CONTRACT_PIN", tampered_pin):
+                self.assertFalse(check.layer_contract_supports_mcp_ingress())
 
         with mock.patch.object(check, "layer_contract_supports_mcp_ingress", return_value=True):
             self.assertEqual(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp))), [])
@@ -409,8 +416,8 @@ def sample_core():
             "storage": {"name": "workspace-storage", "unit": "gib-h"},
             "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
         },
-        "kernelChart": {"commit": check.kernel_pin_commit(), "version": "0.2.3", "digest": "sha256:" + "a" * 64},
-        "kernelImage": {"tag": "0.2.3-e91d8e0", "digest": "sha256:" + "b" * 64},
+        "kernelChart": {"commit": check.kernel_pin_commit(), "version": check.kernel_pin_version(), "digest": "sha256:" + "a" * 64},
+        "kernelImage": {"tag": f"{check.kernel_pin_version()}-{check.kernel_pin_commit()[:7]}", "digest": check.kernel_pin_image_digest()},
         "keyList": {
             "digest": "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4",
             "list": {
@@ -453,6 +460,16 @@ class CoreKeys(unittest.TestCase):
             spec["core"] = sample_core()
             spec["core"]["kernelChart"]["version"] = "0.2.2"
         one(self, wrong_version, "spec.core.kernelChart.version")
+
+        def wrong_image_tag(spec):
+            spec["core"] = sample_core()
+            spec["core"]["kernelImage"]["tag"] = "0.2.3-e91d8e0"
+        one(self, wrong_image_tag, "spec.core.kernelImage.tag")
+
+        def wrong_image_digest(spec):
+            spec["core"] = sample_core()
+            spec["core"]["kernelImage"]["digest"] = "sha256:bfd7a6f5920e0939100994f47041551b1e1b6c55a07a0c164628d8d01733b0a2"
+        one(self, wrong_image_digest, "spec.core.kernelImage.digest")
 
     def test_kernel_modules_configmaps_validated(self):
         def empty_modules(spec):
@@ -1450,7 +1467,7 @@ class CoreKeys(unittest.TestCase):
                 },
             }
 
-        # Pinned layer 48b7ffc (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
+        # Pinned layer 9358720 (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
         # alongside installation.budgets, so auth.secretName is admitted directly against the pinned schema.
         self.assertTrue(check.layer_schema_supports_gateway_appproject())
         self.assertEqual(findings(valid_models), [])
@@ -1520,7 +1537,7 @@ class CoreKeys(unittest.TestCase):
             check.schema_findings(bad_one_of_schema),
         )
 
-        # Schema, TLS, and ESO dual-writer guards directly on the pinned 48b7ffc schema.
+        # Schema, TLS, and ESO dual-writer guards directly on the pinned 9358720 schema.
         def hosted_missing_auth(spec):
             valid_models(spec)
             spec["core"]["models"]["hosted"].pop("auth")
@@ -1705,8 +1722,9 @@ class CoreKeys(unittest.TestCase):
         from unittest import mock
 
         self.assertEqual(check.schema_findings(SCHEMA), [])
-        # Current pinned layer schema (48b7ffc) predates NW-1 (charts/adapter + A9 + ResourceQuota for schema-pg-rds).
-        self.assertFalse(check.layer_schema_supports_schema_pg_rds())
+        # Pinned layer schema (93587201) includes charts/adapter 0.2.0 + A9 + ResourceQuota for schema-pg-rds.
+        self.assertTrue(check.layer_schema_supports_schema_pg_rds())
+        pin7 = check.layer_pin_commit()[:7]
 
         valid_rds = {
             "ready": False,
@@ -1723,7 +1741,7 @@ class CoreKeys(unittest.TestCase):
 
         def add_rds_adapter(spec):
             spec["core"] = sample_core()
-            spec["core"]["adapterChart"] = {"version": "0.1.0", "digest": "sha256:" + "d" * 64}
+            spec["core"]["adapterChart"] = {"version": f"0.2.0-{pin7}", "digest": "sha256:" + "d" * 64}
             spec["core"]["adapters"] = [{
                 "name": "enterprise-store",
                 "port": 8443,
@@ -1731,21 +1749,27 @@ class CoreKeys(unittest.TestCase):
                 "rds": copy.deepcopy(valid_rds),
             }]
 
-        # M3 fail-closed guard: against current 48b7ffc layer schema, kind: schema-pg-rds is refused.
-        one(self, add_rds_adapter, "admits schema-pg-rds alongside NW-1")
-
-        # Simulate NW-1 layer schema admitting kind: schema-pg-rds to exercise all positive & negative NIAC-1 checks.
-        nw1_schema = json.loads(check.LAYER_SCHEMA.read_text(encoding="utf-8"))
-        nw1_schema["$defs"]["coreAdapterDeclared"]["properties"]["kind"] = {
-            "type": "string",
-            "enum": ["gateway", "reference-pg", "schema-pg", "schema-pg-rds"],
-        }
+        # M3 fail-closed guard: against an explicit pre-schema-pg-rds layer schema fixture, kind: schema-pg-rds is refused.
+        pre_rds_schema = json.loads(check.LAYER_SCHEMA.read_text(encoding="utf-8"))
+        pre_rds_schema["$defs"]["coreAdapterDeclared"]["properties"].pop("kind", None)
         with tempfile.TemporaryDirectory(prefix="nw-rds-layer-schema-") as schema_tmp:
-            nw1_schema_path = pathlib.Path(schema_tmp) / "installation.schema.json"
-            nw1_schema_path.write_text(json.dumps(nw1_schema), encoding="utf-8")
-            with mock.patch.object(check, "LAYER_SCHEMA", nw1_schema_path):
+            pre_rds_schema_path = pathlib.Path(schema_tmp) / "installation-pre-rds.schema.json"
+            pre_rds_schema_path.write_text(json.dumps(pre_rds_schema), encoding="utf-8")
+            with mock.patch.object(check, "LAYER_SCHEMA", pre_rds_schema_path):
+                self.assertFalse(check.layer_schema_supports_schema_pg_rds())
+                one(self, add_rds_adapter, "admits schema-pg-rds")
+
+            # Live pinned 93587201 layer schema admits kind: schema-pg-rds and enforces all positive & negative NIAC-1 checks.
+            with self.subTest(schema="live-93587201"):
                 self.assertTrue(check.layer_schema_supports_schema_pg_rds())
                 self.assertEqual(findings(add_rds_adapter), [])
+
+                for bad_ac_ver in ("0.1.0-48b7ffc", f"0.1.0-{pin7}", "0.2.0", "0.2.0-48b7ffc"):
+                    with self.subTest(bad_adapter_chart_version=bad_ac_ver):
+                        def bad_ac(spec, _ver=bad_ac_ver):
+                            add_rds_adapter(spec)
+                            spec["core"]["adapterChart"]["version"] = _ver
+                        one(self, bad_ac, "spec.core.adapterChart.version")
 
                 def ready_with_kernel_ready(spec):
                     add_rds_adapter(spec)
@@ -1823,7 +1847,7 @@ class CoreKeys(unittest.TestCase):
                     harbor_text = (HERE / "harbor.yaml").read_text(encoding="utf-8")
                     harbor_text += (
                         "    adapterChart:\n"
-                        "      version: 0.1.0\n"
+                        f"      version: 0.2.0-{pin7}\n"
                         f"      digest: sha256:{'d' * 64}\n"
                         "    adapters:\n"
                         "      - name: enterprise-store\n"
@@ -2311,11 +2335,10 @@ class CoreKeys(unittest.TestCase):
                     }
                 one(self, pub_mixed_stream, "must not bind a Stream")
 
-            # CLI acceptance proof:
-            # 1) Subprocess `python3 infra/installationen/check.py` fails closed (exit 1) on prod + simMode: true
-            #    and exits 0 on exp + simMode: false against the live pinned 0.2.3 contract.
-            # 2) In-process `check.main([exp_fixture])` exits 0 (running schema_findings + manifest_findings)
-            #    on exp + simMode: true under a verified N61 KERNEL_SCHEMA/KERNEL_PIN contract.
+            # CLI acceptance proof against live pinned 0.2.7 contract:
+            # 1) Subprocess `python3 infra/installationen/check.py` fails closed (exit 1) on prod + simMode: true.
+            # 2) Subprocess `python3 infra/installationen/check.py` exits 0 on BOTH exp + simMode: false AND exp + simMode: true.
+            self.assertTrue(check.kernel_schema_supports_clock_mode())
             cli_base = td_path / "cli-repo"
             (cli_base / "infra" / "installationen").mkdir(parents=True)
             (cli_base / "infra" / "konten").mkdir(parents=True)
@@ -2349,8 +2372,12 @@ class CoreKeys(unittest.TestCase):
                 harbor_raw.replace("  typ: bau\n", "  typ: exp\n", 1).replace("    kernelReady: false\n", "    kernelReady: false\n    simMode: true\n", 1),
                 encoding="utf-8",
             )
-            with mock.patch.object(check, "KERNEL_SCHEMA", kernel_ext_path), mock.patch.object(check, "KERNEL_PIN", kernel_ext_pin):
-                self.assertEqual(check.main([str(exp_fixture)]), 0)
+            proc_exp_on = subprocess.run(
+                [sys.executable, str(HERE / "check.py"), str(exp_fixture)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_exp_on.returncode, 0, proc_exp_on.stdout + proc_exp_on.stderr)
+            self.assertEqual(check.main([str(exp_fixture)]), 0)
 
 
 class HarborExample(unittest.TestCase):

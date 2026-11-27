@@ -61,4 +61,4 @@ spec:
   {{- else }}
   ingress: []
   {{- end }}
-  {{- include "nexus-kernel.egress" (dict "root" . "names" (list "database" "dns" "forge" "issuer" "keyService" "objectStore" "collector" "adapters") "more" $identity) | nindent 2 }}
+  {{- include "nexus-kernel.egress" (dict "root" . "names" (list "database" "dns" "forge" "issuer" "keyService" "objectStore" "collector" "adapters" "advisor") "more" $identity) | nindent 2 }}
