@@ -533,10 +533,10 @@
               "additionalProperties": false,
               "required": ["cpu", "memory", "storage", "ownNode"],
               "properties": {
-                "cpu": {"type": "object", "required": ["name", "unit"], "properties": {"name": {"type": "string"}, "unit": {"const": "mcpu-s"}}},
-                "memory": {"type": "object", "required": ["name", "unit"], "properties": {"name": {"type": "string"}, "unit": {"const": "mib-s"}}},
-                "storage": {"type": "object", "required": ["name", "unit"], "properties": {"name": {"type": "string"}, "unit": {"const": "gib-h"}}},
-                "ownNode": {"type": "object", "required": ["name", "unit"], "properties": {"name": {"type": "string"}, "unit": {"const": "node-s"}}}
+                "cpu": {"type": "object", "required": ["name", "unit"], "properties": {"name": {"type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$"}, "unit": {"const": "mcpu-s"}}},
+                "memory": {"type": "object", "required": ["name", "unit"], "properties": {"name": {"type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$"}, "unit": {"const": "mib-s"}}},
+                "storage": {"type": "object", "required": ["name", "unit"], "properties": {"name": {"type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$"}, "unit": {"const": "gib-h"}}},
+                "ownNode": {"type": "object", "required": ["name", "unit"], "properties": {"name": {"type": "string", "pattern": "^[a-z][a-z0-9._-]{0,63}$"}, "unit": {"const": "node-s"}}}
               }
             },
             "kernelChart": {
@@ -578,7 +578,7 @@
                         "additionalProperties": false,
                         "required": ["id", "scheme", "public", "kinds", "from"],
                         "properties": {
-                          "id": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "maxLength": 128, "not": {"pattern": "^example-"}},
+                          "id": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._:/-]*[A-Za-z0-9])?$", "maxLength": 128, "not": {"pattern": "^example-|//|/\\.|\\./|::"}},
                           "scheme": {"const": "ed25519"},
                           "public": {"type": "string", "pattern": "^[0-9a-f]{64}$", "not": {"const": "0000000000000000000000000000000000000000000000000000000000000000"}},
                           "kinds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement", "rule-release"]}},
@@ -598,7 +598,7 @@
               "properties": {
                 "kms": {"type": "boolean", "const": true},
                 "endpoint": {"type": "string", "minLength": 3},
-                "key": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$", "maxLength": 128, "not": {"pattern": "^example-"}},
+                "key": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._:/-]*[A-Za-z0-9])?$", "maxLength": 128, "not": {"pattern": "^example-|//|/\\.|\\./|::"}},
                 "kinds": {"type": "array", "minItems": 3, "uniqueItems": true, "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement"]}},
                 "from": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                 "until": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"}

@@ -68963,6 +68963,7 @@ spec:
           trustDomain: nordwind.example.org
           typ: bau
           usageKinds:
+            tokens: token
             workspace-cpu: mcpu-s
             workspace-memory: mib-s
             workspace-own-node: node-s

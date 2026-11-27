@@ -1035,7 +1035,7 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                 entry = uk.get(kind_key)
                 if isinstance(entry, dict) and isinstance(entry.get("name"), str):
                     u_name = entry["name"]
-                    if u_name in ("wasm-fuel", "wasm-pages"):
+                    if u_name in ("wasm-fuel", "wasm-pages", "tokens"):
                         out.append(f"{name}: spec.core.usageKinds.{kind_key}.name must not use reserved {u_name!r}")
                     if u_name in seen_uk:
                         out.append(f"{name}: spec.core.usageKinds names must be distinct ({u_name!r} used by {seen_uk[u_name]} and {kind_key})")

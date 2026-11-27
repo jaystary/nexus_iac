@@ -623,11 +623,23 @@ spec:
             typ: {{ $instTyp | quote }}
             clockMode: {{ if $simMode }}"sim"{{ else }}"system"{{ end }}
             {{- end }}
+{{- $seenUsageNames := dict }}
+{{- range $ukKey := list "cpu" "memory" "storage" "ownNode" }}
+{{- $ukName := (index $core.usageKinds $ukKey).name }}
+{{- if has $ukName (list "wasm-fuel" "wasm-pages" "tokens") }}
+{{- fail (printf "spec.core.usageKinds.%s.name must not use reserved %q" $ukKey $ukName) }}
+{{- end }}
+{{- if hasKey $seenUsageNames $ukName }}
+{{- fail (printf "spec.core.usageKinds names must be distinct (%q used twice)" $ukName) }}
+{{- end }}
+{{- $_ := set $seenUsageNames $ukName true }}
+{{- end }}
             usageKinds:
               {{ $core.usageKinds.cpu.name | quote }}: {{ $core.usageKinds.cpu.unit | quote }}
               {{ $core.usageKinds.memory.name | quote }}: {{ $core.usageKinds.memory.unit | quote }}
               {{ $core.usageKinds.storage.name | quote }}: {{ $core.usageKinds.storage.unit | quote }}
               {{ $core.usageKinds.ownNode.name | quote }}: {{ $core.usageKinds.ownNode.unit | quote }}
+              tokens: "token"
           edgeKeys:
             url: {{ printf "%s/protocol/openid-connect/certs" $issuer | quote }}
             otherOrigin: false
