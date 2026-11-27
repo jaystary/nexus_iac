@@ -8,18 +8,26 @@
 {{- with .Values.spec.core.models }}
 {{- range $m := list .hosted .selfHosted }}
 {{- if $m }}
-{{- if or (hasSuffix ".svc" $m.host) (hasSuffix ".svc.cluster.local" $m.host) }}
+{{- if or (not (kindIs "string" $m.host)) (gt (len $m.host) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$" $m.host)) }}
+{{- fail (printf "spec.core.models host %q must be a canonical lowercase RFC 1123 hostname (<= 253 chars, no trailing dot or whitespace)" $m.host) }}
+{{- end }}
 {{- $mParts := splitList "." $m.host }}
+{{- if or (hasSuffix ".svc" $m.host) (hasSuffix ".svc.cluster.local" $m.host) (hasSuffix ".cluster.local" $m.host) (hasSuffix ".local" $m.host) }}
 {{- if not (or (and (eq (len $mParts) 3) (eq (index $mParts 2) "svc")) (and (eq (len $mParts) 5) (eq (index $mParts 2) "svc") (eq (index $mParts 3) "cluster") (eq (index $mParts 4) "local"))) }}
 {{- fail (printf "spec.core.models host %q must target <service>.<namespace>.svc[.cluster.local]" $m.host) }}
 {{- end }}
 {{- $mNs := index $mParts 1 }}
-{{- $mNsLower := lower $mNs }}
-{{- if or (has $mNsLower $reservedModelNs) (eq $mNsLower (lower $ctrlNs)) (hasPrefix "stream-" $mNsLower) (hasPrefix "adapter-" $mNsLower) (hasPrefix "scheduler-" $mNsLower) }}
+{{- if or (has $mNs $reservedModelNs) (eq $mNs (lower $ctrlNs)) (hasPrefix "stream-" $mNs) (hasPrefix "adapter-" $mNs) (hasPrefix "scheduler-" $mNs) }}
 {{- fail (printf "spec.core.models host %q must not target reserved host, controller, stream, adapter, or scheduler namespace %q" $m.host $mNs) }}
 {{- end }}
 {{- $inClusterModels = append $inClusterModels (dict "ns" $mNs "port" (int $m.port)) }}
 {{- else }}
+{{- if eq (len $mParts) 2 }}
+{{- $shortNs := index $mParts 1 }}
+{{- if or (has $shortNs $reservedModelNs) (eq $shortNs (lower $ctrlNs)) (hasPrefix "stream-" $shortNs) (hasPrefix "adapter-" $shortNs) (hasPrefix "scheduler-" $shortNs) }}
+{{- fail (printf "spec.core.models host %q must not target reserved host, controller, stream, adapter, or scheduler namespace %q" $m.host $shortNs) }}
+{{- end }}
+{{- end }}
 {{- $extModelPorts = append $extModelPorts (int $m.port) }}
 {{- end }}
 {{- end }}

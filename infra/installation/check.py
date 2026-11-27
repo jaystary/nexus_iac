@@ -726,14 +726,14 @@ class InstallationRootTests(unittest.TestCase):
                 "bindings": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": 64,
+                    "maxItems": 16,
                     "uniqueItems": True,
                     "items": {"$ref": "#/$defs/dnsLabel"},
                 },
                 "startCapabilities": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": 64,
+                    "maxItems": 16,
                     "uniqueItems": True,
                     "items": {"$ref": "#/$defs/dnsLabel"},
                 },
@@ -751,11 +751,12 @@ class InstallationRootTests(unittest.TestCase):
         gw_props["internalPort"] = {"$ref": "#/$defs/portNumber"}
         gw_props["internalMaxRequestBytes"] = {"type": "integer", "minimum": 1, "maximum": 8388608}
         gw_props["internalAccessLogCollector"] = {"$ref": "#/$defs/httpOrHttpsUrl"}
+        schema["properties"]["installation"]["properties"]["dataClasses"]["maxItems"] = 32
         core_props = schema["properties"]["installation"]["properties"]["core"]["properties"]
         core_props["schedulerRuntime"] = {"$ref": "#/$defs/coreSchedulerRuntime"}
         core_props["schedulers"] = {
             "type": "array",
-            "maxItems": 64,
+            "maxItems": 32,
             "items": {"$ref": "#/$defs/coreScheduler"},
         }
         out_path = tmp_dir / "installation-ws154.schema.json"
@@ -866,22 +867,33 @@ class InstallationRootTests(unittest.TestCase):
             self.assertNotIn(f"{inst['labelPrefix']}/pool", rt["nodeSelector"])
             self.assertEqual(inst["core"]["schedulers"], manifest["spec"]["core"]["schedulers"])
 
-        # Negative OpenTofu variable validation guards for core.schedulers.
-        for label, mutate in (
-            ("missing-scheduler-chart", lambda inp: inp["core"].update(schedulerChart=None)),
-            ("zero-scheduler-chart-digest", lambda inp: inp["core"].update(schedulerChart={"version": "0.1.0", "digest": "sha256:" + "0" * 64})),
-            ("dup-scheduler-name", lambda inp: inp["core"]["schedulers"].append(copy.deepcopy(inp["core"]["schedulers"][0]))),
-            ("undeclared-adapter", lambda inp: inp["core"]["schedulers"][0].update(adapters=[{"name": "ghost", "port": 8443}])),
-            ("mismatched-adapter-port", lambda inp: inp["core"]["schedulers"][0].update(adapters=[{"name": "enterprise-store", "port": 9999}])),
-            ("adapter-name-collision", lambda inp: inp["core"]["schedulers"][0].update(name="enterprise-store")),
-            ("stream-name-collision", lambda inp: inp["core"]["schedulers"][0].update(name="versand")),
-            ("invalid-lifecycle", lambda inp: inp["core"]["schedulers"][0].update(lifecycle="paused")),
+            # SF2: unreadable or corrupt schema_path must fail loudly (never silently swallow JSON decode errors).
+            bad_schema = tmp_path / "corrupt.schema.json"
+            bad_schema.write_text("{not-json", encoding="utf-8")
+            rc_bad_schema, _, err_bad_schema = render_with_tofu(self.tofu, dict(inputs, schema_path=str(bad_schema)))
+            self.assertNotEqual(rc_bad_schema, 0, "expected OpenTofu failure on corrupt schema_path JSON")
+            self.assertIn("jsondecode", err_bad_schema)
+
+        # Negative OpenTofu variable validation guards for core.schedulers and workspaces.dataClasses.
+        for label, mutate, expected in (
+            ("missing-scheduler-chart", lambda inp: inp["core"].update(schedulerChart=None), "core.schedulers"),
+            ("zero-scheduler-chart-digest", lambda inp: inp["core"].update(schedulerChart={"version": "0.1.0", "digest": "sha256:" + "0" * 64}), "core.schedulers"),
+            ("dup-scheduler-name", lambda inp: inp["core"]["schedulers"].append(copy.deepcopy(inp["core"]["schedulers"][0])), "core.schedulers"),
+            ("undeclared-adapter", lambda inp: inp["core"]["schedulers"][0].update(adapters=[{"name": "ghost", "port": 8443}]), "core.schedulers"),
+            ("mismatched-adapter-port", lambda inp: inp["core"]["schedulers"][0].update(adapters=[{"name": "enterprise-store", "port": 9999}]), "core.schedulers"),
+            ("adapter-name-collision", lambda inp: inp["core"]["schedulers"][0].update(name="enterprise-store"), "core.schedulers"),
+            ("stream-name-collision", lambda inp: inp["core"]["schedulers"][0].update(name="versand"), "core.schedulers"),
+            ("invalid-lifecycle", lambda inp: inp["core"]["schedulers"][0].update(lifecycle="paused"), "core.schedulers"),
+            ("too-many-schedulers", lambda inp: inp["core"].update(schedulers=[{"name": f"sched-{i:02d}", "lifecycle": "active", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "enterprise-store", "port": 8443}]} for i in range(33)]), "core.schedulers"),
+            ("too-many-bindings", lambda inp: inp["core"]["schedulers"][0].update(bindings=[f"b-{i}" for i in range(17)]), "core.schedulers"),
+            ("too-many-start-caps", lambda inp: inp["core"]["schedulers"][0].update(startCapabilities=[f"c-{i}" for i in range(17)]), "core.schedulers"),
+            ("too-many-data-classes", lambda inp: inp["workspaces"].update(dataClasses=["open"] + [f"cls-{i}" for i in range(32)]), "workspaces.dataClasses"),
         ):
             bad_inputs = copy.deepcopy(inputs)
             mutate(bad_inputs)
             rc_b, _, err_b = render_with_tofu(self.tofu, bad_inputs)
             self.assertNotEqual(rc_b, 0, f"expected OpenTofu validation failure for {label}")
-            self.assertIn("core.schedulers", err_b, f"{label}: missing core.schedulers in {err_b}")
+            self.assertIn(expected, err_b, f"{label}: missing {expected!r} in {err_b}")
 
     def test_negative_removed_core_key_fails_naming_key(self):
         main_tf = (ROOT_DIR / "main.tf").read_text(encoding="utf-8")
@@ -984,6 +996,7 @@ class InstallationRootTests(unittest.TestCase):
             shutil.copy2(ROOT_DIR / "terragrunt.hcl", inst_dir / "terragrunt.hcl")
             shutil.copy2(ROOT_DIR / "variables.tf", inst_dir / "variables.tf")
             shutil.copy2(ROOT_DIR / "outputs.tf", inst_dir / "outputs.tf")
+            shutil.copytree(ROOT_DIR / "schema", inst_dir / "schema")
             raw_main = (ROOT_DIR / "main.tf").read_text(encoding="utf-8")
             local_main = re.sub(r'(?ms)^\s*backend\s+"s3"\s*\{.*?\n\s*\}\n?', "", raw_main)
             self.assertNotEqual(local_main, raw_main)

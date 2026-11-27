@@ -1465,16 +1465,31 @@ class CoreKeys(unittest.TestCase):
             }
         one(self, external_tls_false_with_auth, "refuses tls=false with auth.secretName on external host")
 
-        # MF4: in-cluster model backend hosts must never open egress to reserved host, controller, stream, adapter, or scheduler namespaces.
+        # MF4 + Round 2 MF1: in-cluster (.svc[.cluster.local]), malformed .svc/.local, non-canonical hostnames,
+        # and 2-label <svc>.<ns> short K8s service names targeting reserved/controller/stream/adapter/scheduler namespaces
+        # must all fail closed.
         for m_key in ("hosted", "selfHosted"):
             for bad_ns in ("zentrale", "core", "core-gateway", "kube-system", "observability", "spire", "kosten", "ws-ctrl", "stream-alpha", "adapter-ent", "scheduler-tick"):
-                def forbidden_model_ns(spec, key=m_key, ns=bad_ns):
+                for host_val in (f"svc.{bad_ns}.svc.cluster.local", f"svc.{bad_ns}.svc", f"svc.{bad_ns}"):
+                    def forbidden_model_ns(spec, key=m_key, host=host_val):
+                        spec["core"] = sample_core()
+                        entry = {"host": host, "port": 8000, "tls": False}
+                        entry["auth"] = {"secretName": "k"} if key == "hosted" else {"none": True}
+                        spec["core"]["models"] = {key: entry}
+                    with self.subTest(m_key=m_key, host=host_val):
+                        self.assertTrue(
+                            any("must not target reserved host, controller, stream, adapter, or scheduler namespace" in f for f in findings(forbidden_model_ns)),
+                            findings(forbidden_model_ns),
+                        )
+            for bad_host in ("svc.core.SVC", "svc.core.svc.cluster.local.", "svc.core.svc ", "bad.local", "bad.cluster.local"):
+                def non_canonical_host(spec, key=m_key, host=bad_host):
                     spec["core"] = sample_core()
-                    entry = {"host": f"svc.{ns}.svc.cluster.local", "port": 8000, "tls": False}
+                    entry = {"host": host, "port": 8000, "tls": False}
                     entry["auth"] = {"secretName": "k"} if key == "hosted" else {"none": True}
                     spec["core"]["models"] = {key: entry}
-                with self.subTest(m_key=m_key, ns=bad_ns):
-                    one(self, forbidden_model_ns, "must not target reserved host, controller, stream, adapter, or scheduler namespace")
+                with self.subTest(m_key=m_key, bad_host=bad_host):
+                    res_f = findings(non_canonical_host)
+                    self.assertTrue(res_f, f"expected refusal for {bad_host}")
 
         for label, body, want in (
             ("missing-core-gateway", "namensraeume:\n  core:\n    - forge-token\n", "namensraeume must include 'core-gateway'"),
@@ -1961,6 +1976,34 @@ class CoreKeys(unittest.TestCase):
                         "rules": bundle,
                     }
                 one(self, weakened_gate_class, "schedulers/*/scheduler.yaml")
+
+                # Round 2 MF2: enforce WS#154 bounds (<= 32 schedulers, <= 16 bindings, <= 16 startCapabilities, <= 32 dataClasses).
+                def too_many_schedulers(spec):
+                    add_scheduler(spec)
+                    spec["core"]["schedulers"] = [
+                        {
+                            "name": f"sched-{i:02d}",
+                            "bindings": [f"b-{i}"],
+                            "startCapabilities": [f"c-{i}"],
+                            "adapters": [{"name": "enterprise-store", "port": 8443}],
+                        }
+                        for i in range(33)
+                    ]
+                one(self, too_many_schedulers, "$.spec.core.schedulers")
+
+                def too_many_bindings(spec):
+                    add_scheduler(spec)
+                    spec["core"]["schedulers"][0]["bindings"] = [f"b-{i}" for i in range(17)]
+                one(self, too_many_bindings, "$.spec.core.schedulers[0].bindings")
+
+                def too_many_start_caps(spec):
+                    add_scheduler(spec)
+                    spec["core"]["schedulers"][0]["startCapabilities"] = [f"c-{i}" for i in range(17)]
+                one(self, too_many_start_caps, "$.spec.core.schedulers[0].startCapabilities")
+
+                def too_many_data_classes(spec):
+                    spec["workspaces"]["dataClasses"] = ["normal"] + [f"cls-{i}" for i in range(32)]
+                one(self, too_many_data_classes, "$.spec.workspaces.dataClasses")
 
 
 class HarborExample(unittest.TestCase):

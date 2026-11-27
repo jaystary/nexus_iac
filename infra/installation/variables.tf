@@ -135,6 +135,10 @@ variable "workspaces" {
     }))
   })
   description = "Workspace layer settings from spec.workspaces."
+  validation {
+    condition     = length(var.workspaces.dataClasses) >= 1 && length(var.workspaces.dataClasses) <= 32
+    error_message = "workspaces.dataClasses must contain 1..=32 entries (matching installation.schema.json)."
+  }
 }
 
 variable "images_txt_path" {
@@ -298,7 +302,7 @@ variable "core" {
   validation {
     condition = var.core == null ? true : (
       (length(coalesce(var.core.schedulers, [])) == 0 || var.core.schedulerChart != null) &&
-      length(coalesce(var.core.schedulers, [])) <= 64 &&
+      length(coalesce(var.core.schedulers, [])) <= 32 &&
       (var.core.schedulerChart == null ? true : (
         can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", var.core.schedulerChart.version)) &&
         can(regex("^sha256:[0-9a-f]{64}$", var.core.schedulerChart.digest)) &&
@@ -317,10 +321,10 @@ variable "core" {
         !contains(coalesce(var.identity.streams, []), s.name) &&
         !contains([for a in coalesce(var.core.adapters, []) : a.name], s.name) &&
         (s.lifecycle == null || contains(["active", "disabled"], s.lifecycle)) &&
-        length(s.bindings) >= 1 && length(s.bindings) <= 64 &&
+        length(s.bindings) >= 1 && length(s.bindings) <= 16 &&
         length(distinct(s.bindings)) == length(s.bindings) &&
         alltrue([for b in s.bindings : b != null && can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", b))]) &&
-        length(s.startCapabilities) >= 1 && length(s.startCapabilities) <= 64 &&
+        length(s.startCapabilities) >= 1 && length(s.startCapabilities) <= 16 &&
         length(distinct(s.startCapabilities)) == length(s.startCapabilities) &&
         alltrue([for c in s.startCapabilities : c != null && can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", c))]) &&
         length(s.adapters) >= 1 && length(s.adapters) <= 32 &&
@@ -333,7 +337,7 @@ variable "core" {
         ])
       ])
     )
-    error_message = "core.schedulers must have 1..=64 unique RFC 1035 names (not colliding with reserved host namespaces, controller.namespace, identity.streams, or core.adapters), valid lifecycle/bindings/startCapabilities, adapters matching declared core.adapters {name, port}, a non-colliding system pool label, and a valid non-zero core.schedulerChart {version, digest} whenever non-empty."
+    error_message = "core.schedulers must have 1..=32 unique RFC 1035 names (not colliding with reserved host namespaces, controller.namespace, identity.streams, or core.adapters), valid lifecycle, 1..=16 bindings/startCapabilities, adapters matching declared core.adapters {name, port}, a non-colliding system pool label, and a valid non-zero core.schedulerChart {version, digest} whenever non-empty."
   }
 }
 

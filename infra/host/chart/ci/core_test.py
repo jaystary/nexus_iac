@@ -235,8 +235,9 @@ def walk_kernel_schema_members(schema, defaults_yaml=None):
     return leaves, open_objects
 
 
-def audit_values_object_against_kernel_schema(vals, schema, defaults_yaml=None):
-    """Return findings if any schema/default member is neither pinned in valuesObject nor explicitly unwritten."""
+def audit_values_object_against_kernel_schema(vals, schema, defaults_yaml=None, expect_installation_authority=False):
+    """Return findings if any schema/default member is neither pinned in valuesObject nor explicitly unwritten.
+    installationAuthority.* is conditionally pinned strictly when active non-stream schedulers exist."""
     leaves, open_objects = walk_kernel_schema_members(schema, defaults_yaml)
     findings = []
     for path in sorted(leaves):
@@ -255,6 +256,12 @@ def audit_values_object_against_kernel_schema(vals, schema, defaults_yaml=None):
         elif path in KERNEL_OPTIONAL_DECLARED_PATHS:
             if present:
                 findings.append(f"optional kernel declaration {dotted} must NOT be written in valuesObject")
+        elif path and path[0] == "installationAuthority":
+            if expect_installation_authority:
+                if not present:
+                    findings.append(f"active-scheduler kernel member {dotted} is not pinned in valuesObject")
+            elif present:
+                findings.append(f"inactive-scheduler kernel member {dotted} must NOT be written in valuesObject")
         else:
             if not present:
                 findings.append(f"non-enterprise kernel member {dotted} is not pinned in valuesObject")
@@ -2456,22 +2463,53 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("must target <service>.<namespace>.svc[.cluster.local]", proc.stdout + proc.stderr)
 
-            # MF4: in-cluster model backend hosts targeting reserved host, controller, stream, adapter, or scheduler
-            # namespaces fail closed in core-gateway/netz.yaml (including under --skip-schema-validation).
-            for bad_ns in ("zentrale", "core", "core-gateway", "kube-system", "kosten", "ws-ctrl", "stream-alpha", "adapter-ent", "scheduler-tick"):
-                bad_ns_cfg = copy.deepcopy(with_models)
-                bad_ns_cfg["spec"]["core"]["models"]["selfHosted"]["host"] = f"svc.{bad_ns}.svc.cluster.local"
-                bad_ns_file = pathlib.Path(tmp) / f"bad-ns-{bad_ns}.yaml"
-                bad_ns_file.write_text(yaml.safe_dump(bad_ns_cfg), encoding="utf-8")
+            # MF4 + Round 2 MF1: in-cluster model backend hosts targeting reserved host, controller, stream, adapter, or
+            # scheduler namespaces, non-canonical hostnames (uppercase, trailing dot, whitespace, .local/.cluster.local),
+            # and 2-label <svc>.<reserved-ns> short forms fail closed in values.schema.json and core-gateway/netz.yaml.
+            for bad_host, want_msg, test_schema in (
+                ("svc.zentrale.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.core.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.core-gateway.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.kube-system.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.kosten.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.ws-ctrl.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.stream-alpha.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.adapter-ent.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.scheduler-tick.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("nexus-kernel-node.core", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("keycloak.zentrale", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.ws-ctrl", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.stream-alpha", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.adapter-ent", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.scheduler-tick", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.core.SVC", "canonical lowercase RFC 1123 hostname", True),
+                ("svc.core.svc.cluster.local.", "canonical lowercase RFC 1123 hostname", True),
+                ("svc.core.svc ", "canonical lowercase RFC 1123 hostname", True),
+                ("svc.local", "must target <service>.<namespace>.svc[.cluster.local]", False),
+                ("svc.cluster.local", "must target <service>.<namespace>.svc[.cluster.local]", False),
+            ):
+                bad_host_cfg = copy.deepcopy(with_models)
+                bad_host_cfg["spec"]["core"]["models"]["selfHosted"]["host"] = bad_host
+                bad_host_file = pathlib.Path(tmp) / f"bad-host-{abs(hash(bad_host))}.yaml"
+                bad_host_file.write_text(yaml.safe_dump(bad_host_cfg), encoding="utf-8")
+                if test_schema:
+                    schema_proc = subprocess.run(
+                        [
+                            helm_bin(), "template", "t", "--namespace", "argocd",
+                            str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bad_host_file),
+                        ],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(schema_proc.returncode, 0, f"expected values.schema.json to refuse {bad_host!r}")
                 proc = subprocess.run(
                     [
                         helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
-                        str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bad_ns_file),
+                        str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bad_host_file),
                     ],
                     capture_output=True, text=True, check=False,
                 )
-                self.assertNotEqual(proc.returncode, 0, f"expected core-gateway/netz.yaml to refuse namespace {bad_ns}")
-                self.assertIn("must not target reserved host, controller, stream, adapter, or scheduler namespace", proc.stdout + proc.stderr)
+                self.assertNotEqual(proc.returncode, 0, f"expected core-gateway/netz.yaml to refuse {bad_host!r}")
+                self.assertIn(want_msg, proc.stdout + proc.stderr)
 
     def test_non_stream_schedulers_kernel_callers_authority_revocation_and_guards(self):
         """Verify spec.core.schedulers[] fans out deterministically into Application/kernel callers[],
@@ -2686,6 +2724,24 @@ class CoreHostChartTest(unittest.TestCase):
                     ],
                     {"list_valid": True, "count": 0, "has_slot": False, "has_active": False},
                 ),
+                (
+                    "active-plus-empty-malformed-item",
+                    True,
+                    [
+                        {"name": "s-active", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "a1", "port": 8443}]},
+                        {},
+                    ],
+                    {"list_valid": False, "count": 2, "has_slot": True, "has_active": True},
+                ),
+                (
+                    "active-plus-invalid-lifecycle",
+                    True,
+                    [
+                        {"name": "s-active", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "a1", "port": 8443}]},
+                        {"name": "s-bad", "lifecycle": "paused", "bindings": ["b2"], "startCapabilities": ["c2"], "adapters": [{"name": "a1", "port": 8443}]},
+                    ],
+                    {"list_valid": False, "count": 2, "has_slot": True, "has_active": True},
+                ),
             ):
                 tfvars = hcl_dir / f"{case_label}.tfvars.json"
                 tfvars.write_text(
@@ -2702,8 +2758,16 @@ class CoreHostChartTest(unittest.TestCase):
                 out = subprocess.check_output([tofu_bin, "output", "-json", "res"], cwd=hcl_dir, env=tf_env, text=True)
                 self.assertEqual(json.loads(out), want, case_label)
 
-            # Transitioning all schedulers to disabled immediately revokes callers, installationCalls, and omits
-            # installationAuthority completely so pinned nexus-kernel 0.2.3 validates cleanly with zero findings.
+            # SF3: pin-upgrade-safe audit proves active schedulers pin installationAuthority.* on extended kernel schema,
+            # while disabling all schedulers omits installationAuthority completely and passes BOTH current and extended schemas.
+            self.assertEqual(
+                audit_values_object_against_kernel_schema(vals, ext_schema, kernel_defaults, expect_installation_authority=True),
+                [],
+            )
+            self.assertTrue(
+                any("installationAuthority.start must NOT be written" in f for f in audit_values_object_against_kernel_schema(vals, ext_schema, kernel_defaults, expect_installation_authority=False))
+            )
+
             all_disabled = copy.deepcopy(with_scheds)
             all_disabled["spec"]["core"]["schedulers"][0]["lifecycle"] = "disabled"
             dis_file = tmp_path / "all-disabled.yaml"
@@ -2713,7 +2777,8 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertEqual(len(dis_vals["callers"]), 3)
             self.assertEqual(dis_vals["installationCalls"], [])
             self.assertNotIn("installationAuthority", dis_vals)
-            self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, kernel_schema, kernel_defaults), [])
+            self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, kernel_schema, kernel_defaults, expect_installation_authority=False), [])
+            self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, ext_schema, kernel_defaults, expect_installation_authority=False), [])
 
         # Negative guards (both schema-checked and --skip-schema-validation).
         def gate_bundle(cls_map):

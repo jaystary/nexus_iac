@@ -514,9 +514,36 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
     --output "type=oci,dest=$WORK/workspace-controller.oci.tar,rewrite-timestamp=true" "$LAYER_DIR/controller"
   tar -xf "$WORK/workspace-controller.oci.tar" -C "$WORK/ctrl-oci"
 
-  # 2. Authenticate to ECR in an isolated DOCKER_CONFIG and push image + charts.
+  # 2. Authenticate to ECR in an isolated DOCKER_CONFIG, preflight optional chart repositories, and push image + charts.
   export DOCKER_CONFIG="$WORK/docker"
   aws ecr get-login-password --region "$R" | crane auth login "${REGISTRY%%/*}" -u AWS --password-stdin
+
+  ADAPTER_REF="$REGISTRY/spiegel/nexus-workspaces/charts/adapter"
+  ADAPTER_REPO="${ADAPTER_REF#*/}"
+  PUSH_ADAPTER=0; ADP_VER=""; ADP_DIGEST=""
+  if [ -f "$LAYER_DIR/charts/adapter/Chart.yaml" ]; then
+    if ecr_err=$(aws ecr describe-repositories --region "$R" --repository-names "$ADAPTER_REPO" 2>&1 >/dev/null); then
+      PUSH_ADAPTER=1
+    elif printf '%s\n' "$ecr_err" | grep -q 'RepositoryNotFoundException'; then
+      PUSH_ADAPTER=0
+    else
+      printf 'A6.1 failed checking ECR repository %s: %s\n' "$ADAPTER_REPO" "$ecr_err" >&2; exit 1
+    fi
+  fi
+
+  SCHEDULER_REF="$REGISTRY/spiegel/nexus-workspaces/charts/scheduler"
+  SCHEDULER_REPO="${SCHEDULER_REF#*/}"
+  PUSH_SCHEDULER=0; SCH_VER=""; SCH_DIGEST=""
+  if [ -f "$LAYER_DIR/charts/scheduler/Chart.yaml" ]; then
+    if ecr_err=$(aws ecr describe-repositories --region "$R" --repository-names "$SCHEDULER_REPO" 2>&1 >/dev/null); then
+      PUSH_SCHEDULER=1
+    elif printf '%s\n' "$ecr_err" | grep -q 'RepositoryNotFoundException'; then
+      PUSH_SCHEDULER=0
+    else
+      printf 'A6.1 failed checking ECR repository %s: %s\n' "$SCHEDULER_REPO" "$ecr_err" >&2; exit 1
+    fi
+  fi
+
   crane push "$WORK/ctrl-oci" "$REGISTRY/spiegel/nexus-workspaces/workspace-controller:$CTRL_TAG"
 
   helm package "$LAYER_DIR/charts/installation" --version "$INST_VER" --destination "$WORK/charts"
@@ -524,20 +551,14 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
   helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/installation-$INST_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
   helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/boundary-$BND_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
 
-  ADAPTER_REF="$REGISTRY/spiegel/nexus-workspaces/charts/adapter"
-  ADAPTER_REPO="${ADAPTER_REF#*/}"
-  ADP_VER=""; ADP_DIGEST=""
-  if [ -f "$LAYER_DIR/charts/adapter/Chart.yaml" ] && aws ecr describe-repositories --region "$R" --repository-names "$ADAPTER_REPO" >/dev/null 2>&1; then
+  if [ "$PUSH_ADAPTER" -eq 1 ]; then
     ADP_VER="$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/adapter/Chart.yaml")-$C7"
     helm package "$LAYER_DIR/charts/adapter" --version "$ADP_VER" --destination "$WORK/charts"
     helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/adapter-$ADP_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
     ADP_DIGEST=$(crane digest "$ADAPTER_REF:$ADP_VER")
   fi
 
-  SCHEDULER_REF="$REGISTRY/spiegel/nexus-workspaces/charts/scheduler"
-  SCHEDULER_REPO="${SCHEDULER_REF#*/}"
-  SCH_VER=""; SCH_DIGEST=""
-  if [ -f "$LAYER_DIR/charts/scheduler/Chart.yaml" ] && aws ecr describe-repositories --region "$R" --repository-names "$SCHEDULER_REPO" >/dev/null 2>&1; then
+  if [ "$PUSH_SCHEDULER" -eq 1 ]; then
     SCH_VER="$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/scheduler/Chart.yaml")-$C7"
     helm package "$LAYER_DIR/charts/scheduler" --version "$SCH_VER" --destination "$WORK/charts"
     helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/scheduler-$SCH_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"

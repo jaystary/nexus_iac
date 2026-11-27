@@ -55,23 +55,36 @@ data "terraform_remote_state" "cell" {
 }
 
 locals {
-  has_core                   = local.standalone && try(local.spec.core, null) != null
-  kernel_ready               = local.has_core && try(local.spec.core.kernelReady, false)
-  kernel_signer_kms          = local.has_core && try(local.spec.core.signer.kms, false)
-  kernel_chart               = try(local.spec.core.kernelChart, null)
-  kernel_image               = try(local.spec.core.kernelImage, null)
-  kernel_pin_commit          = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
-  kernel_pin_version         = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
-  kernel_chart_repo          = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
-  kernel_image_repo          = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
-  core_adapters_list_valid   = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
-  core_schedulers_list_valid = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "schedulers") || (can([for x in local.spec.core.schedulers : true]) && !can(keys(local.spec.core.schedulers)))
-  # Normalize each scheduler entry to a uniform object shape inside the comprehension so mixing entries that omit
-  # lifecycle with entries that set lifecycle: "disabled" never triggers HCL tuple-to-list unification failure.
+  has_core                 = local.standalone && try(local.spec.core, null) != null
+  kernel_ready             = local.has_core && try(local.spec.core.kernelReady, false)
+  kernel_signer_kms        = local.has_core && try(local.spec.core.signer.kms, false)
+  kernel_chart             = try(local.spec.core.kernelChart, null)
+  kernel_image             = try(local.spec.core.kernelImage, null)
+  kernel_pin_commit        = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
+  kernel_pin_version       = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
+  kernel_chart_repo        = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
+  kernel_image_repo        = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
+  core_adapters_list_valid = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  core_schedulers_list_valid = (
+    try(local.spec.core, null) == null ||
+    !contains(try(keys(local.spec.core), []), "schedulers") ||
+    (
+      can([for x in local.spec.core.schedulers : true]) &&
+      !can(keys(local.spec.core.schedulers)) &&
+      alltrue([
+        for s in local.spec.core.schedulers :
+        can(keys(s)) &&
+        try(s.name == tostring(s.name) && length(s.name) > 0, false) &&
+        (!contains(keys(s), "lifecycle") || try(contains(["active", "disabled"], s.lifecycle) && s.lifecycle == tostring(s.lifecycle), false))
+      ])
+    )
+  )
+  # Normalize each scheduler entry to a uniform object shape without coalesce(..., "") so neither mixed omitted/explicit
+  # lifecycle nor a single malformed entry can collapse the entire list to [] and hide active siblings from the pin gates.
   core_schedulers = local.standalone ? try([
     for s in local.spec.core.schedulers : {
-      name      = coalesce(try(tostring(s.name), null), "")
-      lifecycle = coalesce(try(tostring(s.lifecycle), null), "active")
+      name      = try(tostring(s.name), "")
+      lifecycle = try(s.lifecycle != null && tostring(s.lifecycle) != "" ? tostring(s.lifecycle) : "active", "active")
     }
   ], []) : []
   has_schedulers_slot                    = local.has_core && (length(local.core_schedulers) > 0 || try(local.spec.core.schedulerChart, null) != null)
@@ -384,7 +397,7 @@ resource "helm_release" "host" {
     }
     precondition {
       condition     = local.core_schedulers_list_valid
-      error_message = "spec.core.schedulers must be a list when present."
+      error_message = "spec.core.schedulers must be a list of objects with non-empty string name and optional lifecycle (active or disabled)."
     }
     precondition {
       condition     = !local.has_schedulers_slot || local.layer_supports_core_schedulers

@@ -57,8 +57,8 @@
 {{- end }}
 {{- $rawSchedulers = $core.schedulers }}
 {{- end }}
-{{- if gt (len $rawSchedulers) 64 }}
-{{- fail (printf "spec.core.schedulers exceeds maximum 64 entries (got %d)" (len $rawSchedulers)) }}
+{{- if gt (len $rawSchedulers) 32 }}
+{{- fail (printf "spec.core.schedulers exceeds maximum 32 entries (got %d)" (len $rawSchedulers)) }}
 {{- end }}
 {{- $hasSchedulerChart := and (hasKey $core "schedulerChart") (not (kindIs "invalid" $core.schedulerChart)) }}
 {{- if $hasSchedulerChart }}
@@ -112,8 +112,8 @@
 {{- if not (has $sLifecycle (list "active" "disabled")) }}
 {{- fail (printf "spec.core.schedulers[%d].lifecycle %q must be active or disabled" $sIdx $sLifecycle) }}
 {{- end }}
-{{- if or (not (hasKey $sc "bindings")) (not (kindIs "slice" $sc.bindings)) (eq (len $sc.bindings) 0) (gt (len $sc.bindings) 64) }}
-{{- fail (printf "spec.core.schedulers[%d].bindings must be a non-empty list of 1..=64 DNS labels" $sIdx) }}
+{{- if or (not (hasKey $sc "bindings")) (not (kindIs "slice" $sc.bindings)) (eq (len $sc.bindings) 0) (gt (len $sc.bindings) 16) }}
+{{- fail (printf "spec.core.schedulers[%d].bindings must be a non-empty list of 1..=16 DNS labels" $sIdx) }}
 {{- end }}
 {{- $seenBindings := dict }}
 {{- range $bIdx, $b := $sc.bindings }}
@@ -125,8 +125,8 @@
 {{- end }}
 {{- $_ := set $seenBindings $b true }}
 {{- end }}
-{{- if or (not (hasKey $sc "startCapabilities")) (not (kindIs "slice" $sc.startCapabilities)) (eq (len $sc.startCapabilities) 0) (gt (len $sc.startCapabilities) 64) }}
-{{- fail (printf "spec.core.schedulers[%d].startCapabilities must be a non-empty list of 1..=64 DNS labels" $sIdx) }}
+{{- if or (not (hasKey $sc "startCapabilities")) (not (kindIs "slice" $sc.startCapabilities)) (eq (len $sc.startCapabilities) 0) (gt (len $sc.startCapabilities) 16) }}
+{{- fail (printf "spec.core.schedulers[%d].startCapabilities must be a non-empty list of 1..=16 DNS labels" $sIdx) }}
 {{- end }}
 {{- $seenCaps := dict }}
 {{- range $cIdx, $c := $sc.startCapabilities }}

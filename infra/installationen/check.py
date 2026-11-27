@@ -1058,23 +1058,45 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                 if not isinstance(m_cfg, dict):
                     continue
                 m_host = m_cfg.get("host")
-                in_cluster = isinstance(m_host, str) and (m_host.endswith(".svc") or m_host.endswith(".svc.cluster.local"))
-                if in_cluster:
-                    m_parts = m_host.split(".")
-                    if not ((len(m_parts) == 3 and m_parts[2] == "svc") or (len(m_parts) == 5 and m_parts[2:] == ["svc", "cluster", "local"])):
-                        out.append(f"{name}: spec.core.models.{m_key}.host {m_host!r} must target <service>.<namespace>.svc[.cluster.local]")
+                in_cluster = False
+                if isinstance(m_host, str):
+                    canonical_host = (
+                        len(m_host) <= 253
+                        and bool(re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+", m_host))
+                    )
+                    if not canonical_host:
+                        out.append(
+                            f"{name}: spec.core.models.{m_key}.host {m_host!r} must be a canonical lowercase RFC 1123 hostname "
+                            "(<= 253 chars, no trailing dot or whitespace)"
+                        )
                     else:
-                        m_ns = m_parts[1]
-                        m_ns_lower = m_ns.lower()
-                        if (
-                            m_ns_lower in RESERVED_MODEL_NAMESPACES
-                            or (isinstance(ctrl_ns, str) and m_ns_lower == ctrl_ns.lower())
-                            or m_ns_lower.startswith(("stream-", "adapter-", "scheduler-"))
-                        ):
-                            out.append(
-                                f"{name}: spec.core.models.{m_key}.host {m_host!r} must not target reserved host, "
-                                f"controller, stream, adapter, or scheduler namespace {m_ns!r}"
-                            )
+                        m_parts = m_host.split(".")
+                        if m_host.endswith((".svc", ".svc.cluster.local", ".cluster.local", ".local")):
+                            in_cluster = True
+                            if not ((len(m_parts) == 3 and m_parts[2] == "svc") or (len(m_parts) == 5 and m_parts[2:] == ["svc", "cluster", "local"])):
+                                out.append(f"{name}: spec.core.models.{m_key}.host {m_host!r} must target <service>.<namespace>.svc[.cluster.local]")
+                            else:
+                                m_ns = m_parts[1]
+                                if (
+                                    m_ns in RESERVED_MODEL_NAMESPACES
+                                    or (isinstance(ctrl_ns, str) and m_ns == ctrl_ns.lower())
+                                    or m_ns.startswith(("stream-", "adapter-", "scheduler-"))
+                                ):
+                                    out.append(
+                                        f"{name}: spec.core.models.{m_key}.host {m_host!r} must not target reserved host, "
+                                        f"controller, stream, adapter, or scheduler namespace {m_ns!r}"
+                                    )
+                        elif len(m_parts) == 2:
+                            short_ns = m_parts[1]
+                            if (
+                                short_ns in RESERVED_MODEL_NAMESPACES
+                                or (isinstance(ctrl_ns, str) and short_ns == ctrl_ns.lower())
+                                or short_ns.startswith(("stream-", "adapter-", "scheduler-"))
+                            ):
+                                out.append(
+                                    f"{name}: spec.core.models.{m_key}.host {m_host!r} must not target reserved host, "
+                                    f"controller, stream, adapter, or scheduler namespace {short_ns!r}"
+                                )
                 m_auth = m_cfg.get("auth")
                 has_secret = isinstance(m_auth, dict) and bool(m_auth.get("secretName"))
                 if has_secret and not gateway_isolated:

@@ -732,7 +732,7 @@
             },
             "schedulers": {
               "type": "array",
-              "maxItems": 64,
+              "maxItems": 32,
               "uniqueItems": true,
               "items": {
                 "type": "object",
@@ -744,14 +744,14 @@
                   "bindings": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": 64,
+                    "maxItems": 16,
                     "uniqueItems": true,
                     "items": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}
                   },
                   "startCapabilities": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": 64,
+                    "maxItems": 16,
                     "uniqueItems": true,
                     "items": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}
                   },
@@ -784,7 +784,7 @@
                   "required": ["host", "port", "auth"],
                   "properties": {
                     "provider": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
-                    "host": {"type": "string"},
+                    "host": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "maxLength": 253},
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
                     "tls": {"type": "boolean"},
                     "maxTokens": {"type": "integer", "minimum": 1, "maximum": 1000000},
@@ -814,7 +814,7 @@
                   "required": ["host", "port", "auth"],
                   "properties": {
                     "provider": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
-                    "host": {"type": "string"},
+                    "host": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "maxLength": 253},
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
                     "tls": {"type": "boolean"},
                     "maxTokens": {"type": "integer", "minimum": 1, "maximum": 1000000},

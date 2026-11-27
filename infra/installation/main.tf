@@ -15,7 +15,8 @@ terraform {
 locals {
   images_txt_file                 = var.images_txt_path != null ? var.images_txt_path : "${path.module}/../spiegel/images.txt"
   schema_file                     = var.schema_path != null ? var.schema_path : "${path.module}/schema/installation.schema.json"
-  layer_gateway_props             = try(jsondecode(file(local.schema_file))["$defs"].coreGatewayEndpoint.properties, {})
+  layer_schema                    = jsondecode(file(local.schema_file))
+  layer_gateway_props             = try(local.layer_schema["$defs"].coreGatewayEndpoint.properties, {})
   layer_supports_internal_gateway = try(local.layer_gateway_props.internalGatewayName, null) != null
 
   mirror_lines = [
