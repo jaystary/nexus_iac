@@ -384,7 +384,7 @@ def _canonical_json_bytes(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-OPERATOR_CELL_CALLS = frozenset({"archive", "checkpoint", "checkpoint-proof", "publish"})
+OPERATOR_CELL_CALLS = frozenset({"archive", "checkpoint", "checkpoint-proof", "publish", "sim-clock"})
 OPERATOR_FACTORY_CALLS = frozenset({
     "flows", "holds", "lease-check", "lease-release", "lease-renew", "lease-take",
     "mode", "set-mode", "signals", "stream-open", "stream-quiesce", "stream-resume",
@@ -438,8 +438,13 @@ W3_SCHEDULER_GATE_CLASS_FLOORS = (
 RESERVED_MODEL_NAMESPACES = RESERVED_HOST_NAMESPACES | {"kosten"}
 
 
-def _validate_operator_call(name, idx, entry, ctrl_spiffe, stream_prefix, stream_pattern, factory, sched_exact=None, sched_prefix=None):
-    """Enforce nexus_v2@60f28c5 _input.tpl, kernel-node config.rs, and lib.rs beyond() guards on one spec.core.operatorCalls entry."""
+def _validate_operator_call(
+    name, idx, entry, ctrl_spiffe, stream_prefix, stream_pattern, factory,
+    sched_exact=None, sched_prefix=None, *,
+    kernel_spiffe=None, td=None, inst_typ=None, sim_mode=False,
+    stream_exact=None, adapter_exact=None, adapter_prefix=None,
+):
+    """Enforce nexus_v2@60f28c5+ _input.tpl, kernel-node config.rs (incl. N61 sim-clock), and lib.rs beyond() guards on one spec.core.operatorCalls entry."""
     out = []
     if not isinstance(entry, dict):
         return out
@@ -449,21 +454,53 @@ def _validate_operator_call(name, idx, entry, ctrl_spiffe, stream_prefix, stream
     obj = entry.get("objectType", "")
     tasks = entry.get("tasks")
     prefix = f"{name}: spec.core.operatorCalls[{idx}]"
+    subj_flagged = False
     if isinstance(subj, str):
+        subj_lower = subj.lower()
+        stream_prefix_lower = stream_prefix.lower() if isinstance(stream_prefix, str) else None
         if ctrl_spiffe is not None and subj == ctrl_spiffe:
             out.append(f"{prefix}.subject must not be the controller SPIFFE ID {ctrl_spiffe!r}")
-        elif sched_exact is not None and (subj.lower() == sched_exact or subj.lower().startswith(sched_prefix)):
+            subj_flagged = True
+        elif sched_exact is not None and (subj_lower == sched_exact or subj_lower.startswith(sched_prefix)):
             out.append(f"{prefix}.subject {subj!r} must not grant rights to a reserved scheduler SPIFFE ID")
+            subj_flagged = True
         elif "{stream}" in subj:
             if stream_pattern is not None and subj != stream_pattern:
                 out.append(f"{prefix}.subject {subj!r} must not bind {{stream}} outside {stream_pattern!r}")
+                subj_flagged = True
             elif isinstance(call, str) and call not in OPERATOR_STREAM_ADMITTED_CALLS:
                 out.append(f"{prefix}.subject {subj!r} binds a Stream for Cell/Factory-wide call {call!r} (refused by kernel beyond())")
-        elif stream_prefix is not None and subj.startswith(stream_prefix) and isinstance(call, str) and call not in OPERATOR_STREAM_ADMITTED_CALLS:
+                subj_flagged = True
+        elif (
+            (stream_exact is not None and subj_lower == stream_exact)
+            or (stream_prefix_lower is not None and subj_lower.startswith(stream_prefix_lower))
+        ) and isinstance(call, str) and call not in OPERATOR_STREAM_ADMITTED_CALLS:
             out.append(f"{prefix}.subject {subj!r} must not grant Cell/Factory-wide call {call!r} to a Stream identity")
+            subj_flagged = True
         elif any(ch in subj for ch in ("{", "}", "*")):
             out.append(f"{prefix}.subject {subj!r} must not contain '{{', '}}' or '*' placeholders")
-    if not isinstance(call, str) or not isinstance(cap, str) or not isinstance(obj, str):
+            subj_flagged = True
+    if not isinstance(call, str):
+        return out
+    if call == "sim-clock":
+        if inst_typ == "prod":
+            out.append(f"{prefix} (sim-clock) is forbidden when spec.typ is 'prod' (C11)")
+        elif not sim_mode:
+            out.append(f"{prefix} (sim-clock) requires spec.core.simMode: true")
+        if isinstance(subj, str) and not subj_flagged:
+            subj_lower = subj.lower()
+            td_prefix = f"spiffe://{td}/" if isinstance(td, str) else None
+            if kernel_spiffe is not None and subj == kernel_spiffe:
+                out.append(f"{prefix} (sim-clock).subject must not be the kernel SPIFFE ID {kernel_spiffe!r}")
+            elif adapter_exact is not None and (subj_lower == adapter_exact or subj_lower.startswith(adapter_prefix)):
+                out.append(f"{prefix} (sim-clock).subject {subj!r} must not grant rights to a reserved adapter SPIFFE ID")
+            elif td_prefix is not None and (not subj.startswith(td_prefix) or subj == td_prefix):
+                out.append(f"{prefix} (sim-clock).subject {subj!r} must be a fixed non-stream SPIFFE ID under {td_prefix!r}")
+            elif td_prefix is not None:
+                segs = subj[len(td_prefix):].split("/")
+                if any(s in ("", ".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", s) for s in segs):
+                    out.append(f"{prefix} (sim-clock).subject {subj!r} contains an invalid SPIFFE path segment")
+    if not isinstance(cap, str) or not isinstance(obj, str):
         return out
     asks = call in OPERATOR_FACTORY_TASK_CALLS or call in OPERATOR_DECISION_OBJ_CALLS or call == "decision-cut"
     if call in OPERATOR_CELL_CALLS:
@@ -596,6 +633,45 @@ def kernel_schema_supports_installation_authority(schema_path=None):
     path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
     schema = json.loads(path.read_text(encoding="utf-8"))
     return isinstance(dig(schema, "properties", "installationAuthority"), dict)
+
+
+def kernel_contract_integrity_findings(schema_path=None, pin_path=None):
+    """Verify pinned nexus-kernel values.schema.json matches PIN.json SHA-256 and never defines a partial or non-object N61 clock contract."""
+    s_path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    p_path = KERNEL_PIN if pin_path is None else pathlib.Path(pin_path)
+    out = []
+    raw_schema = s_path.read_bytes()
+    pin = json.loads(p_path.read_text(encoding="utf-8"))
+    expected_sha = dig(pin, "files", "values.schema.json")
+    actual_sha = hashlib.sha256(raw_schema).hexdigest()
+    if not isinstance(expected_sha, str) or actual_sha != expected_sha:
+        out.append(
+            f"kernel-contract: values.schema.json sha256 ({actual_sha}) does not match PIN.json ({expected_sha!r})"
+        )
+    schema = json.loads(raw_schema.decode("utf-8"))
+    inst_props = dig(schema, "properties", "installation", "properties")
+    has_typ_key = isinstance(inst_props, dict) and "typ" in inst_props
+    has_clock_mode_key = isinstance(inst_props, dict) and "clockMode" in inst_props
+    if has_typ_key != has_clock_mode_key:
+        out.append(
+            "kernel-contract: values.schema.json defines only one of installation.typ and installation.clockMode "
+            "(partial N61 contract is refused fail-closed)"
+        )
+    elif has_typ_key and (not isinstance(inst_props["typ"], dict) or not isinstance(inst_props["clockMode"], dict)):
+        out.append(
+            "kernel-contract: values.schema.json installation.typ and installation.clockMode must be JSON Schema objects"
+        )
+    return out
+
+
+def kernel_schema_supports_clock_mode(schema_path=None, pin_path=None):
+    """True once the verified pinned nexus-kernel values.schema.json defines object schemas for both installation.typ and installation.clockMode (N61)."""
+    if kernel_contract_integrity_findings(schema_path=schema_path, pin_path=pin_path):
+        return False
+    path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    inst_props = dig(schema, "properties", "installation", "properties")
+    return isinstance(dig(inst_props, "typ"), dict) and isinstance(dig(inst_props, "clockMode"), dict)
 
 
 def kernel_pin_commit():
@@ -932,12 +1008,34 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                             f"in spec.core.keyList.list.keys (missing: {', '.join(missing_kinds)})"
                         )
         publish = core.get("publish")
+        out += [f"{name}: {f}" for f in kernel_contract_integrity_findings()]
+        inst_typ = spec.get("typ")
+        sim_mode = core.get("simMode", False)
+        if "simMode" in core and not isinstance(core["simMode"], bool):
+            out.append(f"{name}: spec.core.simMode must be a boolean")
+        elif sim_mode is True:
+            if inst_typ == "prod":
+                out.append(f"{name}: spec.core.simMode: true is forbidden when spec.typ is 'prod' (C11)")
+            elif inst_typ not in ("bau", "exp"):
+                out.append(f"{name}: spec.core.simMode: true requires spec.typ in ('bau', 'exp')")
+            elif not kernel_schema_supports_clock_mode():
+                k_commit = kernel_pin_commit()
+                k_ver = kernel_pin_version()
+                out.append(
+                    f"{name}: spec.core.simMode: true is refused until the pinned nexus-kernel schema "
+                    f"(infra/host/chart/ci/kernel-contract/values.schema.json, chart {k_ver} @ {k_commit[:7]}) "
+                    "defines installation.typ and installation.clockMode"
+                )
         td = spec.get("trustDomain")
         ctrl_spiffe = f"spiffe://{td}/{c_path}" if isinstance(td, str) and isinstance(c_path, str) else None
-        stream_prefix = f"spiffe://{td}/stream/" if isinstance(td, str) else None
+        kernel_spiffe = f"spiffe://{td}/{k_path}" if isinstance(td, str) and isinstance(k_path, str) else None
+        stream_exact = f"spiffe://{td}/stream".lower() if isinstance(td, str) else None
+        stream_prefix = f"spiffe://{td}/stream/".lower() if isinstance(td, str) else None
         stream_pattern = f"spiffe://{td}/stream/{{stream}}" if isinstance(td, str) else None
         sched_exact = f"spiffe://{td}/scheduler".lower() if isinstance(td, str) else None
         sched_prefix = f"spiffe://{td}/scheduler/".lower() if isinstance(td, str) else None
+        adapter_exact = f"spiffe://{td}/adapter".lower() if isinstance(td, str) else None
+        adapter_prefix = f"spiffe://{td}/adapter/".lower() if isinstance(td, str) else None
         seen_inst_calls = set()
         if isinstance(publish, dict):
             if publish.get("chain") == "installation":
@@ -945,11 +1043,12 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
             for idx, subj in enumerate(publish.get("subjects") or []):
                 if not isinstance(subj, str):
                     continue
+                subj_lower = subj.lower()
                 if ctrl_spiffe is not None and subj == ctrl_spiffe:
                     out.append(f"{name}: spec.core.publish.subjects[{idx}] must not be the controller SPIFFE ID {ctrl_spiffe!r}")
-                elif sched_exact is not None and (subj.lower() == sched_exact or subj.lower().startswith(sched_prefix)):
+                elif sched_exact is not None and (subj_lower == sched_exact or subj_lower.startswith(sched_prefix)):
                     out.append(f"{name}: spec.core.publish.subjects[{idx}] {subj!r} must not target a reserved scheduler SPIFFE ID")
-                if "{stream}" in subj or (stream_prefix is not None and subj.startswith(stream_prefix)):
+                if "{stream}" in subj or (stream_exact is not None and subj_lower == stream_exact) or (stream_prefix is not None and subj_lower.startswith(stream_prefix)):
                     out.append(f"{name}: spec.core.publish.subjects[{idx}] {subj!r} must not bind a Stream")
                 elif "{" in subj or "}" in subj:
                     out.append(f"{name}: spec.core.publish.subjects[{idx}] {subj!r} must not contain '{{' or '}}' placeholders")
@@ -962,18 +1061,28 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                 out += _validate_operator_call(
                     name, idx, entry, ctrl_spiffe, stream_prefix, stream_pattern, spec.get("factory"),
                     sched_exact=sched_exact, sched_prefix=sched_prefix,
+                    kernel_spiffe=kernel_spiffe, td=td, inst_typ=inst_typ, sim_mode=sim_mode is True,
+                    stream_exact=stream_exact, adapter_exact=adapter_exact, adapter_prefix=adapter_prefix,
                 )
                 if isinstance(entry, dict) and isinstance(entry.get("subject"), str) and isinstance(entry.get("call"), str):
-                    norm_key = (
-                        entry["subject"],
-                        entry["call"],
-                        entry.get("capability", ""),
-                        entry.get("objectType", ""),
-                        tuple(entry["tasks"]) if isinstance(entry.get("tasks"), list) else (),
-                    )
-                    if norm_key in seen_inst_calls:
-                        out.append(f"{name}: spec.core.operatorCalls[{idx}] duplicates an existing installationCalls entry ({entry['subject']!r}, {entry['call']!r})")
-                    seen_inst_calls.add(norm_key)
+                    raw_cap = entry.get("capability", "")
+                    raw_obj = entry.get("objectType", "")
+                    raw_tasks = entry.get("tasks")
+                    if (
+                        isinstance(raw_cap, str)
+                        and isinstance(raw_obj, str)
+                        and (raw_tasks is None or (isinstance(raw_tasks, list) and all(isinstance(t, str) for t in raw_tasks)))
+                    ):
+                        norm_key = (
+                            entry["subject"],
+                            entry["call"],
+                            raw_cap,
+                            raw_obj,
+                            tuple(raw_tasks) if raw_tasks is not None else (),
+                        )
+                        if norm_key in seen_inst_calls:
+                            out.append(f"{name}: spec.core.operatorCalls[{idx}] duplicates an existing installationCalls entry ({entry['subject']!r}, {entry['call']!r})")
+                        seen_inst_calls.add(norm_key)
         gate = core.get("gate")
         if isinstance(gate, dict):
             gate_rules = gate.get("rules")

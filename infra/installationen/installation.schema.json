@@ -41,9 +41,9 @@
       "x-wirkung": {"kosten": "siehe die Felder", "riskClass": null, "aenderbar": "mit-neuaufbau"},
       "properties": {
         "typ": {
-          "description": "Art der Installation.",
+          "description": "Art der Installation (bau, exp, prod). Propagated as attested installation.typ to nexus-kernel; prod forbids spec.core.simMode: true and operatorCalls call sim-clock (C11, Issue #121).",
           "enum": ["bau", "exp", "prod"],
-          "x-wirkung": {"kosten": "keine; Tag fabrik.example.org/typ, die Wiederaufbauprobe verlangt bau", "riskClass": null, "aenderbar": "nie"}
+          "x-wirkung": {"kosten": "keine; Tag fabrik.example.org/typ, die Wiederaufbauprobe verlangt bau, prod verbietet simMode", "riskClass": null, "aenderbar": "nie"}
         },
         "trustDomain": {
           "description": "Trust domain of the installation's SPIRE root, a DNS name; read by infra/spire/aws and the host chart's SPIRE Application. Required for every installation without wiederaufbauVon, forbidden for a disposable rebuild (it keeps its owner's); infra/installationen/check.py requires distinct trust domains across all installations in the repository.",
@@ -1282,6 +1282,17 @@
                 "aenderbar": "jederzeit"
               }
             },
+            "simMode": {
+              "description": "Optional non-production simulated business clock toggle for nexus-kernel (C11, N61, Issue #121). Forbidden whenever spec.typ is 'prod' (fail-closed across installation.schema.json, infra/installationen/check.py, host chart values.schema.json, vorlagen/core/application.yaml, and infra/cell-addons/host.tf). When true on 'bau' or 'exp', propagates installation.typ and installation.clockMode: 'sim' into Application/kernel (gated fail-closed on verified pinned nexus-kernel schema defining installation.{typ,clockMode}). Because N61 persists simulated clock state in the kernel journal and refuses system-mode startup against a journal where simulation ran, disabling simMode after running a simulation requires rebuilding with a fresh or pre-simulation journal. Never changes real AWS/model cost metering when spec.kosten is set (H26).",
+              "type": "boolean",
+              "default": false,
+              "x-wirkung": {
+                "kosten": "none; switches nexus-kernel Deployment rollout strategy to Recreate so system and sim replicas never overlap",
+                "riskClass": 3,
+                "aenderbar": "mit-neuaufbau",
+                "text": "Enabling simMode persists a sim-clock row in the PostgreSQL journal; returning to system clock mode after simulation ran requires a fresh or pre-simulation journal."
+              }
+            },
             "kernelAudience": {
               "description": "core.kernelAudience of installation.yaml, installation.audience of the kernel, and the bearerOnly realm client declared in infra/zentrale/keycloak (W5): OIDC audience for edge tokens presented to the kernel (never stream-*).",
               "type": "string",
@@ -1563,6 +1574,7 @@
                       "replay-export",
                       "set-mode",
                       "signals",
+                      "sim-clock",
                       "stop",
                       "stream-open",
                       "stream-quiesce",
@@ -2032,7 +2044,33 @@
             }
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "typ": {"const": "prod"}
+            },
+            "required": ["typ"]
+          },
+          "then": {
+            "properties": {
+              "core": {
+                "properties": {
+                  "simMode": {"const": false},
+                  "operatorCalls": {
+                    "items": {
+                      "properties": {
+                        "call": {"not": {"const": "sim-clock"}}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

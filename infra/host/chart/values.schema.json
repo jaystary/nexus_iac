@@ -298,9 +298,9 @@
           }
         },
         "typ": {
-          "description": "Kind of the installation; tag of the nodes Karpenter starts.",
+          "description": "Kind of the installation (bau, exp, prod); tag of the nodes Karpenter starts and attested installation.typ for nexus-kernel (C11).",
           "type": "string",
-          "minLength": 1
+          "enum": ["bau", "exp", "prod"]
         },
         "betrieb": {
           "description": "wach, or schlaf: asleep, NodePool shared is not rendered and Argo CD prunes it (docs/SPEC.md 7.1). Absent is wach.",
@@ -461,6 +461,7 @@
           ],
           "properties": {
             "kernelReady": {"type": "boolean"},
+            "simMode": {"type": "boolean"},
             "kernelAudience": {"type": "string", "minLength": 1},
             "kernelPath": {"type": "string", "minLength": 1},
             "controllerPath": {"type": "string", "minLength": 1},
@@ -607,6 +608,7 @@
                       "replay-export",
                       "set-mode",
                       "signals",
+                      "sim-clock",
                       "stop",
                       "stream-open",
                       "stream-quiesce",
@@ -882,7 +884,33 @@
             }
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "typ": {"const": "prod"}
+            },
+            "required": ["typ"]
+          },
+          "then": {
+            "properties": {
+              "core": {
+                "properties": {
+                  "simMode": {"const": false},
+                  "operatorCalls": {
+                    "items": {
+                      "properties": {
+                        "call": {"not": {"const": "sim-clock"}}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "derived": {
       "description": "What infra/cell-addons computes from the inputs.",
@@ -924,6 +952,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "kernelSupportsClockMode": {
+          "description": "Optional flag computed by infra/cell-addons/host.tf when the pinned nexus-kernel values.schema.json defines installation.typ and installation.clockMode; pins both fields in Layer-2 Application/kernel valuesObject unconditionally.",
+          "type": "boolean"
         }
       }
     },
