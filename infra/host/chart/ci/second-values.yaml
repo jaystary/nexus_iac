@@ -4,7 +4,7 @@
 metadata:
   name: suedwind
 spec:
-  typ: probe
+  typ: exp
   factory: halle
   trustDomain: suedwind.example.org
   grundlageVorForgejo: false

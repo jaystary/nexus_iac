@@ -235,12 +235,18 @@ def walk_kernel_schema_members(schema, defaults_yaml=None):
     return leaves, open_objects
 
 
-def audit_values_object_against_kernel_schema(vals, schema, defaults_yaml=None, expect_installation_authority=False):
+def audit_values_object_against_kernel_schema(
+    vals, schema, defaults_yaml=None, expect_installation_authority=False, expect_clock_mode=None,
+):
     """Return findings if any schema/default member is neither pinned in valuesObject nor explicitly unwritten.
-    installationAuthority.* is conditionally pinned strictly when active non-stream schedulers exist."""
+    installationAuthority.* is conditionally pinned strictly when active non-stream schedulers exist;
+    installation.{typ,clockMode} are pinned whenever derived.kernelSupportsClockMode or simMode is true."""
     leaves, open_objects = walk_kernel_schema_members(schema, defaults_yaml)
     findings = []
     schema_has_inst_auth = "installationAuthority" in (schema.get("properties") or {})
+    inst_schema_props = ((schema.get("properties") or {}).get("installation") or {}).get("properties") or {}
+    schema_has_clock_mode = "typ" in inst_schema_props and "clockMode" in inst_schema_props
+    inst_vals = vals.get("installation") if isinstance(vals.get("installation"), dict) else {}
     if expect_installation_authority:
         if not schema_has_inst_auth:
             findings.append("expect_installation_authority=True requires installationAuthority in kernel schema")
@@ -248,6 +254,17 @@ def audit_values_object_against_kernel_schema(vals, schema, defaults_yaml=None, 
             findings.append("active-scheduler top-level installationAuthority.start must be non-empty in valuesObject")
     elif "installationAuthority" in vals:
         findings.append("inactive-scheduler top-level installationAuthority must NOT be present in valuesObject")
+    if expect_clock_mode is True:
+        if not schema_has_clock_mode:
+            findings.append("expect_clock_mode=True requires installation.typ and installation.clockMode in kernel schema")
+        else:
+            for k in ("typ", "clockMode"):
+                if not inst_vals.get(k):
+                    findings.append(f"clock-mode kernel member installation.{k} is not pinned in valuesObject")
+    elif expect_clock_mode is False:
+        for k in ("typ", "clockMode"):
+            if k in inst_vals:
+                findings.append(f"pre-N61 kernel member installation.{k} must NOT be present in valuesObject")
     for path in sorted(leaves):
         dotted = ".".join(path)
         cur = vals
@@ -2793,12 +2810,14 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn("installationAuthority", dis_vals)
             self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, kernel_schema, kernel_defaults, expect_installation_authority=False), [])
             self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, ext_schema, kernel_defaults, expect_installation_authority=False), [])
-            # SF2: empty installationAuthority: {} or unexpected installationAuthority under 0.2.3 fails loudly.
+            # SF2 + #380 Nit: empty installationAuthority: {} or unexpected installationAuthority under a pre-N21b schema fails loudly.
+            legacy_kernel_schema = copy.deepcopy(kernel_schema)
+            legacy_kernel_schema["properties"].pop("installationAuthority", None)
             self.assertTrue(
-                any("top-level installationAuthority must NOT be present" in f for f in audit_values_object_against_kernel_schema({**dis_vals, "installationAuthority": {}}, kernel_schema, kernel_defaults, expect_installation_authority=False))
+                any("top-level installationAuthority must NOT be present" in f for f in audit_values_object_against_kernel_schema({**dis_vals, "installationAuthority": {}}, legacy_kernel_schema, kernel_defaults, expect_installation_authority=False))
             )
             self.assertTrue(
-                any("requires installationAuthority in kernel schema" in f for f in audit_values_object_against_kernel_schema(vals, kernel_schema, kernel_defaults, expect_installation_authority=True))
+                any("requires installationAuthority in kernel schema" in f for f in audit_values_object_against_kernel_schema(vals, legacy_kernel_schema, kernel_defaults, expect_installation_authority=True))
             )
 
         # Negative guards (both schema-checked and --skip-schema-validation).
@@ -2846,6 +2865,296 @@ class CoreHostChartTest(unittest.TestCase):
             ("gate-weakened-scheduler-yaml", 'spec.core.gate.rules.classes["schedulers/*/scheduler.yaml"] must be >= 3', False, lambda c: c["spec"]["core"].update(gate=gate_bundle({**base_classes, "schedulers/*/scheduler.yaml": 2}))),
         ):
             bad = copy.deepcopy(with_scheds)
+            mutate(bad)
+            with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+                yaml.safe_dump(bad, f)
+                f.flush()
+                cmd = [helm_bin(), "template", "t", "--namespace", "argocd"]
+                if skip_schema:
+                    cmd.append("--skip-schema-validation")
+                cmd += [str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", f.name]
+                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertNotEqual(proc.returncode, 0, f"expected host chart to refuse {label}")
+            self.assertIn(expected_part, proc.stdout + proc.stderr, label)
+
+    def test_sim_mode_guardrail_clock_propagation_and_h26_cost_separation(self):
+        """Verify NIAC-3 (Phase 5, Issue #121): C11 fail-closed spec.typ == 'prod' + spec.core.simMode / sim-clock
+        refusals, Layer-2 installation.{typ,clockMode} propagation & hostile Layer-1 override defeat against an
+        extended nexus_v2#266 (N61) kernel chart, offline OpenTofu evaluation of host.tf locals, and H26 real
+        cost metering isolation on bau/exp simulation installations."""
+        kernel_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
+        kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+
+        # Baseline core-golden.yaml (0.2.3, no kernelSupportsClockMode, no simMode): omits typ/clockMode with zero drift.
+        golden_vals = kernel_values(by_id(load_docs(CORE_GOLDEN))[("Application", "argocd", "kernel")])
+        self.assertNotIn("typ", golden_vals["installation"])
+        self.assertNotIn("clockMode", golden_vals["installation"])
+        legacy_no_clock = copy.deepcopy(kernel_schema)
+        legacy_no_clock["properties"]["installation"]["properties"].pop("typ", None)
+        legacy_no_clock["properties"]["installation"]["properties"].pop("clockMode", None)
+        self.assertEqual(
+            audit_values_object_against_kernel_schema(golden_vals, legacy_no_clock, kernel_defaults, expect_clock_mode=False),
+            [],
+        )
+
+        with tempfile.TemporaryDirectory(prefix="nexus-sim-mode-") as tmp:
+            tmp_path = pathlib.Path(tmp)
+            # Materialize an N61-extended kernel chart matching nexus_v2#266 (installation.{typ,clockMode}, Recreate,
+            # NEXUS_INSTALLATION_TYP, NEXUS_CLOCK_MODE, installation_typ in input.json, and sim-clock guard).
+            chart_dir, _ = materialize_pinned_kernel_chart(tmp)
+            ext_schema = json.loads((chart_dir / "values.schema.json").read_text(encoding="utf-8"))
+            ext_schema["properties"]["installation"]["properties"]["typ"] = {"type": "string", "enum": ["prod", "bau", "exp"]}
+            ext_schema["properties"]["installation"]["properties"]["clockMode"] = {"type": "string", "enum": ["system", "sim"]}
+            (chart_dir / "values.schema.json").write_text(json.dumps(ext_schema), encoding="utf-8")
+
+            ext_defaults = yaml.safe_load((chart_dir / "values.yaml").read_text(encoding="utf-8"))
+            ext_defaults["installation"]["typ"] = "prod"
+            ext_defaults["installation"]["clockMode"] = "system"
+            (chart_dir / "values.yaml").write_text(yaml.safe_dump(ext_defaults), encoding="utf-8")
+
+            input_tpl = (chart_dir / "templates/_input.tpl").read_text(encoding="utf-8")
+            self.assertIn('"spiffe_id" $kernel', input_tpl)
+            input_tpl = input_tpl.replace(
+                '"spiffe_id" $kernel\n-}}',
+                '"spiffe_id" $kernel\n  "installation_typ" ($i.typ | default "prod")\n-}}',
+                1,
+            )
+            (chart_dir / "templates/_input.tpl").write_text(input_tpl, encoding="utf-8")
+
+            node_tpl = (chart_dir / "templates/node.yaml").read_text(encoding="utf-8")
+            node_tpl = node_tpl.replace(
+                "  strategy:\n    type: RollingUpdate\n    rollingUpdate:\n      maxUnavailable: 0\n      maxSurge: 1",
+                '  strategy:\n    {{- if eq (dig "clockMode" "system" .Values.installation) "sim" }}\n    type: Recreate\n    {{- else }}\n    type: RollingUpdate\n    rollingUpdate:\n      maxUnavailable: 0\n      maxSurge: 1\n    {{- end }}',
+                1,
+            )
+            node_tpl = node_tpl.replace(
+                '            - {name: NEXUS_NODE_SHUTDOWN_MS, value: {{ printf "%d" (int64 .Values.shutdown.drainMs) | quote }}}',
+                '            - {name: NEXUS_NODE_SHUTDOWN_MS, value: {{ printf "%d" (int64 .Values.shutdown.drainMs) | quote }}}\n'
+                '            - {name: NEXUS_INSTALLATION_TYP, value: {{ dig "typ" "prod" .Values.installation | quote }}}\n'
+                '            {{- if eq (dig "clockMode" "system" .Values.installation) "sim" }}\n'
+                '            - {name: NEXUS_CLOCK_MODE, value: "sim"}\n'
+                '            {{- end }}',
+                1,
+            )
+            (chart_dir / "templates/node.yaml").write_text(node_tpl, encoding="utf-8")
+
+            # 1) exp + simMode: true + valid sim-clock operatorCall + spec.kosten (nordwind has spec.kosten):
+            #    propagates installation.{typ: "exp", clockMode: "sim"}, Recreate, NEXUS_INSTALLATION_TYP=exp,
+            #    NEXUS_CLOCK_MODE=sim, input.json installation_typ="exp", AND preserves H26 cost metering intact!
+            exp_sim = copy.deepcopy(base_core)
+            exp_sim["spec"]["typ"] = "exp"
+            exp_sim["spec"]["core"]["simMode"] = True
+            exp_sim["spec"]["core"]["operatorCalls"] = [
+                {"subject": "spiffe://nordwind.example.org/ops/sim-driver", "call": "sim-clock"},
+            ]
+            exp_ov = tmp_path / "exp-sim.yaml"
+            exp_ov.write_text(yaml.safe_dump(exp_sim), encoding="utf-8")
+            exp_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, exp_ov))
+            exp_vals = kernel_values(exp_docs[("Application", "argocd", "kernel")])
+            self.assertEqual(exp_vals["installation"]["typ"], "exp")
+            self.assertEqual(exp_vals["installation"]["clockMode"], "sim")
+            self.assertEqual(
+                exp_vals["installationCalls"],
+                [{"call": "sim-clock", "capability": "", "object_type": "", "subject": "spiffe://nordwind.example.org/ops/sim-driver"}],
+            )
+            self.assertEqual(
+                audit_values_object_against_kernel_schema(exp_vals, ext_schema, ext_defaults, expect_clock_mode=True),
+                [],
+            )
+
+            exp_kvals = tmp_path / "exp-kvals.yaml"
+            exp_kvals.write_text(yaml.safe_dump(exp_vals), encoding="utf-8")
+            subprocess.run([helm_bin(), "lint", "--quiet", "--namespace", "core", str(chart_dir), "-f", str(exp_kvals)], check=True)
+            k_exp_docs = by_id(render_helm(chart_dir, "core", exp_kvals))
+            exp_dep = k_exp_docs[("Deployment", None, "t-node")]
+            self.assertEqual(exp_dep["spec"]["strategy"], {"type": "Recreate"})
+            exp_env = {e["name"]: e.get("value") for e in exp_dep["spec"]["template"]["spec"]["containers"][0]["env"]}
+            self.assertEqual(exp_env["NEXUS_INSTALLATION_TYP"], "exp")
+            self.assertEqual(exp_env["NEXUS_CLOCK_MODE"], "sim")
+            exp_input = json.loads(k_exp_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])
+            self.assertEqual(exp_input["installation_typ"], "exp")
+            self.assertIn(
+                {"call": "sim-clock", "capability": "", "object_type": "", "subject": "spiffe://nordwind.example.org/ops/sim-driver"},
+                exp_input["calls"],
+            )
+
+            # H26 check on exp + simMode: true host render: real AWS + model spend metering remains active,
+            # while kosten-publisher has zero egress to RDS 5432, adapter-*, or core namespaces.
+            self.assertIn(("CronJob", "kosten", "kosten-publisher"), exp_docs)
+            self.assertIn(("AgentgatewayPolicy", "core-gateway", "model-gateway-access-log"), exp_docs)
+            obs_vals = exp_docs[("Application", "argocd", "observability")]["spec"]["source"]["helm"]["valuesObject"]
+            self.assertTrue(obs_vals["coreEnabled"])
+            self.assertEqual(obs_vals["costBucket"], "nordwind-999988887777-kosten")
+            self.assertEqual(obs_vals["costRegion"], "eu-central-1")
+            for gw_name in ("model-gateway", "model-gateway-internal"):
+                gw_egress_yaml = yaml.safe_dump(exp_docs[("NetworkPolicy", "core-gateway", gw_name)]["spec"]["egress"])
+                self.assertIn("port: 4321", gw_egress_yaml, gw_name)
+            kosten_cnp_yaml = yaml.safe_dump(exp_docs[("CiliumNetworkPolicy", "kosten", "kosten-publisher")]["spec"]["egress"])
+            self.assertNotIn("5432", kosten_cnp_yaml)
+            self.assertNotIn("adapter-", kosten_cnp_yaml)
+            self.assertNotIn("enterprise", kosten_cnp_yaml)
+            self.assertIn("10.61.0.0/16", kosten_cnp_yaml)  # VPC CIDR explicitly excluded from public 443 egress
+
+            # 2) bau + simMode: true also propagates typ="bau", clockMode="sim".
+            bau_sim = copy.deepcopy(base_core)
+            bau_sim["spec"]["typ"] = "bau"
+            bau_sim["spec"]["core"]["simMode"] = True
+            bau_ov = tmp_path / "bau-sim.yaml"
+            bau_ov.write_text(yaml.safe_dump(bau_sim), encoding="utf-8")
+            bau_vals = kernel_values(by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, bau_ov))[("Application", "argocd", "kernel")])
+            self.assertEqual(bau_vals["installation"]["typ"], "bau")
+            self.assertEqual(bau_vals["installation"]["clockMode"], "sim")
+
+            # 3) prod + derived.kernelSupportsClockMode: true defeats a hostile Layer-1 enterprise.generated.yaml
+            #    attempting installation: {typ: exp, clockMode: sim} -> Layer-2 pins typ="prod", clockMode="system", RollingUpdate!
+            prod_pin = copy.deepcopy(base_core)
+            prod_pin["spec"]["typ"] = "prod"
+            prod_pin["derived"] = {"kernelSupportsClockMode": True}
+            prod_ov = tmp_path / "prod-pin.yaml"
+            prod_ov.write_text(yaml.safe_dump(prod_pin), encoding="utf-8")
+            prod_vals = kernel_values(by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, prod_ov))[("Application", "argocd", "kernel")])
+            self.assertEqual(prod_vals["installation"]["typ"], "prod")
+            self.assertEqual(prod_vals["installation"]["clockMode"], "system")
+            self.assertEqual(
+                audit_values_object_against_kernel_schema(prod_vals, ext_schema, ext_defaults, expect_clock_mode=True),
+                [],
+            )
+            hostile_layer1 = tmp_path / "hostile-enterprise.yaml"
+            hostile_layer1.write_text(yaml.safe_dump({"installation": {"typ": "exp", "clockMode": "sim"}}), encoding="utf-8")
+            prod_kvals = tmp_path / "prod-kvals.yaml"
+            prod_kvals.write_text(yaml.safe_dump(prod_vals), encoding="utf-8")
+            k_prod_docs = by_id(render_helm(chart_dir, "core", hostile_layer1, prod_kvals))
+            prod_dep = k_prod_docs[("Deployment", None, "t-node")]
+            self.assertEqual(prod_dep["spec"]["strategy"]["type"], "RollingUpdate")
+            prod_env = {e["name"]: e.get("value") for e in prod_dep["spec"]["template"]["spec"]["containers"][0]["env"]}
+            self.assertEqual(prod_env["NEXUS_INSTALLATION_TYP"], "prod")
+            self.assertNotIn("NEXUS_CLOCK_MODE", prod_env)
+            self.assertEqual(json.loads(k_prod_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])["installation_typ"], "prod")
+
+            # 4) Offline OpenTofu evaluation of infra/cell-addons/host.tf exact NIAC-3 locals & derived merge.
+            host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
+            for snippet in (
+                "local.core_sim_mode_valid",
+                "local.core_operator_calls_list_valid",
+                "!local.core_sim_mode || local.kernel_supports_clock_mode",
+                "!local.core_has_sim_clock_call || (local.core_sim_mode && local.kernel_supports_clock_mode)",
+                "kernelSupportsClockMode = true",
+            ):
+                self.assertIn(snippet, host_tf)
+            tofu_bin = shutil.which("tofu")
+            if not tofu_bin:
+                tc_dir = subprocess.check_output(
+                    [sys.executable, str(ROOT / "tools/toolchain/fetch.py"), "--dir"],
+                    text=True,
+                ).strip()
+                tofu_bin = str(pathlib.Path(tc_dir) / "bin" / "tofu")
+            sim_block_m = re.search(
+                r"(^\s*core_sim_mode_valid\s*=.*?^\s*core_has_sim_clock_call\s*=.*?\]\)\))",
+                host_tf,
+                re.M | re.S,
+            )
+            self.assertIsNotNone(sim_block_m, "failed to extract core_sim_mode locals block from infra/cell-addons/host.tf")
+            hcl_dir = tmp_path / "hcl-sim"
+            hcl_dir.mkdir()
+            (hcl_dir / "main.tf").write_text(
+                'variable "standalone" { type = bool }\n'
+                'variable "clock_supported" { type = bool }\n'
+                'variable "spec_yaml" { type = string }\n'
+                "locals {\n"
+                "  standalone = var.standalone\n"
+                "  spec       = yamldecode(var.spec_yaml)\n"
+                "  has_core   = local.standalone && try(local.spec.core, null) != null\n"
+                "  kernel_supports_clock_mode = var.clock_supported\n"
+                f"{sim_block_m.group(1)}\n"
+                "  derived = merge(\n"
+                '    { registry = "r", wegwerf = false, wurzelEintraege = ["a/b"] },\n'
+                "    local.kernel_supports_clock_mode ? { kernelSupportsClockMode = true } : {},\n"
+                "  )\n"
+                "}\n"
+                'output "res" {\n'
+                "  value = {\n"
+                "    sim_valid      = local.core_sim_mode_valid\n"
+                "    sim_mode       = local.core_sim_mode\n"
+                "    ops_valid      = local.core_operator_calls_list_valid\n"
+                "    has_sim_clock  = local.core_has_sim_clock_call\n"
+                "    derived_has_cm = contains(keys(local.derived), \"kernelSupportsClockMode\")\n"
+                "    derived_cm_val = try(local.derived.kernelSupportsClockMode, null)\n"
+                "    derived_weg    = local.derived.wegwerf\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            tf_env = {**os.environ, "TF_IN_AUTOMATION": "1", "TF_CLI_ARGS": ""}
+            tf_env.pop("TF_WORKSPACE", None)
+            tf_env.pop("TF_DATA_DIR", None)
+            subprocess.run([tofu_bin, "init", "-input=false", "-no-color"], cwd=hcl_dir, env=tf_env, check=True, capture_output=True)
+            for label, clock_sup, spec_obj, want in (
+                ("prod-sim-true", True, {"typ": "prod", "core": {"simMode": True}}, {"sim_valid": False, "sim_mode": True, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
+                ("prod-sim-false", False, {"typ": "prod", "core": {"simMode": False}}, {"sim_valid": True, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": False, "derived_cm_val": None, "derived_weg": False}),
+                ("exp-sim-true", True, {"typ": "exp", "core": {"simMode": True}}, {"sim_valid": True, "sim_mode": True, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
+                ("bau-sim-true", True, {"typ": "bau", "core": {"simMode": True}}, {"sim_valid": True, "sim_mode": True, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
+                ("exp-sim-string-true", True, {"typ": "exp", "core": {"simMode": "true"}}, {"sim_valid": False, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
+                ("exp-sim-null", True, {"typ": "exp", "core": {"simMode": None}}, {"sim_valid": False, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
+                (
+                    "mixed-operator-calls-with-sim-clock",
+                    True,
+                    {
+                        "typ": "exp",
+                        "core": {
+                            "simMode": True,
+                            "operatorCalls": [
+                                {"subject": "spiffe://x/ops/a", "call": "budget", "objectType": "werk", "tasks": ["t1"]},
+                                {"subject": "spiffe://x/ops/b", "call": "sim-clock"},
+                            ],
+                        },
+                    },
+                    {"sim_valid": True, "sim_mode": True, "ops_valid": True, "has_sim_clock": True, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False},
+                ),
+                (
+                    "malformed-operator-calls-with-sim-clock",
+                    True,
+                    {"typ": "prod", "core": {"operatorCalls": [{}, {"subject": "spiffe://x/ops/b", "call": "sim-clock"}]}},
+                    {"sim_valid": True, "sim_mode": False, "ops_valid": False, "has_sim_clock": True, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False},
+                ),
+            ):
+                tfvars = hcl_dir / f"{label}.tfvars.json"
+                tfvars.write_text(
+                    json.dumps({"standalone": True, "clock_supported": clock_sup, "spec_yaml": yaml.safe_dump(spec_obj)}),
+                    encoding="utf-8",
+                )
+                subprocess.run(
+                    [tofu_bin, "apply", "-auto-approve", "-input=false", "-no-color", f"-var-file={tfvars}"],
+                    cwd=hcl_dir, env=tf_env, check=True, capture_output=True,
+                )
+                out = subprocess.check_output([tofu_bin, "output", "-json", "res"], cwd=hcl_dir, env=tf_env, text=True)
+                self.assertEqual(json.loads(out), want, label)
+
+        # 5) Negative host-chart guards (both schema-checked AND --skip-schema-validation).
+        for label, expected_part, skip_schema, mutate in (
+            ("prod-sim-mode-schema", "simMode", False, lambda c: (c["spec"].update(typ="prod"), c["spec"]["core"].update(simMode=True))),
+            ("prod-sim-mode-tpl", "forbidden when spec.typ is 'prod' (C11)", True, lambda c: (c["spec"].update(typ="prod"), c["spec"]["core"].update(simMode=True))),
+            ("non-bool-sim-mode-tpl", "spec.core.simMode must be a boolean", True, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode="true"))),
+            ("null-sim-mode-tpl", "spec.core.simMode must be a boolean", True, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=None))),
+            ("unknown-typ-schema", "typ", False, lambda c: c["spec"].update(typ="staging")),
+            ("unknown-typ-tpl", "must be one of bau, exp, prod", True, lambda c: c["spec"].update(typ="staging")),
+            ("non-bool-derived-cm-tpl", "derived.kernelSupportsClockMode must be a boolean", True, lambda c: c.update(derived={"kernelSupportsClockMode": "true"})),
+            ("sim-clock-prod-schema", "/spec/core/operatorCalls/0/call", False, lambda c: (c["spec"].update(typ="prod"), c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/ops/sim", "call": "sim-clock"}]))),
+            ("sim-clock-prod-tpl", "(sim-clock) is forbidden when spec.typ is 'prod' (C11)", True, lambda c: (c["spec"].update(typ="prod"), c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/ops/sim", "call": "sim-clock"}]))),
+            ("sim-clock-without-sim-mode", "(sim-clock) requires spec.core.simMode: true", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=False, operatorCalls=[{"subject": "spiffe://nordwind.example.org/ops/sim", "call": "sim-clock"}]))),
+            ("sim-clock-stream-mixed-case", "to a Stream identity", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=True, operatorCalls=[{"subject": "spiffe://nordwind.example.org/StReAm/alpha", "call": "sim-clock"}]))),
+            ("sim-clock-stream-exact", "to a Stream identity", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=True, operatorCalls=[{"subject": "spiffe://nordwind.example.org/STREAM", "call": "sim-clock"}]))),
+            ("sim-clock-scheduler", "reserved scheduler SPIFFE ID", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=True, operatorCalls=[{"subject": "spiffe://nordwind.example.org/scheduler/tick", "call": "sim-clock"}]))),
+            ("sim-clock-adapter", "reserved adapter SPIFFE ID", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=True, operatorCalls=[{"subject": "spiffe://nordwind.example.org/adapter/store", "call": "sim-clock"}]))),
+            ("sim-clock-controller", "controller SPIFFE ID", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=True, operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/workspace-controller", "call": "sim-clock"}]))),
+            ("sim-clock-kernel", "kernel SPIFFE ID", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=True, operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/kernel", "call": "sim-clock"}]))),
+            ("sim-clock-non-spiffe", "fixed non-stream SPIFFE ID", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=True, operatorCalls=[{"subject": "group:/werk/ops", "call": "sim-clock"}]))),
+            ("sim-clock-foreign-td", "fixed non-stream SPIFFE ID", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=True, operatorCalls=[{"subject": "spiffe://other.example/ops/sim", "call": "sim-clock"}]))),
+            ("sim-clock-dotdot", "invalid SPIFFE path segment", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=True, operatorCalls=[{"subject": "spiffe://nordwind.example.org/ops/../sim", "call": "sim-clock"}]))),
+            ("sim-clock-with-cap", "requires empty capability and objectType", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=True, operatorCalls=[{"subject": "spiffe://nordwind.example.org/ops/sim", "call": "sim-clock", "capability": "c"}]))),
+            ("sim-clock-with-tasks", "must not set tasks", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=True, operatorCalls=[{"subject": "spiffe://nordwind.example.org/ops/sim", "call": "sim-clock", "tasks": ["t1"]}]))),
+        ):
+            bad = copy.deepcopy(base_core)
             mutate(bad)
             with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
                 yaml.safe_dump(bad, f)

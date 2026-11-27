@@ -10,6 +10,27 @@
      key when signer.kms: true) are present. */ -}}
 {{- if .Values.spec.core }}
 {{- $core := .Values.spec.core }}
+{{- $instTyp := .Values.spec.typ }}
+{{- if or (not (kindIs "string" $instTyp)) (not (has $instTyp (list "bau" "exp" "prod"))) }}
+{{- fail (printf "spec.typ %q must be one of bau, exp, prod" (toString $instTyp)) }}
+{{- end }}
+{{- $simMode := false }}
+{{- if hasKey $core "simMode" }}
+{{- if not (kindIs "bool" $core.simMode) }}
+{{- fail "spec.core.simMode must be a boolean" }}
+{{- end }}
+{{- $simMode = $core.simMode }}
+{{- end }}
+{{- if and $simMode (eq $instTyp "prod") }}
+{{- fail "spec.core.simMode: true is forbidden when spec.typ is 'prod' (C11)" }}
+{{- end }}
+{{- $kernelSupportsClockMode := false }}
+{{- if hasKey (.Values.derived | default dict) "kernelSupportsClockMode" }}
+{{- if not (kindIs "bool" .Values.derived.kernelSupportsClockMode) }}
+{{- fail "derived.kernelSupportsClockMode must be a boolean" }}
+{{- end }}
+{{- $kernelSupportsClockMode = .Values.derived.kernelSupportsClockMode }}
+{{- end }}
 {{- $ctrlNs := dig "workspaces" "controller" "namespace" "workspace-controller" .Values.spec }}
 {{- if or (eq $ctrlNs "core") (eq $ctrlNs "core-gateway") (hasPrefix "stream-" $ctrlNs) (hasPrefix "adapter-" $ctrlNs) (hasPrefix "scheduler-" $ctrlNs) }}
 {{- fail (printf "spec.workspaces.controller.namespace %q must not collide with reserved host/stream/adapter/scheduler namespaces" $ctrlNs) }}
@@ -342,10 +363,15 @@
 {{- end }}
 {{- /* Installation-owned call rights -> top-level installationCalls (never declarations.calls, matching nexus_v2@60f28c5 N13i). */ -}}
 {{- $ctrlSpiffe := printf "spiffe://%s/%s" $td $core.controllerPath }}
-{{- $streamPrefix := printf "spiffe://%s/stream/" $td }}
+{{- $kernelSpiffe := printf "spiffe://%s/%s" $td $core.kernelPath }}
+{{- $tdPrefix := printf "spiffe://%s/" $td }}
+{{- $streamExact := lower (printf "spiffe://%s/stream" $td) }}
+{{- $streamPrefix := lower (printf "spiffe://%s/stream/" $td) }}
 {{- $streamPattern := printf "spiffe://%s/stream/{stream}" $td }}
 {{- $schedExact := lower (printf "spiffe://%s/scheduler" $td) }}
 {{- $schedPrefix := lower (printf "spiffe://%s/scheduler/" $td) }}
+{{- $adapterExact := lower (printf "spiffe://%s/adapter" $td) }}
+{{- $adapterPrefix := lower (printf "spiffe://%s/adapter/" $td) }}
 {{- $instCalls := list }}
 {{- $seenInstCalls := dict }}
 {{- range $subj := ($publish.subjects | default list) }}
@@ -355,7 +381,7 @@
 {{- if or (eq (lower $subj) $schedExact) (hasPrefix $schedPrefix (lower $subj)) }}
 {{- fail (printf "spec.core.publish.subjects %q must not target a reserved scheduler SPIFFE ID" $subj) }}
 {{- end }}
-{{- if or (contains "{stream}" $subj) (hasPrefix $streamPrefix $subj) }}
+{{- if or (contains "{stream}" $subj) (eq (lower $subj) $streamExact) (hasPrefix $streamPrefix (lower $subj)) }}
 {{- fail (printf "spec.core.publish.subjects %q must not bind a Stream" $subj) }}
 {{- end }}
 {{- if or (contains "{" $subj) (contains "}" $subj) (contains "*" $subj) }}
@@ -369,7 +395,7 @@
 {{- $_ := set $seenInstCalls $itemKey true }}
 {{- $instCalls = append $instCalls $item }}
 {{- end }}
-{{- $cellCalls := list "archive" "checkpoint" "checkpoint-proof" "publish" }}
+{{- $cellCalls := list "archive" "checkpoint" "checkpoint-proof" "publish" "sim-clock" }}
 {{- $factoryCalls := list "flows" "holds" "lease-check" "lease-release" "lease-renew" "lease-take" "mode" "set-mode" "signals" "stream-open" "stream-quiesce" "stream-resume" }}
 {{- $factoryTaskCalls := list "budget" "budgets" "usage-append" }}
 {{- $capCalls := list "fold" "link" "project" "records" "withdraw" }}
@@ -397,10 +423,32 @@
 {{- if not (has $call $streamAdmittedCalls) }}
 {{- fail (printf "spec.core.operatorCalls %q binds a Stream for Cell/Factory-wide call %q (refused by kernel beyond())" $subj $call) }}
 {{- end }}
-{{- else if and (hasPrefix $streamPrefix $subj) (not (has $call $streamAdmittedCalls)) }}
+{{- else if and (or (eq (lower $subj) $streamExact) (hasPrefix $streamPrefix (lower $subj))) (not (has $call $streamAdmittedCalls)) }}
 {{- fail (printf "spec.core.operatorCalls %q must not grant Cell/Factory-wide call %q to a Stream identity" $subj $call) }}
 {{- else if or (contains "{" $subj) (contains "}" $subj) (contains "*" $subj) }}
 {{- fail (printf "spec.core.operatorCalls %q must not contain placeholders or wildcards" $subj) }}
+{{- end }}
+{{- if eq $call "sim-clock" }}
+{{- if eq $instTyp "prod" }}
+{{- fail "spec.core.operatorCalls (sim-clock) is forbidden when spec.typ is 'prod' (C11)" }}
+{{- end }}
+{{- if not $simMode }}
+{{- fail "spec.core.operatorCalls (sim-clock) requires spec.core.simMode: true" }}
+{{- end }}
+{{- if eq $subj $kernelSpiffe }}
+{{- fail (printf "spec.core.operatorCalls (sim-clock) must not grant rights to the kernel SPIFFE ID %q" $kernelSpiffe) }}
+{{- end }}
+{{- if or (eq (lower $subj) $adapterExact) (hasPrefix $adapterPrefix (lower $subj)) }}
+{{- fail (printf "spec.core.operatorCalls (sim-clock) %q must not grant rights to a reserved adapter SPIFFE ID" $subj) }}
+{{- end }}
+{{- if or (not (hasPrefix $tdPrefix $subj)) (eq $subj $tdPrefix) }}
+{{- fail (printf "spec.core.operatorCalls (sim-clock) %q must be a fixed non-stream SPIFFE ID under %q" $subj $tdPrefix) }}
+{{- end }}
+{{- range $seg := splitList "/" (trimPrefix $tdPrefix $subj) }}
+{{- if or (has $seg (list "" "." "..")) (not (regexMatch "^[A-Za-z0-9._-]+$" $seg)) }}
+{{- fail (printf "spec.core.operatorCalls (sim-clock) %q contains an invalid SPIFFE path segment" $subj) }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- $asks := or (has $call $factoryTaskCalls) (has $call $decisionObjCalls) (eq $call "decision-cut") }}
 {{- if has $call $cellCalls }}
@@ -561,6 +609,10 @@ spec:
             kernel: {{ $core.kernelPath | quote }}
             issuer: {{ $issuer | quote }}
             audience: {{ $core.kernelAudience | quote }}
+            {{- if or $simMode $kernelSupportsClockMode }}
+            typ: {{ $instTyp | quote }}
+            clockMode: {{ if $simMode }}"sim"{{ else }}"system"{{ end }}
+            {{- end }}
             usageKinds:
               {{ $core.usageKinds.cpu.name | quote }}: {{ $core.usageKinds.cpu.unit | quote }}
               {{ $core.usageKinds.memory.name | quote }}: {{ $core.usageKinds.memory.unit | quote }}

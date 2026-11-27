@@ -35,15 +35,18 @@ locals {
   konto_eigner = local.konto_eigen ? local.konto.spec.kontoweiteInstallation : null
   kontoweit    = local.konto.spec.kontoObjekte == "vorhanden" ? false : (local.konto_eigen ? (can(regex("^[a-z][a-z0-9-]{0,19}[a-z0-9]$", local.konto_eigner)) && try(local.konto_eigner == tostring(local.konto_eigner), false) ? local.konto_eigner == var.installation : true) : true)
   wegwerf      = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", try(local.spec.lebensdauer, ""))) && can(formatdate("YYYY-MM-DD", "${try(local.spec.lebensdauer, "")}T00:00:00Z")) && local.standalone && !local.kontoweit
-  derived = {
-    registry    = local.ecr
-    serviceCidr = local.service
-    # EKS gives the first address of the service network to kubernetes.default and the tenth to kube-dns.
-    kubernetesApi   = cidrhost(local.service, 1)
-    kubeDns         = cidrhost(local.service, 10)
-    wegwerf         = local.wegwerf
-    wurzelEintraege = local.wurzel_eintraege
-  }
+  derived = merge(
+    {
+      registry    = local.ecr
+      serviceCidr = local.service
+      # EKS gives the first address of the service network to kubernetes.default and the tenth to kube-dns.
+      kubernetesApi   = cidrhost(local.service, 1)
+      kubeDns         = cidrhost(local.service, 10)
+      wegwerf         = local.wegwerf
+      wurzelEintraege = local.wurzel_eintraege
+    },
+    local.kernel_supports_clock_mode ? { kernelSupportsClockMode = true } : {},
+  )
 }
 
 # The outputs of infra/cell, applied before this root.
@@ -90,13 +93,42 @@ locals {
   has_schedulers_slot                    = local.has_core && (length(local.core_schedulers) > 0 || try(local.spec.core.schedulerChart, null) != null)
   has_active_schedulers                  = length([for s in local.core_schedulers : s if s.lifecycle != "disabled"]) > 0
   layer_supports_core_schedulers         = try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json")).properties.installation.properties.core.properties.schedulers, null) != null && try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json")).properties.installation.properties.core.properties.schedulerRuntime, null) != null
-  kernel_supports_installation_authority = try(jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/values.schema.json")).properties.installationAuthority, null) != null
-  enterprise_rds_adapters                = [for a in try([for x in local.spec.core.adapters : x], []) : a if local.standalone && try(a.kind, null) == "schema-pg-rds"]
-  has_enterprise_db                      = length(local.enterprise_rds_adapters) > 0
-  layer_supports_schema_pg_rds           = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
-  enterprise_rds_adapter                 = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
-  enterprise_rds_ready                   = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.ready, false)
-  enterprise_adapter_repo                = "${local.ecr_pfad}spiegel/nexus-v2/schema-pg-adapter"
+  kernel_contract_schema                 = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/values.schema.json"))
+  kernel_supports_installation_authority = try(local.kernel_contract_schema.properties.installationAuthority, null) != null
+  kernel_supports_clock_mode             = try(local.kernel_contract_schema.properties.installation.properties.typ, null) != null && try(local.kernel_contract_schema.properties.installation.properties.clockMode, null) != null
+  core_sim_mode_valid = (
+    try(local.spec.core, null) == null ||
+    !contains(try(keys(local.spec.core), []), "simMode") ||
+    (
+      local.spec.core.simMode != null &&
+      can(tobool(local.spec.core.simMode)) &&
+      local.spec.core.simMode == tobool(local.spec.core.simMode) &&
+      (!local.spec.core.simMode || try(contains(["bau", "exp"], local.spec.typ) && local.spec.typ == tostring(local.spec.typ), false))
+    )
+  )
+  core_sim_mode = local.has_core && try(local.spec.core.simMode != null && local.spec.core.simMode == tobool(local.spec.core.simMode) && local.spec.core.simMode, false)
+  core_operator_calls_list_valid = (
+    try(local.spec.core, null) == null ||
+    !contains(try(keys(local.spec.core), []), "operatorCalls") ||
+    (
+      can([for x in local.spec.core.operatorCalls : true]) &&
+      !can(keys(local.spec.core.operatorCalls)) &&
+      alltrue([
+        for c in local.spec.core.operatorCalls :
+        can(keys(c)) &&
+        try(c.call == tostring(c.call) && length(c.call) > 0, false)
+      ])
+    )
+  )
+  core_has_sim_clock_call = local.has_core && anytrue(try([
+    for c in local.spec.core.operatorCalls : try(c.call == "sim-clock", false)
+  ], []))
+  enterprise_rds_adapters      = [for a in try([for x in local.spec.core.adapters : x], []) : a if local.standalone && try(a.kind, null) == "schema-pg-rds"]
+  has_enterprise_db            = length(local.enterprise_rds_adapters) > 0
+  layer_supports_schema_pg_rds = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
+  enterprise_rds_adapter       = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
+  enterprise_rds_ready         = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.ready, false)
+  enterprise_adapter_repo      = "${local.ecr_pfad}spiegel/nexus-v2/schema-pg-adapter"
   enterprise_adapter_pin_valid = !local.has_enterprise_db ? true : (
     try(local.enterprise_rds_adapter.rds.image.tag, null) != null &&
     can(regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", local.enterprise_rds_adapter.rds.image.tag)) &&
@@ -406,6 +438,22 @@ resource "helm_release" "host" {
     precondition {
       condition     = !local.has_active_schedulers || local.kernel_supports_installation_authority
       error_message = "active spec.core.schedulers is refused until infra/host/chart/ci/kernel-contract/values.schema.json defines top-level installationAuthority."
+    }
+    precondition {
+      condition     = local.core_sim_mode_valid
+      error_message = "spec.core.simMode must be a boolean and is forbidden (must not be true) when spec.typ is 'prod' (C11)."
+    }
+    precondition {
+      condition     = local.core_operator_calls_list_valid
+      error_message = "spec.core.operatorCalls must be a list of objects with non-empty string call when present."
+    }
+    precondition {
+      condition     = !local.core_sim_mode || local.kernel_supports_clock_mode
+      error_message = "spec.core.simMode: true is refused until infra/host/chart/ci/kernel-contract/values.schema.json defines installation.typ and installation.clockMode."
+    }
+    precondition {
+      condition     = !local.core_has_sim_clock_call || (local.core_sim_mode && local.kernel_supports_clock_mode)
+      error_message = "spec.core.operatorCalls (sim-clock) requires spec.core.simMode: true on a non-prod installation (bau or exp) and a pinned nexus-kernel schema defining installation.typ and installation.clockMode."
     }
     precondition {
       condition     = !local.has_enterprise_db || local.layer_supports_schema_pg_rds

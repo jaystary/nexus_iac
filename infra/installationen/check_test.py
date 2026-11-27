@@ -2005,6 +2005,145 @@ class CoreKeys(unittest.TestCase):
                     spec["workspaces"]["dataClasses"] = ["normal"] + [f"cls-{i}" for i in range(32)]
                 one(self, too_many_data_classes, "$.spec.workspaces.dataClasses")
 
+    def test_sim_mode_guardrail_and_sim_clock_operator_calls(self):
+        """Verify C11 fail-closed spec.typ == 'prod' + spec.core.simMode / sim-clock refusal, kernel clockMode
+        pin gate, and CLI acceptance proof via python3 infra/installationen/check.py (NIAC-3, Issue #121)."""
+        import shutil
+        import subprocess
+        import sys
+        import tempfile
+        from unittest import mock
+
+        self.assertEqual(check.schema_findings(SCHEMA), [])
+
+        def with_sim_mode(spec, typ="exp", sim_mode=True, op_calls=None):
+            spec["typ"] = typ
+            spec["core"] = sample_core()
+            if sim_mode is not None:
+                spec["core"]["simMode"] = sim_mode
+            if op_calls is not None:
+                spec["core"]["operatorCalls"] = op_calls
+
+        # Explicit fixed old/extended kernel schema fixtures (independent of live PIN.json bumps).
+        kernel_old = json.loads(check.KERNEL_SCHEMA.read_text(encoding="utf-8"))
+        kernel_old_inst = kernel_old["properties"]["installation"]["properties"]
+        kernel_old_inst.pop("typ", None)
+        kernel_old_inst.pop("clockMode", None)
+
+        kernel_ext = copy.deepcopy(kernel_old)
+        kernel_ext_inst = kernel_ext["properties"]["installation"]["properties"]
+        kernel_ext_inst["typ"] = {"type": "string", "enum": ["prod", "bau", "exp"]}
+        kernel_ext_inst["clockMode"] = {"type": "string", "enum": ["system", "sim"]}
+
+        with tempfile.TemporaryDirectory(prefix="nw-sim-mode-") as td:
+            td_path = pathlib.Path(td)
+            kernel_old_path = td_path / "kernel-old.schema.json"
+            kernel_old_path.write_text(json.dumps(kernel_old), encoding="utf-8")
+            kernel_ext_path = td_path / "kernel-ext.schema.json"
+            kernel_ext_path.write_text(json.dumps(kernel_ext), encoding="utf-8")
+
+            # Against pre-N61 kernel schema: prod + simMode: true fails C11 at BOTH schema and check.py;
+            # exp + simMode: true fails the fail-closed pin gate; prod + simMode: false/omitted passes.
+            with mock.patch.object(check, "KERNEL_SCHEMA", kernel_old_path):
+                self.assertFalse(check.kernel_schema_supports_clock_mode())
+                prod_old = findings(lambda s: with_sim_mode(s, typ="prod", sim_mode=True))
+                self.assertTrue(any("$.spec: 'allOf' failed" in f and "value must be false" in f for f in prod_old), prod_old)
+                self.assertTrue(any("forbidden when spec.typ is 'prod' (C11)" in f for f in prod_old), prod_old)
+                one(self, lambda s: with_sim_mode(s, typ="exp", sim_mode=True), "defines installation.typ and installation.clockMode")
+                self.assertEqual(findings(lambda s: with_sim_mode(s, typ="prod", sim_mode=False)), [])
+                self.assertEqual(findings(lambda s: with_sim_mode(s, typ="prod", sim_mode=None)), [])
+
+            # Against N61-capable kernel schema (installation.{typ,clockMode}):
+            # prod + simMode: true STILL fails closed; exp and bau + simMode: true pass cleanly.
+            with mock.patch.object(check, "KERNEL_SCHEMA", kernel_ext_path):
+                self.assertTrue(check.kernel_schema_supports_clock_mode())
+                self.assertEqual(findings(lambda s: with_sim_mode(s, typ="exp", sim_mode=True)), [])
+                self.assertEqual(findings(lambda s: with_sim_mode(s, typ="bau", sim_mode=True)), [])
+                self.assertEqual(findings(lambda s: with_sim_mode(s, typ="prod", sim_mode=False)), [])
+                self.assertEqual(findings(lambda s: with_sim_mode(s, typ="prod", sim_mode=None)), [])
+
+                prod_ext = findings(lambda s: with_sim_mode(s, typ="prod", sim_mode=True))
+                self.assertTrue(any("$.spec: 'allOf' failed" in f and "value must be false" in f for f in prod_ext), prod_ext)
+                self.assertTrue(any("forbidden when spec.typ is 'prod' (C11)" in f for f in prod_ext), prod_ext)
+
+                # Direct manifest_findings_of guard catches non-boolean simMode even if schema were bypassed.
+                non_bool_doc = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
+                with_sim_mode(non_bool_doc["spec"], typ="exp", sim_mode="true")
+                self.assertTrue(
+                    any("spec.core.simMode must be a boolean" in f for f in check.manifest_findings_of(non_bool_doc, "nb.yaml", None, True))
+                )
+
+                # Valid sim-clock operatorCall on exp/bau with simMode: true and fixed non-stream SPIFFE ID.
+                good_op = [{"subject": "spiffe://nordwind.example.org/ops/sim-driver", "call": "sim-clock"}]
+                self.assertEqual(findings(lambda s: with_sim_mode(s, typ="exp", sim_mode=True, op_calls=good_op)), [])
+                self.assertEqual(findings(lambda s: with_sim_mode(s, typ="bau", sim_mode=True, op_calls=good_op)), [])
+
+                # sim-clock on prod (even with simMode: false) fails BOTH schema allOf and check.py C11.
+                prod_clock = findings(lambda s: with_sim_mode(s, typ="prod", sim_mode=False, op_calls=good_op))
+                self.assertTrue(any("$.spec: 'allOf' failed" in f and "'not' failed" in f for f in prod_clock), prod_clock)
+                self.assertTrue(any("(sim-clock) is forbidden when spec.typ is 'prod' (C11)" in f for f in prod_clock), prod_clock)
+
+                # sim-clock on exp without simMode: true fails closed.
+                one(self, lambda s: with_sim_mode(s, typ="exp", sim_mode=False, op_calls=good_op), "(sim-clock) requires spec.core.simMode: true")
+                one(self, lambda s: with_sim_mode(s, typ="exp", sim_mode=None, op_calls=good_op), "(sim-clock) requires spec.core.simMode: true")
+
+                # sim-clock subject and shape refusals (stream case-insensitive, controller, kernel, scheduler, adapter, non-SPIFFE, foreign TD, cap/obj/tasks).
+                for label, entry, want in (
+                    ("stream-pattern", {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "sim-clock"}, "binds a Stream for Cell/Factory-wide call"),
+                    ("stream-lower", {"subject": "spiffe://nordwind.example.org/stream/alpha", "call": "sim-clock"}, "to a Stream identity"),
+                    ("stream-mixed-case", {"subject": "spiffe://nordwind.example.org/StReAm/alpha", "call": "sim-clock"}, "to a Stream identity"),
+                    ("stream-exact", {"subject": "spiffe://nordwind.example.org/STREAM", "call": "sim-clock"}, "to a Stream identity"),
+                    ("controller-spiffe", {"subject": "spiffe://nordwind.example.org/core/workspace-controller", "call": "sim-clock"}, "must not be the controller SPIFFE ID"),
+                    ("kernel-spiffe", {"subject": "spiffe://nordwind.example.org/core/kernel", "call": "sim-clock"}, "must not be the kernel SPIFFE ID"),
+                    ("scheduler-spiffe", {"subject": "spiffe://nordwind.example.org/Scheduler/tick", "call": "sim-clock"}, "reserved scheduler SPIFFE ID"),
+                    ("adapter-spiffe", {"subject": "spiffe://nordwind.example.org/Adapter/store", "call": "sim-clock"}, "reserved adapter SPIFFE ID"),
+                    ("non-spiffe-group", {"subject": "group:/werk/ops", "call": "sim-clock"}, "must be a fixed non-stream SPIFFE ID"),
+                    ("foreign-trust-domain", {"subject": "spiffe://other.example/ops/sim-driver", "call": "sim-clock"}, "must be a fixed non-stream SPIFFE ID"),
+                    ("empty-spiffe-path", {"subject": "spiffe://nordwind.example.org/", "call": "sim-clock"}, "must be a fixed non-stream SPIFFE ID"),
+                    ("dotdot-spiffe-path", {"subject": "spiffe://nordwind.example.org/ops/../sim", "call": "sim-clock"}, "invalid SPIFFE path segment"),
+                    ("non-empty-cap", {"subject": "spiffe://nordwind.example.org/ops/sim-driver", "call": "sim-clock", "capability": "c"}, "requires empty capability and objectType"),
+                    ("non-empty-obj", {"subject": "spiffe://nordwind.example.org/ops/sim-driver", "call": "sim-clock", "objectType": "werk"}, "requires empty capability and objectType"),
+                    ("with-tasks", {"subject": "spiffe://nordwind.example.org/ops/sim-driver", "call": "sim-clock", "tasks": ["t1"]}, "must not set tasks"),
+                ):
+                    with self.subTest(case=label):
+                        one(self, lambda s, e=entry: with_sim_mode(s, typ="exp", sim_mode=True, op_calls=[e]), want)
+
+                # Case-insensitive /stream refusal also holds for publish.subjects.
+                def pub_mixed_stream(spec):
+                    spec["core"] = sample_core()
+                    spec["core"]["publish"] = {
+                        "chain": "authority/blobs", "task": "betrieb", "max": 64,
+                        "subjects": ["spiffe://nordwind.example.org/StReAm/alpha"],
+                    }
+                one(self, pub_mixed_stream, "must not bind a Stream")
+
+            # CLI acceptance proof: real `python3 infra/installationen/check.py <fixture>` fails closed on prod + simMode: true
+            # and passes (exit 0) on exp + simMode: true once kernel-contract defines installation.{typ,clockMode}.
+            cli_base = td_path / "cli-repo"
+            (cli_base / "infra" / "installationen").mkdir(parents=True)
+            (cli_base / "infra" / "konten").mkdir(parents=True)
+            shutil.copy2(HERE.parent / "konten" / "999988887777.yaml", cli_base / "infra" / "konten" / "999988887777.yaml")
+            harbor_raw = (HERE / "harbor.yaml").read_text(encoding="utf-8")
+            prod_fixture = cli_base / "infra" / "installationen" / "harbor.yaml"
+            prod_fixture.write_text(
+                harbor_raw.replace("  typ: bau\n", "  typ: prod\n", 1).replace("    kernelReady: false\n", "    kernelReady: false\n    simMode: true\n", 1),
+                encoding="utf-8",
+            )
+            proc_prod = subprocess.run(
+                [sys.executable, str(HERE / "check.py"), str(prod_fixture)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc_prod.returncode, 1, proc_prod.stdout + proc_prod.stderr)
+            self.assertIn("forbidden when spec.typ is 'prod' (C11)", proc_prod.stderr)
+
+            exp_fixture = cli_base / "infra" / "installationen" / "harbor.yaml"
+            exp_fixture.write_text(
+                harbor_raw.replace("  typ: bau\n", "  typ: exp\n", 1).replace("    kernelReady: false\n", "    kernelReady: false\n    simMode: true\n", 1),
+                encoding="utf-8",
+            )
+            with mock.patch.object(check, "KERNEL_SCHEMA", kernel_ext_path):
+                self.assertEqual(check.manifest_findings([exp_fixture], SCHEMA), [])
+
 
 class HarborExample(unittest.TestCase):
     def test_harbor_and_nordwind_pass_together_and_keep_distinct_data_classes(self):

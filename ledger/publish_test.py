@@ -630,6 +630,60 @@ class Publisher(unittest.TestCase):
         self.assertRegex(stripped, r'Sid\s*=\s*"Views"[^\n]*Resource\s*=\s*local\.view_glue')
         self.assertRegex(stripped, r'permissions_boundary\s*=\s*aws_iam_policy\.publisher\.arn')
 
+    def test_h26_real_spend_metering_isolated_from_enterprise_test_postings(self):
+        # H26 (NIAC-3, Issue #121): ledger/ meters real AWS CUR + real model spend identically on bau/exp
+        # simulation installations while holding zero access or ingestion path to RDS enterprise/testdaten postings.
+        ledger_dir = Path(__file__).resolve().parent
+        tf_text = (ledger_dir / "aws" / "main.tf").read_text(encoding="utf-8")
+        # Publisher activation depends strictly on spec.kosten (never disabled by spec.typ or spec.core.simMode).
+        self.assertRegex(tf_text, r"an\s*=\s*try\(local\.spec\.kosten,\s*null\)\s*!=\s*null")
+        self.assertNotIn("simMode", tf_text)
+        # Zero RDS permissions, zero enterprise/adapter secret access, strictly two raw tables (cur_rows, model_usage).
+        self.assertNotRegex(tf_text, r"\brds:")
+        self.assertNotIn("adapter-", tf_text)
+        self.assertNotIn("enterprise-owner-db", tf_text)
+        self.assertNotIn("enterprise-api-db", tf_text)
+        self.assertNotIn("catalog-writer-db", tf_text)
+        self.assertNotIn("enterprise-seal-key", tf_text)
+        self.assertNotIn("testdaten", tf_text.lower())
+
+        sources_text = (ledger_dir / "models" / "sources.yml").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"identifier:\s*([a-z0-9_]+)", sources_text), ["cur_rows", "model_usage"])
+        for sql_file in sorted((ledger_dir / "models").glob("*.sql")):
+            sql_text = sql_file.read_text(encoding="utf-8").lower()
+            self.assertNotIn("testdaten", sql_text, sql_file.name)
+            self.assertNotIn("enterprise", sql_text, sql_file.name)
+        publish_text = (ledger_dir / "publish.py").read_text(encoding="utf-8").lower()
+        self.assertNotIn("testdaten", publish_text)
+        self.assertNotIn("psycopg", publish_text)
+
+        # Functional proof: a non-prod exp simulation cell still publishes exact real AWS + model spend statements.
+        snap = {
+            "billing_month": "2026-11",
+            "manifest_key": "cur/sim-exp-kosten/metadata/BILLING_PERIOD=2026-11/sim-exp-kosten-Manifest.json",
+            "manifest_sha256": "b" * 64,
+            "manifest_last_modified": "2026-11-26T06:00:00+00:00",
+        }
+        orig_cell, orig_factory = ledger.CELL, ledger.FACTORY
+        try:
+            ledger.CELL, ledger.FACTORY = "sim-exp", "werk"
+            line_rows = [
+                ["2026-11-25", "board-item", "compute", "true", "alpha", "werk/board", "7", "", "USD", "1.25", "0", "0", "0", "0", snap["manifest_sha256"]],
+                ["2026-11-25", "board-item", "model", "false", "alpha", "werk/board", "7", "fixture-fast", "USD", "0.04", "1000", "0", "500", "1500", snap["manifest_sha256"]],
+            ]
+            bill_rows = [["2026-11-25", "USD", "1.25"]]
+            st = publish.statements(line_rows, bill_rows, snap, "2026-11-26T06:15:00+00:00", "2026-11-26", True)
+            ws_days = publish.workspace_cost_statements(st, snap, True, target_currency="USD")
+            mtd = publish.mtd_epic_spend(ws_days, "2026-11", "USD", "2026-11-26T06:15:00+00:00", True,
+                                         snapshot_id=snap["manifest_sha256"], source_statements=st)
+            self.assertEqual(mtd["installation"], "sim-exp")
+            self.assertEqual(mtd["computeCents"], 125)
+            self.assertEqual(mtd["modelCents"], 4)
+            self.assertEqual(mtd["totalCents"], 129)
+            self.assertTrue(mtd["complete"])
+        finally:
+            ledger.CELL, ledger.FACTORY = orig_cell, orig_factory
+
 
 if __name__ == "__main__":
     unittest.main()
