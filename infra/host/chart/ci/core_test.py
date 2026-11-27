@@ -2113,6 +2113,7 @@ class CoreHostChartTest(unittest.TestCase):
                 "catalogFile": "catalog.json",
                 "bundleRevision": "2026-11-26-r1",
                 "sealKeyVersion": 1,
+                "assertionKeyVersion": 1,
                 "migrationDeadlineSeconds": 240,
                 "catalogSyncDeadlineSeconds": 240,
             },
@@ -2167,6 +2168,42 @@ class CoreHostChartTest(unittest.TestCase):
                 f"fabrik/werk/nordwind/{adapter_ns}/enterprise-seal-key",
             )
             self.assertEqual(seal_es["spec"]["data"][0]["remoteRef"]["property"], "key")
+
+            # Issue #134: shared N21b adapter request-assertion HMAC keyring synced into both core and adapter-<name>
+            # under their own namespace prefixes, wired into Application/kernel secrets.adapterAssertionKeys, and
+            # rendered cleanly through kernel-contract (mounting /var/run/nexus/adapter-assertion/keys.json).
+            core_assert_es = docs[("ExternalSecret", "core", "kern-adapter-assertion-keys")]
+            self.assertEqual(
+                core_assert_es["spec"]["data"][0]["remoteRef"],
+                {"key": "fabrik/werk/nordwind/core/adapter-assertion-keys", "property": "keyring"},
+            )
+            self.assertEqual(core_assert_es["spec"]["target"]["name"], "kern-adapter-assertion-keys")
+            self.assertEqual(core_assert_es["spec"]["target"]["template"]["data"], {"keys.json": "{{ .keyring }}"})
+            adp_assert_es = docs[("ExternalSecret", adapter_ns, "enterprise-assertion-keys")]
+            self.assertEqual(
+                adp_assert_es["spec"]["data"][0]["remoteRef"],
+                {"key": f"fabrik/werk/nordwind/{adapter_ns}/enterprise-assertion-keys", "property": "keyring"},
+            )
+            self.assertEqual(adp_assert_es["spec"]["target"]["name"], "enterprise-assertion-keys")
+            self.assertEqual(adp_assert_es["spec"]["target"]["template"]["data"], {"keys.json": "{{ .keyring }}"})
+            kern_app = docs[("Application", "argocd", "kernel")]
+            kern_vals = kern_app["spec"]["sources"][1]["helm"]["valuesObject"]
+            self.assertEqual(kern_vals["secrets"]["adapterAssertionKeys"], "kern-adapter-assertion-keys")
+            k_vals_file = pathlib.Path(tmp) / "kernel-rds-values.yaml"
+            k_vals_file.write_text(yaml.safe_dump(kern_vals), encoding="utf-8")
+            evil_l1_file = pathlib.Path(tmp) / "evil-l1.yaml"
+            evil_l1_file.write_text(yaml.safe_dump({"secrets": {"adapterAssertionKeys": "evil-assert"}}), encoding="utf-8")
+            kchart_dir = pathlib.Path(tmp) / "kernel-contract"
+            shutil.copytree(KERNEL_CONTRACT_DIR, kchart_dir)
+            shutil.copy2(kchart_dir / "Chart.yaml.pinned", kchart_dir / "Chart.yaml")
+            kern_rendered = by_id(render_helm(kchart_dir, "core", evil_l1_file, k_vals_file))
+            kern_input = json.loads(kern_rendered[("ConfigMap", None, "t-input")]["data"]["input.json"])
+            self.assertEqual(kern_input["adapter_assertion_keys"], "/var/run/nexus/adapter-assertion/keys.json")
+            kern_node = kern_rendered[("Deployment", None, "t-node")]["spec"]["template"]["spec"]
+            kern_vols = {v["name"]: v for v in kern_node["volumes"]}
+            self.assertEqual(kern_vols["adapter-assertion-keys"]["secret"]["secretName"], "kern-adapter-assertion-keys")
+            kern_mounts = {m["mountPath"]: m for m in kern_node["containers"][0]["volumeMounts"]}
+            self.assertIs(kern_mounts["/var/run/nexus/adapter-assertion"]["readOnly"], True)
 
             # Zero RDS master credentials anywhere in core or adapter-<name>; zero static credential Secrets.
             for d in rendered:
@@ -2381,8 +2418,23 @@ class CoreHostChartTest(unittest.TestCase):
             pre_rds_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, pre_rds_file))
             self.assertIn(("PushSecret", adapter_ns, "enterprise-owner-db"), pre_rds_docs)
             self.assertIn(("ExternalSecret", adapter_ns, "enterprise-seal-key"), pre_rds_docs)
+            self.assertIn(("ExternalSecret", "core", "kern-adapter-assertion-keys"), pre_rds_docs)
+            self.assertIn(("ExternalSecret", adapter_ns, "enterprise-assertion-keys"), pre_rds_docs)
             self.assertNotIn(("ExternalSecret", adapter_ns, "enterprise-owner-db"), pre_rds_docs)
             self.assertNotIn(("Job", adapter_ns, "enterprise-store-schema-migrate"), pre_rds_docs)
+
+            # SF-3 (#134): a non-RDS kind: schema-pg adapter keeps secrets.adapterAssertionKeys == ""
+            # and renders NO shared N21b assertion-key ExternalSecrets.
+            non_rds = copy.deepcopy(base_core)
+            non_rds["spec"]["core"]["adapterChart"] = {"version": f"0.2.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
+            non_rds["spec"]["core"]["adapters"] = [{"name": "enterprise-store", "port": 8443, "kind": "schema-pg"}]
+            non_rds_file = pathlib.Path(tmp) / "non-rds-schema-pg.yaml"
+            non_rds_file.write_text(yaml.safe_dump(non_rds), encoding="utf-8")
+            non_rds_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, non_rds_file))
+            non_rds_kvals = non_rds_docs[("Application", "argocd", "kernel")]["spec"]["sources"][1]["helm"]["valuesObject"]
+            self.assertEqual(non_rds_kvals["secrets"]["adapterAssertionKeys"], "")
+            self.assertNotIn(("ExternalSecret", "core", "kern-adapter-assertion-keys"), non_rds_docs)
+            self.assertNotIn(("ExternalSecret", adapter_ns, "enterprise-assertion-keys"), non_rds_docs)
 
         # Negative guards (both schema-checked AND --skip-schema-validation template guards per SF1).
         for label, expected_part, skip_schema, mutate in (
@@ -2452,6 +2504,14 @@ class CoreHostChartTest(unittest.TestCase):
             ("seal-key-ver-overflow-tpl", "sealKeyVersion must be an integer in 1..9007199254740991", True, lambda c: c["spec"]["core"].update(
                 adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
                 adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "sealKeyVersion": 9007199254740992}}],
+            )),
+            ("assertion-key-ver-zero-tpl", "assertionKeyVersion must be an integer in 1..9007199254740991", True, lambda c: c["spec"]["core"].update(
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "assertionKeyVersion": 0}}],
+            )),
+            ("assertion-key-ver-overflow-tpl", "assertionKeyVersion must be an integer in 1..9007199254740991", True, lambda c: c["spec"]["core"].update(
+                adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "assertionKeyVersion": 9007199254740992}}],
             )),
             ("schema-file-traversal-tpl", "rds.schemaFile", True, lambda c: c["spec"]["core"].update(
                 adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},

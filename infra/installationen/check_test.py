@@ -1761,6 +1761,7 @@ class CoreKeys(unittest.TestCase):
             "catalogFile": "catalog.json",
             "bundleRevision": "2026-11-26-r1",
             "sealKeyVersion": 1,
+            "assertionKeyVersion": 1,
             "migrationDeadlineSeconds": 240,
             "catalogSyncDeadlineSeconds": 240,
         }
@@ -1862,6 +1863,16 @@ class CoreKeys(unittest.TestCase):
                     spec["core"]["adapters"][0]["rds"]["sealKeyVersion"] = 9007199254740992
                 one(self, oversized_seal_key_ver, "$.spec.core.adapters[0].rds.sealKeyVersion")
 
+                def oversized_assertion_key_ver(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0]["rds"]["assertionKeyVersion"] = 9007199254740992
+                one(self, oversized_assertion_key_ver, "$.spec.core.adapters[0].rds.assertionKeyVersion")
+
+                def zero_assertion_key_ver(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0]["rds"]["assertionKeyVersion"] = 0
+                one(self, zero_assertion_key_ver, "$.spec.core.adapters[0].rds.assertionKeyVersion")
+
                 # M2: external-secrets/eingabe/<inst>.yaml must declare adapter-<name> in namensraeume, ALL three DB
                 # secrets in uebernahme (and never in namensraeume/erzeugen), and never declare enterprise-seal-key.
                 with tempfile.TemporaryDirectory(prefix="nw-rds-es-") as tmp:
@@ -1907,6 +1918,16 @@ class CoreKeys(unittest.TestCase):
                             "seal-key-in-uebernahme",
                             "namensraeume:\n  core:\n    - forge-token\n  adapter-enterprise-store: []\nuebernahme:\n  adapter-enterprise-store:\n    - enterprise-owner-db\n    - enterprise-api-db\n    - catalog-writer-db\n    - enterprise-seal-key\n",
                             ("uebernahme.adapter-enterprise-store must not declare 'enterprise-seal-key'",),
+                        ),
+                        (
+                            "assertion-keys-in-adapter-namensraeume",
+                            "namensraeume:\n  core:\n    - forge-token\n  adapter-enterprise-store:\n    - enterprise-assertion-keys\nuebernahme:\n  adapter-enterprise-store:\n    - enterprise-owner-db\n    - enterprise-api-db\n    - catalog-writer-db\n",
+                            ("namensraeume.adapter-enterprise-store must not declare 'enterprise-assertion-keys'",),
+                        ),
+                        (
+                            "assertion-keys-in-core-namensraeume",
+                            "namensraeume:\n  core:\n    - forge-token\n    - adapter-assertion-keys\n  adapter-enterprise-store: []\nuebernahme:\n  adapter-enterprise-store:\n    - enterprise-owner-db\n    - enterprise-api-db\n    - catalog-writer-db\n",
+                            ("namensraeume.core must not declare 'adapter-assertion-keys'",),
                         ),
                     ):
                         with self.subTest(case=label):

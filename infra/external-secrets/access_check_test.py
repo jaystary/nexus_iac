@@ -89,8 +89,8 @@ class Root(unittest.TestCase):
                 "local.has_enterprise_db",
             ),
             "enterprise adapter namespace widened": TF.replace(
-                'enterprise_adapter_ns        = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null',
-                'enterprise_adapter_ns        = local.has_enterprise_db ? "*" : null',
+                'enterprise_adapter_ns                 = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null',
+                'enterprise_adapter_ns                 = local.has_enterprise_db ? "*" : null',
             ),
             "enterprise seal key KMS decrypt for every namespace": TF.replace(
                 "local.has_enterprise_db && each.key == local.enterprise_adapter_ns",
@@ -101,8 +101,28 @@ class Root(unittest.TestCase):
                 "",
             ),
             "enterprise seal key secret name moved out of adapter": TF.replace(
-                'enterprise_seal_key_name     = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-seal-key" : null',
-                'enterprise_seal_key_name     = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/zentrale/enterprise-seal-key" : null',
+                'enterprise_seal_key_name              = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-seal-key" : null',
+                'enterprise_seal_key_name              = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/zentrale/enterprise-seal-key" : null',
+            ),
+            "core adapter assertion keys KMS decrypt for every namespace": TF.replace(
+                'local.has_enterprise_db && each.key == "core"',
+                "local.has_enterprise_db",
+            ),
+            "core adapter assertion keys KMS decrypt without SecretARN condition": TF.replace(
+                '          "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.kern_adapter_assertion_keys[0].arn\n',
+                "",
+            ),
+            "core adapter assertion keys secret name moved out of core": TF.replace(
+                'enterprise_assertion_key_core_name    = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/core/adapter-assertion-keys" : null',
+                'enterprise_assertion_key_core_name    = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/zentrale/adapter-assertion-keys" : null',
+            ),
+            "enterprise adapter assertion keys KMS decrypt without SecretARN condition": TF.replace(
+                '          "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.enterprise_assertion_keys[0].arn\n',
+                "",
+            ),
+            "enterprise adapter assertion keys secret name moved out of adapter": TF.replace(
+                'enterprise_assertion_key_adapter_name = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-assertion-keys" : null',
+                'enterprise_assertion_key_adapter_name = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/zentrale/enterprise-assertion-keys" : null',
             ),
             "kern views key KMS decrypt for every namespace": TF.replace('local.has_core && each.key == "core"', "local.has_core"),
             "kern views key KMS decrypt widened to key/*": TF.replace(
@@ -122,8 +142,8 @@ class Root(unittest.TestCase):
                 "",
             ),
             "kern views key secret name moved out of core": TF.replace(
-                'kern_views_key_name          = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
-                'kern_views_key_name          = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
+                'kern_views_key_name                   = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
+                'kern_views_key_name                   = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
             ),
             "core-gateway model KMS decrypt for every namespace": TF.replace(
                 'length(local.core_gateway_model_secrets) > 0 && each.key == "core-gateway"',
@@ -314,11 +334,34 @@ class Render(unittest.TestCase):
         retained_ent[-1]["spec"]["target"]["deletionPolicy"] = "Retain"
         self.assertTrue(ac.render_findings(e_rds, spec_rds, retained_ent, HOST_TF), "retained zentrale hook ExternalSecret read enterprise DB role")
 
-        # zentrale may NOT read arbitrary secrets under adapter-<name>/* (including enterprise-seal-key).
-        for bad_leaf in ("other-secret", "enterprise-seal-key"):
+        # zentrale may NOT read arbitrary secrets under adapter-<name>/* (including enterprise-seal-key and enterprise-assertion-keys)
+        # or core/adapter-assertion-keys.
+        for bad_leaf in ("other-secret", "enterprise-seal-key", "enterprise-assertion-keys"):
             other_ent = copy.deepcopy(rds_docs)
             other_ent[-1]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX(adapter_ns) + bad_leaf
             self.assertTrue(ac.render_findings(e_rds, spec_rds, other_ent, HOST_TF), f"zentrale read {bad_leaf}")
+        zentrale_core_assert = copy.deepcopy(rds_docs)
+        zentrale_core_assert[-1]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("core") + "adapter-assertion-keys"
+        self.assertTrue(ac.render_findings(e_rds, spec_rds, zentrale_core_assert, HOST_TF), "zentrale read core/adapter-assertion-keys")
+
+        # Namespace-scoped shared N21b assertion-key ExternalSecrets pass only inside their own namespace (Issue #134).
+        e_rds_core = copy.deepcopy(e_rds)
+        e_rds_core["namensraeume"]["core"] = ["forge-token"]
+        assert_docs = rds_docs + [
+            konto("core"),
+            store("core"),
+            {"kind": "ExternalSecret", "metadata": {"name": "kern-adapter-assertion-keys", "namespace": "core"},
+             "spec": {"secretStoreRef": ref, "data": [{"secretKey": "keyring", "remoteRef": {"key": PREFIX("core") + "adapter-assertion-keys", "property": "keyring"}}]}},
+            {"kind": "ExternalSecret", "metadata": {"name": "enterprise-assertion-keys", "namespace": adapter_ns},
+             "spec": {"secretStoreRef": ref, "data": [{"secretKey": "keyring", "remoteRef": {"key": PREFIX(adapter_ns) + "enterprise-assertion-keys", "property": "keyring"}}]}},
+        ]
+        self.assertEqual(ac.render_findings(e_rds_core, spec_rds, assert_docs, HOST_TF), [])
+        core_reads_adapter_assert = copy.deepcopy(assert_docs)
+        core_reads_adapter_assert[-2]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX(adapter_ns) + "enterprise-assertion-keys"
+        self.assertTrue(ac.render_findings(e_rds_core, spec_rds, core_reads_adapter_assert, HOST_TF), "core read adapter assertion keys")
+        adapter_reads_core_assert = copy.deepcopy(assert_docs)
+        adapter_reads_core_assert[-1]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("core") + "adapter-assertion-keys"
+        self.assertTrue(ac.render_findings(e_rds_core, spec_rds, adapter_reads_core_assert, HOST_TF), "adapter read core assertion keys")
 
     def test_a_render_without_objects_of_external_secrets_fails(self):
         with tempfile.TemporaryDirectory() as d:

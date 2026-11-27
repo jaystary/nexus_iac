@@ -54,6 +54,16 @@
 {{- fail (printf "spec.core.adapters[%s].rds.sealKeyVersion must be an integer in 1..9007199254740991" $adapter.name) }}
 {{- end }}
 {{- end }}
+{{- $assertionKeyVer := 1 }}
+{{- if hasKey $rds "assertionKeyVersion" }}
+{{- if not (or (kindIs "int" $rds.assertionKeyVersion) (kindIs "int64" $rds.assertionKeyVersion) (kindIs "float64" $rds.assertionKeyVersion)) }}
+{{- fail (printf "spec.core.adapters[%s].rds.assertionKeyVersion must be an integer in 1..9007199254740991" $adapter.name) }}
+{{- end }}
+{{- $assertionKeyVer = int64 $rds.assertionKeyVersion }}
+{{- if or (ne (float64 $assertionKeyVer) (float64 $rds.assertionKeyVersion)) (lt $assertionKeyVer 1) (gt $assertionKeyVer 9007199254740991) }}
+{{- fail (printf "spec.core.adapters[%s].rds.assertionKeyVersion must be an integer in 1..9007199254740991" $adapter.name) }}
+{{- end }}
+{{- end }}
 {{- $rdsReady := false }}
 {{- if hasKey $rds "ready" }}
 {{- if not (kindIs "bool" $rds.ready) }}
@@ -263,6 +273,88 @@ spec:
       remoteRef:
         key: {{ printf "%s/%s/enterprise-seal-key" .Values.installation.secretPraefix $ns }}
         property: key
+---
+# Shared N21b adapter request-assertion HMAC keyring (Issue #134, nexus_v2 C4 AssertionKeyring) for
+# nexus-kernel-node in namespace core (mounted at /var/run/nexus/adapter-assertion/keys.json via
+# Application/kernel secrets.adapterAssertionKeys: kern-adapter-assertion-keys). Reads strictly core's
+# own KMS-encrypted Secrets Manager entry (zero cross-namespace ESO read).
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: kern-adapter-assertion-keys
+  namespace: core
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1126-enterprise-db
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: kern-adapter-assertion-keys
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
+          fabrik.example.org/installation: {{ .Values.installation.name }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1126-enterprise-db
+      data:
+        keys.json: '{{ `{{ .keyring }}` }}'
+  data:
+    - secretKey: keyring
+      remoteRef:
+        key: {{ printf "%s/core/adapter-assertion-keys" .Values.installation.secretPraefix }}
+        property: keyring
+---
+# Shared N21b adapter request-assertion HMAC keyring (Issue #134, nexus_v2 C4 AssertionKeyring) for
+# binding-adapter in adapter-<name> (Secret name matches NW-1 A9 *-assertion-keys; mounted as
+# ADAPTER_ASSERTION_KEYS_FILE=/etc/adapter-assertion-keys/keys.json). Reads strictly adapter-<name>'s
+# own KMS-encrypted Secrets Manager entry (zero cross-namespace ESO read).
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: enterprise-assertion-keys
+  namespace: {{ $ns | quote }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1126-enterprise-db
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: enterprise-assertion-keys
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
+          fabrik.example.org/installation: {{ .Values.installation.name }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1126-enterprise-db
+      data:
+        keys.json: '{{ `{{ .keyring }}` }}'
+  data:
+    - secretKey: keyring
+      remoteRef:
+        key: {{ printf "%s/%s/enterprise-assertion-keys" .Values.installation.secretPraefix $ns }}
+        property: keyring
 ---
 # Public regional AWS RDS CA bundle (zero private keys or credentials) for verify-full TLS connections to database enterprise.
 # Also carries tracked non-hook annotation fabrik.example.org/migration-revision so Argo CD detects image/bundle updates

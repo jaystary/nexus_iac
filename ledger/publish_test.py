@@ -645,6 +645,8 @@ class Publisher(unittest.TestCase):
         self.assertNotIn("enterprise-api-db", tf_text)
         self.assertNotIn("catalog-writer-db", tf_text)
         self.assertNotIn("enterprise-seal-key", tf_text)
+        self.assertNotIn("enterprise-assertion-keys", tf_text)
+        self.assertNotIn("adapter-assertion-keys", tf_text)
         self.assertNotIn("testdaten", tf_text.lower())
 
         sources_text = (ledger_dir / "models" / "sources.yml").read_text(encoding="utf-8")
