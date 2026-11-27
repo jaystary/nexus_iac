@@ -577,6 +577,27 @@ class CoreKeys(unittest.TestCase):
             redigest(spec["core"])
         self.assertEqual(findings(valid_rule_release_key), [])
 
+        # Scoped rule-release key IDs (e.g. key:regelautor/<team>-1, Issue #131) carry ':' and '/'.
+        def valid_scoped_rule_release_key(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"].append({
+                "id": "key:regelautor/fachbereich-betrieb-1",
+                "scheme": "ed25519",
+                "public": "3" * 64,
+                "kinds": ["rule-release"],
+                "from": "2026-01-01T00:00:00Z",
+            })
+            redigest(spec["core"])
+        self.assertEqual(findings(valid_scoped_rule_release_key), [])
+
+        for bad_id in (":leading-colon", "/leading-slash", "trailing-slash/", "trailing-colon:", "has space"):
+            def invalid_key_id(spec, kid=bad_id):
+                spec["core"] = sample_core()
+                spec["core"]["keyList"]["list"]["keys"][0]["id"] = kid
+                redigest(spec["core"])
+            with self.subTest(bad_id=bad_id):
+                one(self, invalid_key_id, "$.spec.core.keyList.list.keys[0].id")
+
         def signer_cannot_hold_rule_release(spec):
             spec["core"] = sample_core()
             spec["core"].pop("keyList", None)

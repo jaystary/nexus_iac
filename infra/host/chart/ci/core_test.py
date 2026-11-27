@@ -1960,16 +1960,26 @@ class CoreHostChartTest(unittest.TestCase):
             for part in expected_parts:
                 self.assertIn(part, combined, f"{label}: missing {part!r} in {combined}")
 
-        # rule-release static verification key in spec.core.keyList propagates to BOTH Application/kernel and ConfigMap/nexus-cell-key-list.
+        # rule-release static verification keys (including scoped key:<scope>/<name> IDs, Issue #131)
+        # in spec.core.keyList propagate to BOTH Application/kernel and ConfigMap/nexus-cell-key-list.
         rr_overlay = copy.deepcopy(base_core)
         rr_list = {
-            "keys": [{
-                "id": "rule-release-2026",
-                "scheme": "ed25519",
-                "public": "2" * 64,
-                "kinds": ["rule-release"],
-                "from": "2026-01-01T00:00:00Z",
-            }],
+            "keys": [
+                {
+                    "id": "rule-release-2026",
+                    "scheme": "ed25519",
+                    "public": "2" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "id": "key:regelautor/fachbereich-betrieb-1",
+                    "scheme": "ed25519",
+                    "public": "3" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                },
+            ],
         }
         rr_digest = "sha256:" + hashlib.sha256(
             json.dumps(rr_list, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -1982,10 +1992,36 @@ class CoreHostChartTest(unittest.TestCase):
         rr_app = rr_docs[("Application", "argocd", "kernel")]
         rr_decl_keys = rr_app["spec"]["sources"][1]["helm"]["valuesObject"]["declarations"]["keys"]["list"]["keys"]
         rr_cm_keys = json.loads(rr_docs[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"])["keys"]
-        for rendered_keys in (rr_decl_keys, rr_cm_keys):
-            rr_matches = [k for k in rendered_keys if k["id"] == "rule-release-2026"]
-            self.assertEqual(len(rr_matches), 1, rendered_keys)
-            self.assertEqual(rr_matches[0]["kinds"], ["rule-release"])
+        for expected_id in ("rule-release-2026", "key:regelautor/fachbereich-betrieb-1"):
+            for rendered_keys in (rr_decl_keys, rr_cm_keys):
+                rr_matches = [k for k in rendered_keys if k["id"] == expected_id]
+                self.assertEqual(len(rr_matches), 1, rendered_keys)
+                self.assertEqual(rr_matches[0]["kinds"], ["rule-release"])
+
+        for bad_id in (":leading-colon", "/leading-slash", "trailing-slash/", "has space"):
+            bad_id_overlay = copy.deepcopy(base_core)
+            bad_list = {
+                "keys": [{
+                    "id": bad_id,
+                    "scheme": "ed25519",
+                    "public": "4" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                }],
+            }
+            bad_digest = "sha256:" + hashlib.sha256(
+                json.dumps(bad_list, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            bad_id_overlay["spec"]["core"]["keyList"] = {"digest": bad_digest, "list": bad_list}
+            with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+                yaml.safe_dump(bad_id_overlay, f)
+                f.flush()
+                proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", f.name],
+                    capture_output=True, text=True, check=False,
+                )
+            self.assertNotEqual(proc.returncode, 0, f"expected host chart schema to refuse key id {bad_id!r}")
 
     def test_no_secret_holds_private_or_credential_material(self):
         secrets = [d for d in self.core if d["kind"] == "Secret"]
