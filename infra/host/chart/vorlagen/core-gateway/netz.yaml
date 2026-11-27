@@ -8,8 +8,8 @@
 {{- with .Values.spec.core.models }}
 {{- range $m := list .hosted .selfHosted }}
 {{- if $m }}
-{{- if or (not (kindIs "string" $m.host)) (gt (len $m.host) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$" $m.host)) }}
-{{- fail (printf "spec.core.models host %q must be a canonical lowercase RFC 1123 hostname (<= 253 chars, no trailing dot or whitespace)" $m.host) }}
+{{- if or (not (kindIs "string" $m.host)) (gt (len $m.host) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$" $m.host)) (regexMatch "(^|\\.)[0-9]+$" $m.host) }}
+{{- fail (printf "spec.core.models host %q must be a canonical lowercase RFC 1123 DNS hostname (<= 253 chars, non-numeric TLD, no IPv4 literal, trailing dot, or whitespace)" $m.host) }}
 {{- end }}
 {{- $mParts := splitList "." $m.host }}
 {{- if or (hasSuffix ".svc" $m.host) (hasSuffix ".svc.cluster.local" $m.host) (hasSuffix ".cluster.local" $m.host) (hasSuffix ".local" $m.host) }}

@@ -104,6 +104,16 @@
       "description": "AWS region of costBucket (required when costBucket is non-empty).",
       "type": "string",
       "pattern": "^(|[a-z]{2}(-[a-z]+)+-[0-9])$"
+    },
+    "hostedModelProvider": {
+      "description": "Configured hosted LLM provider slug (spec.core.models.hosted.provider, default hosted) used to remap provider-neutral model-gateway-internal usage logs for invoice reconciliation (Issue #120).",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+    },
+    "selfHostedModelProvider": {
+      "description": "Configured self-hosted LLM provider slug (spec.core.models.selfHosted.provider, default self-hosted) used to remap provider-neutral model-gateway-internal usage logs for invoice reconciliation (Issue #120).",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
     }
   }
 }

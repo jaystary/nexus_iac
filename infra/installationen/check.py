@@ -1063,11 +1063,12 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     canonical_host = (
                         len(m_host) <= 253
                         and bool(re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+", m_host))
+                        and not re.search(r"(?:^|\.)[0-9]+$", m_host)
                     )
                     if not canonical_host:
                         out.append(
-                            f"{name}: spec.core.models.{m_key}.host {m_host!r} must be a canonical lowercase RFC 1123 hostname "
-                            "(<= 253 chars, no trailing dot or whitespace)"
+                            f"{name}: spec.core.models.{m_key}.host {m_host!r} must be a canonical lowercase RFC 1123 DNS hostname "
+                            "(<= 253 chars, non-numeric TLD, no IPv4 literal, trailing dot, or whitespace)"
                         )
                     else:
                         m_parts = m_host.split(".")

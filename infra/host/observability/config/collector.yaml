@@ -275,6 +275,11 @@ processors:
         statements:
           - 'keep_keys(attributes, ["factory", "cell", "stream", "k8s.namespace.name"])'
 {{- if .Values.costBucket }}
+{{- $hostedProvider := .Values.hostedModelProvider | default "hosted" }}
+{{- $selfHostedProvider := .Values.selfHostedModelProvider | default "self-hosted" }}
+{{- if or (not (regexMatch "^[a-z0-9][a-z0-9._-]{0,63}$" $hostedProvider)) (not (regexMatch "^[a-z0-9][a-z0-9._-]{0,63}$" $selfHostedProvider)) }}
+{{- fail "hostedModelProvider and selfHostedModelProvider must match ^[a-z0-9][a-z0-9._-]{0,63}$" }}
+{{- end }}
   # Model usage logs pipeline processors (Issues #106, #120): verify sender pod IP is core-gateway/{model-gateway,model-gateway-internal},
   # enforce strict attribute allow-list (never agent, user, person, path, or client IP), and format JSON-lines body for S3.
   transform/strip-model-usage-peer:
@@ -323,6 +328,8 @@ processors:
           - 'set(body["epic"], attributes["epic"]) where IsString(attributes["epic"]) and IsMatch(attributes["epic"], "^[A-Za-z0-9._:/#-]{1,128}$")'
           - 'set(body["data_class"], attributes["data_class"]) where IsString(attributes["data_class"]) and IsMatch(attributes["data_class"], "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")'
           - 'set(body["provider"], attributes["provider"]) where attributes["provider"] != nil'
+          - 'set(body["provider"], {{ $hostedProvider | quote }}) where resource.attributes["gateway.name"] == "model-gateway-internal" and attributes["provider"] == "hosted"'
+          - 'set(body["provider"], {{ $selfHostedProvider | quote }}) where resource.attributes["gateway.name"] == "model-gateway-internal" and attributes["provider"] == "self-hosted"'
           - 'set(body["backend"], attributes["backend"]) where attributes["backend"] != nil'
           - 'set(body["model"], attributes["model"]) where attributes["model"] != nil'
           - 'set(body["response_model"], attributes["response_model"]) where attributes["response_model"] != nil'

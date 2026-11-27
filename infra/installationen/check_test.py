@@ -1481,7 +1481,7 @@ class CoreKeys(unittest.TestCase):
                             any("must not target reserved host, controller, stream, adapter, or scheduler namespace" in f for f in findings(forbidden_model_ns)),
                             findings(forbidden_model_ns),
                         )
-            for bad_host in ("svc.core.SVC", "svc.core.svc.cluster.local.", "svc.core.svc ", "bad.local", "bad.cluster.local"):
+            for bad_host in ("svc.core.SVC", "svc.core.svc.cluster.local.", "svc.core.svc ", "bad.local", "bad.cluster.local", "127.0.0.1", "192.0.2.1", "svc.123"):
                 def non_canonical_host(spec, key=m_key, host=bad_host):
                     spec["core"] = sample_core()
                     entry = {"host": host, "port": 8000, "tls": False}

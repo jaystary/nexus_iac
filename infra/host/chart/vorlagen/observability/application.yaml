@@ -43,6 +43,8 @@ spec:
 {{- if .Values.spec.kosten }}
         costBucket: {{ printf "%s-%s-kosten" .Values.installation.name (.Values.installation.konto | toString) | quote }}
         costRegion: {{ .Values.installation.region | quote }}
+        hostedModelProvider: {{ dig "models" "hosted" "provider" "hosted" .Values.spec.core | quote }}
+        selfHostedModelProvider: {{ dig "models" "selfHosted" "provider" "self-hosted" .Values.spec.core | quote }}
 {{- end }}
 {{- end }}
 {{- if .Values.installation.wegwerf }}

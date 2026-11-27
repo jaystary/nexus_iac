@@ -69060,10 +69060,12 @@ spec:
         costRegion: eu-central-1
         enableRuntime: true
         factory: werk
+        hostedModelProvider: hosted
         installation: nordwind
         kubeDns: 172.20.0.10
         labelPrefix: ws.nordwind.example.org
         registry: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind
+        selfHostedModelProvider: self-hosted
         serviceCidr: 172.20.0.0/16
         storageClass: gp3-retain
         vpcCidr: 10.61.0.0/16

@@ -240,6 +240,14 @@ def audit_values_object_against_kernel_schema(vals, schema, defaults_yaml=None, 
     installationAuthority.* is conditionally pinned strictly when active non-stream schedulers exist."""
     leaves, open_objects = walk_kernel_schema_members(schema, defaults_yaml)
     findings = []
+    schema_has_inst_auth = "installationAuthority" in (schema.get("properties") or {})
+    if expect_installation_authority:
+        if not schema_has_inst_auth:
+            findings.append("expect_installation_authority=True requires installationAuthority in kernel schema")
+        elif not isinstance(vals.get("installationAuthority"), dict) or not vals["installationAuthority"].get("start"):
+            findings.append("active-scheduler top-level installationAuthority.start must be non-empty in valuesObject")
+    elif "installationAuthority" in vals:
+        findings.append("inactive-scheduler top-level installationAuthority must NOT be present in valuesObject")
     for path in sorted(leaves):
         dotted = ".".join(path)
         cur = vals
@@ -2437,6 +2445,9 @@ class CoreHostChartTest(unittest.TestCase):
                 self.assertIn(rule, gw_int)
             self.assertNotIn("keycloak", yaml.safe_dump(gw_int))
             self.assertNotIn("nexus-kernel", yaml.safe_dump(gw_int))
+            obs_vo = docs[("Application", "argocd", "observability")]["spec"]["source"]["helm"]["valuesObject"]
+            self.assertEqual(obs_vo["hostedModelProvider"], "hosted-a")
+            self.assertEqual(obs_vo["selfHostedModelProvider"], "local-vllm")
 
             # Without spec.kosten, model-gateway-internal omits otel-collector:4321 egress.
             no_cost_manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
@@ -2482,9 +2493,12 @@ class CoreHostChartTest(unittest.TestCase):
                 ("svc.stream-alpha", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
                 ("svc.adapter-ent", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
                 ("svc.scheduler-tick", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
-                ("svc.core.SVC", "canonical lowercase RFC 1123 hostname", True),
-                ("svc.core.svc.cluster.local.", "canonical lowercase RFC 1123 hostname", True),
-                ("svc.core.svc ", "canonical lowercase RFC 1123 hostname", True),
+                ("svc.core.SVC", "canonical lowercase RFC 1123 DNS hostname", True),
+                ("svc.core.svc.cluster.local.", "canonical lowercase RFC 1123 DNS hostname", True),
+                ("svc.core.svc ", "canonical lowercase RFC 1123 DNS hostname", True),
+                ("127.0.0.1", "canonical lowercase RFC 1123 DNS hostname", True),
+                ("192.0.2.1", "canonical lowercase RFC 1123 DNS hostname", True),
+                ("svc.123", "canonical lowercase RFC 1123 DNS hostname", True),
                 ("svc.local", "must target <service>.<namespace>.svc[.cluster.local]", False),
                 ("svc.cluster.local", "must target <service>.<namespace>.svc[.cluster.local]", False),
             ):
@@ -2779,6 +2793,13 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn("installationAuthority", dis_vals)
             self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, kernel_schema, kernel_defaults, expect_installation_authority=False), [])
             self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, ext_schema, kernel_defaults, expect_installation_authority=False), [])
+            # SF2: empty installationAuthority: {} or unexpected installationAuthority under 0.2.3 fails loudly.
+            self.assertTrue(
+                any("top-level installationAuthority must NOT be present" in f for f in audit_values_object_against_kernel_schema({**dis_vals, "installationAuthority": {}}, kernel_schema, kernel_defaults, expect_installation_authority=False))
+            )
+            self.assertTrue(
+                any("requires installationAuthority in kernel schema" in f for f in audit_values_object_against_kernel_schema(vals, kernel_schema, kernel_defaults, expect_installation_authority=True))
+            )
 
         # Negative guards (both schema-checked and --skip-schema-validation).
         def gate_bundle(cls_map):

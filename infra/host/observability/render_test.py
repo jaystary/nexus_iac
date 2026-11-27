@@ -1143,6 +1143,8 @@ class ObservabilityRenderTest(unittest.TestCase):
             "coreEnabled": True,
             "costBucket": "nordwind-999988887777-kosten",
             "costRegion": "eu-central-1",
+            "hostedModelProvider": "hosted-example",
+            "selfHostedModelProvider": "vllm-example",
         })
         objs = by_kind_name(docs)
         self.assertEqual(rbac_findings(docs), [])
@@ -1211,6 +1213,14 @@ class ObservabilityRenderTest(unittest.TestCase):
         )
         log_stmts = cfg["processors"]["transform/model_usage"]["log_statements"][0]["statements"]
         self.assertIn('set(body["gateway"], resource.attributes["gateway.name"])', log_stmts)
+        self.assertIn(
+            'set(body["provider"], "hosted-example") where resource.attributes["gateway.name"] == "model-gateway-internal" and attributes["provider"] == "hosted"',
+            log_stmts,
+        )
+        self.assertIn(
+            'set(body["provider"], "vllm-example") where resource.attributes["gateway.name"] == "model-gateway-internal" and attributes["provider"] == "self-hosted"',
+            log_stmts,
+        )
         self.assertIn('set(body["invocation_id"], UUID())', log_stmts)
         self.assertIn(
             'set(body["task"], attributes["task"]) where IsString(attributes["task"]) and IsMatch(attributes["task"], "^[A-Za-z0-9._:/#-]{1,128}$")',
@@ -1231,9 +1241,16 @@ class ObservabilityRenderTest(unittest.TestCase):
         for attr in ("task", "epic", "data_class"):
             self.assertIn(f'"{attr}"', keep_stmt)
         self.assertFalse(any("trace_id" in s for s in log_stmts))
-        # Negative gate: costBucket without costRegion fails template render.
+        # Negative gates: costBucket without costRegion and malformed model provider slugs fail render.
         bad = try_render_observability({"coreEnabled": True, "costBucket": "nordwind-999988887777-kosten", "costRegion": ""})
         self.assertNotEqual(bad.returncode, 0)
+        bad_prov = try_render_observability({
+            "coreEnabled": True,
+            "costBucket": "nordwind-999988887777-kosten",
+            "costRegion": "eu-central-1",
+            "hostedModelProvider": 'bad"quote',
+        })
+        self.assertNotEqual(bad_prov.returncode, 0)
 
 
 if __name__ == "__main__":

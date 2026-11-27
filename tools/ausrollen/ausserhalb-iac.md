@@ -514,9 +514,20 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
     --output "type=oci,dest=$WORK/workspace-controller.oci.tar,rewrite-timestamp=true" "$LAYER_DIR/controller"
   tar -xf "$WORK/workspace-controller.oci.tar" -C "$WORK/ctrl-oci"
 
-  # 2. Authenticate to ECR in an isolated DOCKER_CONFIG, preflight optional chart repositories, and push image + charts.
+  # 2. Authenticate to ECR in an isolated DOCKER_CONFIG, preflight optional chart repositories, and push any missing immutable tags.
   export DOCKER_CONFIG="$WORK/docker"
   aws ecr get-login-password --region "$R" | crane auth login "${REGISTRY%%/*}" -u AWS --password-stdin
+
+  ecr_tag_present() {
+    local repo="$1" tag="$2" err
+    if err=$(aws ecr describe-images --region "$R" --repository-name "$repo" --image-ids "imageTag=$tag" 2>&1 >/dev/null); then
+      return 0
+    elif printf '%s\n' "$err" | grep -q 'ImageNotFoundException'; then
+      return 1
+    else
+      printf 'A6.1 failed checking ECR tag %s:%s: %s\n' "$repo" "$tag" "$err" >&2; exit 1
+    fi
+  }
 
   ADAPTER_REF="$REGISTRY/spiegel/nexus-workspaces/charts/adapter"
   ADAPTER_REPO="${ADAPTER_REF#*/}"
@@ -544,24 +555,38 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
     fi
   fi
 
-  crane push "$WORK/ctrl-oci" "$REGISTRY/spiegel/nexus-workspaces/workspace-controller:$CTRL_TAG"
+  CTRL_REF="$REGISTRY/spiegel/nexus-workspaces/workspace-controller"
+  if ! ecr_tag_present "${CTRL_REF#*/}" "$CTRL_TAG"; then
+    crane push "$WORK/ctrl-oci" "$CTRL_REF:$CTRL_TAG"
+  fi
 
+  INST_REF="$REGISTRY/spiegel/nexus-workspaces/charts/installation"
   helm package "$LAYER_DIR/charts/installation" --version "$INST_VER" --destination "$WORK/charts"
+  if ! ecr_tag_present "${INST_REF#*/}" "$INST_VER"; then
+    helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/installation-$INST_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+  fi
+
+  BND_REF="$REGISTRY/spiegel/nexus-workspaces/charts/boundary"
   helm package "$LAYER_DIR/charts/boundary" --version "$BND_VER" --destination "$WORK/charts"
-  helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/installation-$INST_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
-  helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/boundary-$BND_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+  if ! ecr_tag_present "${BND_REF#*/}" "$BND_VER"; then
+    helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/boundary-$BND_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+  fi
 
   if [ "$PUSH_ADAPTER" -eq 1 ]; then
     ADP_VER="$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/adapter/Chart.yaml")-$C7"
     helm package "$LAYER_DIR/charts/adapter" --version "$ADP_VER" --destination "$WORK/charts"
-    helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/adapter-$ADP_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+    if ! ecr_tag_present "$ADAPTER_REPO" "$ADP_VER"; then
+      helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/adapter-$ADP_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+    fi
     ADP_DIGEST=$(crane digest "$ADAPTER_REF:$ADP_VER")
   fi
 
   if [ "$PUSH_SCHEDULER" -eq 1 ]; then
     SCH_VER="$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/scheduler/Chart.yaml")-$C7"
     helm package "$LAYER_DIR/charts/scheduler" --version "$SCH_VER" --destination "$WORK/charts"
-    helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/scheduler-$SCH_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+    if ! ecr_tag_present "$SCHEDULER_REPO" "$SCH_VER"; then
+      helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/scheduler-$SCH_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+    fi
     SCH_DIGEST=$(crane digest "$SCHEDULER_REF:$SCH_VER")
   fi
 
