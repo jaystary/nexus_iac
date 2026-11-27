@@ -480,7 +480,7 @@ def _validate_operator_call(
         elif any(ch in subj for ch in ("{", "}", "*")):
             out.append(f"{prefix}.subject {subj!r} must not contain '{{', '}}' or '*' placeholders")
             subj_flagged = True
-    if not isinstance(call, str) or not isinstance(cap, str) or not isinstance(obj, str):
+    if not isinstance(call, str):
         return out
     if call == "sim-clock":
         if inst_typ == "prod":
@@ -500,6 +500,8 @@ def _validate_operator_call(
                 segs = subj[len(td_prefix):].split("/")
                 if any(s in ("", ".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", s) for s in segs):
                     out.append(f"{prefix} (sim-clock).subject {subj!r} contains an invalid SPIFFE path segment")
+    if not isinstance(cap, str) or not isinstance(obj, str):
+        return out
     asks = call in OPERATOR_FACTORY_TASK_CALLS or call in OPERATOR_DECISION_OBJ_CALLS or call == "decision-cut"
     if call in OPERATOR_CELL_CALLS:
         if cap or obj:
@@ -633,8 +635,35 @@ def kernel_schema_supports_installation_authority(schema_path=None):
     return isinstance(dig(schema, "properties", "installationAuthority"), dict)
 
 
-def kernel_schema_supports_clock_mode(schema_path=None):
-    """True once the pinned nexus-kernel values.schema.json defines installation.typ and installation.clockMode (nexus_v2 N61)."""
+def kernel_contract_integrity_findings(schema_path=None, pin_path=None):
+    """Verify pinned nexus-kernel values.schema.json matches PIN.json SHA-256 and never defines a partial N61 clock contract."""
+    s_path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    p_path = KERNEL_PIN if pin_path is None else pathlib.Path(pin_path)
+    out = []
+    raw_schema = s_path.read_bytes()
+    pin = json.loads(p_path.read_text(encoding="utf-8"))
+    expected_sha = dig(pin, "files", "values.schema.json")
+    actual_sha = hashlib.sha256(raw_schema).hexdigest()
+    if not isinstance(expected_sha, str) or actual_sha != expected_sha:
+        out.append(
+            f"kernel-contract: values.schema.json sha256 ({actual_sha}) does not match PIN.json ({expected_sha!r})"
+        )
+    schema = json.loads(raw_schema.decode("utf-8"))
+    inst_props = dig(schema, "properties", "installation", "properties")
+    has_typ = isinstance(dig(inst_props, "typ"), dict)
+    has_clock_mode = isinstance(dig(inst_props, "clockMode"), dict)
+    if has_typ != has_clock_mode:
+        out.append(
+            "kernel-contract: values.schema.json defines only one of installation.typ and installation.clockMode "
+            "(partial N61 contract is refused fail-closed)"
+        )
+    return out
+
+
+def kernel_schema_supports_clock_mode(schema_path=None, pin_path=None):
+    """True once the verified pinned nexus-kernel values.schema.json defines both installation.typ and installation.clockMode (N61)."""
+    if kernel_contract_integrity_findings(schema_path=schema_path, pin_path=pin_path):
+        return False
     path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
     schema = json.loads(path.read_text(encoding="utf-8"))
     inst_props = dig(schema, "properties", "installation", "properties")
@@ -975,6 +1004,7 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                             f"in spec.core.keyList.list.keys (missing: {', '.join(missing_kinds)})"
                         )
         publish = core.get("publish")
+        out += [f"{name}: {f}" for f in kernel_contract_integrity_findings()]
         inst_typ = spec.get("typ")
         sim_mode = core.get("simMode", False)
         if "simMode" in core and not isinstance(core["simMode"], bool):

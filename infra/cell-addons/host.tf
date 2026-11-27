@@ -63,8 +63,10 @@ locals {
   kernel_signer_kms        = local.has_core && try(local.spec.core.signer.kms, false)
   kernel_chart             = try(local.spec.core.kernelChart, null)
   kernel_image             = try(local.spec.core.kernelImage, null)
-  kernel_pin_commit        = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
+  kernel_pin_doc           = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json"))
+  kernel_pin_commit        = local.kernel_pin_doc.commit
   kernel_pin_version       = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
+  kernel_schema_file       = "${path.module}/../host/chart/ci/kernel-contract/values.schema.json"
   kernel_chart_repo        = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
   kernel_image_repo        = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
   core_adapters_list_valid = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
@@ -93,9 +95,13 @@ locals {
   has_schedulers_slot                    = local.has_core && (length(local.core_schedulers) > 0 || try(local.spec.core.schedulerChart, null) != null)
   has_active_schedulers                  = length([for s in local.core_schedulers : s if s.lifecycle != "disabled"]) > 0
   layer_supports_core_schedulers         = try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json")).properties.installation.properties.core.properties.schedulers, null) != null && try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json")).properties.installation.properties.core.properties.schedulerRuntime, null) != null
-  kernel_contract_schema                 = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/values.schema.json"))
+  kernel_schema_pin_valid                = try(filesha256(local.kernel_schema_file) == local.kernel_pin_doc.files["values.schema.json"], false)
+  kernel_contract_schema                 = jsondecode(file(local.kernel_schema_file))
   kernel_supports_installation_authority = try(local.kernel_contract_schema.properties.installationAuthority, null) != null
-  kernel_supports_clock_mode             = try(local.kernel_contract_schema.properties.installation.properties.typ, null) != null && try(local.kernel_contract_schema.properties.installation.properties.clockMode, null) != null
+  kernel_schema_has_typ                  = try(local.kernel_contract_schema.properties.installation.properties.typ, null) != null
+  kernel_schema_has_clock_mode           = try(local.kernel_contract_schema.properties.installation.properties.clockMode, null) != null
+  kernel_clock_mode_schema_consistent    = local.kernel_schema_has_typ == local.kernel_schema_has_clock_mode
+  kernel_supports_clock_mode             = local.kernel_schema_pin_valid && local.kernel_clock_mode_schema_consistent && local.kernel_schema_has_typ && local.kernel_schema_has_clock_mode
   core_sim_mode_valid = (
     try(local.spec.core, null) == null ||
     !contains(try(keys(local.spec.core), []), "simMode") ||
@@ -438,6 +444,14 @@ resource "helm_release" "host" {
     precondition {
       condition     = !local.has_active_schedulers || local.kernel_supports_installation_authority
       error_message = "active spec.core.schedulers is refused until infra/host/chart/ci/kernel-contract/values.schema.json defines top-level installationAuthority."
+    }
+    precondition {
+      condition     = local.kernel_schema_pin_valid
+      error_message = "infra/host/chart/ci/kernel-contract/values.schema.json SHA-256 does not match PIN.json files[\"values.schema.json\"]; pinned kernel contract integrity failed."
+    }
+    precondition {
+      condition     = local.kernel_clock_mode_schema_consistent
+      error_message = "infra/host/chart/ci/kernel-contract/values.schema.json defines only one of installation.typ and installation.clockMode (partial N61 contract is refused fail-closed)."
     }
     precondition {
       condition     = local.core_sim_mode_valid

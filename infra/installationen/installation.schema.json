@@ -1283,13 +1283,14 @@
               }
             },
             "simMode": {
-              "description": "Optional non-production simulated business clock toggle for nexus-kernel (C11, nexus_v2 N61, Issue #121). Forbidden whenever spec.typ is 'prod' (fail-closed across installation.schema.json, infra/installationen/check.py, host chart values.schema.json, vorlagen/core/application.yaml, and infra/cell-addons/host.tf). When true on 'bau' or 'exp', propagates installation.typ and installation.clockMode: 'sim' into Application/kernel (gated fail-closed on pinned nexus-kernel schema defining installation.{typ,clockMode}). Never changes real AWS/model cost metering (H26).",
+              "description": "Optional non-production simulated business clock toggle for nexus-kernel (C11, N61, Issue #121). Forbidden whenever spec.typ is 'prod' (fail-closed across installation.schema.json, infra/installationen/check.py, host chart values.schema.json, vorlagen/core/application.yaml, and infra/cell-addons/host.tf). When true on 'bau' or 'exp', propagates installation.typ and installation.clockMode: 'sim' into Application/kernel (gated fail-closed on verified pinned nexus-kernel schema defining installation.{typ,clockMode}). Because N61 persists simulated clock state in the kernel journal and refuses system-mode startup against a journal where simulation ran, disabling simMode after running a simulation requires rebuilding with a fresh or pre-simulation journal. Never changes real AWS/model cost metering when spec.kosten is set (H26).",
               "type": "boolean",
               "default": false,
               "x-wirkung": {
                 "kosten": "none; switches nexus-kernel Deployment rollout strategy to Recreate so system and sim replicas never overlap",
                 "riskClass": 3,
-                "aenderbar": "jederzeit"
+                "aenderbar": "mit-neuaufbau",
+                "text": "Enabling simMode persists a sim-clock row in the PostgreSQL journal; returning to system clock mode after simulation ran requires a fresh or pre-simulation journal."
               }
             },
             "kernelAudience": {

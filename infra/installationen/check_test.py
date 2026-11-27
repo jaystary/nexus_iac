@@ -1853,12 +1853,29 @@ class CoreKeys(unittest.TestCase):
             layer_ext_path = td_path / "layer-ext.schema.json"
             layer_ext_path.write_text(json.dumps(layer_ext), encoding="utf-8")
             kernel_old_path = td_path / "kernel-old.schema.json"
-            kernel_old_path.write_text(json.dumps(kernel_old), encoding="utf-8")
+            kernel_old_bytes = json.dumps(kernel_old).encode("utf-8")
+            kernel_old_path.write_bytes(kernel_old_bytes)
             kernel_ext_path = td_path / "kernel-ext.schema.json"
-            kernel_ext_path.write_text(json.dumps(kernel_ext), encoding="utf-8")
+            kernel_ext_bytes = json.dumps(kernel_ext).encode("utf-8")
+            kernel_ext_path.write_bytes(kernel_ext_bytes)
+            base_pin = json.loads(check.KERNEL_PIN.read_text(encoding="utf-8"))
+            kernel_old_pin_path = td_path / "kernel-old.pin.json"
+            kernel_old_pin_path.write_text(
+                json.dumps({**base_pin, "files": {**base_pin["files"], "values.schema.json": hashlib.sha256(kernel_old_bytes).hexdigest()}}),
+                encoding="utf-8",
+            )
+            kernel_ext_pin_path = td_path / "kernel-ext.pin.json"
+            kernel_ext_pin_path.write_text(
+                json.dumps({**base_pin, "files": {**base_pin["files"], "values.schema.json": hashlib.sha256(kernel_ext_bytes).hexdigest()}}),
+                encoding="utf-8",
+            )
 
             # Against pre-scheduler schemas, BOTH layer schema gate and kernel installationAuthority gate fire fail-closed.
-            with mock.patch.object(check, "LAYER_SCHEMA", layer_old_path), mock.patch.object(check, "KERNEL_SCHEMA", kernel_old_path):
+            with (
+                mock.patch.object(check, "LAYER_SCHEMA", layer_old_path),
+                mock.patch.object(check, "KERNEL_SCHEMA", kernel_old_path),
+                mock.patch.object(check, "KERNEL_PIN", kernel_old_pin_path),
+            ):
                 self.assertFalse(check.layer_schema_supports_core_schedulers())
                 self.assertFalse(check.kernel_schema_supports_installation_authority())
                 raw_findings = findings(add_scheduler)
@@ -1867,13 +1884,21 @@ class CoreKeys(unittest.TestCase):
                 self.assertIn("defines top-level installationAuthority", joined)
 
             # Extended layer schema + old kernel schema: disabled scheduler passes layer gate while active fails kernel gate.
-            with mock.patch.object(check, "LAYER_SCHEMA", layer_ext_path), mock.patch.object(check, "KERNEL_SCHEMA", kernel_old_path):
+            with (
+                mock.patch.object(check, "LAYER_SCHEMA", layer_ext_path),
+                mock.patch.object(check, "KERNEL_SCHEMA", kernel_old_path),
+                mock.patch.object(check, "KERNEL_PIN", kernel_old_pin_path),
+            ):
                 self.assertTrue(check.layer_schema_supports_core_schedulers())
                 self.assertFalse(check.kernel_schema_supports_installation_authority())
                 self.assertEqual(findings(lambda s: add_scheduler(s, lifecycle="disabled")), [])
                 one(self, add_scheduler, "defines top-level installationAuthority")
 
-            with mock.patch.object(check, "LAYER_SCHEMA", layer_ext_path), mock.patch.object(check, "KERNEL_SCHEMA", kernel_ext_path):
+            with (
+                mock.patch.object(check, "LAYER_SCHEMA", layer_ext_path),
+                mock.patch.object(check, "KERNEL_SCHEMA", kernel_ext_path),
+                mock.patch.object(check, "KERNEL_PIN", kernel_ext_pin_path),
+            ):
                 self.assertTrue(check.kernel_schema_supports_installation_authority())
                 self.assertEqual(findings(add_scheduler), [])
 
@@ -2008,6 +2033,7 @@ class CoreKeys(unittest.TestCase):
     def test_sim_mode_guardrail_and_sim_clock_operator_calls(self):
         """Verify C11 fail-closed spec.typ == 'prod' + spec.core.simMode / sim-clock refusal, kernel clockMode
         pin gate, and CLI acceptance proof via python3 infra/installationen/check.py (NIAC-3, Issue #121)."""
+        import hashlib
         import shutil
         import subprocess
         import sys
@@ -2015,6 +2041,7 @@ class CoreKeys(unittest.TestCase):
         from unittest import mock
 
         self.assertEqual(check.schema_findings(SCHEMA), [])
+        self.assertEqual(check.kernel_contract_integrity_findings(), [])
 
         def with_sim_mode(spec, typ="exp", sim_mode=True, op_calls=None):
             spec["typ"] = typ
@@ -2024,7 +2051,8 @@ class CoreKeys(unittest.TestCase):
             if op_calls is not None:
                 spec["core"]["operatorCalls"] = op_calls
 
-        # Explicit fixed old/extended kernel schema fixtures (independent of live PIN.json bumps).
+        # Explicit fixed old/extended/partial kernel schema fixtures (independent of live PIN.json bumps).
+        base_pin = json.loads(check.KERNEL_PIN.read_text(encoding="utf-8"))
         kernel_old = json.loads(check.KERNEL_SCHEMA.read_text(encoding="utf-8"))
         kernel_old_inst = kernel_old["properties"]["installation"]["properties"]
         kernel_old_inst.pop("typ", None)
@@ -2035,16 +2063,48 @@ class CoreKeys(unittest.TestCase):
         kernel_ext_inst["typ"] = {"type": "string", "enum": ["prod", "bau", "exp"]}
         kernel_ext_inst["clockMode"] = {"type": "string", "enum": ["system", "sim"]}
 
+        kernel_typ_only = copy.deepcopy(kernel_old)
+        kernel_typ_only["properties"]["installation"]["properties"]["typ"] = {"type": "string", "enum": ["prod", "bau", "exp"]}
+
+        kernel_cm_only = copy.deepcopy(kernel_old)
+        kernel_cm_only["properties"]["installation"]["properties"]["clockMode"] = {"type": "string", "enum": ["system", "sim"]}
+
+        def write_schema_and_pin(base_dir, stem, obj, pin_sha_override=None):
+            s_path = base_dir / f"{stem}.schema.json"
+            p_path = base_dir / f"{stem}.pin.json"
+            raw = json.dumps(obj).encode("utf-8")
+            s_path.write_bytes(raw)
+            sha = pin_sha_override if pin_sha_override is not None else hashlib.sha256(raw).hexdigest()
+            p_path.write_text(
+                json.dumps({**base_pin, "files": {**base_pin["files"], "values.schema.json": sha}}),
+                encoding="utf-8",
+            )
+            return s_path, p_path
+
         with tempfile.TemporaryDirectory(prefix="nw-sim-mode-") as td:
             td_path = pathlib.Path(td)
-            kernel_old_path = td_path / "kernel-old.schema.json"
-            kernel_old_path.write_text(json.dumps(kernel_old), encoding="utf-8")
-            kernel_ext_path = td_path / "kernel-ext.schema.json"
-            kernel_ext_path.write_text(json.dumps(kernel_ext), encoding="utf-8")
+            kernel_old_path, kernel_old_pin = write_schema_and_pin(td_path, "kernel-old", kernel_old)
+            kernel_ext_path, kernel_ext_pin = write_schema_and_pin(td_path, "kernel-ext", kernel_ext)
+            kernel_tampered_path, kernel_tampered_pin = write_schema_and_pin(td_path, "kernel-tampered", kernel_ext, pin_sha_override="0" * 64)
+            kernel_typ_only_path, kernel_typ_only_pin = write_schema_and_pin(td_path, "kernel-typ-only", kernel_typ_only)
+            kernel_cm_only_path, kernel_cm_only_pin = write_schema_and_pin(td_path, "kernel-cm-only", kernel_cm_only)
+
+            # MF1: tampered SHA-256 or partial installation.{typ,clockMode} contract fails closed on EVERY spec.core manifest.
+            with mock.patch.object(check, "KERNEL_SCHEMA", kernel_tampered_path), mock.patch.object(check, "KERNEL_PIN", kernel_tampered_pin):
+                self.assertFalse(check.kernel_schema_supports_clock_mode())
+                one(self, lambda s: with_sim_mode(s, typ="prod", sim_mode=False), "does not match PIN.json")
+
+            for partial_label, p_schema, p_pin in (
+                ("typ-only", kernel_typ_only_path, kernel_typ_only_pin),
+                ("clockMode-only", kernel_cm_only_path, kernel_cm_only_pin),
+            ):
+                with self.subTest(partial=partial_label), mock.patch.object(check, "KERNEL_SCHEMA", p_schema), mock.patch.object(check, "KERNEL_PIN", p_pin):
+                    self.assertFalse(check.kernel_schema_supports_clock_mode())
+                    one(self, lambda s: with_sim_mode(s, typ="prod", sim_mode=False), "partial N61 contract is refused fail-closed")
 
             # Against pre-N61 kernel schema: prod + simMode: true fails C11 at BOTH schema and check.py;
             # exp + simMode: true fails the fail-closed pin gate; prod + simMode: false/omitted passes.
-            with mock.patch.object(check, "KERNEL_SCHEMA", kernel_old_path):
+            with mock.patch.object(check, "KERNEL_SCHEMA", kernel_old_path), mock.patch.object(check, "KERNEL_PIN", kernel_old_pin):
                 self.assertFalse(check.kernel_schema_supports_clock_mode())
                 prod_old = findings(lambda s: with_sim_mode(s, typ="prod", sim_mode=True))
                 self.assertTrue(any("$.spec: 'allOf' failed" in f and "value must be false" in f for f in prod_old), prod_old)
@@ -2055,7 +2115,7 @@ class CoreKeys(unittest.TestCase):
 
             # Against N61-capable kernel schema (installation.{typ,clockMode}):
             # prod + simMode: true STILL fails closed; exp and bau + simMode: true pass cleanly.
-            with mock.patch.object(check, "KERNEL_SCHEMA", kernel_ext_path):
+            with mock.patch.object(check, "KERNEL_SCHEMA", kernel_ext_path), mock.patch.object(check, "KERNEL_PIN", kernel_ext_pin):
                 self.assertTrue(check.kernel_schema_supports_clock_mode())
                 self.assertEqual(findings(lambda s: with_sim_mode(s, typ="exp", sim_mode=True)), [])
                 self.assertEqual(findings(lambda s: with_sim_mode(s, typ="bau", sim_mode=True)), [])
@@ -2072,6 +2132,29 @@ class CoreKeys(unittest.TestCase):
                 self.assertTrue(
                     any("spec.core.simMode must be a boolean" in f for f in check.manifest_findings_of(non_bool_doc, "nb.yaml", None, True))
                 )
+
+                # MF3: _validate_operator_call still fires C11 prod/simMode checks on sim-clock even when capability/objectType are malformed non-strings.
+                for mf3_label, mf3_typ, mf3_sim, mf3_entry, mf3_want in (
+                    (
+                        "prod-int-cap",
+                        "prod",
+                        False,
+                        {"subject": "spiffe://nordwind.example.org/ops/sim-driver", "call": "sim-clock", "capability": 123},
+                        "(sim-clock) is forbidden when spec.typ is 'prod' (C11)",
+                    ),
+                    (
+                        "exp-no-sim-null-obj",
+                        "exp",
+                        False,
+                        {"subject": "spiffe://nordwind.example.org/ops/sim-driver", "call": "sim-clock", "objectType": None},
+                        "(sim-clock) requires spec.core.simMode: true",
+                    ),
+                ):
+                    with self.subTest(mf3=mf3_label):
+                        mf3_doc = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
+                        with_sim_mode(mf3_doc["spec"], typ=mf3_typ, sim_mode=mf3_sim, op_calls=[mf3_entry])
+                        mf3_res = check.manifest_findings_of(mf3_doc, "mf3.yaml", None, True)
+                        self.assertTrue(any(mf3_want in f for f in mf3_res), mf3_res)
 
                 # Valid sim-clock operatorCall on exp/bau with simMode: true and fixed non-stream SPIFFE ID.
                 good_op = [{"subject": "spiffe://nordwind.example.org/ops/sim-driver", "call": "sim-clock"}]
@@ -2141,7 +2224,7 @@ class CoreKeys(unittest.TestCase):
                 harbor_raw.replace("  typ: bau\n", "  typ: exp\n", 1).replace("    kernelReady: false\n", "    kernelReady: false\n    simMode: true\n", 1),
                 encoding="utf-8",
             )
-            with mock.patch.object(check, "KERNEL_SCHEMA", kernel_ext_path):
+            with mock.patch.object(check, "KERNEL_SCHEMA", kernel_ext_path), mock.patch.object(check, "KERNEL_PIN", kernel_ext_pin):
                 self.assertEqual(check.manifest_findings([exp_fixture], SCHEMA), [])
 
 

@@ -24,12 +24,17 @@
 {{- if and $simMode (eq $instTyp "prod") }}
 {{- fail "spec.core.simMode: true is forbidden when spec.typ is 'prod' (C11)" }}
 {{- end }}
+{{- $derived := .Values.derived | default dict }}
+{{- $hasClockSupportFlag := hasKey $derived "kernelSupportsClockMode" }}
 {{- $kernelSupportsClockMode := false }}
-{{- if hasKey (.Values.derived | default dict) "kernelSupportsClockMode" }}
-{{- if not (kindIs "bool" .Values.derived.kernelSupportsClockMode) }}
+{{- if $hasClockSupportFlag }}
+{{- if not (kindIs "bool" $derived.kernelSupportsClockMode) }}
 {{- fail "derived.kernelSupportsClockMode must be a boolean" }}
 {{- end }}
-{{- $kernelSupportsClockMode = .Values.derived.kernelSupportsClockMode }}
+{{- $kernelSupportsClockMode = $derived.kernelSupportsClockMode }}
+{{- end }}
+{{- if and $simMode $hasClockSupportFlag (not $kernelSupportsClockMode) }}
+{{- fail "spec.core.simMode: true is refused when derived.kernelSupportsClockMode is false (pinned kernel schema lacks installation.{typ,clockMode})" }}
 {{- end }}
 {{- $ctrlNs := dig "workspaces" "controller" "namespace" "workspace-controller" .Values.spec }}
 {{- if or (eq $ctrlNs "core") (eq $ctrlNs "core-gateway") (hasPrefix "stream-" $ctrlNs) (hasPrefix "adapter-" $ctrlNs) (hasPrefix "scheduler-" $ctrlNs) }}

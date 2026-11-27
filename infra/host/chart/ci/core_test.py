@@ -628,7 +628,8 @@ class CoreHostChartTest(unittest.TestCase):
         source_repos_block = host_tf.split("sourceRepos", 1)[1].split("destinations", 1)[0]
         self.assertIn("local.declaration_repo_url", source_repos_block)
         self.assertIn('oci://${local.registry}/nexus-v2/charts/nexus-kernel', source_repos_block)
-        self.assertIn('jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit', host_tf)
+        self.assertIn('jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json"))', host_tf)
+        self.assertIn("local.kernel_pin_doc.commit", host_tf)
         self.assertIn('yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version', host_tf)
         self.assertIn("!local.has_core || try(local.kernel_chart.commit == local.kernel_pin_commit, false)", host_tf)
         self.assertIn("!local.has_core || try(local.kernel_chart.version == local.kernel_pin_version, false)", host_tf)
@@ -2880,7 +2881,7 @@ class CoreHostChartTest(unittest.TestCase):
     def test_sim_mode_guardrail_clock_propagation_and_h26_cost_separation(self):
         """Verify NIAC-3 (Phase 5, Issue #121): C11 fail-closed spec.typ == 'prod' + spec.core.simMode / sim-clock
         refusals, Layer-2 installation.{typ,clockMode} propagation & hostile Layer-1 override defeat against an
-        extended nexus_v2#266 (N61) kernel chart, offline OpenTofu evaluation of host.tf locals, and H26 real
+        extended N61 kernel chart, offline OpenTofu evaluation of host.tf locals, and H26 real
         cost metering isolation on bau/exp simulation installations."""
         kernel_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
         kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
@@ -2900,7 +2901,7 @@ class CoreHostChartTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="nexus-sim-mode-") as tmp:
             tmp_path = pathlib.Path(tmp)
-            # Materialize an N61-extended kernel chart matching nexus_v2#266 (installation.{typ,clockMode}, Recreate,
+            # Materialize an N61-extended kernel chart (installation.{typ,clockMode}, Recreate,
             # NEXUS_INSTALLATION_TYP, NEXUS_CLOCK_MODE, installation_typ in input.json, and sim-clock guard).
             chart_dir, _ = materialize_pinned_kernel_chart(tmp)
             ext_schema = json.loads((chart_dir / "values.schema.json").read_text(encoding="utf-8"))
@@ -3032,9 +3033,12 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn("NEXUS_CLOCK_MODE", prod_env)
             self.assertEqual(json.loads(k_prod_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])["installation_typ"], "prod")
 
-            # 4) Offline OpenTofu evaluation of infra/cell-addons/host.tf exact NIAC-3 locals & derived merge.
+            # 4) Offline OpenTofu evaluation of infra/cell-addons/host.tf exact NIAC-3 locals, PIN SHA-256 / partial-schema
+            #    integrity checks (MF1), and derived merge.
             host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
             for snippet in (
+                "local.kernel_schema_pin_valid",
+                "local.kernel_clock_mode_schema_consistent",
                 "local.core_sim_mode_valid",
                 "local.core_operator_calls_list_valid",
                 "!local.core_sim_mode || local.kernel_supports_clock_mode",
@@ -3049,24 +3053,26 @@ class CoreHostChartTest(unittest.TestCase):
                     text=True,
                 ).strip()
                 tofu_bin = str(pathlib.Path(tc_dir) / "bin" / "tofu")
-            sim_block_m = re.search(
-                r"(^\s*core_sim_mode_valid\s*=.*?^\s*core_has_sim_clock_call\s*=.*?\]\)\))",
+            pin_block_m = re.search(
+                r"(^\s*kernel_schema_pin_valid\s*=.*?^\s*core_has_sim_clock_call\s*=.*?\]\)\))",
                 host_tf,
                 re.M | re.S,
             )
-            self.assertIsNotNone(sim_block_m, "failed to extract core_sim_mode locals block from infra/cell-addons/host.tf")
+            self.assertIsNotNone(pin_block_m, "failed to extract kernel_schema_pin_valid..core_has_sim_clock_call locals block from infra/cell-addons/host.tf")
             hcl_dir = tmp_path / "hcl-sim"
             hcl_dir.mkdir()
             (hcl_dir / "main.tf").write_text(
                 'variable "standalone" { type = bool }\n'
-                'variable "clock_supported" { type = bool }\n'
+                'variable "schema_file" { type = string }\n'
+                'variable "pin_file" { type = string }\n'
                 'variable "spec_yaml" { type = string }\n'
                 "locals {\n"
-                "  standalone = var.standalone\n"
-                "  spec       = yamldecode(var.spec_yaml)\n"
-                "  has_core   = local.standalone && try(local.spec.core, null) != null\n"
-                "  kernel_supports_clock_mode = var.clock_supported\n"
-                f"{sim_block_m.group(1)}\n"
+                "  standalone         = var.standalone\n"
+                "  spec               = yamldecode(var.spec_yaml)\n"
+                "  has_core           = local.standalone && try(local.spec.core, null) != null\n"
+                "  kernel_pin_doc     = jsondecode(file(var.pin_file))\n"
+                "  kernel_schema_file = var.schema_file\n"
+                f"{pin_block_m.group(1)}\n"
                 "  derived = merge(\n"
                 '    { registry = "r", wegwerf = false, wurzelEintraege = ["a/b"] },\n'
                 "    local.kernel_supports_clock_mode ? { kernelSupportsClockMode = true } : {},\n"
@@ -3074,6 +3080,9 @@ class CoreHostChartTest(unittest.TestCase):
                 "}\n"
                 'output "res" {\n'
                 "  value = {\n"
+                "    pin_valid      = local.kernel_schema_pin_valid\n"
+                "    cm_consistent  = local.kernel_clock_mode_schema_consistent\n"
+                "    cm_supported   = local.kernel_supports_clock_mode\n"
                 "    sim_valid      = local.core_sim_mode_valid\n"
                 "    sim_mode       = local.core_sim_mode\n"
                 "    ops_valid      = local.core_operator_calls_list_valid\n"
@@ -3089,16 +3098,40 @@ class CoreHostChartTest(unittest.TestCase):
             tf_env.pop("TF_WORKSPACE", None)
             tf_env.pop("TF_DATA_DIR", None)
             subprocess.run([tofu_bin, "init", "-input=false", "-no-color"], cwd=hcl_dir, env=tf_env, check=True, capture_output=True)
-            for label, clock_sup, spec_obj, want in (
-                ("prod-sim-true", True, {"typ": "prod", "core": {"simMode": True}}, {"sim_valid": False, "sim_mode": True, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
-                ("prod-sim-false", False, {"typ": "prod", "core": {"simMode": False}}, {"sim_valid": True, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": False, "derived_cm_val": None, "derived_weg": False}),
-                ("exp-sim-true", True, {"typ": "exp", "core": {"simMode": True}}, {"sim_valid": True, "sim_mode": True, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
-                ("bau-sim-true", True, {"typ": "bau", "core": {"simMode": True}}, {"sim_valid": True, "sim_mode": True, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
-                ("exp-sim-string-true", True, {"typ": "exp", "core": {"simMode": "true"}}, {"sim_valid": False, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
-                ("exp-sim-null", True, {"typ": "exp", "core": {"simMode": None}}, {"sim_valid": False, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
+
+            base_pin = json.loads((KERNEL_CONTRACT_DIR / "PIN.json").read_text(encoding="utf-8"))
+            def write_tf_contract(stem, schema_obj, sha_override=None):
+                sp = hcl_dir / f"{stem}.schema.json"
+                pp = hcl_dir / f"{stem}.pin.json"
+                raw = json.dumps(schema_obj).encode("utf-8")
+                sp.write_bytes(raw)
+                sha = sha_override if sha_override is not None else hashlib.sha256(raw).hexdigest()
+                pp.write_text(json.dumps({**base_pin, "files": {**base_pin["files"], "values.schema.json": sha}}), encoding="utf-8")
+                return str(sp), str(pp)
+
+            legacy_pair = write_tf_contract("legacy", legacy_no_clock)
+            n61_pair = write_tf_contract("n61", ext_schema)
+            tampered_pair = write_tf_contract("tampered", ext_schema, sha_override="0" * 64)
+            partial_typ = copy.deepcopy(legacy_no_clock)
+            partial_typ["properties"]["installation"]["properties"]["typ"] = {"type": "string", "enum": ["prod", "bau", "exp"]}
+            partial_typ_pair = write_tf_contract("partial-typ", partial_typ)
+            partial_cm = copy.deepcopy(legacy_no_clock)
+            partial_cm["properties"]["installation"]["properties"]["clockMode"] = {"type": "string", "enum": ["system", "sim"]}
+            partial_cm_pair = write_tf_contract("partial-cm", partial_cm)
+
+            for label, (s_file, p_file), spec_obj, want in (
+                ("prod-sim-true", n61_pair, {"typ": "prod", "core": {"simMode": True}}, {"pin_valid": True, "cm_consistent": True, "cm_supported": True, "sim_valid": False, "sim_mode": True, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
+                ("prod-sim-false-legacy", legacy_pair, {"typ": "prod", "core": {"simMode": False}}, {"pin_valid": True, "cm_consistent": True, "cm_supported": False, "sim_valid": True, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": False, "derived_cm_val": None, "derived_weg": False}),
+                ("exp-sim-true", n61_pair, {"typ": "exp", "core": {"simMode": True}}, {"pin_valid": True, "cm_consistent": True, "cm_supported": True, "sim_valid": True, "sim_mode": True, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
+                ("bau-sim-true", n61_pair, {"typ": "bau", "core": {"simMode": True}}, {"pin_valid": True, "cm_consistent": True, "cm_supported": True, "sim_valid": True, "sim_mode": True, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
+                ("exp-sim-string-true", n61_pair, {"typ": "exp", "core": {"simMode": "true"}}, {"pin_valid": True, "cm_consistent": True, "cm_supported": True, "sim_valid": False, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
+                ("exp-sim-null", n61_pair, {"typ": "exp", "core": {"simMode": None}}, {"pin_valid": True, "cm_consistent": True, "cm_supported": True, "sim_valid": False, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
+                ("tampered-pin-sha", tampered_pair, {"typ": "prod", "core": {"simMode": False}}, {"pin_valid": False, "cm_consistent": True, "cm_supported": False, "sim_valid": True, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": False, "derived_cm_val": None, "derived_weg": False}),
+                ("partial-typ-only", partial_typ_pair, {"typ": "prod", "core": {"simMode": False}}, {"pin_valid": True, "cm_consistent": False, "cm_supported": False, "sim_valid": True, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": False, "derived_cm_val": None, "derived_weg": False}),
+                ("partial-clockmode-only", partial_cm_pair, {"typ": "prod", "core": {"simMode": False}}, {"pin_valid": True, "cm_consistent": False, "cm_supported": False, "sim_valid": True, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": False, "derived_cm_val": None, "derived_weg": False}),
                 (
                     "mixed-operator-calls-with-sim-clock",
-                    True,
+                    n61_pair,
                     {
                         "typ": "exp",
                         "core": {
@@ -3109,18 +3142,18 @@ class CoreHostChartTest(unittest.TestCase):
                             ],
                         },
                     },
-                    {"sim_valid": True, "sim_mode": True, "ops_valid": True, "has_sim_clock": True, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False},
+                    {"pin_valid": True, "cm_consistent": True, "cm_supported": True, "sim_valid": True, "sim_mode": True, "ops_valid": True, "has_sim_clock": True, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False},
                 ),
                 (
                     "malformed-operator-calls-with-sim-clock",
-                    True,
+                    n61_pair,
                     {"typ": "prod", "core": {"operatorCalls": [{}, {"subject": "spiffe://x/ops/b", "call": "sim-clock"}]}},
-                    {"sim_valid": True, "sim_mode": False, "ops_valid": False, "has_sim_clock": True, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False},
+                    {"pin_valid": True, "cm_consistent": True, "cm_supported": True, "sim_valid": True, "sim_mode": False, "ops_valid": False, "has_sim_clock": True, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False},
                 ),
             ):
                 tfvars = hcl_dir / f"{label}.tfvars.json"
                 tfvars.write_text(
-                    json.dumps({"standalone": True, "clock_supported": clock_sup, "spec_yaml": yaml.safe_dump(spec_obj)}),
+                    json.dumps({"standalone": True, "schema_file": s_file, "pin_file": p_file, "spec_yaml": yaml.safe_dump(spec_obj)}),
                     encoding="utf-8",
                 )
                 subprocess.run(
@@ -3139,6 +3172,8 @@ class CoreHostChartTest(unittest.TestCase):
             ("unknown-typ-schema", "typ", False, lambda c: c["spec"].update(typ="staging")),
             ("unknown-typ-tpl", "must be one of bau, exp, prod", True, lambda c: c["spec"].update(typ="staging")),
             ("non-bool-derived-cm-tpl", "derived.kernelSupportsClockMode must be a boolean", True, lambda c: c.update(derived={"kernelSupportsClockMode": "true"})),
+            ("sim-mode-with-derived-cm-false", "refused when derived.kernelSupportsClockMode is false", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=True), c.update(derived={"kernelSupportsClockMode": False}))),
+            ("sim-mode-with-derived-cm-false-tpl", "refused when derived.kernelSupportsClockMode is false", True, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=True), c.update(derived={"kernelSupportsClockMode": False}))),
             ("sim-clock-prod-schema", "/spec/core/operatorCalls/0/call", False, lambda c: (c["spec"].update(typ="prod"), c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/ops/sim", "call": "sim-clock"}]))),
             ("sim-clock-prod-tpl", "(sim-clock) is forbidden when spec.typ is 'prod' (C11)", True, lambda c: (c["spec"].update(typ="prod"), c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/ops/sim", "call": "sim-clock"}]))),
             ("sim-clock-without-sim-mode", "(sim-clock) requires spec.core.simMode: true", False, lambda c: (c["spec"].update(typ="exp"), c["spec"]["core"].update(simMode=False, operatorCalls=[{"subject": "spiffe://nordwind.example.org/ops/sim", "call": "sim-clock"}]))),
