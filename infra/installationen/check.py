@@ -636,7 +636,7 @@ def kernel_schema_supports_installation_authority(schema_path=None):
 
 
 def kernel_contract_integrity_findings(schema_path=None, pin_path=None):
-    """Verify pinned nexus-kernel values.schema.json matches PIN.json SHA-256 and never defines a partial N61 clock contract."""
+    """Verify pinned nexus-kernel values.schema.json matches PIN.json SHA-256 and never defines a partial or non-object N61 clock contract."""
     s_path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
     p_path = KERNEL_PIN if pin_path is None else pathlib.Path(pin_path)
     out = []
@@ -650,18 +650,22 @@ def kernel_contract_integrity_findings(schema_path=None, pin_path=None):
         )
     schema = json.loads(raw_schema.decode("utf-8"))
     inst_props = dig(schema, "properties", "installation", "properties")
-    has_typ = isinstance(dig(inst_props, "typ"), dict)
-    has_clock_mode = isinstance(dig(inst_props, "clockMode"), dict)
-    if has_typ != has_clock_mode:
+    has_typ_key = isinstance(inst_props, dict) and "typ" in inst_props
+    has_clock_mode_key = isinstance(inst_props, dict) and "clockMode" in inst_props
+    if has_typ_key != has_clock_mode_key:
         out.append(
             "kernel-contract: values.schema.json defines only one of installation.typ and installation.clockMode "
             "(partial N61 contract is refused fail-closed)"
+        )
+    elif has_typ_key and (not isinstance(inst_props["typ"], dict) or not isinstance(inst_props["clockMode"], dict)):
+        out.append(
+            "kernel-contract: values.schema.json installation.typ and installation.clockMode must be JSON Schema objects"
         )
     return out
 
 
 def kernel_schema_supports_clock_mode(schema_path=None, pin_path=None):
-    """True once the verified pinned nexus-kernel values.schema.json defines both installation.typ and installation.clockMode (N61)."""
+    """True once the verified pinned nexus-kernel values.schema.json defines object schemas for both installation.typ and installation.clockMode (N61)."""
     if kernel_contract_integrity_findings(schema_path=schema_path, pin_path=pin_path):
         return False
     path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
@@ -1061,16 +1065,24 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     stream_exact=stream_exact, adapter_exact=adapter_exact, adapter_prefix=adapter_prefix,
                 )
                 if isinstance(entry, dict) and isinstance(entry.get("subject"), str) and isinstance(entry.get("call"), str):
-                    norm_key = (
-                        entry["subject"],
-                        entry["call"],
-                        entry.get("capability", ""),
-                        entry.get("objectType", ""),
-                        tuple(entry["tasks"]) if isinstance(entry.get("tasks"), list) else (),
-                    )
-                    if norm_key in seen_inst_calls:
-                        out.append(f"{name}: spec.core.operatorCalls[{idx}] duplicates an existing installationCalls entry ({entry['subject']!r}, {entry['call']!r})")
-                    seen_inst_calls.add(norm_key)
+                    raw_cap = entry.get("capability", "")
+                    raw_obj = entry.get("objectType", "")
+                    raw_tasks = entry.get("tasks")
+                    if (
+                        isinstance(raw_cap, str)
+                        and isinstance(raw_obj, str)
+                        and (raw_tasks is None or (isinstance(raw_tasks, list) and all(isinstance(t, str) for t in raw_tasks)))
+                    ):
+                        norm_key = (
+                            entry["subject"],
+                            entry["call"],
+                            raw_cap,
+                            raw_obj,
+                            tuple(raw_tasks) if raw_tasks is not None else (),
+                        )
+                        if norm_key in seen_inst_calls:
+                            out.append(f"{name}: spec.core.operatorCalls[{idx}] duplicates an existing installationCalls entry ({entry['subject']!r}, {entry['call']!r})")
+                        seen_inst_calls.add(norm_key)
         gate = core.get("gate")
         if isinstance(gate, dict):
             gate_rules = gate.get("rules")

@@ -2811,7 +2811,7 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn("installationAuthority", dis_vals)
             self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, kernel_schema, kernel_defaults, expect_installation_authority=False), [])
             self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, ext_schema, kernel_defaults, expect_installation_authority=False), [])
-            # SF2 + #380 Nit: empty installationAuthority: {} or unexpected installationAuthority under a pre-N21b schema fails loudly.
+            # Empty installationAuthority: {} or unexpected installationAuthority under a pre-N21b schema fails loudly.
             legacy_kernel_schema = copy.deepcopy(kernel_schema)
             legacy_kernel_schema["properties"].pop("installationAuthority", None)
             self.assertTrue(
@@ -3033,8 +3033,8 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn("NEXUS_CLOCK_MODE", prod_env)
             self.assertEqual(json.loads(k_prod_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])["installation_typ"], "prod")
 
-            # 4) Offline OpenTofu evaluation of infra/cell-addons/host.tf exact NIAC-3 locals, PIN SHA-256 / partial-schema
-            #    integrity checks (MF1), and derived merge.
+            # 4) Offline OpenTofu evaluation of infra/cell-addons/host.tf exact NIAC-3 locals, PIN SHA-256 / partial &
+            #    non-object schema integrity checks, and derived merge.
             host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
             for snippet in (
                 "local.kernel_schema_pin_valid",
@@ -3118,6 +3118,13 @@ class CoreHostChartTest(unittest.TestCase):
             partial_cm = copy.deepcopy(legacy_no_clock)
             partial_cm["properties"]["installation"]["properties"]["clockMode"] = {"type": "string", "enum": ["system", "sim"]}
             partial_cm_pair = write_tf_contract("partial-cm", partial_cm)
+            bool_partial = copy.deepcopy(legacy_no_clock)
+            bool_partial["properties"]["installation"]["properties"]["typ"] = True
+            bool_partial_pair = write_tf_contract("bool-partial", bool_partial)
+            bool_both = copy.deepcopy(legacy_no_clock)
+            bool_both["properties"]["installation"]["properties"]["typ"] = True
+            bool_both["properties"]["installation"]["properties"]["clockMode"] = True
+            bool_both_pair = write_tf_contract("bool-both", bool_both)
 
             for label, (s_file, p_file), spec_obj, want in (
                 ("prod-sim-true", n61_pair, {"typ": "prod", "core": {"simMode": True}}, {"pin_valid": True, "cm_consistent": True, "cm_supported": True, "sim_valid": False, "sim_mode": True, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": True, "derived_cm_val": True, "derived_weg": False}),
@@ -3129,6 +3136,8 @@ class CoreHostChartTest(unittest.TestCase):
                 ("tampered-pin-sha", tampered_pair, {"typ": "prod", "core": {"simMode": False}}, {"pin_valid": False, "cm_consistent": True, "cm_supported": False, "sim_valid": True, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": False, "derived_cm_val": None, "derived_weg": False}),
                 ("partial-typ-only", partial_typ_pair, {"typ": "prod", "core": {"simMode": False}}, {"pin_valid": True, "cm_consistent": False, "cm_supported": False, "sim_valid": True, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": False, "derived_cm_val": None, "derived_weg": False}),
                 ("partial-clockmode-only", partial_cm_pair, {"typ": "prod", "core": {"simMode": False}}, {"pin_valid": True, "cm_consistent": False, "cm_supported": False, "sim_valid": True, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": False, "derived_cm_val": None, "derived_weg": False}),
+                ("bool-partial-typ-only", bool_partial_pair, {"typ": "prod", "core": {"simMode": False}}, {"pin_valid": True, "cm_consistent": False, "cm_supported": False, "sim_valid": True, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": False, "derived_cm_val": None, "derived_weg": False}),
+                ("bool-both-non-object", bool_both_pair, {"typ": "prod", "core": {"simMode": False}}, {"pin_valid": True, "cm_consistent": False, "cm_supported": False, "sim_valid": True, "sim_mode": False, "ops_valid": True, "has_sim_clock": False, "derived_has_cm": False, "derived_cm_val": None, "derived_weg": False}),
                 (
                     "mixed-operator-calls-with-sim-clock",
                     n61_pair,

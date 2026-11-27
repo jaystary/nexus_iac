@@ -98,10 +98,13 @@ locals {
   kernel_schema_pin_valid                = try(filesha256(local.kernel_schema_file) == local.kernel_pin_doc.files["values.schema.json"], false)
   kernel_contract_schema                 = jsondecode(file(local.kernel_schema_file))
   kernel_supports_installation_authority = try(local.kernel_contract_schema.properties.installationAuthority, null) != null
-  kernel_schema_has_typ                  = try(local.kernel_contract_schema.properties.installation.properties.typ, null) != null
-  kernel_schema_has_clock_mode           = try(local.kernel_contract_schema.properties.installation.properties.clockMode, null) != null
-  kernel_clock_mode_schema_consistent    = local.kernel_schema_has_typ == local.kernel_schema_has_clock_mode
-  kernel_supports_clock_mode             = local.kernel_schema_pin_valid && local.kernel_clock_mode_schema_consistent && local.kernel_schema_has_typ && local.kernel_schema_has_clock_mode
+  kernel_inst_props                      = try(local.kernel_contract_schema.properties.installation.properties, {})
+  kernel_schema_has_typ_key              = try(contains(keys(local.kernel_inst_props), "typ"), false)
+  kernel_schema_has_clock_mode_key       = try(contains(keys(local.kernel_inst_props), "clockMode"), false)
+  kernel_schema_typ_is_object            = local.kernel_schema_has_typ_key && can(keys(local.kernel_inst_props["typ"]))
+  kernel_schema_clock_mode_is_object     = local.kernel_schema_has_clock_mode_key && can(keys(local.kernel_inst_props["clockMode"]))
+  kernel_clock_mode_schema_consistent    = (local.kernel_schema_has_typ_key == local.kernel_schema_has_clock_mode_key) && (!local.kernel_schema_has_typ_key || (local.kernel_schema_typ_is_object && local.kernel_schema_clock_mode_is_object))
+  kernel_supports_clock_mode             = local.kernel_schema_pin_valid && local.kernel_clock_mode_schema_consistent && local.kernel_schema_typ_is_object && local.kernel_schema_clock_mode_is_object
   core_sim_mode_valid = (
     try(local.spec.core, null) == null ||
     !contains(try(keys(local.spec.core), []), "simMode") ||
@@ -451,7 +454,7 @@ resource "helm_release" "host" {
     }
     precondition {
       condition     = local.kernel_clock_mode_schema_consistent
-      error_message = "infra/host/chart/ci/kernel-contract/values.schema.json defines only one of installation.typ and installation.clockMode (partial N61 contract is refused fail-closed)."
+      error_message = "infra/host/chart/ci/kernel-contract/values.schema.json defines a partial or non-object installation.typ / installation.clockMode contract (refused fail-closed)."
     }
     precondition {
       condition     = local.core_sim_mode_valid
