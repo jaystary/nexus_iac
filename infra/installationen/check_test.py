@@ -582,11 +582,11 @@ class CoreKeys(unittest.TestCase):
             redigest(spec["core"])
         self.assertEqual(findings(valid_rule_release_key), [])
 
-        # Scoped rule-release key IDs (e.g. key:regelautor/<team>-1, Issue #131) carry ':' and '/'.
+        # Scoped rule-release key IDs (e.g. key:<scope>/<name>, Issue #131) carry ':' and '/'.
         def valid_scoped_rule_release_key(spec):
             spec["core"] = sample_core()
             spec["core"]["keyList"]["list"]["keys"].append({
-                "id": "key:regelautor/fachbereich-betrieb-1",
+                "id": "key:release-author/team-a-1",
                 "scheme": "ed25519",
                 "public": "3" * 64,
                 "kinds": ["rule-release"],
@@ -595,7 +595,7 @@ class CoreKeys(unittest.TestCase):
             redigest(spec["core"])
         self.assertEqual(findings(valid_scoped_rule_release_key), [])
 
-        for bad_id in (":leading-colon", "/leading-slash", "trailing-slash/", "trailing-colon:", "has space"):
+        for bad_id in (":leading-colon", "/leading-slash", "trailing-slash/", "trailing-colon:", "has space", "key:a/../b", "key:a//b", "key:a/./b", "key::double"):
             def invalid_key_id(spec, kid=bad_id):
                 spec["core"] = sample_core()
                 spec["core"]["keyList"]["list"]["keys"][0]["id"] = kid
