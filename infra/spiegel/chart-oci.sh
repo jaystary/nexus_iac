@@ -16,7 +16,7 @@ archive=
 region=
 if [[ $# == 2 && $1 == --archive=?* ]]; then
   archive=${1#--archive=}
-elif [[ $# != 2 || ! $1 =~ ^[0-9]{12}\.dkr\.ecr\.([a-z]{2}(-[a-z]+)+-[0-9]+)\.amazonaws\.com(/[a-z0-9][a-z0-9._-]*)*$ ]]; then
+elif [[ $# != 2 || ! $1 =~ ^[0-9]{12}\.dkr\.ecr\.([a-z]{2}(-[a-z]+)+-[0-9]+)\.amazonaws\.com(/[a-z0-9]+([._-][a-z0-9]+)*)*$ ]]; then
   echo "$usage" >&2
   exit 2
 else
@@ -112,6 +112,24 @@ built=$(crane digest "$local_ref")
 [[ $built == "$digest" ]] || { echo "chart-oci: built digest differs from the catalog pin $digest; stopping" >&2; exit 1; }
 
 aws ecr get-login-password --region "$region" | crane auth login "${registry%%/*}" -u AWS --password-stdin >/dev/null
-if [[ $(crane digest "$dst" 2>/dev/null || true) != "$digest" ]]; then crane copy "$local_ref" "$dst"; fi
-[[ $(crane digest "$dst") == "$digest" ]] || { echo "chart-oci: digest mismatch for $dst" >&2; exit 1; }
+err="$work/crane-digest.err"
+if current=$(crane digest "$dst" 2>"$err"); then
+  if [[ $current != "$digest" ]]; then
+    echo "chart-oci: immutable target $dst already exists with digest $current (expected $digest)" >&2
+    exit 1
+  fi
+else
+  rc=$?
+  errmsg=$(cat "$err")
+  case "$errmsg" in
+    *MANIFEST_UNKNOWN*) ;;
+    *)
+      echo "chart-oci: crane digest $dst failed (exit $rc): $errmsg" >&2
+      exit 1
+      ;;
+  esac
+  crane copy "$local_ref" "$dst"
+fi
+verified=$(crane digest "$dst")
+[[ $verified == "$digest" ]] || { echo "chart-oci: digest mismatch for $dst (got $verified, expected $digest)" >&2; exit 1; }
 echo "mirrored $dst@$digest"

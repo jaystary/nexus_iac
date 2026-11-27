@@ -11,13 +11,19 @@ phases:
     commands:
       - |
         set -euo pipefail
+        set -f
         [ "$(printf '%s\n' "$LISTE" "$CRANE_URL" "$CRANE_SHA256" | sha256sum | cut -c1-64)" = "${ERWARTET:-}" ] \
           || { echo "spiegel: the project holds another list or crane than this checkout; apply infra/cell from it first" >&2; exit 1; }
-        [ -n "${LISTE:-}" ] || { echo "spiegel: LISTE is empty" >&2; exit 1; }
-        targets=$(printf '%s\n' $LISTE | sed 's/@.*//')
+        IFS=$' \t\n' read -r -d '' -a items < <(printf '%s\0' "${LISTE:-}")
+        [ "${#items[@]}" -gt 0 ] || { echo "spiegel: LISTE is empty" >&2; exit 1; }
+        pin_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(/[a-z0-9]+([._-][a-z0-9]+)*)+:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}$'
+        for item in "${items[@]}"; do
+          [[ $item =~ $pin_re ]] || { echo "spiegel: invalid mirror entry in LISTE: $item" >&2; exit 1; }
+        done
+        targets=$(printf '%s\n' "${items[@]}" | sed 's/@.*//')
         [ "$(printf '%s\n' "$targets" | wc -l)" -eq "$(printf '%s\n' "$targets" | sort -u | wc -l)" ] \
           || { echo "spiegel: duplicate mirror target in LISTE; refusing copy" >&2; exit 1; }
-        digests=$(printf '%s\n' $LISTE | sed 's/:[^:/]*@/@/')
+        digests=$(printf '%s\n' "${items[@]}" | sed 's/:[^:/]*@/@/')
         [ "$(printf '%s\n' "$digests" | wc -l)" -eq "$(printf '%s\n' "$digests" | sort -u | wc -l)" ] \
           || { echo "spiegel: duplicate mirror digest in LISTE; refusing copy" >&2; exit 1; }
         curl --fail --silent --show-error --location --output /tmp/crane.tgz "$CRANE_URL"
@@ -28,14 +34,37 @@ phases:
         trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
         aws ecr get-login-password --region "$AWS_REGION" | crane auth login "${REGISTRY%%/*}" -u AWS --password-stdin
         kopie() {
+          set -euo pipefail
           local src=$1 digest=${1##*@} dst="$REGISTRY/spiegel/${1%@*}"
-          if [ "$(crane digest "$dst" 2>/dev/null || true)" = "$digest" ]; then echo "present $dst"; return; fi
+          local current errmsg rc=0
+          crane_err=$(mktemp /tmp/spiegel-crane.XXXXXX)
+          trap 'rm -f -- "${crane_err:-}"' EXIT
+          if current=$(crane digest "$dst" 2>"$crane_err"); then
+            if [ "$current" = "$digest" ]; then
+              echo "present $dst"
+              return 0
+            fi
+            echo "spiegel: immutable target $dst already exists with digest $current (expected $digest)" >&2
+            return 1
+          else
+            rc=$?
+          fi
+          errmsg=$(cat "$crane_err")
+          case "$errmsg" in
+            *MANIFEST_UNKNOWN*) ;;
+            *)
+              echo "spiegel: crane digest $dst failed (exit $rc): $errmsg" >&2
+              return 1
+              ;;
+          esac
           crane copy "$src" "$dst"
-          [ "$(crane digest "$dst")" = "$digest" ] || { echo "digest mismatch for $dst" >&2; return 1; }
+          local verified
+          verified=$(crane digest "$dst")
+          [ "$verified" = "$digest" ] || { echo "digest mismatch for $dst (got $verified, expected $digest)" >&2; return 1; }
           echo "copied  $dst"
         }
         export -f kopie
         export REGISTRY
         start=$(date +%s)
-        printf '%s\n' $LISTE | xargs -P "$PARALLEL" -n 1 bash -c 'kopie "$0"'
-        echo "spiegel: $(wc -w <<<"$LISTE") lines in $(( $(date +%s) - start )) s"
+        printf '%s\0' "${items[@]}" | xargs -0 -P "$PARALLEL" -n 1 bash -euo pipefail -c 'kopie "$0"'
+        echo "spiegel: ${#items[@]} lines in $(( $(date +%s) - start )) s"

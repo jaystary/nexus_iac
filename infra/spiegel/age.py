@@ -111,7 +111,11 @@ def release_time_ceiling(value):
     return instant
 
 
-PIN_RE = re.compile(r"^([^@\s]+):([^:/@\s]+)@sha256:[0-9a-f]{64}$")
+PIN_RE = re.compile(
+    r"^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+"
+    r"(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+)"
+    r":([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})@sha256:[0-9a-f]{64}$"
+)
 
 
 def check(catalog, now):
@@ -178,7 +182,8 @@ def main():
         raise ValueError("A bounded regular mirror catalog is required")
     catalog = path.read_text(encoding="utf-8")
     check(catalog, datetime.datetime.now(datetime.timezone.utc))
-    print(catalog, end="" if catalog.endswith("\n") else "\n")
+    normalized = "\n".join(line.strip() for line in catalog.splitlines()) + "\n"
+    print(normalized, end="")
 
 
 if __name__ == "__main__":
