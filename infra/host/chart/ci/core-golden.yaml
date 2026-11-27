@@ -68967,6 +68967,8 @@ spec:
             workspace-memory: mib-s
             workspace-own-node: node-s
             workspace-storage: gib-h
+        installationAuthority:
+          start: []
         installationCalls: []
         migration:
           deadlineSeconds: 300

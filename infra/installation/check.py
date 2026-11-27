@@ -641,8 +641,9 @@ class InstallationRootTests(unittest.TestCase):
             self.assertEqual(empty_adapters_cfg["declared"], [])
             self.assertEqual(empty_adapters_cfg["nodeSelector"], {"eks.amazonaws.com/nodegroup": "system-ondemand"})
 
-            # M1 regression guard: mixing a plain {name, port} adapter with a kind: schema-pg-rds adapter (carrying rds)
-            # must render cleanly through Terragrunt + OpenTofu without coalesce() heterogeneous-tuple failure.
+            # M1 + MF-2 regression guard: mixing a plain {name, port} adapter with a kind: schema-pg-rds adapter (carrying rds)
+            # renders cleanly through Terragrunt + OpenTofu without coalesce() heterogeneous-tuple failure, forwards
+            # declared[].kind when the pinned layer schema defines it, and omits kind cleanly against pre-kind schemas.
             mixed_manifest = copy.deepcopy(manifest)
             mixed_manifest["spec"]["core"]["adapters"] = [
                 {"name": "bestand-adapter", "port": 8443},
@@ -658,12 +659,28 @@ class InstallationRootTests(unittest.TestCase):
                     },
                 },
             ]
-            rc_m, rendered_m, err_m = render_with_tofu(self.tofu, self._render_manifest_inputs(mixed_manifest))
+            mixed_inputs = self._render_manifest_inputs(mixed_manifest)
+            rc_m, rendered_m, err_m = render_with_tofu(self.tofu, mixed_inputs)
             self.assertEqual(rc_m, 0, err_m)
             jv_m_rc, jv_m_out = jv_validate(self.jv, w1_schema, rendered_m)
             self.assertEqual(jv_m_rc, 0, jv_m_out)
             self.assertEqual(
                 yaml.safe_load(rendered_m)["installation"]["core"]["adapters"]["declared"],
+                [
+                    {"name": "bestand-adapter", "port": 8443},
+                    {"name": "enterprise-store", "port": 9444, "kind": "schema-pg-rds"},
+                ],
+            )
+            pre_kind_schema_doc = copy.deepcopy(json.loads(SCHEMA_FILE.read_text(encoding="utf-8")))
+            pre_kind_schema_doc["$defs"]["coreAdapterDeclared"]["properties"].pop("kind", None)
+            pre_kind_schema = tmp_path / "installation-pre-adapter-kind.schema.json"
+            pre_kind_schema.write_text(json.dumps(pre_kind_schema_doc), encoding="utf-8")
+            rc_pk, rendered_pk, err_pk = render_with_tofu(self.tofu, dict(mixed_inputs, schema_path=str(pre_kind_schema)))
+            self.assertEqual(rc_pk, 0, err_pk)
+            jv_pk_rc, jv_pk_out = jv_validate(self.jv, pre_kind_schema, rendered_pk)
+            self.assertEqual(jv_pk_rc, 0, jv_pk_out)
+            self.assertEqual(
+                yaml.safe_load(rendered_pk)["installation"]["core"]["adapters"]["declared"],
                 [
                     {"name": "bestand-adapter", "port": 8443},
                     {"name": "enterprise-store", "port": 9444},
@@ -674,6 +691,7 @@ class InstallationRootTests(unittest.TestCase):
         bad_cases = (
             ("missing-adapter-chart", lambda inp: inp["core"].update(adapterChart=None), "core.adapters"),
             ("zero-adapter-chart-digest", lambda inp: inp["core"].update(adapterChart={"version": "0.1.0", "digest": "sha256:" + "0" * 64}), "core.adapters"),
+            ("invalid-adapter-kind", lambda inp: inp["core"].update(adapters=[{"name": "bestand-adapter", "port": 8443, "kind": "bogus"}]), "core.adapters"),
             ("dup-adapter-name", lambda inp: inp["core"].update(adapters=[{"name": "bestand-adapter", "port": 8443}, {"name": "bestand-adapter", "port": 9444}]), "core.adapters"),
             ("low-port", lambda inp: inp["core"].update(adapters=[{"name": "bestand-adapter", "port": 443}]), "core.adapters"),
             ("float-port", lambda inp: inp["core"].update(adapters=[{"name": "bestand-adapter", "port": 8443.5}]), "core.adapters"),
@@ -735,7 +753,7 @@ class InstallationRootTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="nw-inst-sched-") as tmp:
             tmp_path = pathlib.Path(tmp)
-            # Explicit fixed pre-WS#154 schema fixture (SF1: independent of live PIN.json bumps).
+            # Explicit fixed pre-scheduler/pre-internal-gateway schema fixture (independent of live PIN.json bumps).
             old_schema_doc = copy.deepcopy(json.loads(SCHEMA_FILE.read_text(encoding="utf-8")))
             old_core_props = old_schema_doc["properties"]["installation"]["properties"]["core"]["properties"]
             old_core_props.pop("schedulerRuntime", None)
@@ -743,10 +761,10 @@ class InstallationRootTests(unittest.TestCase):
             old_gw_props = old_schema_doc["$defs"]["coreGatewayEndpoint"]["properties"]
             for k in ("internalGatewayName", "internalPort", "internalMaxRequestBytes", "internalAccessLogCollector"):
                 old_gw_props.pop(k, None)
-            old_schema = tmp_path / "installation-pre-ws154.schema.json"
+            old_schema = tmp_path / "installation-pre-schedulers.schema.json"
             old_schema.write_text(json.dumps(old_schema_doc), encoding="utf-8")
 
-            # Against pre-WS#154 schema: internalGatewayName is NOT emitted (zero drift), while schedulers are refused by jv.
+            # Against pre-scheduler schema: internalGatewayName is NOT emitted (zero drift), while schedulers are refused by jv.
             rc_old, rendered_old, err_old = render_with_tofu(self.tofu, dict(inputs, schema_path=str(old_schema)))
             self.assertEqual(rc_old, 0, err_old)
             self.assertNotIn("nordwind", rendered_old)
@@ -757,7 +775,7 @@ class InstallationRootTests(unittest.TestCase):
             self.assertNotEqual(jv_pin_rc, 0)
             self.assertIn("scheduler", jv_pin_out)
 
-            # Against live pinned WS#154+ schema (SCHEMA_FILE): emits internalGatewayName/internalPort/
+            # Against live pinned schema (SCHEMA_FILE): emits internalGatewayName/internalPort/
             # internalMaxRequestBytes/internalAccessLogCollector alongside schedulerRuntime + schedulers and validates cleanly with jv.
             rc, rendered, err = render_with_tofu(self.tofu, inputs)
             self.assertEqual(rc, 0, err)

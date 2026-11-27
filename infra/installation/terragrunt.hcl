@@ -99,7 +99,7 @@ inputs = {
     maxRequestBytes = try(local.spec.core.models.maxRequestBytes, null)
     usageKinds      = local.spec.core.usageKinds
     adapterChart   = try(local.spec.core.adapterChart, null)
-    adapters       = [for a in try([for x in local.spec.core.adapters : x], []) : { name = a.name, port = a.port }]
+    adapters       = [for a in try([for x in local.spec.core.adapters : x], []) : { name = a.name, port = a.port, kind = try(a.kind, null) }]
     schedulerChart = try(local.spec.core.schedulerChart, null)
     schedulers = [
       for s in try([for x in local.spec.core.schedulers : x], []) : {

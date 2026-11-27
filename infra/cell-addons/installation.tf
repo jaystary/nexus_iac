@@ -28,6 +28,12 @@ locals {
     )
   )
 
+  # kind: schema-pg-rds requires charts/adapter >= 0.2.0 built at the pinned layer commit (even without schedulers).
+  enterprise_adapter_chart_pin_valid = !local.has_enterprise_db || (
+    local.adapter_chart != null &&
+    try(can(regex("^(?:[1-9][0-9]*\\.[0-9]+\\.[0-9]+|0\\.(?:[2-9]|[1-9][0-9]+)\\.[0-9]+)-${substr(local.layer_pin_commit, 0, 7)}$", local.adapter_chart.version)), false)
+  )
+
   scheduler_pin_valid = !local.core_schedulers_list_valid ? false : (
     length(local.core_schedulers) == 0 && local.scheduler_chart == null
     ? true
@@ -249,6 +255,10 @@ resource "helm_release" "installation" {
     precondition {
       condition     = length(local.core_schedulers) == 0 || local.adapter_chart == null || try(endswith(local.adapter_chart.version, "-${substr(local.layer_pin_commit, 0, 7)}"), false)
       error_message = "spec.core.adapterChart.version must end with -<first 7 hex of the PIN.json commit> whenever spec.core.schedulers is non-empty so charts/adapter matches the pinned scheduler-aware layer commit."
+    }
+    precondition {
+      condition     = local.enterprise_adapter_chart_pin_valid
+      error_message = "spec.core.adapterChart.version must be >= 0.2.0 and end with -<first 7 hex of the PIN.json commit> whenever spec.core.adapters declares kind: schema-pg-rds so charts/adapter supports the RDS runtime profile."
     }
     precondition {
       condition     = local.scheduler_pin_valid

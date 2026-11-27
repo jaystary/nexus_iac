@@ -242,7 +242,8 @@ def audit_values_object_against_kernel_schema(
     vals, schema, defaults_yaml=None, expect_installation_authority=False, expect_clock_mode=None,
 ):
     """Return findings if any schema/default member is neither pinned in valuesObject nor explicitly unwritten.
-    installationAuthority.* is conditionally pinned strictly when active non-stream schedulers exist;
+    installationAuthority.start is unconditionally pinned (non-empty when active non-stream schedulers exist,
+    empty list [] otherwise) whenever the pinned kernel schema defines installationAuthority;
     installation.{typ,clockMode} are pinned whenever derived.kernelSupportsClockMode or simMode is true."""
     leaves, open_objects = walk_kernel_schema_members(schema, defaults_yaml)
     findings = []
@@ -255,8 +256,11 @@ def audit_values_object_against_kernel_schema(
             findings.append("expect_installation_authority=True requires installationAuthority in kernel schema")
         elif not isinstance(vals.get("installationAuthority"), dict) or not vals["installationAuthority"].get("start"):
             findings.append("active-scheduler top-level installationAuthority.start must be non-empty in valuesObject")
+    elif schema_has_inst_auth:
+        if vals.get("installationAuthority") != {"start": []}:
+            findings.append("inactive-scheduler top-level installationAuthority must be pinned to {start: []} in valuesObject")
     elif "installationAuthority" in vals:
-        findings.append("inactive-scheduler top-level installationAuthority must NOT be present in valuesObject")
+        findings.append("pre-N21b top-level installationAuthority must NOT be present in valuesObject")
     if expect_clock_mode is True:
         if not schema_has_clock_mode:
             findings.append("expect_clock_mode=True requires installation.typ and installation.clockMode in kernel schema")
@@ -285,11 +289,17 @@ def audit_values_object_against_kernel_schema(
             if present:
                 findings.append(f"optional kernel declaration {dotted} must NOT be written in valuesObject")
         elif path and path[0] == "installationAuthority":
-            if expect_installation_authority:
+            if not schema_has_inst_auth:
+                if present:
+                    findings.append(f"pre-N21b kernel member {dotted} must NOT be written in valuesObject")
+            elif expect_installation_authority:
                 if not present:
                     findings.append(f"active-scheduler kernel member {dotted} is not pinned in valuesObject")
-            elif present:
-                findings.append(f"inactive-scheduler kernel member {dotted} must NOT be written in valuesObject")
+            else:
+                if not present:
+                    findings.append(f"inactive-scheduler kernel member {dotted} must be pinned to [] in valuesObject")
+                elif path == ("installationAuthority", "start") and cur != []:
+                    findings.append(f"inactive-scheduler kernel member {dotted} must be [] when no active scheduler exists")
         else:
             if not present:
                 findings.append(f"non-enterprise kernel member {dotted} is not pinned in valuesObject")
@@ -636,6 +646,11 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertIn('yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version', host_tf)
         self.assertIn("!local.has_core || try(local.kernel_chart.commit == local.kernel_pin_commit, false)", host_tf)
         self.assertIn("!local.has_core || try(local.kernel_chart.version == local.kernel_pin_version, false)", host_tf)
+        self.assertIn("!local.has_core || try(local.kernel_image.tag == local.kernel_pin_image_tag, false)", host_tf)
+        self.assertIn("!local.has_core || try(local.kernel_image.digest == local.kernel_pin_image_digest, false)", host_tf)
+        self.assertIn("local.layer_contract_apps_pin_valid", host_tf)
+        self.assertIn("!local.has_eintritt_mcp || local.layer_contract_supports_mcp", host_tf)
+        self.assertIn("local.enterprise_adapter_chart_pin_valid", host_tf)
         pin_doc = json.loads((KERNEL_CONTRACT_DIR / "PIN.json").read_text(encoding="utf-8"))
         pin_commit = pin_doc["commit"]
         pin_image_digest = pin_doc["imageDigest"]
@@ -701,9 +716,10 @@ class CoreHostChartTest(unittest.TestCase):
         )
         self.assertEqual(vals["egress"]["adapters"][0]["ports"], [{"protocol": "TCP", "port": 9443}])
         self.assertEqual(vals["egress"]["advisor"], [])
-        # Zero declarations.calls in valuesObject (sole writer: kernel/enterprise.generated.yaml); installationCalls pinned.
+        # Zero declarations.calls in valuesObject (sole writer: kernel/enterprise.generated.yaml); installationCalls and installationAuthority pinned.
         self.assertNotIn("calls", vals["declarations"])
         self.assertEqual(vals["installationCalls"], [])
+        self.assertEqual(vals["installationAuthority"], {"start": []})
 
         # EKS Pod Identity + AWS KMS Ed25519 contract with ZERO static keys.
         self.assertEqual(vals["serviceAccount"], "nexus-kernel-node")
@@ -1090,6 +1106,7 @@ class CoreHostChartTest(unittest.TestCase):
                 "secrets": {"database": "evil-db", "migration": "evil-mig", "svid": "evil-svid", "objectStore": "evil-s3", "forgeToken": "evil-tok", "viewsKey": "evil-views-key", "subjectHmacKeys": "evil-hmac", "adapterAssertionKeys": "evil-assert", "databaseCa": "evil-ca"},
                 "forge": {"endpoint": "evil.example:443", "name": "evil.example", "repositories": ["evil/repo"], "declarations": "evil/repo", "roots": "evil"},
                 "installationCalls": [{"subject": "spiffe://nordwind.example.org/evil", "call": "checkpoint", "capability": "", "object_type": ""}],
+                "installationAuthority": {"start": [{"subject": "spiffe://nordwind.example.org/ops/evil", "capability": "vertragsfrist"}]},
                 "callers": [{"ipBlock": {"cidr": "0.0.0.0/0"}}],
                 "egress": {
                     "database": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 5432}]}],
@@ -1137,6 +1154,7 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertEqual(defended_env["NEXUS_INSTALLATION_TYP"], "bau")
             self.assertNotIn("NEXUS_CLOCK_MODE", defended_env)
             self.assertEqual(defended_docs[("NetworkPolicy", None, "t-node")], merged_docs[("NetworkPolicy", None, "t-node")])
+            self.assertNotIn("installation_authority", defended_input)
             self.assertEqual(defended_input, merged_input)
 
             # Hostile declarations.gate injection in Layer 1 causes canonical SHA-256 mismatch against pinned gate.digest (fail-closed at kernel load)
@@ -2016,8 +2034,9 @@ class CoreHostChartTest(unittest.TestCase):
         migration-revision drift annotation (M6), NV2-3 CLI + ADAPTER_SEAL_KEY_FILE + A9 pod compliance (M3/M4),
         urlquery password encoding (SF2), and fail-closed template guards under --skip-schema-validation (SF1)."""
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        layer_pin7 = json.loads((ROOT / "infra/installation/schema/PIN.json").read_text(encoding="utf-8"))["commit"][:7]
         rds_overlay = copy.deepcopy(base_core)
-        rds_overlay["spec"]["core"]["adapterChart"] = {"version": "0.1.0", "digest": "sha256:" + "d" * 64}
+        rds_overlay["spec"]["core"]["adapterChart"] = {"version": f"0.2.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
         rds_overlay["spec"]["core"]["adapters"] = [{
             "name": "enterprise-store",
             "port": 8443,
@@ -2601,7 +2620,7 @@ class CoreHostChartTest(unittest.TestCase):
             docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, ov))
 
             vals = kernel_values(docs[("Application", "argocd", "kernel")])
-            # Active scheduler admitted to core/nexus-kernel:8443 via exact WS#154 namespace+pod labels; disabled excluded.
+            # Active scheduler admitted to core/nexus-kernel:8443 via exact namespace+pod labels; disabled excluded.
             callers = vals["callers"]
             self.assertEqual(len(callers), 4)
             self.assertEqual(
@@ -2787,14 +2806,15 @@ class CoreHostChartTest(unittest.TestCase):
                 out = subprocess.check_output([tofu_bin, "output", "-json", "res"], cwd=hcl_dir, env=tf_env, text=True)
                 self.assertEqual(json.loads(out), want, case_label)
 
-            # SF3: pin-upgrade-safe audit proves active schedulers pin installationAuthority.* on live 0.2.7 kernel schema,
-            # while disabling all schedulers omits installationAuthority completely and passes BOTH live and pre-N21b schemas.
+            # SF3 + MF-1: active schedulers pin non-empty installationAuthority.start on live 0.2.7 kernel schema,
+            # while disabling all schedulers unconditionally pins installationAuthority: {start: []} so Layer-2
+            # defeats any hostile Layer-1 installationAuthority.start override cleanly.
             self.assertEqual(
                 audit_values_object_against_kernel_schema(vals, kernel_schema, kernel_defaults, expect_installation_authority=True, expect_clock_mode=True),
                 [],
             )
             self.assertTrue(
-                any("installationAuthority.start must NOT be written" in f for f in audit_values_object_against_kernel_schema(vals, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
+                any("must be pinned to {start: []}" in f for f in audit_values_object_against_kernel_schema(vals, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
             )
 
             all_disabled = copy.deepcopy(with_scheds)
@@ -2805,17 +2825,37 @@ class CoreHostChartTest(unittest.TestCase):
             dis_vals = kernel_values(dis_docs[("Application", "argocd", "kernel")])
             self.assertEqual(len(dis_vals["callers"]), 3)
             self.assertEqual(dis_vals["installationCalls"], [])
-            self.assertNotIn("installationAuthority", dis_vals)
+            self.assertEqual(dis_vals["installationAuthority"], {"start": []})
             self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True), [])
-            # Empty installationAuthority: {} or unexpected installationAuthority under a pre-N21b schema fails loudly.
-            legacy_kernel_schema = copy.deepcopy(kernel_schema)
-            legacy_kernel_schema["properties"].pop("installationAuthority", None)
-            self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, legacy_kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True), [])
+            # Cross-render disabled schedulers over a hostile Layer-1 installationAuthority.start: Layer-2 {start: []} defeats it.
+            hostile_ia = tmp_path / "hostile-ia.yaml"
+            hostile_ia.write_text(
+                yaml.safe_dump({"installationAuthority": {"start": [{"subject": "spiffe://nordwind.example.org/ops/evil", "capability": "tick-cap"}]}}),
+                encoding="utf-8",
+            )
+            dis_vals_file = tmp_path / "dis-kernel-vals.yaml"
+            dis_vals_file.write_text(yaml.safe_dump(dis_vals), encoding="utf-8")
+            dis_k_docs = by_id(render_helm(chart_dir, "core", hostile_ia, dis_vals_file))
+            dis_k_input = json.loads(dis_k_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])
+            self.assertNotIn("installation_authority", dis_k_input)
+            # Missing or empty {} installationAuthority fails loudly on 0.2.7 schema; presence on pre-N21b schema also fails loudly.
+            dis_vals_no_ia = {k: v for k, v in dis_vals.items() if k != "installationAuthority"}
             self.assertTrue(
-                any("top-level installationAuthority must NOT be present" in f for f in audit_values_object_against_kernel_schema({**dis_vals, "installationAuthority": {}}, legacy_kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
+                any("must be pinned to {start: []}" in f for f in audit_values_object_against_kernel_schema(dis_vals_no_ia, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
             )
             self.assertTrue(
-                any("requires installationAuthority in kernel schema" in f for f in audit_values_object_against_kernel_schema(vals, legacy_kernel_schema, kernel_defaults, expect_installation_authority=True, expect_clock_mode=True))
+                any("must be pinned to {start: []}" in f for f in audit_values_object_against_kernel_schema({**dis_vals_no_ia, "installationAuthority": {}}, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
+            )
+            legacy_kernel_schema = copy.deepcopy(kernel_schema)
+            legacy_kernel_schema["properties"].pop("installationAuthority", None)
+            legacy_kernel_defaults = copy.deepcopy(kernel_defaults)
+            legacy_kernel_defaults.pop("installationAuthority", None)
+            self.assertEqual(audit_values_object_against_kernel_schema(dis_vals_no_ia, legacy_kernel_schema, legacy_kernel_defaults, expect_installation_authority=False, expect_clock_mode=True), [])
+            self.assertTrue(
+                any("pre-N21b top-level installationAuthority must NOT be present" in f for f in audit_values_object_against_kernel_schema(dis_vals, legacy_kernel_schema, legacy_kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
+            )
+            self.assertTrue(
+                any("requires installationAuthority in kernel schema" in f for f in audit_values_object_against_kernel_schema(vals, legacy_kernel_schema, legacy_kernel_defaults, expect_installation_authority=True, expect_clock_mode=True))
             )
 
         # Negative guards (both schema-checked and --skip-schema-validation).
@@ -3189,6 +3229,190 @@ class CoreHostChartTest(unittest.TestCase):
                 proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
             self.assertNotEqual(proc.returncode, 0, f"expected host chart to refuse {label}")
             self.assertIn(expected_part, proc.stdout + proc.stderr, label)
+
+    def test_stage1_pin_gates_in_host_and_installation_tf(self):
+        """Offline real-OpenTofu evaluation of infra/cell-addons/{host,installation}.tf pin gates:
+        kernelImage.{tag,digest} pin matching, enterprise schema-pg-rds adapterChart >= 0.2.0-<pin7> enforcement
+        (even without schedulers), and fail-closed layer-contract SHA-256 + MCP receiving-side marker gate."""
+        host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
+        inst_tf = (ROOT / "infra/cell-addons/installation.tf").read_text(encoding="utf-8")
+        self.assertIn("local.enterprise_adapter_chart_pin_valid", inst_tf)
+        self.assertIn("local.enterprise_adapter_chart_pin_valid", host_tf)
+
+        tofu_bin = shutil.which("tofu")
+        if not tofu_bin:
+            tc_dir = subprocess.check_output(
+                [sys.executable, str(ROOT / "tools/toolchain/fetch.py"), "--dir"],
+                text=True,
+            ).strip()
+            tofu_bin = str(pathlib.Path(tc_dir) / "bin" / "tofu")
+
+        ent_pin_m = re.search(
+            r"(^\s*enterprise_adapter_chart_pin_valid\s*=.*?^\s*\))",
+            inst_tf,
+            re.M | re.S,
+        )
+        self.assertIsNotNone(ent_pin_m, "failed to extract enterprise_adapter_chart_pin_valid from installation.tf")
+        mcp_pin_m = re.search(
+            r"(^\s*layer_contract_apps_pin_valid\s*=.*?^\s*layer_contract_supports_mcp\s*=[^\n]+)",
+            host_tf,
+            re.M | re.S,
+        )
+        self.assertIsNotNone(mcp_pin_m, "failed to extract layer_contract MCP locals from host.tf")
+        kimg_pin_m = re.search(
+            r"(^\s*kernel_pin_image_digest\s*=.*?^\s*kernel_pin_image_tag\s*=[^\n]+)",
+            host_tf,
+            re.M | re.S,
+        )
+        self.assertIsNotNone(kimg_pin_m, "failed to extract kernel_pin_image locals from host.tf")
+
+        kernel_pin_doc = json.loads((KERNEL_CONTRACT_DIR / "PIN.json").read_text(encoding="utf-8"))
+        kernel_ver = yaml.safe_load((KERNEL_CONTRACT_DIR / "Chart.yaml.pinned").read_text(encoding="utf-8"))["version"]
+        layer_pin_commit = json.loads((ROOT / "infra/installation/schema/PIN.json").read_text(encoding="utf-8"))["commit"]
+        layer_pin7 = layer_pin_commit[:7]
+        live_layer_contract_dir = ROOT / "infra/host/chart/ci/layer-contract"
+
+        with tempfile.TemporaryDirectory(prefix="nexus-stage1-pins-") as tmp:
+            hcl_dir = pathlib.Path(tmp)
+            (hcl_dir / "main.tf").write_text(
+                'variable "spec_yaml" { type = string }\n'
+                'variable "layer_pin_commit" { type = string }\n'
+                'variable "kernel_pin_file" { type = string }\n'
+                'variable "kernel_chart_file" { type = string }\n'
+                'variable "lc_pin_file" { type = string }\n'
+                'variable "lc_apps_file" { type = string }\n'
+                "locals {\n"
+                "  standalone               = true\n"
+                "  spec                     = yamldecode(var.spec_yaml)\n"
+                "  has_core                 = try(local.spec.core, null) != null\n"
+                "  kernel_image             = try(local.spec.core.kernelImage, null)\n"
+                "  kernel_pin_doc           = jsondecode(file(var.kernel_pin_file))\n"
+                "  kernel_pin_commit        = local.kernel_pin_doc.commit\n"
+                "  kernel_pin_version       = tostring(yamldecode(file(var.kernel_chart_file)).version)\n"
+                f"{kimg_pin_m.group(1)}\n"
+                "  has_eintritt_mcp         = try(local.spec.eintritt.mcp, null) != null\n"
+                "  layer_contract_pin_doc   = jsondecode(file(var.lc_pin_file))\n"
+                "  layer_contract_apps_file = var.lc_apps_file\n"
+                f"{mcp_pin_m.group(1)}\n"
+                "  layer_pin_commit         = var.layer_pin_commit\n"
+                "  adapter_chart            = try(local.spec.core.adapterChart, null)\n"
+                "  enterprise_rds_adapters  = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == \"schema-pg-rds\"]\n"
+                "  has_enterprise_db        = length(local.enterprise_rds_adapters) > 0\n"
+                f"{ent_pin_m.group(1)}\n"
+                "}\n"
+                'output "res" {\n'
+                "  value = {\n"
+                "    kimg_tag_ok    = !local.has_core || try(local.kernel_image.tag == local.kernel_pin_image_tag, false)\n"
+                "    kimg_digest_ok = !local.has_core || try(local.kernel_image.digest == local.kernel_pin_image_digest, false)\n"
+                "    lc_pin_valid   = local.layer_contract_apps_pin_valid\n"
+                "    mcp_allowed    = !local.has_eintritt_mcp || local.layer_contract_supports_mcp\n"
+                "    ent_ac_ok      = local.enterprise_adapter_chart_pin_valid\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            tf_env = {**os.environ, "TF_IN_AUTOMATION": "1", "TF_CLI_ARGS": ""}
+            tf_env.pop("TF_WORKSPACE", None)
+            tf_env.pop("TF_DATA_DIR", None)
+            subprocess.run([tofu_bin, "init", "-input=false", "-no-color"], cwd=hcl_dir, env=tf_env, check=True, capture_output=True)
+
+            def make_lc_pair(stem, body, sha_override=None):
+                ap = hcl_dir / f"{stem}-apps.yaml"
+                pp = hcl_dir / f"{stem}-pin.json"
+                raw = body.encode("utf-8")
+                ap.write_bytes(raw)
+                sha = sha_override if sha_override is not None else hashlib.sha256(raw).hexdigest()
+                pp.write_text(json.dumps({"commit": layer_pin_commit, "files": {"templates/applications.yaml": sha}}), encoding="utf-8")
+                return str(pp), str(ap)
+
+            live_lc = (str(live_layer_contract_dir / "PIN.json"), str(live_layer_contract_dir / "templates/applications.yaml"))
+            tampered_lc = make_lc_pair("tampered", "name: allow-app-mcp-ingress\nname: allow-entry-mcp-backend\n", sha_override="0" * 64)
+            partial_lc = make_lc_pair("partial", "name: allow-app-mcp-ingress\n")
+            full_lc = make_lc_pair("full", "name: allow-app-mcp-ingress\nname: allow-entry-mcp-backend\n")
+
+            good_img = {"tag": f"{kernel_ver}-{kernel_pin_doc['commit'][:7]}", "digest": kernel_pin_doc["imageDigest"]}
+            rds_adapter = [{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds"}]
+
+            for label, (lc_pin, lc_apps), spec_obj, want in (
+                (
+                    "all-valid-live",
+                    live_lc,
+                    {"core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
+                ),
+                (
+                    "stale-kernel-image-tag-and-digest",
+                    live_lc,
+                    {"core": {"kernelImage": {"tag": "0.2.3-e91d8e0", "digest": "sha256:bfd7a6f5920e0939100994f47041551b1e1b6c55a07a0c164628d8d01733b0a2"}}},
+                    {"kimg_tag_ok": False, "kimg_digest_ok": False, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
+                ),
+                (
+                    "rds-old-adapter-010-old-commit",
+                    live_lc,
+                    {"core": {"kernelImage": good_img, "adapterChart": {"version": "0.1.0-48b7ffc"}, "adapters": rds_adapter}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False},
+                ),
+                (
+                    "rds-old-adapter-010-current-commit",
+                    live_lc,
+                    {"core": {"kernelImage": good_img, "adapterChart": {"version": f"0.1.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False},
+                ),
+                (
+                    "rds-adapter-020-missing-commit-suffix",
+                    live_lc,
+                    {"core": {"kernelImage": good_img, "adapterChart": {"version": "0.2.0"}, "adapters": rds_adapter}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False},
+                ),
+                (
+                    "non-rds-adapter-010-allowed",
+                    live_lc,
+                    {"core": {"kernelImage": good_img, "adapterChart": {"version": "0.1.0-48b7ffc"}, "adapters": [{"name": "plain", "port": 8443}]}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
+                ),
+                (
+                    "mcp-refused-on-live-9358720",
+                    live_lc,
+                    {"eintritt": {"mcp": {"entryPort": 8443}}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True},
+                ),
+                (
+                    "mcp-refused-on-tampered-pin-sha",
+                    tampered_lc,
+                    {"eintritt": {"mcp": {"entryPort": 8443}}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": False, "mcp_allowed": False, "ent_ac_ok": True},
+                ),
+                (
+                    "mcp-refused-on-partial-markers",
+                    partial_lc,
+                    {"eintritt": {"mcp": {"entryPort": 8443}}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True},
+                ),
+                (
+                    "mcp-admitted-on-verified-full-markers",
+                    full_lc,
+                    {"eintritt": {"mcp": {"entryPort": 8443}}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
+                ),
+            ):
+                tfvars = hcl_dir / f"{label}.tfvars.json"
+                tfvars.write_text(
+                    json.dumps({
+                        "spec_yaml": yaml.safe_dump(spec_obj),
+                        "layer_pin_commit": layer_pin_commit,
+                        "kernel_pin_file": str(KERNEL_CONTRACT_DIR / "PIN.json"),
+                        "kernel_chart_file": str(KERNEL_CONTRACT_DIR / "Chart.yaml.pinned"),
+                        "lc_pin_file": lc_pin,
+                        "lc_apps_file": lc_apps,
+                    }),
+                    encoding="utf-8",
+                )
+                subprocess.run(
+                    [tofu_bin, "apply", "-auto-approve", "-input=false", "-no-color", f"-var-file={tfvars}"],
+                    cwd=hcl_dir, env=tf_env, check=True, capture_output=True,
+                )
+                out = subprocess.check_output([tofu_bin, "output", "-json", "res"], cwd=hcl_dir, env=tf_env, text=True)
+                self.assertEqual(json.loads(out), want, label)
 
 
 if __name__ == "__main__":

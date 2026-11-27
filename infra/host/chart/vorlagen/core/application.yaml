@@ -548,7 +548,7 @@ spec:
           image: {{ printf "%s/spiegel/nexus-v2/kernel-node@%s" .Values.installation.registry $core.kernelImage.digest | quote }}
           # Defence-in-depth pins (#46, W2 SPEC.md 8.4): Helm valuesObject overrides valueFiles so enterprise.generated.yaml
           # can never replace scalars, lists, or closed-schema infrastructure keys (input, imagePullPolicy, shutdown,
-          # resources, edgeKeys.otherOrigin, signer, installationCalls, declarations.{keys,gate.digest,publish},
+          # resources, edgeKeys.otherOrigin, signer, installationCalls, installationAuthority, declarations.{keys,gate.digest,publish},
           # secrets.{subjectHmacKeys,adapterAssertionKeys}, egress.advisor, etc.) even if allow-list checks were bypassed.
           # Remaining open maps (installation.usageKinds) and optional unset members of the closed 24-member declarations
           # allow-list remain guarded by workspace-controller check's fail-closed allow-list.
@@ -694,6 +694,9 @@ spec:
           installationAuthority:
             start:
 {{- toYaml $instAuthStart | nindent 14 }}
+          {{- else }}
+          installationAuthority:
+            start: []
           {{- end }}
           callers:
             - namespaceSelector:
