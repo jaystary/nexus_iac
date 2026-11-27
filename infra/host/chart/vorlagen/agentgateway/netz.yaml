@@ -35,6 +35,13 @@ spec:
         - ipBlock: {cidr: {{ .Values.installation.vpcCidr }}}
         - ipBlock: {cidr: {{ .Values.installation.kubernetesApi }}/32}
       ports: [{protocol: TCP, port: 443}]
+    {{- if (.Values.spec.eintritt | default dict).mcp }}
+    # agentgateway controller v1.7.0 resolves remote JWKS via jwks-store against Keycloak in zentrale (SPEC 4.4, Issue #127).
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: zentrale}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: keycloak}}
+      ports: [{protocol: TCP, port: 8443}]
+    {{- end }}
     - to:
         - ipBlock: {cidr: {{ .Values.installation.kubeDns }}/32}
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
@@ -76,6 +83,34 @@ spec:
             matchLabels: {app.kubernetes.io/name: apps-login}
             matchExpressions: [{key: vcluster.loft.sh/managed-by, operator: DoesNotExist}]
       ports: [{protocol: TCP, port: 4180}]
+    {{- end }}
+    {{- with (.Values.spec.eintritt | default dict).mcp }}
+    {{- range $s := .streams }}
+    # Stream {{ $s.name }} MCP adapter (app-mcp) synced workload pods in stream-{{ $s.name }} (SPEC 4.4, Issue #127).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ printf "stream-%s" $s.name | quote }}
+              {{ printf "%s/stream" $.Values.installation.labelPrefix | quote }}: {{ $s.name | quote }}
+          podSelector:
+            matchLabels:
+              vcluster.loft.sh/managed-by: {{ printf "vc-%s" $s.name | quote }}
+              vcluster.loft.sh/namespace: {{ required (printf "spec.eintritt.mcp.streams[%s].namespace is required" $s.name) $s.namespace | quote }}
+      ports: [{protocol: TCP, port: {{ int ($s.port | default 8081) }}}]
+    {{- end }}
+    {{- with .intakeBroker }}
+    # Non-Stream Authorized Intake Broker handling ticketed POST /uploads/{ticket} (SPEC 4.4, Issue #127).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace | quote }}
+          podSelector:
+            matchLabels:
+              {{- range $k := keys .podSelector | sortAlpha }}
+              {{ $k | quote }}: {{ index $.Values.spec.eintritt.mcp.intakeBroker.podSelector $k | quote }}
+              {{- end }}
+      ports: [{protocol: TCP, port: {{ int .port }}}]
+    {{- end }}
     {{- end }}
     - to:
         - ipBlock: {cidr: {{ .Values.installation.kubeDns }}/32}

@@ -102,6 +102,8 @@ locals {
     local.grundlage_vor_forgejo ? [yamlencode({ grundlageNetz = true })] : [],
     # Each Stream's application login proxy reaches Keycloak (templates/grundlage-netz.yaml, docs/SPEC.md 4.4).
     try(local.spec.eintritt.appDomain, null) != null ? [yamlencode({ applicationsEnabled = true })] : [],
+    # The agentgateway controller fetches and rotates Keycloak JWKS when MCP entry is enabled (docs/SPEC.md 4.4, Issue #127).
+    try(local.spec.eintritt.mcp, null) != null ? [yamlencode({ mcpEnabled = true })] : [],
     # The cost ledger's publisher reads the declaration repository (templates/grundlage-netz.yaml, docs/SPEC.md 6.12).
     try(local.spec.kosten, null) != null ? [yamlencode({ kostenEnabled = true })] : [],
     # When spec.core is declared, open Keycloak 8443 to model-gateway and nexus-kernel, open Forgejo 8444 to nexus-kernel,

@@ -238,6 +238,11 @@
       "default": false,
       "description": "true when spec.eintritt.appDomain is set: admits to Keycloak 8443 the pods app.kubernetes.io/name and <labelPrefix>/component apps-login, not synced from a virtual cluster, in Stream namespaces labelled <labelPrefix>/applications: \"true\" (docs/SPEC.md 4.4)."
     },
+    "mcpEnabled": {
+      "type": "boolean",
+      "default": false,
+      "description": "true when spec.eintritt.mcp is set: admits the agentgateway controller (namespace agentgateway-system, app.kubernetes.io/name: agentgateway) to Keycloak 8443 for remote JWKS fetch and rotation (docs/SPEC.md 4.4, Issue #127)."
+    },
     "kostenEnabled": {
       "type": "boolean",
       "default": false,

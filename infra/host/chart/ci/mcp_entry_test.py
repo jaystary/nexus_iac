@@ -1,0 +1,1403 @@
+#!/usr/bin/env python3
+"""Offline and live agentgateway v1.7.0 verification for MCP/CLI entry routing, single-owner RFC 9728 discovery,
+JWKS private-CA trust/rotation, fail-closed policy attachment, selected-backend Bearer forwarding, and egress +
+receiving-side ingress NetworkPolicy parity (SPEC 4.4, Issue #127).
+
+Runs offline checks unconditionally under `make pre-ci`. When `MCP_ENTRY_LIVE_E2E=1` is set (such as in
+`.github/workflows/pre-ci.yml` on the build server), additionally boots the pinned `cr.agentgateway.dev/agentgateway`
+v1.7.0 image from `infra/spiegel/images.txt` against an ephemeral private-CA HTTPS JWKS server + mock `app-mcp` and
+`intake-broker` backends to prove every live runtime invariant end-to-end.
+"""
+
+from __future__ import annotations
+
+import base64
+import copy
+import http.client
+import json
+import os
+import pathlib
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import yaml
+
+from apps_login_contract_test import dead_hops, helm_template
+from connect_test import (
+    CORE_GOLDEN,
+    HOST_CHART,
+    HOST_VALUES,
+    IMAGES_TXT,
+    MANIFEST,
+    ROOT,
+    STANDALONE_GOLDEN,
+    by_id,
+    render_helm,
+    tool_bin,
+)
+
+AGW_CRDS = HOST_CHART / "vorlagen/agentgateway/crds.yaml"
+GW_CRDS = HOST_CHART / "vorlagen/gateway-api/crds.yaml"
+ZENTRALE_CHART = ROOT / "infra/zentrale"
+ZENTRALE_VALUES = ROOT / "infra/zentrale/ci/nordwind-values.yaml"
+APP_DOMAIN = "apps.nordwind.example"
+
+
+def _render_with_overlay(overlay: dict, host_values_override: dict | None = None) -> list[dict]:
+    manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+    for k, v in overlay.items():
+        if isinstance(v, dict) and isinstance(manifest.get(k), dict):
+            _deep_merge(manifest[k], v)
+        else:
+            manifest[k] = v
+    hv = yaml.safe_load(HOST_VALUES.read_text(encoding="utf-8"))
+    if host_values_override:
+        _deep_merge(hv, host_values_override)
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as mf, \
+            tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as hf:
+        yaml.safe_dump(manifest, mf)
+        yaml.safe_dump(hv, hf)
+        mf.flush()
+        hf.flush()
+        return render_helm(mf.name, hf.name)
+
+
+def _deep_merge(dst: dict, src: dict) -> None:
+    for k, v in src.items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict):
+            _deep_merge(dst[k], v)
+        else:
+            dst[k] = v
+
+
+def _helm_fail_check(overlay: dict) -> subprocess.CompletedProcess[str]:
+    manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+    _deep_merge(manifest, overlay)
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as mf:
+        yaml.safe_dump(manifest, mf)
+        mf.flush()
+        return subprocess.run(
+            [tool_bin("helm"), "template", "host", "--namespace", "argocd", str(HOST_CHART), "-f", mf.name, "-f", str(HOST_VALUES)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+
+def _load_crd_schemas() -> dict[tuple[str, str], dict]:
+    schemas: dict[tuple[str, str], dict] = {}
+    for crd_file in (AGW_CRDS, GW_CRDS):
+        for doc in yaml.safe_load_all(crd_file.read_text(encoding="utf-8")):
+            if not isinstance(doc, dict) or doc.get("kind") != "CustomResourceDefinition":
+                continue
+            group = doc["spec"]["group"]
+            kind = doc["spec"]["names"]["kind"]
+            for ver in doc["spec"]["versions"]:
+                if ver.get("served"):
+                    schemas[(f"{group}/{ver['name']}", kind)] = ver["schema"]["openAPIV3Schema"]
+    return schemas
+
+
+def _strip_crd_extensions(node):
+    """Strip Kubernetes OpenAPI vendor extensions so jv validates pure JSON Schema cleanly."""
+    if isinstance(node, dict):
+        out = {}
+        for k, v in node.items():
+            if k.startswith("x-kubernetes-"):
+                continue
+            if k == "format" and v in ("int32", "int64"):
+                continue
+            out[k] = _strip_crd_extensions(v)
+        return out
+    if isinstance(node, list):
+        return [_strip_crd_extensions(x) for x in node]
+    return node
+
+
+def _pinned_agentgateway_image() -> str:
+    text = IMAGES_TXT.read_text(encoding="utf-8")
+    m = re.search(r"^(cr\.agentgateway\.dev/agentgateway:v[0-9.]+@sha256:[0-9a-f]{64})$", text, re.M)
+    if not m:
+        raise AssertionError("agentgateway image pin missing from infra/spiegel/images.txt")
+    return m.group(1)
+
+
+def _assert_crd_cel_invariants(doc: dict) -> None:
+    """Explicitly checks AgentgatewayPolicy CRD x-kubernetes-validations CEL rules stripped for jv."""
+    if doc.get("kind") != "AgentgatewayPolicy":
+        return
+    spec = doc.get("spec") or {}
+    name = doc["metadata"]["name"]
+    has_refs = bool(spec.get("targetRefs"))
+    has_sels = bool(spec.get("targetSelectors"))
+    if has_refs == has_sels:
+        raise AssertionError(f"{name}: exactly one of targetRefs or targetSelectors must be set")
+    has_fe = "frontend" in spec
+    has_tr = "traffic" in spec
+    has_be = "backend" in spec
+    if not (has_fe or has_tr or has_be):
+        raise AssertionError(f"{name}: at least one of frontend, traffic, or backend must be set")
+    if (spec.get("strategy") or {}).get("inheritance") and not (has_tr and not has_fe and not has_be):
+        raise AssertionError(f"{name}: strategy.inheritance may only be set on traffic-only policies")
+    refs = spec.get("targetRefs") or []
+    if has_fe:
+        if not all(r.get("kind") == "Gateway" for r in refs):
+            raise AssertionError(f"{name}: frontend may only target a Gateway")
+        fe = spec["frontend"]
+        non_listener_fe = {"tcp", "networkAuthorization", "tls", "http", "proxyProtocol", "connect"}
+        if any(k in fe for k in non_listener_fe) and any("sectionName" in r for r in refs):
+            raise AssertionError(f"{name}: non-accessLog frontend policy may not set sectionName")
+        if "accessLog" in fe:
+            attrs = fe["accessLog"].get("attributes")
+            if attrs is not None and not (attrs.get("add") or attrs.get("remove")):
+                raise AssertionError(f"{name}: frontend.accessLog.attributes requires add or remove")
+    if has_tr:
+        tr = spec["traffic"]
+        if not all(r.get("kind") in {"Gateway", "HTTPRoute", "GRPCRoute", "ListenerSet", "InferencePool"} for r in refs):
+            raise AssertionError(f"{name}: traffic targetRefs kind not allowed")
+        if tr.get("phase") == "PreRouting" and not all(r.get("kind") in {"Gateway", "ListenerSet"} for r in refs):
+            raise AssertionError(f"{name}: traffic.phase=PreRouting may only target Gateway or ListenerSet")
+        if "transformation" in tr:
+            xf = tr["transformation"]
+            if "conditional" in xf:
+                if "request" in xf or "response" in xf:
+                    raise AssertionError(f"{name}: transformation.conditional cannot be combined with request/response")
+                conds = xf["conditional"]
+                uncond_indices = [i for i, e in enumerate(conds) if "condition" not in e]
+                if len(uncond_indices) > 1 or (uncond_indices and uncond_indices[0] != len(conds) - 1):
+                    raise AssertionError(f"{name}: conditional entry without condition must be unique and last")
+                for e in conds:
+                    rem = ((e.get("policy") or {}).get("request") or {}).get("remove") or []
+                    if len(rem) > 16:
+                        raise AssertionError(f"{name}: transformation.request.remove exceeds maxItems 16 ({len(rem)})")
+        if "buffer" in tr:
+            buf = tr["buffer"]
+            if not (buf.get("request") or buf.get("response")):
+                raise AssertionError(f"{name}: traffic.buffer requires request or response")
+            req_mb = (buf.get("request") or {}).get("maxBytes")
+            if isinstance(req_mb, int) and not (1 <= req_mb <= 4294967295):
+                raise AssertionError(f"{name}: traffic.buffer.request.maxBytes out of uint32 range")
+        if "jwtAuthentication" in tr:
+            for p in tr["jwtAuthentication"].get("providers") or []:
+                cd = ((p.get("jwks") or {}).get("remote") or {}).get("cacheDuration")
+                if isinstance(cd, str):
+                    m = re.fullmatch(r"(?:([1-9][0-9]{0,4})h)?(?:([1-9][0-9]{0,4})m)?(?:([1-9][0-9]{0,4})s)?", cd)
+                    if not cd or not m:
+                        raise AssertionError(f"{name}: invalid jwks cacheDuration {cd!r}")
+                    secs = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3) or 0)
+                    if secs < 300:
+                        raise AssertionError(f"{name}: jwks cacheDuration {cd!r} < 5m CRD CEL minimum")
+
+
+def _sample_mcp_overlay(entry_port: int | None = 8443, include_broker: bool = True, streams: list[dict] | None = None) -> dict:
+    mcp: dict = {
+        "jwksCacheDuration": "5m",
+        "streams": streams if streams is not None else [{"name": "alpha", "namespace": "mcp", "service": "app-mcp", "port": 8081}],
+    }
+    if entry_port is not None:
+        mcp["entryPort"] = entry_port
+    if include_broker:
+        mcp["intakeBroker"] = {
+            "namespace": "intake-broker",
+            "service": "intake-broker",
+            "port": 8082,
+            "podSelector": {"app.kubernetes.io/name": "intake-broker"},
+            "maxRequestBytes": 10485760,
+        }
+    return {
+        "spec": {
+            "eintritt": {
+                "appDomain": APP_DOMAIN,
+                "mcp": mcp,
+            }
+        }
+    }
+
+
+def _stream_mcp_receiving_policy(stream: str = "alpha", app_ns: str = "mcp", port: int = 8081) -> dict:
+    """Receiving-side NetworkPolicy rendered in stream-<name> by the workspace boundary chart (UX-1a contract)."""
+    return {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {"name": "allow-app-mcp-ingress", "namespace": f"stream-{stream}"},
+        "spec": {
+            "podSelector": {
+                "matchLabels": {
+                    "vcluster.loft.sh/managed-by": f"vc-{stream}",
+                    "vcluster.loft.sh/namespace": app_ns,
+                }
+            },
+            "policyTypes": ["Ingress"],
+            "ingress": [
+                {
+                    "from": [
+                        {
+                            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "agentgateway-system"}},
+                            "podSelector": {"matchLabels": {"gateway.networking.k8s.io/gateway-name": "entry"}},
+                        }
+                    ],
+                    "ports": [{"protocol": "TCP", "port": port}],
+                }
+            ],
+        },
+    }
+
+
+class McpEntryOfflineGuards(unittest.TestCase):
+    def test_omitted_mcp_renders_zero_mcp_objects_and_zero_golden_drift(self):
+        for golden in (STANDALONE_GOLDEN, CORE_GOLDEN):
+            text = golden.read_text(encoding="utf-8")
+            for absent in ("entry-identity-ca", "entry-identity-jwks", "entry-mcp-", "allow-entry-to-intake-broker", "allow-entry-mcp-uploads"):
+                self.assertNotIn(absent, text, golden.name)
+            docs = [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
+            self.assertFalse(any(d.get("kind") == "ReferenceGrant" for d in docs), golden.name)
+        plain_app = _render_with_overlay({"spec": {"eintritt": {"appDomain": APP_DOMAIN}}})
+        plain_idx = by_id(plain_app)
+        self.assertNotIn(("ConfigMap", "agentgateway-system", "entry-identity-ca"), plain_idx)
+        self.assertNotIn(("AgentgatewayBackend", "agentgateway-system", "entry-identity-jwks"), plain_idx)
+        self.assertFalse(any(k[2].startswith("entry-mcp-") for k in plain_idx))
+
+    def test_rendered_mcp_objects_validate_against_pinned_crds_and_invariants(self):
+        jv = tool_bin("jv")
+        schemas = _load_crd_schemas()
+        docs = _render_with_overlay(_sample_mcp_overlay(entry_port=8443, include_broker=True))
+        idx = by_id(docs)
+
+        # Every Gateway API and agentgateway CRD object validates cleanly against the pinned CRD OpenAPI schema.
+        validated_kinds = set()
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, d in enumerate(docs):
+                key = (d["apiVersion"], d["kind"])
+                if key not in schemas:
+                    continue
+                validated_kinds.add(d["kind"])
+                schema_path = pathlib.Path(tmp) / f"schema-{i}.json"
+                doc_path = pathlib.Path(tmp) / f"doc-{i}.json"
+                schema_obj = _strip_crd_extensions(schemas[key])
+                schema_path.write_text(json.dumps(schema_obj), encoding="utf-8")
+                doc_path.write_text(json.dumps(d), encoding="utf-8")
+                res = subprocess.run([jv, str(schema_path), str(doc_path)], capture_output=True, text=True, check=False)
+                self.assertEqual(res.returncode, 0, f"{d['kind']}/{d['metadata']['name']} failed CRD schema: {res.stdout}{res.stderr}")
+                _assert_crd_cel_invariants(d)
+        self.assertTrue({"Gateway", "HTTPRoute", "ReferenceGrant", "AgentgatewayBackend", "AgentgatewayPolicy"} <= validated_kinds)
+
+        # Prune=true on stateless MCP routing/policy/permission objects, Prune=false on stateful/namespace objects,
+        # and every Prune=true resource carries `delete` in infra/cell-addons/rechte.json.
+        rechte = json.loads((ROOT / "infra/cell-addons/rechte.json").read_text(encoding="utf-8"))
+        deletable = {
+            (g, r)
+            for rule in rechte["clusterRules"]
+            if "delete" in rule["verbs"]
+            for g in rule["apiGroups"]
+            for r in rule["resources"]
+        }
+        kind_to_gr = {
+            "HTTPRoute": ("gateway.networking.k8s.io", "httproutes"),
+            "ReferenceGrant": ("gateway.networking.k8s.io", "referencegrants"),
+            "AgentgatewayPolicy": ("agentgateway.dev", "agentgatewaypolicies"),
+            "NetworkPolicy": ("networking.k8s.io", "networkpolicies"),
+        }
+        pruned_keys = [
+            ("HTTPRoute", "agentgateway-system", "entry-mcp-alpha"),
+            ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log"),
+            ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-headers"),
+            ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-fail-closed"),
+            ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-prm-root"),
+            ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-prm-mcp"),
+            ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-auth"),
+            ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-uploads"),
+            ("NetworkPolicy", "intake-broker", "allow-entry-to-intake-broker"),
+            ("ReferenceGrant", "intake-broker", "allow-entry-mcp-uploads"),
+        ]
+        for key in pruned_keys:
+            obj = idx[key]
+            opts = (obj.get("metadata", {}).get("annotations") or {}).get("argocd.argoproj.io/sync-options", "")
+            self.assertIn("Prune=true", {o.strip() for o in opts.split(",")}, f"missing Prune=true on {key}")
+            self.assertIn(kind_to_gr[key[0]], deletable, f"rechte.json missing delete for {key[0]}")
+        for kept_key in (
+            ("ConfigMap", "agentgateway-system", "entry-identity-ca"),
+            ("AgentgatewayBackend", "agentgateway-system", "entry-identity-jwks"),
+            ("Namespace", None, "intake-broker"),
+            ("NetworkPolicy", "intake-broker", "intake-broker-default-deny"),
+        ):
+            opts = (idx[kept_key].get("metadata", {}).get("annotations") or {}).get("argocd.argoproj.io/sync-options", "")
+            self.assertNotIn("Prune=true", {o.strip() for o in opts.split(",")}, f"unexpected Prune=true on {kept_key}")
+
+        # HTTPRoute rule `mcp` is strictly Exact /mcp (closing /mcp/<subpath> PRM 404 & client-registration edge cases).
+        hr = idx[("HTTPRoute", "agentgateway-system", "entry-mcp-alpha")]
+        mcp_rule = next(r for r in hr["spec"]["rules"] if r["name"] == "mcp")
+        self.assertEqual(mcp_rule["matches"], [{"path": {"type": "Exact", "value": "/mcp"}}])
+
+        # Private CA ConfigMap + AgentgatewayBackend in agentgateway-system.
+        cm = idx[("ConfigMap", "agentgateway-system", "entry-identity-ca")]
+        self.assertIn("-----BEGIN CERTIFICATE-----", cm["data"]["ca.crt"])
+        be = idx[("AgentgatewayBackend", "agentgateway-system", "entry-identity-jwks")]
+        self.assertEqual(be["spec"]["static"], {"host": "keycloak.zentrale.svc.cluster.local", "port": 8443})
+        self.assertEqual(be["spec"]["policies"]["tls"]["sni"], "keycloak.zentrale.svc.cluster.local")
+        self.assertEqual(be["spec"]["policies"]["tls"]["caCertificateRefs"], [{"kind": "ConfigMap", "name": "entry-identity-ca", "key": "ca.crt"}])
+
+        # Exact-hostname listener isolates <stream>-mcp.<appDomain> strictly to agentgateway-system (Same).
+        gw = idx[("Gateway", "agentgateway-system", "entry")]
+        listeners = {item["name"]: item for item in gw["spec"]["listeners"]}
+        self.assertIn("mcp-alpha", listeners)
+        mcp_l = listeners["mcp-alpha"]
+        self.assertEqual((mcp_l["protocol"], mcp_l["port"], mcp_l["hostname"]), ("HTTPS", 443, f"alpha-mcp.{APP_DOMAIN}"))
+        self.assertEqual(mcp_l["tls"], {"mode": "Terminate", "certificateRefs": [{"group": "", "kind": "Secret", "name": "entry-apps-tls"}]})
+        self.assertEqual(mcp_l["allowedRoutes"], {
+            "kinds": [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute"}],
+            "namespaces": {"from": "Same"},
+        })
+
+        # Auth policy: Strict single-provider JWT + remote JWKS backendRef + explicit backend.auth.passthrough (NO preserveToken).
+        auth = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-auth")]
+        self.assertEqual(auth["spec"]["targetRefs"], [{
+            "group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "entry-mcp-alpha", "sectionName": "mcp",
+        }])
+        jwt_cfg = auth["spec"]["traffic"]["jwtAuthentication"]
+        self.assertEqual(jwt_cfg["mode"], "Strict")
+        self.assertNotIn("preserveToken", jwt_cfg)
+        self.assertEqual(len(jwt_cfg["providers"]), 1)
+        prov = jwt_cfg["providers"][0]
+        self.assertEqual(prov["issuer"], "https://keycloak.zentrale.svc.cluster.local:8443/realms/nordwind")
+        self.assertEqual(prov["audiences"], [f"https://alpha-mcp.{APP_DOMAIN}:8443/mcp"])
+        self.assertEqual(prov["validation"]["requiredClaims"], ["exp", "aud", "sub"])
+        self.assertEqual(prov["jwks"]["remote"], {
+            "backendRef": {"group": "agentgateway.dev", "kind": "AgentgatewayBackend", "name": "entry-identity-jwks"},
+            "jwksPath": "/realms/nordwind/protocol/openid-connect/certs",
+            "cacheDuration": "5m",
+        })
+        self.assertEqual(auth["spec"]["backend"], {"auth": {"passthrough": {}}})
+
+        # Fail-closed Gateway-level authorization guard + listener-level FailClosed buffer + Upgrade rejection.
+        fc = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-fail-closed")]
+        self.assertEqual(fc["spec"]["strategy"], {"inheritance": "Override"})
+        self.assertEqual(fc["spec"]["targetRefs"], [{
+            "group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "entry", "sectionName": "mcp-alpha",
+        }])
+        expr = fc["spec"]["traffic"]["authorization"]["policy"]["matchExpressions"][0]
+        self.assertIn("has(jwt.sub) && has(jwt.iss)", expr)
+        self.assertIn("!('upgrade' in request.headers)", expr)
+        self.assertIn("^/uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$", expr)
+        self.assertEqual(fc["spec"]["traffic"]["buffer"]["request"], {"maxBytes": 10485760, "failureMode": "FailClosed"})
+
+        # Gateway-wide stdout access-log policy (no sectionName: covers apps + mcp-* even on HTTP/2 coalescing)
+        # redacts raw /uploads/<ticket> and query strings.
+        self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-access-log"), idx)
+        alog = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log")]
+        self.assertEqual(alog["spec"]["targetRefs"], [{
+            "group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "entry",
+        }])
+        alog_attrs = alog["spec"]["frontend"]["accessLog"]["attributes"]
+        self.assertTrue({"http.path", "url.path", "url.full"} <= set(alog_attrs["remove"]))
+        self.assertEqual(alog_attrs["add"][0]["name"], "http.path_redacted")
+        self.assertIn("/uploads/<redacted>", alog_attrs["add"][0]["expression"])
+
+        # PreRouting headers (with broker): conditional strips credentials and raw Upgrade on /uploads/ at listener level;
+        # set and remove remain strictly disjoint in both branches (<= 16 remove items per CRD).
+        hdr = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-headers")]
+        conds = hdr["spec"]["traffic"]["transformation"]["conditional"]
+        self.assertEqual(len(conds), 2)
+        self.assertEqual(conds[0]["condition"], "request.path.startsWith('/uploads/')")
+        self.assertNotIn("condition", conds[1])
+        up_req = conds[0]["policy"]["request"]
+        self.assertTrue({"authorization", "proxy-authorization", "cookie", "upgrade", "x-forwarded-access-token"} <= set(up_req["remove"]))
+        self.assertLessEqual(len(up_req["remove"]), 16)
+        self.assertEqual(set(item["name"] for item in up_req["set"]) & set(up_req["remove"]), set())
+        def_req = conds[1]["policy"]["request"]
+        set_map = {item["name"]: item["value"] for item in def_req["set"]}
+        removed = set(def_req["remove"])
+        self.assertEqual(set(set_map) & removed, set())
+        self.assertIn("x-forwarded-access-token", removed)
+        self.assertNotIn("authorization", removed)
+        self.assertEqual(set_map["x-forwarded-host"], f'"alpha-mcp.{APP_DOMAIN}:8443"')
+
+        # Upload route policy strips credentials and caps request size <= 10 MiB FailClosed.
+        up = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-uploads")]
+        self.assertEqual(set(up["spec"]["traffic"]["headerModifiers"]["request"]["remove"]), {"authorization", "proxy-authorization", "cookie"})
+        self.assertEqual(up["spec"]["traffic"]["buffer"]["request"], {"maxBytes": 10485760, "failureMode": "FailClosed"})
+
+        # Intake broker receiving-side Namespace (PodSecurity restricted), default-deny, ingress NP, and ReferenceGrant.
+        b_ns = idx[("Namespace", None, "intake-broker")]
+        self.assertEqual(b_ns["metadata"]["labels"]["pod-security.kubernetes.io/enforce"], "restricted")
+        self.assertIn(("NetworkPolicy", "intake-broker", "intake-broker-default-deny"), idx)
+        rg = idx[("ReferenceGrant", "intake-broker", "allow-entry-mcp-uploads")]
+        self.assertEqual(rg["spec"]["from"], [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "namespace": "agentgateway-system"}])
+        self.assertEqual(rg["spec"]["to"], [{"group": "", "kind": "Service", "name": "intake-broker"}])
+
+    def test_canonical_external_port_and_distinct_per_path_rfc9728_resource_uris(self):
+        cases = (
+            ("default_443", _sample_mcp_overlay(entry_port=None, include_broker=False), f"alpha-mcp.{APP_DOMAIN}"),
+            ("explicit_8443", _sample_mcp_overlay(entry_port=8443, include_broker=False), f"alpha-mcp.{APP_DOMAIN}:8443"),
+            (
+                "connect_fallback_9443",
+                {
+                    "spec": {
+                        "workspaces": {"connect": {"entryPort": 9443}},
+                        "eintritt": {"appDomain": APP_DOMAIN, "mcp": {"streams": [{"name": "alpha", "namespace": "mcp"}]}},
+                    }
+                },
+                f"alpha-mcp.{APP_DOMAIN}:9443",
+            ),
+        )
+        for label, overlay, want_host_port in cases:
+            with self.subTest(label=label):
+                idx = by_id(_render_with_overlay(overlay))
+                root_pol = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-prm-root")]
+                mcp_pol = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-prm-mcp")]
+                auth_pol = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-auth")]
+                hdr_pol = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-headers")]
+
+                root_doc = json.loads(root_pol["spec"]["traffic"]["directResponse"]["body"])
+                mcp_doc = json.loads(mcp_pol["spec"]["traffic"]["directResponse"]["body"])
+                self.assertEqual(root_doc["resource"], f"https://{want_host_port}")
+                self.assertEqual(mcp_doc["resource"], f"https://{want_host_port}/mcp")
+                self.assertNotEqual(root_doc["resource"], mcp_doc["resource"])
+                self.assertEqual(root_doc["authorization_servers"], ["https://keycloak.zentrale.svc.cluster.local:8443/realms/nordwind"])
+                self.assertEqual(mcp_doc["authorization_servers"], root_doc["authorization_servers"])
+                self.assertEqual(root_doc["scopes_supported"], ["nexus:mcp:read", "nexus:mcp:draft", "nexus:upload"])
+                self.assertEqual(mcp_doc["scopes_supported"], root_doc["scopes_supported"])
+                self.assertEqual(auth_pol["spec"]["traffic"]["jwtAuthentication"]["providers"][0]["audiences"], [f"https://{want_host_port}/mcp"])
+                self.assertEqual(auth_pol["spec"]["traffic"]["jwtAuthentication"]["mcp"]["resourceMetadata"]["resource"], f"https://{want_host_port}/mcp")
+                set_map = {item["name"]: item["value"] for item in hdr_pol["spec"]["traffic"]["transformation"]["request"]["set"]}
+                self.assertEqual(set_map["x-forwarded-host"], f'"{want_host_port}"')
+
+    def test_egress_and_receiving_ingress_network_policy_parity(self):
+        host_docs = _render_with_overlay(_sample_mcp_overlay(entry_port=8443, include_broker=True))
+        z_vals = yaml.safe_load(ZENTRALE_VALUES.read_text(encoding="utf-8"))
+        z_vals["applicationsEnabled"] = True
+        z_vals["mcpEnabled"] = True
+        zentrale_docs = helm_template(ZENTRALE_CHART, "zentrale", z_vals)
+        for d in zentrale_docs:
+            d["metadata"].setdefault("namespace", "zentrale")
+
+        keycloak = [d for d in zentrale_docs if d["kind"] in ("Deployment", "StatefulSet")
+                    and d["spec"]["template"]["metadata"]["labels"].get("app.kubernetes.io/name") == "keycloak"]
+        self.assertEqual(len(keycloak), 1)
+
+        namespaces = {
+            "agentgateway-system": {"kubernetes.io/metadata.name": "agentgateway-system"},
+            "zentrale": {"kubernetes.io/metadata.name": "zentrale"},
+            "intake-broker": {"kubernetes.io/metadata.name": "intake-broker"},
+            "stream-alpha": {"kubernetes.io/metadata.name": "stream-alpha", "ws.nordwind.example.org/stream": "alpha"},
+            "kube-system": {"kubernetes.io/metadata.name": "kube-system"},
+        }
+        pods = {
+            ("agentgateway-system", "agentgateway"): {"app.kubernetes.io/name": "agentgateway"},
+            ("agentgateway-system", "entry"): {"gateway.networking.k8s.io/gateway-name": "entry"},
+            ("zentrale", "keycloak"): keycloak[0]["spec"]["template"]["metadata"]["labels"],
+            ("intake-broker", "intake-broker"): {"app.kubernetes.io/name": "intake-broker"},
+            ("stream-alpha", "app-mcp"): {"vcluster.loft.sh/managed-by": "vc-alpha", "vcluster.loft.sh/namespace": "mcp"},
+        }
+        stream_default_deny = {
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "default-deny-all", "namespace": "stream-alpha"},
+            "spec": {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]},
+        }
+        docs_ok = host_docs + zentrale_docs + [stream_default_deny, _stream_mcp_receiving_policy()]
+        checked, dead = dead_hops(docs_ok, namespaces, pods, [
+            ("agentgateway-system", "agentgateway"),
+            ("agentgateway-system", "entry"),
+        ])
+        self.assertEqual(dead, [])
+        self.assertIn((("agentgateway-system", "agentgateway"), ("zentrale", "keycloak"), 8443), checked)
+        self.assertIn((("agentgateway-system", "entry"), ("stream-alpha", "app-mcp"), 8081), checked)
+        self.assertIn((("agentgateway-system", "entry"), ("intake-broker", "intake-broker"), 8082), checked)
+
+        # Negative 1: disabling mcpEnabled in zentrale turns controller -> Keycloak into a dead hop.
+        z_no_mcp = helm_template(ZENTRALE_CHART, "zentrale", {**z_vals, "mcpEnabled": False})
+        for d in z_no_mcp:
+            d["metadata"].setdefault("namespace", "zentrale")
+        _, dead_no_kc = dead_hops(host_docs + z_no_mcp + [stream_default_deny, _stream_mcp_receiving_policy()],
+                                  namespaces, pods, [("agentgateway-system", "agentgateway")])
+        self.assertEqual(len(dead_no_kc), 1, dead_no_kc)
+        self.assertIn("zentrale/keycloak:8443", dead_no_kc[0])
+
+        # Negative 2: omitting receiving-side allow-app-mcp-ingress turns entry -> app-mcp into a dead hop.
+        _, dead_no_mcp_in = dead_hops(host_docs + zentrale_docs + [stream_default_deny],
+                                      namespaces, pods, [("agentgateway-system", "entry")])
+        self.assertEqual(len(dead_no_mcp_in), 1, dead_no_mcp_in)
+        self.assertIn("stream-alpha/app-mcp:8081", dead_no_mcp_in[0])
+
+        # Negative 3: a Stream pod attempting to reach intake-broker is NOT admitted by allow-entry-to-intake-broker.
+        rogue_egress = {
+            "apiVersion": "networking.k8s.io/v1",
+            "kind": "NetworkPolicy",
+            "metadata": {"name": "rogue-egress", "namespace": "stream-alpha"},
+            "spec": {
+                "podSelector": {"matchLabels": {"vcluster.loft.sh/managed-by": "vc-alpha"}},
+                "policyTypes": ["Egress"],
+                "egress": [{
+                    "to": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "intake-broker"}}}],
+                    "ports": [{"protocol": "TCP", "port": 8082}],
+                }],
+            },
+        }
+        _, dead_rogue = dead_hops(host_docs + [rogue_egress], namespaces, pods, [("stream-alpha", "app-mcp")])
+        self.assertEqual(len(dead_rogue), 1, dead_rogue)
+        self.assertIn("intake-broker/intake-broker:8082", dead_rogue[0])
+
+    def test_missing_zentrale_ca_skips_mcp_file_cleanly(self):
+        docs = _render_with_overlay(
+            _sample_mcp_overlay(),
+            host_values_override={"rueck": {"zentraleCa": "<<rueck:zentraleCa>>"}},
+        )
+        idx = by_id(docs)
+        self.assertNotIn(("ConfigMap", "agentgateway-system", "entry-identity-ca"), idx)
+        self.assertNotIn(("AgentgatewayBackend", "agentgateway-system", "entry-identity-jwks"), idx)
+        self.assertFalse(any(k[2].startswith("entry-mcp-") for k in idx))
+
+    def test_template_guards_refuse_invalid_mcp_configurations(self):
+        long_prefix = ".".join(["a" * 50, "b" * 50, "c" * 50, "d" * 50, "e" * 51])
+        self.assertEqual(len(long_prefix), 255)
+        bad_cases = (
+            ("missing-app-domain", {"spec": {"eintritt": {"mcp": {"streams": [{"name": "alpha", "namespace": "mcp"}]}}}}, "appDomain"),
+            ("missing-stream-namespace", {"spec": {"eintritt": {"appDomain": APP_DOMAIN, "mcp": {"streams": [{"name": "alpha"}]}}}}, "namespace"),
+            ("kube-system-stream-namespace", {"spec": {"eintritt": {"appDomain": APP_DOMAIN, "mcp": {"streams": [{"name": "alpha", "namespace": "kube-system"}]}}}}, "namespace"),
+            ("short-jwks-cache", {"spec": {"eintritt": {"appDomain": APP_DOMAIN, "mcp": {"jwksCacheDuration": "30s", "streams": [{"name": "alpha", "namespace": "mcp"}]}}}}, "at least 5m"),
+            ("repeating-jwks-cache-4m1m", {"spec": {"eintritt": {"appDomain": APP_DOMAIN, "mcp": {"jwksCacheDuration": "4m1m", "streams": [{"name": "alpha", "namespace": "mcp"}]}}}}, "jwksCacheDuration"),
+            ("repeating-jwks-cache-5m5m", {"spec": {"eintritt": {"appDomain": APP_DOMAIN, "mcp": {"jwksCacheDuration": "5m5m", "streams": [{"name": "alpha", "namespace": "mcp"}]}}}}, "jwksCacheDuration"),
+            ("leading-zero-jwks-cache-08m", {"spec": {"eintritt": {"appDomain": APP_DOMAIN, "mcp": {"jwksCacheDuration": "08m", "streams": [{"name": "alpha", "namespace": "mcp"}]}}}}, "jwksCacheDuration"),
+            ("leading-zero-jwks-cache-0300s", {"spec": {"eintritt": {"appDomain": APP_DOMAIN, "mcp": {"jwksCacheDuration": "0300s", "streams": [{"name": "alpha", "namespace": "mcp"}]}}}}, "jwksCacheDuration"),
+            ("dup-stream", _sample_mcp_overlay(include_broker=False, streams=[{"name": "alpha", "namespace": "mcp"}, {"name": "alpha", "namespace": "mcp"}]), "duplicates stream"),
+            ("undeclared-stream", _sample_mcp_overlay(include_broker=False, streams=[{"name": "unknown", "namespace": "mcp"}]), "not declared in spec.identity.streams"),
+            (
+                "mcp-suffix-collision",
+                {
+                    "spec": {
+                        "identity": {"streams": ["alpha", "alpha-mcp"]},
+                        "eintritt": {"appDomain": APP_DOMAIN, "mcp": {"streams": [{"name": "alpha", "namespace": "mcp"}]}},
+                    }
+                },
+                "collides with Stream",
+            ),
+            (
+                "mcp-suffix-collision-empty-identity-streams",
+                {
+                    "spec": {
+                        "identity": {"streams": []},
+                        "eintritt": {"appDomain": APP_DOMAIN, "mcp": {"streams": [{"name": "alpha", "namespace": "mcp"}, {"name": "alpha-mcp", "namespace": "mcp"}]}},
+                    }
+                },
+                "collides with Stream",
+            ),
+            (
+                "reserved-broker-ns",
+                {
+                    "spec": {
+                        "eintritt": {
+                            "appDomain": APP_DOMAIN,
+                            "mcp": {
+                                "streams": [{"name": "alpha", "namespace": "mcp"}],
+                                "intakeBroker": {
+                                    "namespace": "core",
+                                    "service": "intake-broker",
+                                    "port": 8082,
+                                    "podSelector": {"app": "intake"},
+                                },
+                            },
+                        }
+                    }
+                },
+                "reserved host",
+            ),
+            (
+                "stream-broker-ns",
+                {
+                    "spec": {
+                        "eintritt": {
+                            "appDomain": APP_DOMAIN,
+                            "mcp": {
+                                "streams": [{"name": "alpha", "namespace": "mcp"}],
+                                "intakeBroker": {
+                                    "namespace": "stream-intake",
+                                    "service": "intake-broker",
+                                    "port": 8082,
+                                    "podSelector": {"app": "intake"},
+                                },
+                            },
+                        }
+                    }
+                },
+                "/spec/eintritt/mcp/intakeBroker/namespace",
+            ),
+            (
+                "oversize-upload-limit",
+                {
+                    "spec": {
+                        "eintritt": {
+                            "appDomain": APP_DOMAIN,
+                            "mcp": {
+                                "streams": [{"name": "alpha", "namespace": "mcp"}],
+                                "intakeBroker": {
+                                    "namespace": "intake-broker",
+                                    "service": "intake-broker",
+                                    "port": 8082,
+                                    "podSelector": {"app": "intake"},
+                                    "maxRequestBytes": 10485761,
+                                },
+                            },
+                        }
+                    }
+                },
+                "/spec/eintritt/mcp/intakeBroker/maxRequestBytes",
+            ),
+            (
+                "reserved-pod-selector-key",
+                {
+                    "spec": {
+                        "eintritt": {
+                            "appDomain": APP_DOMAIN,
+                            "mcp": {
+                                "streams": [{"name": "alpha", "namespace": "mcp"}],
+                                "intakeBroker": {
+                                    "namespace": "intake-broker",
+                                    "service": "intake-broker",
+                                    "port": 8082,
+                                    "podSelector": {"io.kubernetes.pod.name": "intake"},
+                                },
+                            },
+                        }
+                    }
+                },
+                "io.kubernetes",
+            ),
+            (
+                "overlong-pod-selector-prefix-255",
+                {
+                    "spec": {
+                        "eintritt": {
+                            "appDomain": APP_DOMAIN,
+                            "mcp": {
+                                "streams": [{"name": "alpha", "namespace": "mcp"}],
+                                "intakeBroker": {
+                                    "namespace": "intake-broker",
+                                    "service": "intake-broker",
+                                    "port": 8082,
+                                    "podSelector": {f"{long_prefix}/x": "intake"},
+                                },
+                            },
+                        }
+                    }
+                },
+                "prefix (<=253)",
+            ),
+        )
+        for label, overlay, expected in bad_cases:
+            with self.subTest(label=label):
+                res = _helm_fail_check(overlay)
+                self.assertNotEqual(res.returncode, 0, f"{label} unexpectedly succeeded")
+                self.assertIn(expected, res.stdout + res.stderr)
+
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def _make_rsa_key(tmp: pathlib.Path, kid: str) -> tuple[pathlib.Path, dict]:
+    pem = tmp / f"{kid}.pem"
+    subprocess.run(["openssl", "genrsa", "-out", str(pem), "2048"], check=True, stderr=subprocess.DEVNULL)
+    txt = subprocess.check_output(["openssl", "rsa", "-in", str(pem), "-text", "-noout"], text=True, stderr=subprocess.DEVNULL)
+    mod_m = re.search(r"modulus:\s*((?:\s*[0-9a-f:]+\n)+)", txt)
+    assert mod_m is not None
+    mod_hex = re.sub(r"[^0-9a-f]", "", mod_m.group(1))
+    if mod_hex.startswith("00"):
+        mod_hex = mod_hex[2:]
+    jwk = {
+        "kty": "RSA",
+        "use": "sig",
+        "alg": "RS256",
+        "kid": kid,
+        "n": base64.urlsafe_b64encode(bytes.fromhex(mod_hex)).rstrip(b"=").decode(),
+        "e": base64.urlsafe_b64encode((65537).to_bytes(3, "big")).rstrip(b"=").decode(),
+    }
+    return pem, jwk
+
+
+def _sign_jwt(key_path: pathlib.Path, kid: str, payload: dict) -> str:
+    hdr = base64.urlsafe_b64encode(json.dumps({"alg": "RS256", "typ": "JWT", "kid": kid}, separators=(",", ":")).encode()).rstrip(b"=")
+    pld = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).rstrip(b"=")
+    inp = hdr + b"." + pld
+    sig = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", str(key_path)], input=inp)
+    return (inp + b"." + base64.urlsafe_b64encode(sig).rstrip(b"=")).decode()
+
+
+def _translate_rendered_access_log(docs: list[dict]) -> dict:
+    """Translate rendered Gateway-wide frontend.accessLog AgentgatewayPolicy into standalone frontendPolicies.accessLog."""
+    idx = by_id(docs)
+    alog = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log")]
+    attrs = alog["spec"]["frontend"]["accessLog"]["attributes"]
+    return {
+        "accessLog": {
+            "remove": list(attrs["remove"]),
+            "add": {item["name"]: item["expression"] for item in attrs["add"]},
+        }
+    }
+
+
+def _translate_rendered_listener_prerouting(docs: list[dict], stream: str) -> dict:
+    """Translate rendered PreRouting AgentgatewayPolicy/entry-mcp-<stream>-headers into standalone
+    listener-level PreRouting policies (which run before PostRouting authorization/buffer)."""
+    idx = by_id(docs)
+    hdr_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"entry-mcp-{stream}-headers")]
+    xf = hdr_pol["spec"]["traffic"]["transformation"]
+    if "conditional" in xf:
+        up_hdr_req = next(e["policy"]["request"] for e in xf["conditional"] if e.get("condition") == "request.path.startsWith('/uploads/')")
+        def_hdr_req = next(e["policy"]["request"] for e in xf["conditional"] if "condition" not in e)
+        common_remove = [h for h in def_hdr_req["remove"] if h in set(up_hdr_req["remove"])]
+        base_set = {item["name"]: item["value"] for item in def_hdr_req["set"]}
+    else:
+        hdr_req = xf["request"]
+        common_remove = list(hdr_req["remove"])
+        base_set = {item["name"]: item["value"] for item in hdr_req["set"]}
+    return {
+        "transformations": {
+            "request": {
+                "set": base_set,
+                "remove": common_remove,
+            }
+        }
+    }
+
+
+def _translate_rendered_mcp_to_proxy_routes(
+    docs: list[dict],
+    stream: str,
+    issuer_override: str,
+    jwks_spec: dict | str,
+    mcp_backend: str,
+    broker_backend: str | None,
+    include_broken_missing_policy: bool = True,
+) -> list[dict]:
+    """Translate rendered HTTPRoute + AgentgatewayPolicy objects directly into agentgateway v1.7.0 route specs."""
+    idx = by_id(docs)
+    route_name = f"entry-mcp-{stream}"
+    hr = idx[("HTTPRoute", "agentgateway-system", route_name)]
+    host = hr["spec"]["hostnames"][0]
+    hdr_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-headers")]
+    fc_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-fail-closed")]
+    prm_root_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-prm-root")]
+    prm_mcp_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-prm-mcp")]
+    auth_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-auth")]
+
+    xf = hdr_pol["spec"]["traffic"]["transformation"]
+    if "conditional" in xf:
+        up_hdr_req = next(e["policy"]["request"] for e in xf["conditional"] if e.get("condition") == "request.path.startsWith('/uploads/')")
+        def_hdr_req = next(e["policy"]["request"] for e in xf["conditional"] if "condition" not in e)
+        upload_only_remove = [h for h in up_hdr_req["remove"] if h not in set(def_hdr_req["remove"])]
+    else:
+        upload_only_remove = []
+
+    fc_traffic = fc_pol["spec"]["traffic"]
+    fc_rules = list(fc_traffic["authorization"]["policy"]["matchExpressions"])
+    fc_buf_policy = None
+    if "buffer" in fc_traffic:
+        buf_req = fc_traffic["buffer"]["request"]
+        mode = buf_req["failureMode"]
+        fc_buf_policy = {
+            "request": {
+                "maxBytes": int(buf_req["maxBytes"]),
+                "failureMode": mode[0].lower() + mode[1:],
+            }
+        }
+
+    def _direct_response_policy(pol: dict) -> dict:
+        dr = pol["spec"]["traffic"]["directResponse"]
+        body_obj = json.loads(dr["body"])
+        body_obj["authorization_servers"] = [issuer_override]
+        return {
+            "status": dr["status"],
+            "headers": {h["name"]: h["value"] for h in dr["headers"]},
+            "body": json.dumps(body_obj, separators=(",", ":")),
+        }
+
+    jwt_cfg = auth_pol["spec"]["traffic"]["jwtAuthentication"]
+    prov = jwt_cfg["providers"][0]
+    mcp_meta = copy.deepcopy(jwt_cfg["mcp"]["resourceMetadata"])
+    mcp_meta["authorization_servers"] = [issuer_override]
+
+    mcp_rule = next(r for r in hr["spec"]["rules"] if r["name"] == "mcp")
+    mcp_match_path = mcp_rule["matches"][0]["path"]
+    mcp_standalone_path = {"exact": mcp_match_path["value"]} if mcp_match_path["type"] == "Exact" else {"pathPrefix": mcp_match_path["value"]}
+
+    mcp_policies: dict = {
+        "mcpAuthentication": {
+            "issuer": issuer_override,
+            "audiences": list(prov["audiences"]),
+            "jwks": jwks_spec,
+            "resourceMetadata": mcp_meta,
+        },
+        "authorization": {"rules": fc_rules},
+        "backendAuth": copy.deepcopy(auth_pol["spec"]["backend"]["auth"]),
+    }
+    if fc_buf_policy is not None:
+        mcp_policies["buffer"] = fc_buf_policy
+
+    routes = [
+        {
+            "name": f"{route_name}-prm-root",
+            "hostnames": [host],
+            "matches": [{"path": {"exact": "/.well-known/oauth-protected-resource"}, "method": "GET"}],
+            "policies": {
+                "authorization": {"rules": fc_rules},
+                "directResponse": _direct_response_policy(prm_root_pol),
+            },
+        },
+        {
+            "name": f"{route_name}-prm-mcp",
+            "hostnames": [host],
+            "matches": [{"path": {"exact": "/.well-known/oauth-protected-resource/mcp"}, "method": "GET"}],
+            "policies": {
+                "authorization": {"rules": fc_rules},
+                "directResponse": _direct_response_policy(prm_mcp_pol),
+            },
+        },
+        {
+            "name": f"{route_name}-mcp",
+            "hostnames": [host],
+            "matches": [{"path": mcp_standalone_path}],
+            "policies": mcp_policies,
+            "backends": [{"host": mcp_backend}],
+        },
+    ]
+
+    if broker_backend is not None:
+        up_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-uploads")]
+        up_traffic = up_pol["spec"]["traffic"]
+        buf_req = up_traffic["buffer"]["request"]
+        mode = buf_req["failureMode"]
+        standalone_mode = mode[0].lower() + mode[1:]
+        routes.append({
+            "name": f"{route_name}-uploads",
+            "hostnames": [host],
+            "matches": [{"path": {"pathPrefix": "/uploads/"}, "method": "POST"}],
+            "policies": {
+                "authorization": {"rules": fc_rules},
+                "requestHeaderModifier": {"remove": sorted(set(upload_only_remove) | set(up_traffic["headerModifiers"]["request"]["remove"]))},
+                "buffer": {
+                    "request": {
+                        "maxBytes": int(buf_req["maxBytes"]),
+                        "failureMode": standalone_mode,
+                    }
+                },
+            },
+            "backends": [{"host": broker_backend}],
+        })
+
+    if include_broken_missing_policy:
+        # Negative test: route to app-mcp with missing/rejected route-level JWT policy,
+        # guarded ONLY by the Gateway-level fail-closed authorization policy.
+        routes.append({
+            "name": f"{route_name}-missing-policy",
+            "hostnames": [f"broken-mcp.{APP_DOMAIN}"],
+            "matches": [{"path": mcp_standalone_path}],
+            "policies": {
+                "authorization": {"rules": fc_rules},
+            },
+            "backends": [{"host": mcp_backend}],
+        })
+        # Negative test: upload route with missing route-level `entry-mcp-<stream>-uploads` policy,
+        # guarded ONLY by listener-level `headers` conditional + listener-level `fail-closed` buffer/authz!
+        if broker_backend is not None and fc_buf_policy is not None:
+            routes.append({
+                "name": f"{route_name}-missing-upload-policy",
+                "hostnames": [f"broken-uploads-mcp.{APP_DOMAIN}"],
+                "matches": [{"path": {"pathPrefix": "/uploads/"}, "method": "POST"}],
+                "policies": {
+                    "authorization": {"rules": fc_rules},
+                    "requestHeaderModifier": {"remove": list(upload_only_remove)},
+                    "buffer": fc_buf_policy,
+                },
+                "backends": [{"host": broker_backend}],
+            })
+        # Negative control: identical authenticated route WITHOUT backendAuth.passthrough,
+        # proving agentgateway v1.7.0 strips Authorization by default unless passthrough is explicit.
+        routes.append({
+            "name": f"{route_name}-no-passthrough",
+            "hostnames": [f"stripped-mcp.{APP_DOMAIN}"],
+            "matches": [{"path": mcp_standalone_path}],
+            "policies": {
+                "mcpAuthentication": {
+                    "issuer": issuer_override,
+                    "audiences": list(prov["audiences"]),
+                    "jwks": jwks_spec,
+                    "resourceMetadata": mcp_meta,
+                },
+                "authorization": {"rules": fc_rules},
+            },
+            "backends": [{"host": mcp_backend}],
+        })
+    return routes
+
+
+@unittest.skipUnless(os.environ.get("MCP_ENTRY_LIVE_E2E") == "1", "set MCP_ENTRY_LIVE_E2E=1 to run live agentgateway v1.7.0 E2E")
+class McpEntryLiveAgentgatewayE2E(unittest.TestCase):
+    def test_live_agentgateway_v170_end_to_end(self):
+        img = _pinned_agentgateway_image()
+        jwks_port = _free_port()
+        mcp_port = _free_port()
+        broker_port = _free_port()
+        agw_port = _free_port()
+        agw_port_443 = _free_port()
+
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="niac-mcp-e2e-"))
+        os.chmod(tmp, 0o755)
+        cname_8443 = f"niac-mcp-e2e-8443-{os.getpid()}-{agw_port}"
+        cname_443 = f"niac-mcp-e2e-443-{os.getpid()}-{agw_port_443}"
+        proc_8443 = None
+        proc_443 = None
+        try:
+            # 1. Generate ephemeral private CA + HTTPS cert for localhost/127.0.0.1 JWKS server.
+            subprocess.run([
+                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", str(tmp / "ca.key"), "-out", str(tmp / "ca.crt"),
+                "-days", "1", "-subj", "/CN=test-zentrale-ca",
+            ], check=True, stderr=subprocess.DEVNULL)
+            (tmp / "ext.cnf").write_text("subjectAltName=IP:127.0.0.1,DNS:localhost\n", encoding="utf-8")
+            subprocess.run([
+                "openssl", "req", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", str(tmp / "srv.key"), "-out", str(tmp / "srv.csr"),
+                "-subj", "/CN=localhost",
+            ], check=True, stderr=subprocess.DEVNULL)
+            subprocess.run([
+                "openssl", "x509", "-req", "-in", str(tmp / "srv.csr"),
+                "-CA", str(tmp / "ca.crt"), "-CAkey", str(tmp / "ca.key"),
+                "-CAcreateserial", "-out", str(tmp / "srv.crt"),
+                "-days", "1", "-extfile", str(tmp / "ext.cnf"),
+            ], check=True, stderr=subprocess.DEVNULL)
+            os.chmod(tmp / "ca.crt", 0o644)
+
+            k1_pem, k1_jwk = _make_rsa_key(tmp, "k1")
+            k2_pem, k2_jwk = _make_rsa_key(tmp, "k2")
+            jwks_state = {"keys": [k1_jwk], "fetches": 0}
+            mcp_hits: list[dict] = []
+            broker_hits: list[dict] = []
+
+            class JWKSHandler(BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+
+                def do_GET(self):
+                    jwks_state["fetches"] += 1
+                    body = json.dumps({"keys": jwks_state["keys"]}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+
+            class EchoHandler(BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+                sink: list[dict] = []
+
+                def _handle(self):
+                    length = int(self.headers.get("Content-Length") or 0)
+                    raw_body = self.rfile.read(length) if length > 0 else b""
+                    rec = {
+                        "method": self.command,
+                        "path": self.path,
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                        "body_len": len(raw_body),
+                    }
+                    self.sink.append(rec)
+                    resp = json.dumps(rec).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(resp)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(resp)
+
+                do_GET = _handle
+                do_POST = _handle
+
+                def log_message(self, *args):
+                    pass
+
+            class McpEcho(EchoHandler):
+                sink = mcp_hits
+
+            class BrokerEcho(EchoHandler):
+                sink = broker_hits
+
+            jwks_srv = HTTPServer(("127.0.0.1", jwks_port), JWKSHandler)
+            ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ssl_ctx.load_cert_chain(str(tmp / "srv.crt"), str(tmp / "srv.key"))
+            jwks_srv.socket = ssl_ctx.wrap_socket(jwks_srv.socket, server_side=True)
+            mcp_srv = HTTPServer(("127.0.0.1", mcp_port), McpEcho)
+            broker_srv = HTTPServer(("127.0.0.1", broker_port), BrokerEcho)
+            for srv in (jwks_srv, mcp_srv, broker_srv):
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+            issuer = f"https://localhost:{jwks_port}/realms/nordwind"
+            jwks_url = f"{issuer}/protocol/openid-connect/certs"
+
+            # Render real Helm manifests for :8443 and :443.
+            docs_8443 = _render_with_overlay(_sample_mcp_overlay(entry_port=8443, include_broker=True))
+            docs_443 = _render_with_overlay(_sample_mcp_overlay(entry_port=None, include_broker=False))
+
+            # 2. Prove private CA trust: HTTPS JWKS fetch FAILS without private CA and SUCCEEDS with private CA!
+            ephemeral_mgmt = {"adminAddr": "127.0.0.1:0", "statsAddr": "127.0.0.1:0", "readinessAddr": "127.0.0.1:0"}
+            cfg_remote_tls = {
+                "config": ephemeral_mgmt,
+                "binds": [{
+                    "port": agw_port,
+                    "listeners": [{
+                        "protocol": "HTTP",
+                        "routes": _translate_rendered_mcp_to_proxy_routes(
+                            docs_8443, "alpha", issuer, {"url": jwks_url},
+                            f"127.0.0.1:{mcp_port}", f"127.0.0.1:{broker_port}",
+                        ),
+                    }],
+                }],
+            }
+            cfg_tls_path = tmp / "cfg-tls.json"
+            cfg_tls_path.write_text(json.dumps(cfg_remote_tls), encoding="utf-8")
+            os.chmod(cfg_tls_path, 0o644)
+
+            no_ca = subprocess.run(
+                ["docker", "run", "--rm", "--network", "host", "-v", f"{tmp}:/cfg:ro", img, "--validate-only", "-f", "/cfg/cfg-tls.json"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(no_ca.returncode, 0, "private-CA HTTPS JWKS unexpectedly succeeded without CA trust")
+
+            with_ca = subprocess.run(
+                ["docker", "run", "--rm", "--network", "host", "-v", f"{tmp}:/cfg:ro", "-e", "SSL_CERT_FILE=/cfg/ca.crt",
+                 img, "--validate-only", "-f", "/cfg/cfg-tls.json"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(with_ca.returncode, 0, f"private-CA HTTPS JWKS failed with CA trust: {with_ca.stdout}{with_ca.stderr}")
+            self.assertGreaterEqual(jwks_state["fetches"], 1)
+
+            # 3. Boot live agentgateway v1.7.0 (:8443 canonical origin with hot-reloadable JWKS snapshot, mirroring controller xDS).
+            cfg_8443_path = tmp / "cfg-8443.json"
+
+            def _write_8443_cfg(keys_list: list[dict]) -> None:
+                cfg = {
+                    "config": ephemeral_mgmt,
+                    "frontendPolicies": _translate_rendered_access_log(docs_8443),
+                    "binds": [{
+                        "port": agw_port,
+                        "listeners": [{
+                            "protocol": "HTTP",
+                            "policies": _translate_rendered_listener_prerouting(docs_8443, "alpha"),
+                            "routes": _translate_rendered_mcp_to_proxy_routes(
+                                docs_8443, "alpha", issuer, json.dumps({"keys": keys_list}),
+                                f"127.0.0.1:{mcp_port}", f"127.0.0.1:{broker_port}",
+                            ),
+                        }],
+                    }],
+                }
+                cfg_8443_path.write_text(json.dumps(cfg), encoding="utf-8")
+                os.chmod(cfg_8443_path, 0o644)
+
+            _write_8443_cfg([k1_jwk])
+            proc_8443 = subprocess.Popen(
+                ["docker", "run", "--rm", "--network", "host", "--name", cname_8443, "-v", f"{tmp}:/cfg:ro", img, "-f", "/cfg/cfg-8443.json"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+
+            # Also boot live :443 canonical origin instance to prove canonical port omission on 443!
+            cfg_443_path = tmp / "cfg-443.json"
+            cfg_443_path.write_text(json.dumps({
+                "config": ephemeral_mgmt,
+                "binds": [{
+                    "port": agw_port_443,
+                    "listeners": [{
+                        "protocol": "HTTP",
+                        "policies": _translate_rendered_listener_prerouting(docs_443, "alpha"),
+                        "routes": _translate_rendered_mcp_to_proxy_routes(
+                            docs_443, "alpha", issuer, json.dumps({"keys": [k1_jwk]}),
+                            f"127.0.0.1:{mcp_port}", None, include_broken_missing_policy=False,
+                        ),
+                    }],
+                }],
+            }), encoding="utf-8")
+            os.chmod(cfg_443_path, 0o644)
+            proc_443 = subprocess.Popen(
+                ["docker", "run", "--rm", "--network", "host", "--name", cname_443, "-v", f"{tmp}:/cfg:ro", img, "-f", "/cfg/cfg-443.json"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+
+            for port, proc in ((agw_port, proc_8443), (agw_port_443, proc_443)):
+                for _ in range(50):
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                            break
+                    except OSError:
+                        time.sleep(0.1)
+                else:
+                    logs = proc.stdout.read() if proc.stdout and proc.poll() is not None else ""
+                    raise AssertionError(f"agentgateway failed to listen on port {port}: {logs}")
+
+            def _req(port: int, host: str, path: str, method: str = "GET", headers: dict | None = None, body: bytes | None = None):
+                hdrs = {"Host": host}
+                if headers:
+                    hdrs.update(headers)
+                req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=hdrs, method=method, data=body)
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read().decode()
+                except urllib.error.HTTPError as exc:
+                    return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read().decode()
+
+            host_8443 = f"alpha-mcp.{APP_DOMAIN}:8443"
+            host_443 = f"alpha-mcp.{APP_DOMAIN}"
+
+            # 4. Both RFC 9728 GET endpoints return distinct accurate per-path resource URIs (for BOTH :8443 and :443).
+            st, hdrs, body = _req(agw_port, host_8443, "/.well-known/oauth-protected-resource")
+            self.assertEqual(st, 200)
+            self.assertEqual(hdrs.get("content-type"), "application/json")
+            self.assertEqual(hdrs.get("cache-control"), "no-store")
+            self.assertEqual(json.loads(body)["resource"], f"https://{host_8443}")
+
+            st, hdrs, body = _req(agw_port, host_8443, "/.well-known/oauth-protected-resource/mcp")
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(body)["resource"], f"https://{host_8443}/mcp")
+
+            st, _, body = _req(agw_port_443, host_443, "/.well-known/oauth-protected-resource")
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(body)["resource"], f"https://{host_443}")
+
+            st, _, body = _req(agw_port_443, host_443, "/.well-known/oauth-protected-resource/mcp")
+            self.assertEqual(st, 200)
+            self.assertEqual(json.loads(body)["resource"], f"https://{host_443}/mcp")
+
+            # 5. Missing token -> 401 + RFC 9728 WWW-Authenticate with canonical external :port (both 8443 & 443);
+            #    Exact /mcp match rejects /mcp/subpath and /mcp/client-registration (404, zero 404 PRM URL leak).
+            st, hdrs, _ = _req(agw_port, host_8443, "/mcp")
+            self.assertEqual(st, 401)
+            self.assertEqual(hdrs.get("www-authenticate"), f'Bearer resource_metadata="https://{host_8443}/.well-known/oauth-protected-resource/mcp"')
+            self.assertEqual(_req(agw_port, host_8443, "/mcp/extra")[0], 404)
+            self.assertEqual(_req(agw_port, host_8443, "/mcp/client-registration")[0], 404)
+
+            st, hdrs, _ = _req(agw_port_443, host_443, "/mcp")
+            self.assertEqual(st, 401)
+            self.assertEqual(hdrs.get("www-authenticate"), f'Bearer resource_metadata="https://{host_443}/.well-known/oauth-protected-resource/mcp"')
+
+            now = int(time.time())
+            tok_valid_k1 = _sign_jwt(k1_pem, "k1", {"iss": issuer, "aud": f"https://{host_8443}/mcp", "sub": "user-1", "exp": now + 300})
+            tok_expired = _sign_jwt(k1_pem, "k1", {"iss": issuer, "aud": f"https://{host_8443}/mcp", "sub": "user-1", "exp": now - 120})
+            tok_no_exp = _sign_jwt(k1_pem, "k1", {"iss": issuer, "aud": f"https://{host_8443}/mcp", "sub": "user-1"})
+            tok_wrong_aud = _sign_jwt(k1_pem, "k1", {"iss": issuer, "aud": f"https://beta-mcp.{APP_DOMAIN}:8443/mcp", "sub": "user-1", "exp": now + 300})
+            tok_root_aud = _sign_jwt(k1_pem, "k1", {"iss": issuer, "aud": f"https://{host_8443}", "sub": "user-1", "exp": now + 300})
+            tok_wrong_iss = _sign_jwt(k1_pem, "k1", {"iss": "https://evil.example/realms/x", "aud": f"https://{host_8443}/mcp", "sub": "user-1", "exp": now + 300})
+
+            # 6. Expired, missing-exp, wrong-audience (including root-only URI without /mcp), and wrong-issuer tokens all rejected (401); ZERO hits on app-mcp!
+            for label, tok in (
+                ("expired", tok_expired),
+                ("no-exp", tok_no_exp),
+                ("wrong-aud", tok_wrong_aud),
+                ("root-aud-without-mcp", tok_root_aud),
+                ("wrong-iss", tok_wrong_iss),
+            ):
+                with self.subTest(rejected_token=label):
+                    st, _, _ = _req(agw_port, host_8443, "/mcp", headers={"Authorization": f"Bearer {tok}"})
+                    self.assertEqual(st, 401, label)
+
+            # 7. NEGATIVE TEST: missing/rejected route JWT policy fails closed (403) even with a validly signed Bearer JWT!
+            st_no_tok, _, _ = _req(agw_port, f"broken-mcp.{APP_DOMAIN}:8443", "/mcp")
+            st_with_tok, _, _ = _req(agw_port, f"broken-mcp.{APP_DOMAIN}:8443", "/mcp", headers={"Authorization": f"Bearer {tok_valid_k1}"})
+            self.assertEqual(st_no_tok, 403)
+            self.assertEqual(st_with_tok, 403)
+            self.assertEqual(len(mcp_hits), 0, f"unauthenticated/unattached requests reached app-mcp: {mcp_hits}")
+
+            # 8. Valid token -> 200, intact Authorization: Bearer forwarded to app-mcp, spoofed headers stripped, canonical host set!
+            st, _, body = _req(agw_port, host_8443, "/mcp", headers={
+                "Authorization": f"Bearer {tok_valid_k1}",
+                "X-Forwarded-User": "spoofed-admin",
+                "X-Forwarded-Access-Token": "spoofed-tok",
+            })
+            self.assertEqual(st, 200)
+            echo = json.loads(body)
+            self.assertEqual(echo["headers"].get("authorization"), f"Bearer {tok_valid_k1}")
+            self.assertNotIn("x-forwarded-user", echo["headers"])
+            self.assertNotIn("x-forwarded-access-token", echo["headers"])
+            self.assertEqual(echo["headers"].get("x-forwarded-host"), host_8443)
+            self.assertEqual(echo["headers"].get("x-forwarded-proto"), "https")
+
+            # 9. Negative control proving default v1.7.0 behavior strips Authorization without backendAuth.passthrough!
+            st, _, body = _req(agw_port, f"stripped-mcp.{APP_DOMAIN}:8443", "/mcp", headers={"Authorization": f"Bearer {tok_valid_k1}"})
+            self.assertEqual(st, 200)
+            self.assertNotIn("authorization", json.loads(body)["headers"])
+
+            # 10. Live JWKS key rotation (k1 -> k2): k2 rejected before rotation, accepted after, revoked k1 rejected after!
+            tok_k2 = _sign_jwt(k2_pem, "k2", {"iss": issuer, "aud": f"https://{host_8443}/mcp", "sub": "user-1", "exp": now + 300})
+            self.assertEqual(_req(agw_port, host_8443, "/mcp", headers={"Authorization": f"Bearer {tok_k2}"})[0], 401)
+            _write_8443_cfg([k2_jwk])
+            rotated = False
+            for _ in range(30):
+                if _req(agw_port, host_8443, "/mcp", headers={"Authorization": f"Bearer {tok_k2}"})[0] == 200:
+                    rotated = True
+                    break
+                time.sleep(0.2)
+            self.assertTrue(rotated, "JWKS rotation to k2 did not take effect")
+            self.assertEqual(_req(agw_port, host_8443, "/mcp", headers={"Authorization": f"Bearer {tok_valid_k1}"})[0], 401)
+
+            # 11. Ticketed Non-Stream Intake Broker route: POST /uploads/<ticket>?sig=... strips Authorization/Proxy-Authorization/Cookie,
+            #     GET /uploads/<ticket>, dot-segments, multi-segment traversal /uploads/a/b, and oversized > 10 MiB bodies are rejected!
+            st, _, body = _req(
+                agw_port, host_8443, "/uploads/tkt-0123456789?sig=query-secret-999", method="POST",
+                headers={
+                    "Authorization": f"Bearer {tok_k2}",
+                    "Proxy-Authorization": "Basic dXNlcjpwYXNz",
+                    "Cookie": "__Host-ws_app=secret",
+                },
+                body=b"%PDF-1.7 sample",
+            )
+            self.assertEqual(st, 200)
+            up_echo = json.loads(body)
+            self.assertNotIn("authorization", up_echo["headers"])
+            self.assertNotIn("proxy-authorization", up_echo["headers"])
+            self.assertNotIn("cookie", up_echo["headers"])
+            self.assertEqual(up_echo["body_len"], len(b"%PDF-1.7 sample"))
+
+            self.assertEqual(_req(agw_port, host_8443, "/uploads/tkt-0123456789", method="GET")[0], 404)
+            self.assertEqual(_req(agw_port, host_8443, "/uploads/nested/path", method="POST", body=b"x")[0], 403)
+            self.assertEqual(_req(agw_port, host_8443, "/uploads/.hidden", method="POST", body=b"x")[0], 403)
+            # Oversized upload (> default 10 MiB FailClosed request buffer ceiling) must fail closed with 413
+            # and never reach the intake broker backend.
+            st_big, _, _ = _req(
+                agw_port, host_8443, "/uploads/tkt-oversized", method="POST",
+                body=b"A" * (10 * 1024 * 1024 + 1),
+            )
+            self.assertEqual(st_big, 413)
+
+            # 12. Real Upgrade-header buffer-bypass attempts (BOTH UTF-8 `Upgrade: websocket` and non-UTF-8
+            #     `Upgrade: \xff` via http.client so Connection: Upgrade is preserved):
+            #     - On <= 10 MiB: PreRouting strips `upgrade` at raw HeaderName level (or CEL rejects 403), so
+            #       ZERO `upgrade` header ever reaches intake-broker.
+            #     - On > 10 MiB: MUST fail closed with 413 (or 403 for UTF-8) and ZERO hits on intake-broker!
+            def _send_upgrade_upload(ticket: str, upg_val: str, payload: bytes) -> tuple[int, bytes]:
+                conn_u = http.client.HTTPConnection("127.0.0.1", agw_port, timeout=10)
+                try:
+                    conn_u.putrequest("POST", f"/uploads/{ticket}", skip_host=True)
+                    conn_u.putheader("Host", host_8443)
+                    conn_u.putheader("Upgrade", upg_val)
+                    conn_u.putheader("Connection", "Upgrade")
+                    conn_u.putheader("Content-Length", str(len(payload)))
+                    conn_u.endheaders()
+                    for off in range(0, len(payload), 262144):
+                        try:
+                            conn_u.send(payload[off:off + 262144])
+                        except (BrokenPipeError, ConnectionResetError):
+                            break
+                    resp_u = conn_u.getresponse()
+                    return resp_u.status, resp_u.read()
+                finally:
+                    conn_u.close()
+
+            for upg_ticket, upg_val in (
+                ("tkt-upgrade-small", "websocket"),
+                ("tkt-upgrade-nonutf8-small", "\xff"),
+            ):
+                st_u, raw_u = _send_upgrade_upload(upg_ticket, upg_val, b"small")
+                self.assertIn(st_u, (200, 403), f"unexpected status {st_u} for small {upg_ticket}")
+                if st_u == 200:
+                    self.assertNotIn("upgrade", json.loads(raw_u.decode())["headers"], f"Upgrade header leaked to broker on {upg_ticket}")
+
+            hits_before_oversized = len(broker_hits)
+            st_u_big, _ = _send_upgrade_upload("tkt-upgrade-secret", "websocket", b"B" * (10 * 1024 * 1024 + 1))
+            self.assertIn(st_u_big, (403, 413), f"UTF-8 Upgrade oversized upload was not blocked: {st_u_big}")
+            st_u_nonutf8_big, _ = _send_upgrade_upload("tkt-upgrade-nonutf8-secret", "\xff", b"B" * (10 * 1024 * 1024 + 1))
+            self.assertEqual(st_u_nonutf8_big, 413, f"non-UTF-8 Upgrade oversized upload bypassed 10 MiB buffer: {st_u_nonutf8_big}")
+            self.assertEqual(len(broker_hits), hits_before_oversized, "oversized Upgrade uploads reached intake-broker")
+
+            # 13. Transfer-Encoding: chunked > 10 MiB upload MUST fail closed with 413 (zero broker hits)!
+            conn = http.client.HTTPConnection("127.0.0.1", agw_port, timeout=10)
+            try:
+                conn.putrequest("POST", "/uploads/tkt-chunked-secret", skip_host=True)
+                conn.putheader("Host", host_8443)
+                conn.putheader("Transfer-Encoding", "chunked")
+                conn.endheaders()
+                chunk = b"C" * (1024 * 1024)
+                chunk_hdr = f"{len(chunk):x}\r\n".encode()
+                for _ in range(11):
+                    try:
+                        conn.send(chunk_hdr + chunk + b"\r\n")
+                    except OSError:
+                        break
+                try:
+                    conn.send(b"0\r\n\r\n")
+                except OSError:
+                    pass
+                resp_chunked = conn.getresponse()
+                self.assertEqual(resp_chunked.status, 413)
+                resp_chunked.read()
+            finally:
+                conn.close()
+            self.assertEqual(len(broker_hits), hits_before_oversized, "oversized chunked upload reached intake-broker")
+
+            # 14. Missing route-level `uploads` policy STILL strips credentials & enforces 413 via listener-level policies!
+            st_fb, _, body_fb = _req(
+                agw_port, f"broken-uploads-mcp.{APP_DOMAIN}:8443", "/uploads/tkt-fallback-secret", method="POST",
+                headers={
+                    "Authorization": f"Bearer {tok_k2}",
+                    "Proxy-Authorization": "Basic dXNlcjpwYXNz",
+                    "Cookie": "__Host-ws_app=secret",
+                },
+                body=b"small",
+            )
+            self.assertEqual(st_fb, 200)
+            fb_echo = json.loads(body_fb)
+            self.assertNotIn("authorization", fb_echo["headers"])
+            self.assertNotIn("proxy-authorization", fb_echo["headers"])
+            self.assertNotIn("cookie", fb_echo["headers"])
+            hits_after_fb_small = len(broker_hits)
+            st_fb_big, _, _ = _req(
+                agw_port, f"broken-uploads-mcp.{APP_DOMAIN}:8443", "/uploads/tkt-fallback-big", method="POST",
+                body=b"D" * (10 * 1024 * 1024 + 1),
+            )
+            self.assertEqual(st_fb_big, 413)
+            self.assertEqual(len(broker_hits), hits_after_fb_small)
+
+            # 15. Stop proxy and inspect stdout access logs: MUST contain redacted upload path and ZERO raw tickets or query strings!
+            subprocess.run(["docker", "stop", "-t", "2", cname_8443], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            agw_logs = proc_8443.stdout.read() if proc_8443.stdout is not None else ""
+            self.assertIn("/uploads/<redacted>", agw_logs, f"expected redacted upload path in access logs:\n{agw_logs}")
+            for secret_marker in (
+                "tkt-0123456789",
+                "query-secret-999",
+                "tkt-oversized",
+                "tkt-upgrade-small",
+                "tkt-upgrade-nonutf8-small",
+                "tkt-upgrade-secret",
+                "tkt-upgrade-nonutf8-secret",
+                "tkt-chunked-secret",
+                "tkt-fallback-secret",
+                "tkt-fallback-big",
+            ):
+                self.assertNotIn(secret_marker, agw_logs, f"raw upload ticket/query {secret_marker!r} leaked in access logs!")
+        finally:
+            for cname in (cname_8443, cname_443):
+                subprocess.run(["docker", "rm", "-f", cname], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for p in (proc_8443, proc_443):
+                if p is not None:
+                    try:
+                        p.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+                    if p.stdout is not None:
+                        p.stdout.close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

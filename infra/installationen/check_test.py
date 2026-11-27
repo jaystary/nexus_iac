@@ -6,6 +6,7 @@ import pathlib
 import re
 import tempfile
 import unittest
+from unittest import mock
 
 import check
 
@@ -241,6 +242,83 @@ class WorkspacesKeys(unittest.TestCase):
             spec["eintritt"].pop("domain")
             spec["eintritt"]["appDomain"] = "apps.nordwind.example"
         self.assertIn("spec.eintritt.appDomain requires spec.eintritt.domain", " ".join(findings(without_domain)))
+
+    def test_eintritt_mcp_validation_guards(self):
+        valid_mcp = {
+            "entryPort": 8443,
+            "jwksCacheDuration": "5m",
+            "streams": [{"name": "alpha", "namespace": "mcp", "service": "app-mcp", "port": 8081}],
+            "intakeBroker": {
+                "namespace": "intake-broker",
+                "service": "intake-broker",
+                "port": 8082,
+                "podSelector": {"app.kubernetes.io/name": "intake-broker"},
+                "maxRequestBytes": 10485760,
+            },
+        }
+        # Fail-closed layer-contract pin gate: refused while pinned at 48b7ffc (predating UX-1a receiving-side MCP objects).
+        self.assertFalse(check.layer_contract_supports_mcp_ingress())
+        one(
+            self,
+            lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp)),
+            "allow-app-mcp-ingress and allow-entry-mcp-backend",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p_partial = pathlib.Path(tmp) / "partial.yaml"
+            p_partial.write_text("name: allow-app-mcp-ingress\n", encoding="utf-8")
+            self.assertFalse(check.layer_contract_supports_mcp_ingress(p_partial))
+            p_full = pathlib.Path(tmp) / "full.yaml"
+            p_full.write_text("name: allow-app-mcp-ingress\nname: allow-entry-mcp-backend\n", encoding="utf-8")
+            self.assertTrue(check.layer_contract_supports_mcp_ingress(p_full))
+
+        with mock.patch.object(check, "layer_contract_supports_mcp_ingress", return_value=True):
+            self.assertEqual(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp))), [])
+
+            # Missing appDomain fails closed.
+            one(self, lambda spec: spec["eintritt"].update(mcp=copy.deepcopy(valid_mcp)), "spec.eintritt.mcp requires spec.eintritt.appDomain")
+
+            # Missing stream.namespace fails closed (no undocumented default).
+            no_ns = copy.deepcopy(valid_mcp)
+            no_ns["streams"] = [{"name": "alpha"}]
+            self.assertTrue(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=no_ns)))
+
+            # Short (< 5m), non-canonical repeating, and leading-zero (octal divergence) jwksCacheDuration fail closed.
+            short_cache = copy.deepcopy(valid_mcp)
+            short_cache["jwksCacheDuration"] = "60s"
+            one(self, lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=short_cache), "at least 5m")
+            for bad_dur in ("4m1m", "5m5m", "1s5m", "08m", "0300s", "1h05m"):
+                with self.subTest(bad_jwks_dur=bad_dur):
+                    bad_d = copy.deepcopy(valid_mcp)
+                    bad_d["jwksCacheDuration"] = bad_dur
+                    self.assertTrue(findings(lambda spec, d=bad_d: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=d)))
+
+            # Undeclared stream name, <stream>-mcp collision against identity.streams, AND collision when identity.streams is empty fail closed.
+            undeclared = copy.deepcopy(valid_mcp)
+            undeclared["streams"] = [{"name": "beta", "namespace": "mcp"}]
+            one(self, lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=undeclared), "not declared in spec.identity.streams")
+
+            def mcp_collision(spec):
+                spec["identity"]["streams"] = ["alpha", "alpha-mcp"]
+                spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp))
+            one(self, mcp_collision, "collides with Stream")
+
+            def mcp_self_collision_empty_id_streams(spec):
+                spec["identity"]["streams"] = []
+                both = copy.deepcopy(valid_mcp)
+                both["streams"] = [{"name": "alpha", "namespace": "mcp"}, {"name": "alpha-mcp", "namespace": "mcp"}]
+                spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=both)
+            one(self, mcp_self_collision_empty_id_streams, "collides with Stream")
+
+            # Reserved or stream-* intakeBroker namespace and >253-char label prefix fail closed.
+            bad_ns = copy.deepcopy(valid_mcp)
+            bad_ns["intakeBroker"]["namespace"] = "core"
+            one(self, lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=bad_ns), "reserved host")
+
+            bad_prefix = copy.deepcopy(valid_mcp)
+            long_prefix = ".".join(["a" * 50, "b" * 50, "c" * 50, "d" * 50, "e" * 51])
+            self.assertEqual(len(long_prefix), 255)
+            bad_prefix["intakeBroker"]["podSelector"] = {f"{long_prefix}/x": "y"}
+            one(self, lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=bad_prefix), "prefix (<=253)")
 
     def test_workspaces_keys_are_required_when_spec_git_is_set(self):
         for keys in check.WORKSPACES_PFLICHT:

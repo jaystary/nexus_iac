@@ -28,6 +28,8 @@ coreEnabled: false
 enterpriseDbEnabled: false
 # true when spec.eintritt.appDomain is set: admits each Stream's application login proxy (apps-login) to Keycloak 8443.
 applicationsEnabled: false
+# true when spec.eintritt.mcp is set: admits the agentgateway controller (agentgateway-system) to Keycloak 8443 for remote JWKS fetch/rotation (SPEC 4.4, Issue #127).
+mcpEnabled: false
 # true when spec.kosten is set: admits the cost ledger's publisher (kosten/kosten-publisher) to Forgejo 8444 in an
 # installation with spec.grundlageVorForgejo (templates/grundlage-netz.yaml).
 kostenEnabled: false
