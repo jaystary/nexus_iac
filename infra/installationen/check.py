@@ -1722,10 +1722,17 @@ def manifest_findings(paths, schema):
                             )
                 for section in ("namensraeume", "uebernahme", "erzeugen"):
                     sec_entry = dig(es_doc, section, adapter_ns)
-                    if isinstance(sec_entry, (list, dict)) and "enterprise-seal-key" in sec_entry:
+                    for owned_sec in ("enterprise-seal-key", "enterprise-assertion-keys"):
+                        if isinstance(sec_entry, (list, dict)) and owned_sec in sec_entry:
+                            out.append(
+                                f"{path.name}: external-secrets/eingabe/{path.name} {section}.{adapter_ns} "
+                                f"must not declare {owned_sec!r} (owned solely by infra/external-secrets)"
+                            )
+                    core_entry = dig(es_doc, section, "core")
+                    if isinstance(core_entry, (list, dict)) and "adapter-assertion-keys" in core_entry:
                         out.append(
-                            f"{path.name}: external-secrets/eingabe/{path.name} {section}.{adapter_ns} "
-                            "must not declare 'enterprise-seal-key' (owned solely by infra/external-secrets)"
+                            f"{path.name}: external-secrets/eingabe/{path.name} {section}.core "
+                            "must not declare 'adapter-assertion-keys' (owned solely by infra/external-secrets)"
                         )
         if port is not None:
             if port in ports:

@@ -251,6 +251,7 @@ variable "core" {
         catalogFile                = optional(string)
         bundleRevision             = optional(string)
         sealKeyVersion             = optional(number)
+        assertionKeyVersion        = optional(number)
         migrationDeadlineSeconds   = optional(number)
         catalogSyncDeadlineSeconds = optional(number)
       }))

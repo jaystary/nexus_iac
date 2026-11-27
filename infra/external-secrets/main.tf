@@ -62,18 +62,21 @@ locals {
   # instance restored from it to a minute, <installation>-zentrale-<YYYYMMDDHHMM> (spec.datenbank.endpunkt). IAM's ? matches
   # any character, so the pattern allows any twelve; infra/installationen/check.py refuses an installation name with
   # -zentrale-, so no other installation's instance has such a name.
-  rds_master                   = try(local.eingabe.rdsMaster, false)
-  has_core                     = try(local.spec.core, null) != null
-  core_adapters_list_valid     = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
-  enterprise_rds_adapters      = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
-  has_enterprise_db            = length(local.enterprise_rds_adapters) > 0
-  layer_supports_schema_pg_rds = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
-  enterprise_adapter_ns        = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null
-  enterprise_db_secret_names   = ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"]
-  enterprise_seal_key_name     = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-seal-key" : null
-  enterprise_seal_key_ver      = local.has_enterprise_db ? coalesce(try(local.enterprise_rds_adapters[0].rds.sealKeyVersion, null), 1) : 1
-  kern_views_key_name          = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
-  kern_views_key_version       = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
+  rds_master                            = try(local.eingabe.rdsMaster, false)
+  has_core                              = try(local.spec.core, null) != null
+  core_adapters_list_valid              = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  enterprise_rds_adapters               = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
+  has_enterprise_db                     = length(local.enterprise_rds_adapters) > 0
+  layer_supports_schema_pg_rds          = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
+  enterprise_adapter_ns                 = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null
+  enterprise_db_secret_names            = ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"]
+  enterprise_seal_key_name              = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-seal-key" : null
+  enterprise_seal_key_ver               = local.has_enterprise_db ? coalesce(try(local.enterprise_rds_adapters[0].rds.sealKeyVersion, null), 1) : 1
+  enterprise_assertion_key_core_name    = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/core/adapter-assertion-keys" : null
+  enterprise_assertion_key_adapter_name = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-assertion-keys" : null
+  enterprise_assertion_key_ver          = local.has_enterprise_db ? coalesce(try(local.enterprise_rds_adapters[0].rds.assertionKeyVersion, null), 1) : 1
+  kern_views_key_name                   = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
+  kern_views_key_version                = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
   core_gateway_model_secrets = local.has_core ? toset(compact([
     try(local.spec.core.models.hosted.auth.secretName, ""),
     try(local.spec.core.models.selfHosted.auth.secretName, ""),
@@ -193,13 +196,23 @@ data "aws_eks_cluster" "cell" {
         ]) &&
         !contains(keys(local.secrets), "${local.enterprise_adapter_ns}/enterprise-seal-key") &&
         !contains(keys(local.erzeugen), "${local.enterprise_adapter_ns}/enterprise-seal-key") &&
-        !contains(try(local.uebernahme[local.enterprise_adapter_ns], []), "enterprise-seal-key")
+        !contains(try(local.uebernahme[local.enterprise_adapter_ns], []), "enterprise-seal-key") &&
+        !contains(keys(local.secrets), "${local.enterprise_adapter_ns}/enterprise-assertion-keys") &&
+        !contains(keys(local.erzeugen), "${local.enterprise_adapter_ns}/enterprise-assertion-keys") &&
+        !contains(try(local.uebernahme[local.enterprise_adapter_ns], []), "enterprise-assertion-keys") &&
+        !contains(keys(local.secrets), "core/adapter-assertion-keys") &&
+        !contains(keys(local.erzeugen), "core/adapter-assertion-keys") &&
+        !contains(try(local.uebernahme["core"], []), "adapter-assertion-keys")
       )
-      error_message = "With a kind: schema-pg-rds adapter declared, namensraeume must include adapter-<name>, uebernahme[adapter-<name>] must include enterprise-owner-db, enterprise-api-db, and catalog-writer-db (absent from namensraeume/erzeugen), and enterprise-seal-key must not be declared in namensraeume, uebernahme, or erzeugen (owned declaratively by this root)."
+      error_message = "With a kind: schema-pg-rds adapter declared, namensraeume must include adapter-<name>, uebernahme[adapter-<name>] must include enterprise-owner-db, enterprise-api-db, and catalog-writer-db (absent from namensraeume/erzeugen), and enterprise-seal-key, enterprise-assertion-keys, and core/adapter-assertion-keys must not be declared in namensraeume, uebernahme, or erzeugen (owned declaratively by this root)."
     }
     precondition {
       condition     = !local.has_enterprise_db || (floor(local.enterprise_seal_key_ver) == local.enterprise_seal_key_ver && local.enterprise_seal_key_ver >= 1 && local.enterprise_seal_key_ver <= 9007199254740991)
       error_message = "spec.core.adapters[].rds.sealKeyVersion must be an integer in 1..9007199254740991."
+    }
+    precondition {
+      condition     = !local.has_enterprise_db || (floor(local.enterprise_assertion_key_ver) == local.enterprise_assertion_key_ver && local.enterprise_assertion_key_ver >= 1 && local.enterprise_assertion_key_ver <= 9007199254740991)
+      error_message = "spec.core.adapters[].rds.assertionKeyVersion must be an integer in 1..9007199254740991."
     }
   }
 }
@@ -293,6 +306,20 @@ resource "aws_iam_policy" "leser" {
         }
       }
     }] : [],
+    local.has_enterprise_db && each.key == "core" ? [{
+      # core/adapter-assertion-keys is encrypted under the installation's KMS key (ebs_key_arn); grant
+      # kms:Decrypt strictly through Secrets Manager for this exact secret ARN so ESO in namespace core can read it (Issue #134).
+      Sid      = "DecryptCoreAdapterAssertionKeys"
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt"]
+      Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"
+          "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.kern_adapter_assertion_keys[0].arn
+        }
+      }
+    }] : [],
     local.has_enterprise_db && each.key == local.enterprise_adapter_ns ? [{
       # adapter-<name>/enterprise-seal-key is encrypted under the installation's KMS key (ebs_key_arn); grant
       # kms:Decrypt strictly through Secrets Manager for this exact secret ARN so ESO in adapter-<name> can read it (Issue #119).
@@ -304,6 +331,19 @@ resource "aws_iam_policy" "leser" {
         StringEquals = {
           "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"
           "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.enterprise_seal_key[0].arn
+        }
+      }
+      }, {
+      # adapter-<name>/enterprise-assertion-keys is encrypted under the installation's KMS key (ebs_key_arn); grant
+      # kms:Decrypt strictly through Secrets Manager for this exact secret ARN so ESO in adapter-<name> can read it (Issue #134).
+      Sid      = "DecryptEnterpriseAssertionKeys"
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt"]
+      Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"
+          "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.enterprise_assertion_keys[0].arn
         }
       }
     }] : [],
@@ -424,6 +464,57 @@ resource "aws_secretsmanager_secret_version" "enterprise_seal_key" {
   secret_id                = aws_secretsmanager_secret.enterprise_seal_key[0].id
   secret_string_wo         = jsonencode({ key = sha256(ephemeral.aws_secretsmanager_random_password.enterprise_seal_key[0].random_password) })
   secret_string_wo_version = local.enterprise_seal_key_ver
+}
+
+# Shared N21b adapter request-assertion HMAC keyring (Issue #134, nexus_v2 C4 AssertionKeyring):
+# one ephemeral 64-char CSPRNG password hashed via sha256 to 64 lowercase hex digits (32 bytes) and written
+# identically as write-only JSON under the installation's KMS key (ebs_key_arn) into both namespace-scoped
+# Secrets Manager entries (core/adapter-assertion-keys and adapter-<name>/enterprise-assertion-keys) within
+# a single tofu apply, preserving strict per-namespace ESO isolation with zero secret literal in state or
+# plan output. Cross-container replace_triggered_by keeps both versions paired across adapter renames or
+# container replacements; because Secrets Manager has no cross-secret transaction, repair any partial or
+# interrupted apply by bumping spec.core.adapters[].rds.assertionKeyVersion and re-applying.
+resource "aws_secretsmanager_secret" "kern_adapter_assertion_keys" {
+  count                   = local.has_enterprise_db ? 1 : 0
+  name                    = local.enterprise_assertion_key_core_name
+  description             = "N21b adapter request-assertion HMAC keyring for nexus-kernel-node in core of ${local.installation} (Issue #134)."
+  kms_key_id              = data.terraform_remote_state.cell[0].outputs.ebs_key_arn
+  recovery_window_in_days = var.endet ? 0 : 7
+  tags                    = merge(local.tags, { "fabrik.example.org/namespace" = "core" })
+}
+
+resource "aws_secretsmanager_secret" "enterprise_assertion_keys" {
+  count                   = local.has_enterprise_db ? 1 : 0
+  name                    = local.enterprise_assertion_key_adapter_name
+  description             = "N21b adapter request-assertion HMAC keyring for schema-pg-rds adapter in ${local.enterprise_adapter_ns} of ${local.installation} (Issue #134)."
+  kms_key_id              = data.terraform_remote_state.cell[0].outputs.ebs_key_arn
+  recovery_window_in_days = var.endet ? 0 : 7
+  tags                    = merge(local.tags, { "fabrik.example.org/namespace" = local.enterprise_adapter_ns })
+}
+
+ephemeral "aws_secretsmanager_random_password" "enterprise_assertion_key" {
+  count           = local.has_enterprise_db ? 1 : 0
+  password_length = 64
+}
+
+resource "aws_secretsmanager_secret_version" "kern_adapter_assertion_keys" {
+  count                    = local.has_enterprise_db ? 1 : 0
+  secret_id                = aws_secretsmanager_secret.kern_adapter_assertion_keys[0].id
+  secret_string_wo         = jsonencode({ keyring = jsonencode({ active = { kid = "k${local.enterprise_assertion_key_ver}", key = sha256(ephemeral.aws_secretsmanager_random_password.enterprise_assertion_key[0].random_password) } }) })
+  secret_string_wo_version = local.enterprise_assertion_key_ver
+  lifecycle {
+    replace_triggered_by = [aws_secretsmanager_secret.enterprise_assertion_keys[count.index].id]
+  }
+}
+
+resource "aws_secretsmanager_secret_version" "enterprise_assertion_keys" {
+  count                    = local.has_enterprise_db ? 1 : 0
+  secret_id                = aws_secretsmanager_secret.enterprise_assertion_keys[0].id
+  secret_string_wo         = jsonencode({ keyring = jsonencode({ active = { kid = "k${local.enterprise_assertion_key_ver}", key = sha256(ephemeral.aws_secretsmanager_random_password.enterprise_assertion_key[0].random_password) } }) })
+  secret_string_wo_version = local.enterprise_assertion_key_ver
+  lifecycle {
+    replace_triggered_by = [aws_secretsmanager_secret.kern_adapter_assertion_keys[count.index].id]
+  }
 }
 
 # Model provider credential containers for core-gateway (Issue #107): empty KMS-encrypted Secrets Manager containers

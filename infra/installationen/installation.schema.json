@@ -1908,6 +1908,14 @@
                         "default": 1,
                         "x-wirkung": {"kosten": "0.40 USD/month for one Secrets Manager secret plus KMS Decrypt calls", "riskClass": 2, "aenderbar": "jederzeit"}
                       },
+                      "assertionKeyVersion": {
+                        "description": "Write-only rotation counter for the shared N21b adapter request-assertion HMAC keyring in Secrets Manager (Issue #134; one ephemeral 64-char CSPRNG password hashed via sha256 into {\"active\":{\"kid\":\"k<ver>\",\"key\":\"<hex>\"}} written identically under ebs_key_arn into core/adapter-assertion-keys and adapter-<name>/enterprise-assertion-keys within a single infra/external-secrets apply; not cross-secret atomic — repair any partial apply by incrementing by 1 and re-applying without storing any secret in state; bounded to safe JSON integer <= 9007199254740991).",
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991,
+                        "default": 1,
+                        "x-wirkung": {"kosten": "0.80 USD/month for two namespace-scoped Secrets Manager secrets plus KMS Decrypt calls", "riskClass": 2, "aenderbar": "jederzeit"}
+                      },
                       "migrationDeadlineSeconds": {
                         "description": "activeDeadlineSeconds of the schema-migrate Sync hook Job (default 240, bounds 30..540; combined migrationDeadlineSeconds + catalogSyncDeadlineSeconds must stay <= 540 when catalogConfigMap is set so both fit inside Argo CD's 600s sync timeout).",
                         "type": "integer",
