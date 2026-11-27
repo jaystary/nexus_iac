@@ -57,6 +57,7 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) -m unittest discover -s tools/guard
 	$(PYTHON) infra/cell/no_name_literals_test.py
 	$(PYTHON) infra/cell/karpenter_policy_test.py
+	$(PYTHON) infra/cell/spiegel_policy_test.py
 	$(PYTHON) infra/cell/steuerung_taint_test.py
 	$(PYTHON) infra/zentrale/wurzel/keycloak_proxy_test.py
 	$(PYTHON) infra/zentrale/wurzel/kern_db_wait_test.py
@@ -83,6 +84,7 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) infra/host/observability/render_test.py
 	$(PYTHON) tools/ausrollen/otelcol_validate_test.py
 	$(PYTHON) infra/spiegel/age.py infra/spiegel/images.txt >/dev/null
+	$(PYTHON) infra/spiegel/age_test.py
 	$(PYTHON) infra/spiegel/consumers_test.py
 	$(PYTHON) ledger/publish_test.py
 	$(LEDGER_VENV)/bin/python ledger/sql_test.py

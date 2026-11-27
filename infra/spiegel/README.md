@@ -4,12 +4,12 @@
 `vcluster`, `spire` (release archives, SHA-256 checked, packed to the catalog digest) and for `host` and
 `observability` (this checkout's charts, pushed to `paket/host-chart` and `paket/observability`; each prints
 `mirrored <ref>@<digest>`, the value of `spec.host.chart.digest` and `spec.host.observability.digest`; the tags are immutable,
-so a change under `infra/host/chart` or `infra/host/observability` raises that chart's `version`), then starts the
+so a change under `infra/host/chart` or `infra/host/observability` raises that chart's `version`; `chart-oci.sh` derives the ECR region from `<registry>` and fails closed on digest conflicts or non-`MANIFEST_UNKNOWN` lookup errors), then starts the
 CodeBuild project `<installation>-spiegel` of `infra/cell`, which copies every line of `images.txt` inside AWS
-(`buildspec.yml`: one worker per line, a line whose digest the registry holds is skipped, one log line `copied  <ref>`
+(`buildspec.yml`: fails closed on hash drift, empty/malformed entries, duplicate targets/digests, digest conflicts, or non-`MANIFEST_UNKNOWN` lookup errors, isolates ECR login in a temporary `DOCKER_CONFIG`, runs one `bash -euo pipefail` worker per line via NUL-delimited `xargs`, skips any line whose digest the registry already holds, prints one log line `copied  <ref>`
 or `present <ref>` per image) and prints its log; the bytes no longer pass the operator's machine (`docs/SPEC.md` 4.9). `chart-oci.sh --archive=<dir> <chart>` only writes the checked archive
 (used by `make pre-ci` to render the SPIRE chart). The versions in force are the lines of `images.txt` (Argo CD chart
-10.18.0, External Secrets 2.15.0); `age.py` holds charts to `CHART_RELEASES` and the host's images to `IMAGE_RELEASES`.
+10.18.0, External Secrets 2.15.0); `age.py` holds charts to `CHART_RELEASES` and the host's images to `IMAGE_RELEASES`, and refuses duplicate lines, duplicate `<repository>:<tag>` targets and duplicate `<repository>@<digest>` entries across the whole catalog.
 A line stays only while something runs it: `consumers.py` (in `make pre-ci`) fails on a line whose source or digest no file
 Git tracks names, outside `docs/`, this directory and READMEs, and that is not one of the workspace layer's images in its
 list `LAYER` (each with its reason); on a mirror reference in the tree or the renders that is not a line here, or whose
