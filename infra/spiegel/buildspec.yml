@@ -13,13 +13,23 @@ phases:
         set -euo pipefail
         [ "$(printf '%s\n' "$LISTE" "$CRANE_URL" "$CRANE_SHA256" | sha256sum | cut -c1-64)" = "${ERWARTET:-}" ] \
           || { echo "spiegel: the project holds another list or crane than this checkout; apply infra/cell from it first" >&2; exit 1; }
+        [ -n "${LISTE:-}" ] || { echo "spiegel: LISTE is empty" >&2; exit 1; }
+        targets=$(printf '%s\n' $LISTE | sed 's/@.*//')
+        [ "$(printf '%s\n' "$targets" | wc -l)" -eq "$(printf '%s\n' "$targets" | sort -u | wc -l)" ] \
+          || { echo "spiegel: duplicate mirror target in LISTE; refusing copy" >&2; exit 1; }
+        digests=$(printf '%s\n' $LISTE | sed 's/:[^:/]*@/@/')
+        [ "$(printf '%s\n' "$digests" | wc -l)" -eq "$(printf '%s\n' "$digests" | sort -u | wc -l)" ] \
+          || { echo "spiegel: duplicate mirror digest in LISTE; refusing copy" >&2; exit 1; }
         curl --fail --silent --show-error --location --output /tmp/crane.tgz "$CRANE_URL"
         echo "$CRANE_SHA256  /tmp/crane.tgz" | sha256sum --check --quiet
         tar -xzf /tmp/crane.tgz -C /usr/local/bin crane
+        export DOCKER_CONFIG
+        DOCKER_CONFIG=$(mktemp -d /tmp/spiegel-docker.XXXXXX)
+        trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
         aws ecr get-login-password --region "$AWS_REGION" | crane auth login "${REGISTRY%%/*}" -u AWS --password-stdin
         kopie() {
           local src=$1 digest=${1##*@} dst="$REGISTRY/spiegel/${1%@*}"
-          if [ "$(crane digest "$dst" 2>/dev/null)" = "$digest" ]; then echo "present $dst"; return; fi
+          if [ "$(crane digest "$dst" 2>/dev/null || true)" = "$digest" ]; then echo "present $dst"; return; fi
           crane copy "$src" "$dst"
           [ "$(crane digest "$dst")" = "$digest" ] || { echo "digest mismatch for $dst" >&2; return 1; }
           echo "copied  $dst"

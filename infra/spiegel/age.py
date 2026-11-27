@@ -111,6 +111,9 @@ def release_time_ceiling(value):
     return instant
 
 
+PIN_RE = re.compile(r"^([^@\s]+):([^:/@\s]+)@sha256:[0-9a-f]{64}$")
+
+
 def check(catalog, now):
     """Pure clock seam for fixtures; the CLI always supplies its actual UTC clock."""
     if now.tzinfo is None:
@@ -126,12 +129,24 @@ def check(catalog, now):
                 seen.add(repository)
     found = False
     charts = set()
+    seen_targets = set()
+    seen_digests = set()
     known = set(CHART_RELEASES) | set(OBSERVABILITY_PINS) | {KATA_PIN}
     for raw in catalog.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        if line not in known and untagged(line) not in IMAGE_RELEASES:
+        if not PIN_RE.fullmatch(line):
+            raise ValueError("Every mirror line must be <repository>:<tag>@sha256:<64-lower-hex>")
+        target = line.split("@", 1)[0]
+        canonical = untagged(line)
+        if target in seen_targets:
+            raise ValueError("Duplicate mirror target (<repository>:<tag>) in catalog")
+        if canonical in seen_digests:
+            raise ValueError("Duplicate mirror digest (<repository>@<digest>) in catalog")
+        seen_targets.add(target)
+        seen_digests.add(canonical)
+        if line not in known and canonical not in IMAGE_RELEASES:
             raise ValueError("A mirror line without its release entry in age.py (fail closed)")
         if line.startswith(CHART_REPOSITORIES):
             if line in charts or line not in CHART_RELEASES:
@@ -140,9 +155,9 @@ def check(catalog, now):
                 raise ValueError("Chart mirror closed: the minimum release age is not reached")
             charts.add(line)
         if line.startswith(IMAGE_REPOSITORIES):
-            if untagged(line) not in IMAGE_RELEASES:
+            if canonical not in IMAGE_RELEASES:
                 raise ValueError("An image of the host without its creation instant in age.py IMAGE_RELEASES")
-            if now < release_time_ceiling(IMAGE_RELEASES[untagged(line)]) + CHART_MIN_AGE:
+            if now < release_time_ceiling(IMAGE_RELEASES[canonical]) + CHART_MIN_AGE:
                 raise ValueError("Image mirror closed: the minimum age is not reached")
         if line.startswith(KATA_REPOSITORY):
             if found or line != KATA_PIN:

@@ -13,11 +13,14 @@ set -euo pipefail
 PATH="$(python3 "$(dirname "$0")/../../tools/toolchain/fetch.py" --dir)/bin:$PATH"
 usage='usage: chart-oci.sh <registry>|--archive=<dir> vcluster|spire|host|observability'
 archive=
+region=
 if [[ $# == 2 && $1 == --archive=?* ]]; then
   archive=${1#--archive=}
-elif [[ $# != 2 || ! $1 =~ ^[0-9]{12}\.dkr\.ecr\.eu-central-1\.amazonaws\.com(/[a-z0-9][a-z0-9._-]*)*$ ]]; then
+elif [[ $# != 2 || ! $1 =~ ^[0-9]{12}\.dkr\.ecr\.([a-z]{2}(-[a-z]+)+-[0-9]+)\.amazonaws\.com(/[a-z0-9][a-z0-9._-]*)*$ ]]; then
   echo "$usage" >&2
   exit 2
+else
+  region=${BASH_REMATCH[1]}
 fi
 registry=$1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -108,7 +111,7 @@ built=$(crane digest "$local_ref")
 [[ -n $digest ]] || digest=$built
 [[ $built == "$digest" ]] || { echo "chart-oci: built digest differs from the catalog pin $digest; stopping" >&2; exit 1; }
 
-aws ecr get-login-password --region eu-central-1 | crane auth login "${registry%%/*}" -u AWS --password-stdin >/dev/null
+aws ecr get-login-password --region "$region" | crane auth login "${registry%%/*}" -u AWS --password-stdin >/dev/null
 if [[ $(crane digest "$dst" 2>/dev/null || true) != "$digest" ]]; then crane copy "$local_ref" "$dst"; fi
 [[ $(crane digest "$dst") == "$digest" ]] || { echo "chart-oci: digest mismatch for $dst" >&2; exit 1; }
 echo "mirrored $dst@$digest"
