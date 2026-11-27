@@ -1,0 +1,582 @@
+{{- /* Optional MCP/CLI ingress, single-owner RFC 9728 discovery, JWKS private-CA trust, selected-backend Bearer
+     forwarding, and Non-Stream Intake Broker routing on Gateway/entry (SPEC 4.4, Issue #127, Slice 1b).
+     Rendered strictly when spec.eintritt.mcp is declared; absent produces zero objects and zero drift. */ -}}
+{{- $eintritt := .Values.spec.eintritt | default dict }}
+{{- $mcp := $eintritt.mcp }}
+{{- if $mcp }}
+{{- $domain := required "spec.eintritt.domain is required with spec.eintritt.mcp" $eintritt.domain }}
+{{- $appDomain := required "spec.eintritt.appDomain is required with spec.eintritt.mcp" $eintritt.appDomain }}
+{{- $identityHost := $eintritt.identityHost | default "keycloak.zentrale.svc.cluster.local" }}
+{{- $realm := required "spec.identity.realm is required with spec.eintritt.mcp" ((.Values.spec.identity | default dict).realm) }}
+{{- $issuer := printf "https://%s:8443/realms/%s" $identityHost $realm }}
+{{- $jwksPath := printf "/realms/%s/protocol/openid-connect/certs" $realm }}
+{{- $jwksCache := $mcp.jwksCacheDuration | default "5m" }}
+{{- if or (eq (len $jwksCache) 0) (not (regexMatch "^([1-9][0-9]{0,4}h)?([1-9][0-9]{0,4}m)?([1-9][0-9]{0,4}s)?$" $jwksCache)) }}
+{{- fail (printf "spec.eintritt.mcp.jwksCacheDuration %q must match canonical non-empty ^([1-9][0-9]{0,4}h)?([1-9][0-9]{0,4}m)?([1-9][0-9]{0,4}s)?$" $jwksCache) }}
+{{- end }}
+{{- $durSec := 0 }}
+{{- $rest := $jwksCache }}
+{{- range $unit := list (list "h" 3600) (list "m" 60) (list "s" 1) }}
+  {{- $u := index $unit 0 }}
+  {{- $mult := index $unit 1 }}
+  {{- if regexMatch (printf "[0-9]+%s" $u) $rest }}
+    {{- $tok := regexFind (printf "[0-9]+%s" $u) $rest }}
+    {{- $num := int (trimSuffix $u $tok) }}
+    {{- $durSec = add $durSec (mul $num $mult) }}
+    {{- $rest = replace $tok "" $rest }}
+  {{- end }}
+{{- end }}
+{{- if or (ne $rest "") (lt $durSec 300) }}
+{{- fail (printf "spec.eintritt.mcp.jwksCacheDuration %q must be at least 5m (300s, AgentgatewayPolicy CRD CEL)" $jwksCache) }}
+{{- end }}
+{{- $connect := (.Values.spec.workspaces | default dict).connect | default dict }}
+{{- $entryPort := int ($mcp.entryPort | default ($connect.entryPort | default 443)) }}
+{{- if or (lt $entryPort 1) (gt $entryPort 65535) }}
+{{- fail (printf "spec.eintritt.mcp.entryPort %d must be in 1..=65535" $entryPort) }}
+{{- end }}
+{{- $streams := $mcp.streams | default list }}
+{{- if or (eq (len $streams) 0) (gt (len $streams) 32) }}
+{{- fail "spec.eintritt.mcp.streams must contain between 1 and 32 entries" }}
+{{- end }}
+{{- $idStreams := (.Values.spec.identity | default dict).streams | default list }}
+{{- $allMcpNames := list }}
+{{- range $s := $streams }}
+  {{- if $s.name }}
+    {{- $allMcpNames = append $allMcpNames $s.name }}
+  {{- end }}
+{{- end }}
+{{- $seenStreams := dict }}
+{{- range $idx, $s := $streams }}
+  {{- $sName := required (printf "spec.eintritt.mcp.streams[%d].name is required" $idx) $s.name }}
+  {{- if not (regexMatch "^[a-z]([a-z0-9-]{0,33}[a-z0-9])?$" $sName) }}
+  {{- fail (printf "spec.eintritt.mcp.streams[%d].name %q must be a 1..=35 char RFC 1035 label" $idx $sName) }}
+  {{- end }}
+  {{- $sNs := required (printf "spec.eintritt.mcp.streams[%d].namespace is required" $idx) $s.namespace }}
+  {{- if or (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $sNs)) (eq $sNs "kube-system") }}
+  {{- fail (printf "spec.eintritt.mcp.streams[%d].namespace %q must be a valid DNS label other than kube-system" $idx $sNs) }}
+  {{- end }}
+  {{- if hasKey $seenStreams $sName }}
+  {{- fail (printf "spec.eintritt.mcp.streams duplicates stream %q" $sName) }}
+  {{- end }}
+  {{- $_ := set $seenStreams $sName true }}
+  {{- if and (gt (len $idStreams) 0) (not (has $sName $idStreams)) }}
+  {{- fail (printf "spec.eintritt.mcp.streams[%d].name %q is not declared in spec.identity.streams" $idx $sName) }}
+  {{- end }}
+  {{- $mcpLabel := printf "%s-mcp" $sName }}
+  {{- if or (has $mcpLabel $idStreams) (has $mcpLabel $allMcpNames) }}
+  {{- fail (printf "spec.eintritt.mcp.streams[%d] host label %q collides with Stream %q" $idx $mcpLabel $mcpLabel) }}
+  {{- end }}
+  {{- $mcpHost := printf "%s.%s" $mcpLabel $appDomain }}
+  {{- if gt (len $mcpHost) 253 }}
+  {{- fail (printf "spec.eintritt.mcp.streams[%d] hostname %q exceeds 253 characters" $idx $mcpHost) }}
+  {{- end }}
+  {{- $sPort := int ($s.port | default 8081) }}
+  {{- if or (lt $sPort 1024) (gt $sPort 65535) }}
+  {{- fail (printf "spec.eintritt.mcp.streams[%d].port %d must be in 1024..=65535" $idx $sPort) }}
+  {{- end }}
+{{- end }}
+{{- $broker := $mcp.intakeBroker }}
+{{- $brokerMaxBytes := 10485760 }}
+{{- $brokerManageNs := true }}
+{{- if $broker }}
+  {{- $bNs := required "spec.eintritt.mcp.intakeBroker.namespace is required" $broker.namespace }}
+  {{- $ctrlNs := dig "workspaces" "controller" "namespace" "" .Values.spec }}
+  {{- $reservedNs := list "agentgateway-system" "argocd" "cert-manager" "core" "core-gateway" "default" "external-secrets" "karpenter" "kata-system" "kosten" "kube-node-lease" "kube-public" "kube-system" "observability" "spire" "zentrale" }}
+  {{- if or (has $bNs $reservedNs) (and $ctrlNs (eq $bNs $ctrlNs)) (hasPrefix "stream-" $bNs) (hasPrefix "adapter-" $bNs) (hasPrefix "scheduler-" $bNs) }}
+  {{- fail (printf "spec.eintritt.mcp.intakeBroker.namespace %q must not target a reserved host, controller, stream-*, adapter-*, or scheduler-* namespace" $bNs) }}
+  {{- end }}
+  {{- $bPort := int (required "spec.eintritt.mcp.intakeBroker.port is required" $broker.port) }}
+  {{- if or (lt $bPort 1024) (gt $bPort 65535) }}
+  {{- fail (printf "spec.eintritt.mcp.intakeBroker.port %d must be in 1024..=65535" $bPort) }}
+  {{- end }}
+  {{- if hasKey $broker "maxRequestBytes" }}
+  {{- $brokerMaxBytes = int $broker.maxRequestBytes }}
+  {{- end }}
+  {{- if or (lt $brokerMaxBytes 1) (gt $brokerMaxBytes 10485760) }}
+  {{- fail (printf "spec.eintritt.mcp.intakeBroker.maxRequestBytes %d must be in 1..=10485760 (<= 10 MiB)" $brokerMaxBytes) }}
+  {{- end }}
+  {{- if hasKey $broker "manageNamespace" }}
+  {{- $brokerManageNs = $broker.manageNamespace }}
+  {{- end }}
+  {{- if or (not (kindIs "map" $broker.podSelector)) (eq (len $broker.podSelector) 0) }}
+  {{- fail "spec.eintritt.mcp.intakeBroker.podSelector must be a non-empty label map" }}
+  {{- end }}
+  {{- range $k, $_ := $broker.podSelector }}
+  {{- if regexMatch "^io\\.(kubernetes|cilium)\\." $k }}
+  {{- fail (printf "spec.eintritt.mcp.intakeBroker.podSelector forbids reserved label key %q" $k) }}
+  {{- end }}
+  {{- $kParts := splitList "/" $k }}
+  {{- if eq (len $kParts) 2 }}
+    {{- $kPrefix := index $kParts 0 }}
+    {{- $kName := index $kParts 1 }}
+    {{- if or (eq (len $kPrefix) 0) (gt (len $kPrefix) 253) (eq (len $kName) 0) (gt (len $kName) 63) }}
+    {{- fail (printf "spec.eintritt.mcp.intakeBroker.podSelector key %q exceeds Kubernetes label prefix (<=253) or name (<=63) limit" $k) }}
+    {{- end }}
+  {{- else if eq (len $kParts) 1 }}
+    {{- if or (eq (len $k) 0) (gt (len $k) 63) }}
+    {{- fail (printf "spec.eintritt.mcp.intakeBroker.podSelector key %q exceeds Kubernetes label name limit (<=63)" $k) }}
+    {{- end }}
+  {{- else }}
+    {{- fail (printf "spec.eintritt.mcp.intakeBroker.podSelector key %q must contain at most one '/'" $k) }}
+  {{- end }}
+  {{- end }}
+{{- end }}
+{{- $scopes := list "nexus:mcp:read" "nexus:mcp:draft" "nexus:upload" }}
+# Renewable private CA trust for Keycloak JWKS fetched by agentgateway controller (mirrors core-gateway/identity-backend.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: entry-identity-ca
+  namespace: agentgateway-system
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+data:
+  ca.crt: |
+{{ ((.Values.rueck | default dict).zentraleCa | default "<<rueck:zentraleCa>>") | trim | indent 4 }}
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: entry-identity-jwks
+  namespace: agentgateway-system
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  static:
+    host: {{ $identityHost | quote }}
+    port: 8443
+  policies:
+    tls:
+      sni: {{ $identityHost | quote }}
+      caCertificateRefs:
+        - kind: ConfigMap
+          name: entry-identity-ca
+          key: ca.crt
+---
+# Gateway-wide stdout access-log policy across all Gateway/entry listeners (including apps and mcp-*):
+# prevents raw /uploads/<ticket> paths and query strings from leaking even on HTTP/2 connection coalescing
+# across shared wildcard TLS cert before 421 Misdirected Request.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: entry-mcp-access-log
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+  frontend:
+    accessLog:
+      attributes:
+        remove:
+          - http.path
+          - url.path
+          - url.full
+        add:
+          - name: http.path_redacted
+            expression: "request.path.startsWith('/uploads/') ? '/uploads/<redacted>' : request.path"
+{{- range $s := $streams }}
+{{- $sName := $s.name }}
+{{- $sSvc := $s.service | default "app-mcp" }}
+{{- $sPort := int ($s.port | default 8081) }}
+{{- $listenerName := printf "mcp-%s" $sName }}
+{{- $routeName := printf "entry-mcp-%s" $sName }}
+{{- $mcpHost := printf "%s-mcp.%s" $sName $appDomain }}
+{{- $hostPort := ternary $mcpHost (printf "%s:%d" $mcpHost $entryPort) (eq $entryPort 443) }}
+{{- $origin := printf "https://%s" $hostPort }}
+{{- $mcpResource := printf "%s/mcp" $origin }}
+{{- $prmRootBody := dict "resource" $origin "authorization_servers" (list $issuer) "scopes_supported" $scopes "bearer_methods_supported" (list "header") | toJson }}
+{{- $prmMcpBody := dict "resource" $mcpResource "authorization_servers" (list $issuer) "scopes_supported" $scopes "bearer_methods_supported" (list "header") | toJson }}
+---
+# Single-owner RFC 9728 discovery + strict-JWT MCP API + optional ticketed upload route for Stream {{ $sName }}.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $routeName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    {{ printf "%s/stream" $.Values.installation.labelPrefix | quote }}: {{ $sName | quote }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ $listenerName | quote }}
+  hostnames:
+    - {{ $mcpHost | quote }}
+  rules:
+    - name: prm-root
+      matches:
+        - path:
+            type: Exact
+            value: /.well-known/oauth-protected-resource
+          method: GET
+    - name: prm-mcp
+      matches:
+        - path:
+            type: Exact
+            value: /.well-known/oauth-protected-resource/mcp
+          method: GET
+    - name: mcp
+      matches:
+        - path:
+            type: Exact
+            value: /mcp
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: {{ $sSvc | quote }}
+          namespace: {{ printf "stream-%s" $sName | quote }}
+          port: {{ $sPort }}
+{{- if $broker }}
+    - name: uploads
+      matches:
+        - path:
+            type: PathPrefix
+            value: /uploads/
+          method: POST
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: {{ $broker.service | quote }}
+          namespace: {{ $broker.namespace | quote }}
+          port: {{ int $broker.port }}
+{{- end }}
+---
+# Strip spoofed forwarding/identity headers (and ambient credentials on /uploads/) and pin canonical external host[:port] in PreRouting.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "%s-headers" $routeName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ $listenerName | quote }}
+  traffic:
+    phase: PreRouting
+    transformation:
+      {{- if $broker }}
+      conditional:
+        - condition: "request.path.startsWith('/uploads/')"
+          policy:
+            request:
+              set:
+                - name: x-forwarded-for
+                  value: "string(source.address)"
+                - name: x-forwarded-host
+                  value: {{ printf "%q" $hostPort | quote }}
+                - name: x-forwarded-proto
+                  value: '"https"'
+              remove:
+                - forwarded
+                - x-forwarded-uri
+                - x-forwarded-port
+                - x-real-ip
+                - x-forwarded-user
+                - x-forwarded-groups
+                - x-forwarded-email
+                - x-forwarded-preferred-username
+                - x-forwarded-client-cert
+                - x-forwarded-access-token
+                - authorization
+                - proxy-authorization
+                - cookie
+                - upgrade
+        - policy:
+            request:
+              set:
+                - name: x-forwarded-for
+                  value: "string(source.address)"
+                - name: x-forwarded-host
+                  value: {{ printf "%q" $hostPort | quote }}
+                - name: x-forwarded-proto
+                  value: '"https"'
+              remove:
+                - forwarded
+                - x-forwarded-uri
+                - x-forwarded-port
+                - x-real-ip
+                - x-forwarded-user
+                - x-forwarded-groups
+                - x-forwarded-email
+                - x-forwarded-preferred-username
+                - x-forwarded-client-cert
+                - x-forwarded-access-token
+                - upgrade
+      {{- else }}
+      request:
+        set:
+          - name: x-forwarded-for
+            value: "string(source.address)"
+          - name: x-forwarded-host
+            value: {{ printf "%q" $hostPort | quote }}
+          - name: x-forwarded-proto
+            value: '"https"'
+        remove:
+          - forwarded
+          - x-forwarded-uri
+          - x-forwarded-port
+          - x-real-ip
+          - x-forwarded-user
+          - x-forwarded-groups
+          - x-forwarded-email
+          - x-forwarded-preferred-username
+          - x-forwarded-client-cert
+          - x-forwarded-access-token
+          - upgrade
+      {{- end }}
+---
+# Fail-closed Gateway-level authorization (and FailClosed request buffer ceiling when uploads are enabled):
+# if a route-level policy is ever missing or rejected, every path other than the two RFC 9728 GET endpoints
+# and non-Upgrade single-segment POST /uploads/<ticket> fails closed (403) while keeping the <= 10 MiB cap active.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "%s-fail-closed" $routeName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ $listenerName | quote }}
+  strategy:
+    inheritance: Override
+  traffic:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+          {{- if $broker }}
+          - "(request.method == 'GET' && (request.path == '/.well-known/oauth-protected-resource' || request.path == '/.well-known/oauth-protected-resource/mcp')) || (request.method == 'POST' && !('upgrade' in request.headers) && request.path.matches('^/uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')) || (has(jwt.sub) && has(jwt.iss))"
+          {{- else }}
+          - "(request.method == 'GET' && (request.path == '/.well-known/oauth-protected-resource' || request.path == '/.well-known/oauth-protected-resource/mcp')) || (has(jwt.sub) && has(jwt.iss))"
+          {{- end }}
+    {{- if $broker }}
+    buffer:
+      request:
+        maxBytes: {{ $brokerMaxBytes }}
+        failureMode: FailClosed
+    {{- end }}
+---
+# RFC 9728 section 3.3 root metadata: resource = https://<stream>-mcp.<appDomain>[:<port>] (no /mcp suffix).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "%s-prm-root" $routeName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $routeName | quote }}
+      sectionName: prm-root
+  traffic:
+    directResponse:
+      status: 200
+      headers:
+        - name: content-type
+          value: "'application/json'"
+        - name: cache-control
+          value: "'no-store'"
+      body: {{ $prmRootBody | quote }}
+---
+# RFC 9728 section 3.3 path-scoped metadata: resource = https://<stream>-mcp.<appDomain>[:<port>]/mcp.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "%s-prm-mcp" $routeName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $routeName | quote }}
+      sectionName: prm-mcp
+  traffic:
+    directResponse:
+      status: 200
+      headers:
+        - name: content-type
+          value: "'application/json'"
+        - name: cache-control
+          value: "'no-store'"
+      body: {{ $prmMcpBody | quote }}
+---
+# Strict JWT validation with Keycloak private-CA remote JWKS + RFC 9728 401 challenge + selected-backend Bearer forwarding.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "%s-auth" $routeName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $routeName | quote }}
+      sectionName: mcp
+  traffic:
+    jwtAuthentication:
+      mode: Strict
+      providers:
+        - issuer: {{ $issuer | quote }}
+          audiences:
+            - {{ $mcpResource | quote }}
+          validation:
+            requiredClaims:
+              - exp
+              - aud
+              - sub
+          jwks:
+            remote:
+              backendRef:
+                group: agentgateway.dev
+                kind: AgentgatewayBackend
+                name: entry-identity-jwks
+              jwksPath: {{ $jwksPath | quote }}
+              cacheDuration: {{ $jwksCache | quote }}
+      mcp:
+        resourceMetadata:
+          resource: {{ $mcpResource | quote }}
+          authorization_servers:
+            - {{ $issuer | quote }}
+          scopes_supported:
+            - "nexus:mcp:read"
+            - "nexus:mcp:draft"
+            - "nexus:upload"
+          bearer_methods_supported:
+            - "header"
+  backend:
+    auth:
+      passthrough: {}
+{{- if $broker }}
+---
+# Ticketed upload route (defense-in-depth alongside listener-level headers + fail-closed buffer): strip ambient credentials
+# (credentials: "omit") and enforce <= 10 MiB FailClosed body ceiling.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "%s-uploads" $routeName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $routeName | quote }}
+      sectionName: uploads
+  traffic:
+    headerModifiers:
+      request:
+        remove:
+          - authorization
+          - proxy-authorization
+          - cookie
+    buffer:
+      request:
+        maxBytes: {{ $brokerMaxBytes }}
+        failureMode: FailClosed
+{{- end }}
+{{- end }}
+{{- if $broker }}
+{{- if $brokerManageNs }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $broker.namespace | quote }}
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: intake-broker-default-deny
+  namespace: {{ $broker.namespace | quote }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+{{- end }}
+---
+# Receiving-side ingress policy for the Non-Stream Intake Broker: admits ONLY Gateway/entry proxy pods on the upload port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-entry-to-intake-broker
+  namespace: {{ $broker.namespace | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+spec:
+  podSelector:
+    matchLabels:
+      {{- range $k := keys $broker.podSelector | sortAlpha }}
+      {{ $k | quote }}: {{ index $broker.podSelector $k | quote }}
+      {{- end }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentgateway-system
+          podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: entry
+      ports:
+        - protocol: TCP
+          port: {{ int $broker.port }}
+---
+# Cross-namespace backendRef grant admitting HTTPRoutes in agentgateway-system strictly to the intake broker Service.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-entry-mcp-uploads
+  namespace: {{ $broker.namespace | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: agentgateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: {{ $broker.service | quote }}
+{{- end }}
+{{- end }}

@@ -241,6 +241,31 @@ spec:
               - key: {{ .Values.installation.labelPrefix }}/stream
                 operator: Exists
 {{- end }}
+{{- with (.Values.spec.eintritt | default dict).mcp }}
+{{- if not $appDomain }}
+{{- fail "spec.eintritt.mcp requires spec.eintritt.appDomain" }}
+{{- end }}
+{{- range $s := .streams }}
+    # Dedicated exact-hostname MCP/CLI listener for Stream {{ $s.name }} (SPEC 4.4, Issue #127):
+    # reuses entry-apps-tls (*.<appDomain>) and admits HTTPRoutes strictly from agentgateway-system so no Stream can hijack it.
+    - name: {{ printf "mcp-%s" $s.name | quote }}
+      protocol: HTTPS
+      port: 443
+      hostname: {{ printf "%s-mcp.%s" $s.name $appDomain | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: entry-apps-tls
+      allowedRoutes:
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+        namespaces:
+          from: Same
+{{- end }}
+{{- end }}
 {{- range $h := $headers }}
 ---
 # Strip client-supplied identity/forwarding headers and overwrite X-Forwarded-{For,Host,Proto} before routing to oauth2-proxy.

@@ -192,6 +192,12 @@ class Render(unittest.TestCase):
             self.assertIn("gateway.networking.k8s.io/gateway-name: model-gateway", kc_core)
             self.assertIn("app.kubernetes.io/name: nexus-kernel", kc_core)
             self.assertIn("app.kubernetes.io/name: nexus-kernel", fg_core)
+            # Standalone omits agentgateway-system controller JWKS ingress; mcpEnabled admits it cleanly.
+            self.assertNotIn("agentgateway-system", pol[0])
+            with_mcp = render_values(dict(values(name), mcpEnabled=True))
+            kc_mcp = [d for d in with_mcp if kind_name(d) == ("NetworkPolicy", "zentrale-keycloak")][0]
+            self.assertIn("kubernetes.io/metadata.name: agentgateway-system", kc_mcp)
+            self.assertIn("app.kubernetes.io/name: agentgateway", kc_mcp)
 
     def test_forgejo_admits_the_cost_publisher_only_with_spec_kosten(self):
         for name in self.docs:

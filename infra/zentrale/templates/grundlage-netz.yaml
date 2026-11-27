@@ -70,6 +70,11 @@ spec:
             matchLabels: {{ dict "app.kubernetes.io/name" "apps-login" (printf "%s/component" $prefix) "apps-login" | toJson }}
             matchExpressions: [{key: vcluster.loft.sh/managed-by, operator: DoesNotExist}]
         {{- end }}
+        {{- if .Values.mcpEnabled }}
+        # agentgateway controller v1.7.0 fetches and rotates remote JWKS for MCP entry policies (SPEC 4.4, Issue #127).
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: agentgateway-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: agentgateway}}
+        {{- end }}
         {{- if .Values.coreEnabled }}
         # Core gateway proxies RFC 7523 workload token exchanges; kernel fetches edge JWKS (SPEC 4.11, Issue #13).
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: core-gateway}}

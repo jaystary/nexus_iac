@@ -945,6 +945,115 @@
                 "riskClass": 2,
                 "aenderbar": "mit-neuaufbau"
               }
+            },
+            "mcp": {
+              "description": "Optional MCP/CLI entry routing, single-owner RFC 9728 discovery, JWKS private-CA trust, selected-backend Bearer forwarding, and Non-Stream Intake Broker ingress on Gateway/entry (SPEC 4.4, Issue #127). Requires appDomain and spec.identity.realm. Absent: zero MCP listeners, routes, policies, backends, or network rules rendered.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["streams"],
+              "x-optional": true,
+              "x-wirkung": {"kosten": "none on AWS; adds exact-hostname listeners, HTTPRoutes, AgentgatewayPolicies, and NetworkPolicies on Gateway/entry", "riskClass": 2, "aenderbar": "jederzeit"},
+              "properties": {
+                "entryPort": {
+                  "description": "Optional canonical external HTTPS port embedded in RFC 9728 resource URIs, JWT audiences, and X-Forwarded-Host on <stream>-mcp.<appDomain> (defaults to spec.workspaces.connect.entryPort if set, else 443; 443 omits the port suffix).",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "jwksCacheDuration": {
+                  "description": "How long agentgateway controller caches fetched Keycloak JWKS before re-fetching for key rotation (canonical ordered non-repeating decimal duration without leading zeros, minimum 5m per AgentgatewayPolicy CRD CEL; default 5m).",
+                  "type": "string",
+                  "minLength": 2,
+                  "pattern": "^([1-9][0-9]{0,4}h)?([1-9][0-9]{0,4}m)?([1-9][0-9]{0,4}s)?$",
+                  "default": "5m",
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "streams": {
+                  "description": "Declared Streams exposed at https://<stream>-mcp.<appDomain>[:<port>] behind Gateway/entry with strict JWT validation, per-path RFC 9728 discovery, fail-closed policy guard, and selected-backend Bearer passthrough to app-mcp.",
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "namespace"],
+                    "properties": {
+                      "name": {"type": "string", "minLength": 1, "maxLength": 35, "pattern": "^[a-z]([a-z0-9-]{0,33}[a-z0-9])?$"},
+                      "namespace": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", "not": {"const": "kube-system"}},
+                      "service": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                      "port": {"type": "integer", "minimum": 1024, "maximum": 65535}
+                    }
+                  }
+                },
+                "intakeBroker": {
+                  "description": "Optional Non-Stream Authorized Intake Broker handling ticketed streaming POST /uploads/{ticket} (<= 10 MiB, credentials omitted) outside stream-* namespaces.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["namespace", "service", "port", "podSelector"],
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none on AWS; adds entry egress, receiving-side ingress NetworkPolicy, ReferenceGrant, and <= 10 MiB FailClosed upload route", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "properties": {
+                    "namespace": {
+                      "description": "Dedicated non-stream, non-reserved Kubernetes namespace hosting the intake broker.",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 63,
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "not": {"pattern": "^(stream|adapter|scheduler)-"},
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "mit-neuaufbau"}
+                    },
+                    "service": {
+                      "description": "Kubernetes Service name of the intake broker inside intakeBroker.namespace.",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 63,
+                      "pattern": "^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "port": {
+                      "description": "TCP Service and container target port of the intake broker (1024..=65535).",
+                      "type": "integer",
+                      "minimum": 1024,
+                      "maximum": 65535,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "podSelector": {
+                      "description": "Exact pod label selector identifying the intake broker pods for entry-proxy egress and receiving-side ingress NetworkPolicies (forbids reserved io.kubernetes.* and io.cilium.* keys).",
+                      "type": "object",
+                      "minProperties": 1,
+                      "propertyNames": {
+                        "type": "string",
+                        "maxLength": 317,
+                        "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*/)?[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$",
+                        "not": {"pattern": "^io\\.(kubernetes|cilium)\\."}
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 63,
+                        "pattern": "^([A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?)?$"
+                      },
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "maxRequestBytes": {
+                      "description": "Fail-closed maximum upload body size enforced by agentgateway on POST /uploads/{ticket} (default 10485760 = 10 MiB; ceiling 10 MiB).",
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 10485760,
+                      "default": 10485760,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "manageNamespace": {
+                      "description": "When true (default), the host chart renders the PodSecurity restricted Namespace and intake-broker-default-deny NetworkPolicy alongside receiving-side ingress and ReferenceGrant; set false only if another installation component owns the namespace.",
+                      "type": "boolean",
+                      "default": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "mit-neuaufbau"}
+                    }
+                  }
+                }
+              }
             }
           }
         },

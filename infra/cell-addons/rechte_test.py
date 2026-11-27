@@ -45,6 +45,7 @@ LAYER = [
     ("spire.spiffe.io", "clusterspiffeids", "ClusterSPIFFEID", True),
     ("agentgateway.dev", "agentgatewaypolicies", "AgentgatewayPolicy", False),
     ("gateway.networking.k8s.io", "httproutes", "HTTPRoute", False),
+    ("gateway.networking.k8s.io", "referencegrants", "ReferenceGrant", False),
     ("gateway.networking.k8s.io", "tlsroutes", "TLSRoute", False),
     ("snapshot.storage.k8s.io", "volumesnapshots", "VolumeSnapshot", False),
     ("cilium.io", "ciliumnetworkpolicies", "CiliumNetworkPolicy", False),
@@ -53,7 +54,7 @@ LAYER = [
     ("argoproj.io", "applicationsets", "ApplicationSet", False),
     ("monitoring.coreos.com", "prometheusrules", "PrometheusRule", False),
 ]
-# Retired host-chart kinds kept for the transition release (host chart 0.1.30–0.1.35) with delete permission so Argo CD declaratively
+# Retired host-chart kinds kept for the transition release (host chart 0.1.30–0.1.36) with delete permission so Argo CD declaratively
 # prunes MutatingAdmissionPolicy/basis-platz-core (Prune=true) on standing installations upgraded from <= 0.1.29
 # after nexus-kernel 0.2.2+ native placement replaced vorlagen/core/platz.yaml.
 RETIRED_PRUNE = [

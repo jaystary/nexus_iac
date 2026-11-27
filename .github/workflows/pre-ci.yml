@@ -60,3 +60,9 @@ jobs:
           NIAC1_PG18_SUPERUSER_URL="postgresql://postgres:BootstrapSuper18@127.0.0.1:5432/postgres" \
           NIAC1_PG18_URL="postgresql://rds_master_sim:MasterPass18@127.0.0.1:5432/postgres" \
           python3 infra/datenbank/bootstrap_enterprise_test.py -v
+      - name: Live agentgateway v1.7.0 MCP entry E2E proof
+        run: |
+          set -euo pipefail
+          TOOLCHAIN=$(python3 tools/toolchain/fetch.py --dir)
+          PATH="$TOOLCHAIN/bin:$PATH" PYTHONPATH="$TOOLCHAIN/python" \
+            MCP_ENTRY_LIVE_E2E=1 python3 infra/host/chart/ci/mcp_entry_test.py -v

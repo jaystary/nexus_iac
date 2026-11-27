@@ -26,6 +26,8 @@ SCHEMA = HERE / "installation.schema.json"
 NAMEN = HERE / "namen.json"
 LAYER_PIN = HERE.parent / "installation" / "schema" / "PIN.json"
 LAYER_SCHEMA = HERE.parent / "installation" / "schema" / "installation.schema.json"
+LAYER_CONTRACT_PIN = HERE.parent / "host" / "chart" / "ci" / "layer-contract" / "PIN.json"
+LAYER_CONTRACT_APPS = HERE.parent / "host" / "chart" / "ci" / "layer-contract" / "templates" / "applications.yaml"
 KERNEL_PIN = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "PIN.json"
 KERNEL_CHART = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "Chart.yaml.pinned"
 KERNEL_SCHEMA = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "values.schema.json"
@@ -593,6 +595,18 @@ def layer_pin_commit():
     return json.loads(LAYER_PIN.read_text(encoding="utf-8"))["commit"]
 
 
+def layer_contract_pin_commit():
+    return json.loads(LAYER_CONTRACT_PIN.read_text(encoding="utf-8"))["commit"]
+
+
+def layer_contract_supports_mcp_ingress(apps_path=None):
+    """True once the pinned workspace layer boundary chart (`infra/host/chart/ci/layer-contract/templates/applications.yaml`)
+    renders both receiving-side MCP objects (`allow-app-mcp-ingress` and `allow-entry-mcp-backend`, companion UX-1a)."""
+    path = LAYER_CONTRACT_APPS if apps_path is None else pathlib.Path(apps_path)
+    text = path.read_text(encoding="utf-8")
+    return "allow-app-mcp-ingress" in text and "allow-entry-mcp-backend" in text
+
+
 def layer_schema_supports_core_adapters(schema_path=None):
     path = LAYER_SCHEMA if schema_path is None else pathlib.Path(schema_path)
     schema = json.loads(path.read_text(encoding="utf-8"))
@@ -796,6 +810,82 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
         elif app_domain == entry_domain or app_domain.endswith(f".{entry_domain}") or entry_domain.endswith(f".{app_domain}"):
             # The layer's app-domain-overlaps-entry-domain: <stream>.<appDomain> would meet a Stream's API host or the connect page.
             out.append(f"{name}: spec.eintritt.appDomain {app_domain} must be neither spec.eintritt.domain nor a parent or child of it")
+    mcp = dig(spec, "eintritt", "mcp")
+    if isinstance(mcp, dict):
+        if not layer_contract_supports_mcp_ingress():
+            pin_commit = layer_contract_pin_commit()
+            out.append(
+                f"{name}: spec.eintritt.mcp is refused until the pinned layer boundary contract "
+                f"(infra/host/chart/ci/layer-contract/PIN.json, commit {pin_commit}) renders "
+                "allow-app-mcp-ingress and allow-entry-mcp-backend"
+            )
+        if not isinstance(app_domain, str):
+            out.append(f"{name}: spec.eintritt.mcp requires spec.eintritt.appDomain")
+        realm = dig(spec, "identity", "realm")
+        if not isinstance(realm, str) or not realm:
+            out.append(f"{name}: spec.eintritt.mcp requires spec.identity.realm")
+        cache_dur = mcp.get("jwksCacheDuration", "5m")
+        if isinstance(cache_dur, str):
+            m_dur = re.fullmatch(r"(?:([1-9][0-9]{0,4})h)?(?:([1-9][0-9]{0,4})m)?(?:([1-9][0-9]{0,4})s)?", cache_dur)
+            if not cache_dur or not m_dur:
+                out.append(f"{name}: spec.eintritt.mcp.jwksCacheDuration ({cache_dur!r}) must match canonical non-empty ^([1-9][0-9]{{0,4}}h)?([1-9][0-9]{{0,4}}m)?([1-9][0-9]{{0,4}}s)?$")
+            else:
+                total_sec = (
+                    int(m_dur.group(1) or 0) * 3600
+                    + int(m_dur.group(2) or 0) * 60
+                    + int(m_dur.group(3) or 0)
+                )
+                if total_sec < 300:
+                    out.append(f"{name}: spec.eintritt.mcp.jwksCacheDuration ({cache_dur!r}) must be at least 5m (AgentgatewayPolicy CRD CEL)")
+        id_streams = dig(spec, "identity", "streams") or []
+        mcp_stream_entries = mcp.get("streams") or []
+        all_mcp_names = {e.get("name") for e in mcp_stream_entries if isinstance(e, dict) and isinstance(e.get("name"), str)}
+        seen_mcp = set()
+        for idx_s, s_entry in enumerate(mcp_stream_entries):
+            if not isinstance(s_entry, dict):
+                continue
+            s_name = s_entry.get("name")
+            if not isinstance(s_name, str):
+                continue
+            s_ns = s_entry.get("namespace")
+            if not isinstance(s_ns, str) or not s_ns or s_ns == "kube-system":
+                out.append(f"{name}: spec.eintritt.mcp.streams[{idx_s}].namespace must be a valid DNS label other than kube-system")
+            if s_name in seen_mcp:
+                out.append(f"{name}: spec.eintritt.mcp.streams duplicates stream {s_name!r}")
+            seen_mcp.add(s_name)
+            if id_streams and s_name not in id_streams:
+                out.append(f"{name}: spec.eintritt.mcp.streams[{idx_s}].name ({s_name!r}) is not declared in spec.identity.streams")
+            mcp_label = f"{s_name}-mcp"
+            if mcp_label in id_streams or mcp_label in all_mcp_names:
+                out.append(f"{name}: spec.eintritt.mcp.streams[{idx_s}] host label {mcp_label!r} collides with Stream {mcp_label!r}")
+            if isinstance(app_domain, str) and len(f"{mcp_label}.{app_domain}") > 253:
+                out.append(f"{name}: spec.eintritt.mcp.streams[{idx_s}] hostname {mcp_label}.{app_domain} exceeds 253 characters")
+        broker = mcp.get("intakeBroker")
+        if isinstance(broker, dict):
+            b_ns = broker.get("namespace")
+            reserved_ns = {
+                "agentgateway-system", "argocd", "cert-manager", "core", "core-gateway", "default",
+                "external-secrets", "karpenter", "kata-system", "kosten", "kube-node-lease",
+                "kube-public", "kube-system", "observability", "spire", "zentrale",
+            }
+            ctrl_ns = dig(spec, "workspaces", "controller", "namespace")
+            if isinstance(b_ns, str):
+                if b_ns in reserved_ns or b_ns == ctrl_ns or b_ns.startswith(("stream-", "adapter-", "scheduler-")):
+                    out.append(f"{name}: spec.eintritt.mcp.intakeBroker.namespace ({b_ns!r}) must not target a reserved host, controller, stream-*, adapter-*, or scheduler-* namespace")
+            pod_sel = broker.get("podSelector")
+            if isinstance(pod_sel, dict):
+                for k in pod_sel:
+                    if not isinstance(k, str):
+                        continue
+                    parts = k.split("/")
+                    if len(parts) == 2:
+                        if not parts[0] or len(parts[0]) > 253 or not parts[1] or len(parts[1]) > 63:
+                            out.append(f"{name}: spec.eintritt.mcp.intakeBroker.podSelector key {k!r} exceeds Kubernetes label prefix (<=253) or name (<=63) limit")
+                    elif len(parts) == 1:
+                        if not k or len(k) > 63:
+                            out.append(f"{name}: spec.eintritt.mcp.intakeBroker.podSelector key {k!r} exceeds Kubernetes label name limit (<=63)")
+                    else:
+                        out.append(f"{name}: spec.eintritt.mcp.intakeBroker.podSelector key {k!r} must contain at most one '/'")
     ws = spec.get("workspaces")
     if isinstance(ws, dict):
         # git-token is reserved for the controller's Git API token Secret in controller.namespace (SPEC 4.8, U24 Option B).
