@@ -42,3 +42,23 @@ The installation stays up after its checks; teardown and inventory are not part 
 | Issues closed by the run | #74 (this record) |
 | Teardown | none: the installation stays up |
 | Inventory after teardown | none |
+
+## 2026-11-27, from `main` `471c766`, Stage-1 live bring-up with empty-mirror benchmark (#90)
+
+The installation stays up after its checks for subsequent enterprise acceptance; teardown and inventory are not part of this run (only temporary probe Streams were removed through the Gate).
+
+| | |
+|---|---|
+| Commit applied | `471c766` (pinned `nexus_v2` `125cc96f` chart `0.2.7`, `nexus-workspaces` `93587201` charts `installation 0.1.6` / `boundary 0.1.1` / `adapter 0.2.0` / `scheduler 0.1.0`) |
+| Host chart | `0.1.37` (observability chart `0.1.7`) |
+| Image mirror (#90, empty ECR) | **2 min 44 s (`164 s`)** wall-clock (14:47:09 to 14:49:53 UTC): four charts pushed from the operator's machine, then the CodeBuild mirror run in the installation's VPC `SUCCEEDED` in `140 s` (`QUEUED 1 s`, `PROVISIONING 22 s`, `BUILD 115 s`; `spiegel: 39 lines in 110 s`, build log tally: 37 copied, 2 present for the two charts pushed moments earlier, 39 unique, 0 duplicates) — down from **52 minutes** (22:11 to 23:03 UTC) for the 38-line list at `1f53df7` on 2026-11-25 (one line fewer than now), before #90 |
+| Bring-up | 59 minutes to zero-drift full stack including RDS `enterprise` database (14:34 to 15:33 UTC: `infra/cell` 11 min, empty-ECR `make spiegel` 2 min 44 s, RDS PostgreSQL 18.6 9 min, Pass 1 + Pass 2 + `kind: schema-pg-rds` bootstrap); no hand patch |
+| After the bring-up | 11 units plan no change; `make installation-diff` exit 0; 7 Argo CD Applications `Synced` and `Healthy` (including `kind: schema-pg-rds` adapter release) |
+| Enterprise RDS (`kind: schema-pg-rds`) | adapter Namespace owned solely by `charts/adapter`, `A9` adapter pod admission policy verified live (denied pod missing `nodeSelector`), `enterprise-owner-db` / `enterprise-api-db` / `catalog-writer-db` / `enterprise-seal-key` synced via ESO, `datenbank-rollen` `bootstrap-enterprise.sql` fail-closed `DO $verify$` + `DO $verify_logins$` passed (`enterprise` DB, `btree_gist`, 4 non-inheriting roles) |
+| Streams | three temporary probe Streams (`shared` standalone, `shared` `usesKernel: true`, and `pool: own`) created through the Gate (PR check + KMS-signed gate 6.9–11.7 s; vCluster ready 126–257 s); Karpenter provisioned `shared` and `workspace-own-*` (`86.5 s`) nodes on demand; `podPidsLimit=4096` verified across all nodes; zero base pods colocated on Stream nodes (#102); live `K3` hourly usage metering (`POST /v1/usage-append`, `outcome=accepted`) observed across all 3 Streams; all 3 temporary Streams drained/quiesced/detached/tombstoned and removed cleanly through the Gate (`0` Stream namespaces left) |
+| Core (B6.2) | kernel node 2/2 ready, `kernel-node check` OK; block `4a` live Stream SPIFFE mTLS positive (`readyz=200`, unauth `401`, auth `403`, gateway verified stream) and negative (`DNS` and `TCP 8443` refused); `4b` S3 publish (`aws:kms` + 412 read-back); `4c` KMS Ed25519 signer wired + live `/v1/gate` and C2SP `/v1/checkpoint` receipts cryptographically verified; `4e` preflight `8/8` + `10/10` `workspace.host.ceilings` alert rules live in Mimir; `4f` S3 archive, `kernel-node verify`, and scratch RDS `restore` + `verify` with equal `projections` digests (`after=0`, `node_signer_errors=0`); `A6.5` discovery `200`, `matches=True`; Connect Page `HTTP/2 302` OAuth2 PKCE redirect via `entry` Gateway |
+| Not run in this run | B6.2 block `4d` (live multi-source `kernel/enterprise.generated.yaml` merge, `checksum/input`, and view-paging check); interactive browser login through the connect page (check stops at OIDC PKCE redirect); Forgejo native Bearer JWT auth (`471c766` pins Forgejo `15.0.11-rootless` with `git-token` PAT auth) |
+| Faults found and fixed on `main` during the run | none |
+| Issues closed by the run | #90 (fresh empty-mirror duration and zero-duplicate proof) |
+| Teardown | none: the installation stays up (temporary probe Streams removed through the Gate) |
+| Inventory after teardown | none |
