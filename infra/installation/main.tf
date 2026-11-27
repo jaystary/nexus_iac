@@ -13,7 +13,11 @@ terraform {
 }
 
 locals {
-  images_txt_file = var.images_txt_path != null ? var.images_txt_path : "${path.module}/../spiegel/images.txt"
+  images_txt_file                 = var.images_txt_path != null ? var.images_txt_path : "${path.module}/../spiegel/images.txt"
+  schema_file                     = var.schema_path != null ? var.schema_path : "${path.module}/schema/installation.schema.json"
+  layer_schema                    = jsondecode(file(local.schema_file))
+  layer_gateway_props             = try(local.layer_schema["$defs"].coreGatewayEndpoint.properties, {})
+  layer_supports_internal_gateway = try(local.layer_gateway_props.internalGatewayName, null) != null
 
   mirror_lines = [
     for raw in split("\n", file(local.images_txt_file)) : trimspace(raw)
@@ -194,7 +198,54 @@ locals {
     }
   )
 
-  # Optional core block (SPEC.md 4.11, 5, 6.10, Issues #13, #49): emitted only when spec.core is declared.
+  # Optional dedicated non-stream scheduler runtime slot (SPEC.md 4.11, 5, Issue #120, nexus-workspaces SPEC.md §8.6):
+  # emitted only when spec.core is declared AND spec.core.schedulerChart (or non-empty spec.core.schedulers) is configured.
+  # Uses var.system_selector (eks.amazonaws.com/nodegroup=system-ondemand, matching core.adapters, controller, and kernel;
+  # system-ondemand carries zero <labelPrefix>/pool labels so no Stream pool can ever select it, basis_test.py).
+  installation_core_scheduler_runtime = var.core == null ? {} : (
+    var.core.schedulerChart == null && length(coalesce(var.core.schedulers, [])) == 0 ? {} : {
+      schedulerRuntime = {
+        schedulerChart     = "oci://${local.spiegel_base}/nexus-workspaces/charts/scheduler:${var.core.schedulerChart.version}@${var.core.schedulerChart.digest}"
+        spiffeHelperImage  = "${local.spiegel_base}/${local.mirror_by_tag["ghcr.io/spiffe/spiffe-helper:0.12.3"]}"
+        podSecurityVersion = "v${var.kubernetes_minor}"
+        nodeSelector       = var.system_selector
+      }
+    }
+  )
+  installation_core_schedulers = var.core == null ? {} : (
+    length(coalesce(var.core.schedulers, [])) == 0 ? {} : {
+      schedulers = [
+        for s in var.core.schedulers : merge(
+          {
+            name              = s.name
+            bindings          = s.bindings
+            startCapabilities = s.startCapabilities
+            adapters          = [for sa in s.adapters : { name = sa.name, port = sa.port }]
+          },
+          s.lifecycle != null ? { lifecycle = s.lifecycle } : {},
+        )
+      ]
+    }
+  )
+
+  # Optional internal W9 gateway coordinates (SPEC.md 4.11, 5, Issue #120, nexus-workspaces SPEC.md §8.7):
+  # emitted automatically once the pinned layer schema defines coreGatewayEndpoint.internalGatewayName (zero drift before then).
+  # Keep each optional key as a separate merge argument into the heterogeneous gateway object so HCL never unifies
+  # string + number maps into map(string).
+  installation_core_gateway_internal_name = local.layer_supports_internal_gateway ? {
+    internalGatewayName = "model-gateway-internal"
+  } : {}
+  installation_core_gateway_internal_port = local.layer_supports_internal_gateway && try(local.layer_gateway_props.internalPort, null) != null ? {
+    internalPort = 9443
+  } : {}
+  installation_core_gateway_internal_max_bytes = local.layer_supports_internal_gateway && var.core != null && var.core.maxRequestBytes != null && try(local.layer_gateway_props.internalMaxRequestBytes, null) != null ? {
+    internalMaxRequestBytes = min(var.core.maxRequestBytes, 8388608)
+  } : {}
+  installation_core_gateway_internal_access_log = local.layer_supports_internal_gateway && var.kosten_enabled && try(local.layer_gateway_props.internalAccessLogCollector, null) != null ? {
+    internalAccessLogCollector = "http://otel-collector.observability.svc.cluster.local:4321"
+  } : {}
+
+  # Optional core block (SPEC.md 4.11, 5, 6.10, Issues #13, #49, #120): emitted only when spec.core is declared.
   # workspace-controller queries core.metricsQuery directly with ?query=..., so /api/v1/query is appended to metrics_query_url.
   installation_core = var.core == null ? {} : {
     core = merge({
@@ -207,21 +258,27 @@ locals {
           "app.kubernetes.io/component" = "node"
         }
       }
-      gateway = {
-        service           = "core-gateway/model-gateway"
-        port              = 8443
-        podSelector       = { "gateway.networking.k8s.io/gateway-name" = "model-gateway" }
-        gatewayName       = "model-gateway"
-        hostedBackend     = "hosted-models"
-        selfHostedBackend = "self-hosted-models"
-        identityBackend   = "identity-token-endpoint"
-        identityTokenPath = "${regex("^https?://[^/]+(/.+)$", var.identity_issuer)[0]}/protocol/openid-connect/token"
-        tokenLimitService = {
-          name   = "gateway-ratelimit"
-          port   = 8081
-          domain = "workspace-tokens"
-        }
-      }
+      gateway = merge(
+        {
+          service           = "core-gateway/model-gateway"
+          port              = 8443
+          podSelector       = { "gateway.networking.k8s.io/gateway-name" = "model-gateway" }
+          gatewayName       = "model-gateway"
+          hostedBackend     = "hosted-models"
+          selfHostedBackend = "self-hosted-models"
+          identityBackend   = "identity-token-endpoint"
+          identityTokenPath = "${regex("^https?://[^/]+(/.+)$", var.identity_issuer)[0]}/protocol/openid-connect/token"
+          tokenLimitService = {
+            name   = "gateway-ratelimit"
+            port   = 8081
+            domain = "workspace-tokens"
+          }
+        },
+        local.installation_core_gateway_internal_name,
+        local.installation_core_gateway_internal_port,
+        local.installation_core_gateway_internal_max_bytes,
+        local.installation_core_gateway_internal_access_log,
+      )
       telemetry = {
         service     = "observability/otel-collector"
         port        = 4320
@@ -234,7 +291,7 @@ locals {
       spiffeTrustBundleConfigMap = var.spiffe_bundle_configmap
       metricsQuery               = "${trimsuffix(var.metrics_query_url, "/")}/api/v1/query"
       usageKinds                 = var.core.usageKinds
-    }, local.installation_core_adapters)
+    }, local.installation_core_adapters, local.installation_core_scheduler_runtime, local.installation_core_schedulers)
   }
 
   # Optional monthly epic budget enforcement switch (SPEC.md 6.12, workspace layer SPEC.md 9.8, nexus-workspaces#137).

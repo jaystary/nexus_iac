@@ -9,3 +9,5 @@ coreEnabled: false
 coreNamespace: core
 costBucket: ""
 costRegion: ""
+hostedModelProvider: hosted
+selfHostedModelProvider: self-hosted

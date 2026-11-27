@@ -90,14 +90,26 @@ inputs = {
   kubernetes_minor   = local.spec.kubernetes.minor
   workspaces         = try(local.spec.workspaces, null)
   sandboxed          = try(local.spec.knoten.sandboxed, null)
-  core               = try(local.spec.core, null) != null ? {
-    kernelAudience = local.spec.core.kernelAudience
-    kernelPath     = local.spec.core.kernelPath
-    controllerPath = local.spec.core.controllerPath
-    tokenProxyPath = local.spec.core.tokenProxyPath
-    usageKinds     = local.spec.core.usageKinds
+  kosten_enabled     = try(local.spec.kosten, null) != null
+  core = try(local.spec.core, null) != null ? {
+    kernelAudience  = local.spec.core.kernelAudience
+    kernelPath      = local.spec.core.kernelPath
+    controllerPath  = local.spec.core.controllerPath
+    tokenProxyPath  = local.spec.core.tokenProxyPath
+    maxRequestBytes = try(local.spec.core.models.maxRequestBytes, null)
+    usageKinds      = local.spec.core.usageKinds
     adapterChart   = try(local.spec.core.adapterChart, null)
     adapters       = [for a in try([for x in local.spec.core.adapters : x], []) : { name = a.name, port = a.port }]
+    schedulerChart = try(local.spec.core.schedulerChart, null)
+    schedulers = [
+      for s in try([for x in local.spec.core.schedulers : x], []) : {
+        name              = s.name
+        lifecycle         = try(s.lifecycle, null)
+        bindings          = s.bindings
+        startCapabilities = s.startCapabilities
+        adapters          = [for sa in s.adapters : { name = sa.name, port = sa.port }]
+      }
+    ]
   } : null
   registry                 = dependency.cell.outputs.registry
   steuerung_selector       = dependency.cell.outputs.steuerung_selector

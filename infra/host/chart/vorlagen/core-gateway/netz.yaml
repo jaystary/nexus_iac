@@ -2,6 +2,38 @@
      No policy selects CoreDNS for ingress; each pod carries its own egress rule to kube-dns. */ -}}
 {{- if .Values.spec.core }}
 {{- $ctrlNs := dig "workspaces" "controller" "namespace" "workspace-controller" .Values.spec }}
+{{- $reservedModelNs := list "agentgateway-system" "argocd" "cert-manager" "core" "core-gateway" "default" "external-secrets" "karpenter" "kata-system" "kosten" "kube-node-lease" "kube-public" "kube-system" "observability" "spire" "zentrale" }}
+{{- $inClusterModels := list }}
+{{- $extModelPorts := list }}
+{{- with .Values.spec.core.models }}
+{{- range $m := list .hosted .selfHosted }}
+{{- if $m }}
+{{- if or (not (kindIs "string" $m.host)) (gt (len $m.host) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$" $m.host)) (regexMatch "(^|\\.)[0-9]+$" $m.host) }}
+{{- fail (printf "spec.core.models host %q must be a canonical lowercase RFC 1123 DNS hostname (<= 253 chars, non-numeric TLD, no IPv4 literal, trailing dot, or whitespace)" $m.host) }}
+{{- end }}
+{{- $mParts := splitList "." $m.host }}
+{{- if or (hasSuffix ".svc" $m.host) (hasSuffix ".svc.cluster.local" $m.host) (hasSuffix ".cluster.local" $m.host) (hasSuffix ".local" $m.host) }}
+{{- if not (or (and (eq (len $mParts) 3) (eq (index $mParts 2) "svc")) (and (eq (len $mParts) 5) (eq (index $mParts 2) "svc") (eq (index $mParts 3) "cluster") (eq (index $mParts 4) "local"))) }}
+{{- fail (printf "spec.core.models host %q must target <service>.<namespace>.svc[.cluster.local]" $m.host) }}
+{{- end }}
+{{- $mNs := index $mParts 1 }}
+{{- if or (has $mNs $reservedModelNs) (eq $mNs (lower $ctrlNs)) (hasPrefix "stream-" $mNs) (hasPrefix "adapter-" $mNs) (hasPrefix "scheduler-" $mNs) }}
+{{- fail (printf "spec.core.models host %q must not target reserved host, controller, stream, adapter, or scheduler namespace %q" $m.host $mNs) }}
+{{- end }}
+{{- $inClusterModels = append $inClusterModels (dict "ns" $mNs "port" (int $m.port)) }}
+{{- else }}
+{{- if eq (len $mParts) 2 }}
+{{- $shortNs := index $mParts 1 }}
+{{- if or (has $shortNs $reservedModelNs) (eq $shortNs (lower $ctrlNs)) (hasPrefix "stream-" $shortNs) (hasPrefix "adapter-" $shortNs) (hasPrefix "scheduler-" $shortNs) }}
+{{- fail (printf "spec.core.models host %q must not target reserved host, controller, stream, adapter, or scheduler namespace %q" $m.host $shortNs) }}
+{{- end }}
+{{- end }}
+{{- $extModelPorts = append $extModelPorts (int $m.port) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $extModelPorts = uniq $extModelPorts }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -53,37 +85,25 @@ spec:
           podSelector: {matchLabels: {app.kubernetes.io/name: otel-collector}}
       ports: [{protocol: TCP, port: 4321}]
     {{- end }}
-    {{- with .Values.spec.core.models }}
-    {{- $extPorts := list }}
-    {{- range $m := list .hosted .selfHosted }}
-    {{- if $m }}
-    {{- if or (hasSuffix ".svc" $m.host) (hasSuffix ".svc.cluster.local" $m.host) }}
-    {{- $mParts := splitList "." $m.host }}
-    {{- $mNs := index $mParts 1 }}
+    {{- range $m := $inClusterModels }}
     # In-cluster model API Service configured in spec.core.models.
     - to:
-        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $mNs | quote }}}}
-      ports: [{protocol: TCP, port: {{ int $m.port }}}]
-    {{- else }}
-    {{- $extPorts = append $extPorts (int $m.port) }}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $m.ns | quote }}}}
+      ports: [{protocol: TCP, port: {{ $m.port }}}]
     {{- end }}
-    {{- end }}
-    {{- end }}
-    {{- $extPorts = uniq $extPorts }}
-    {{- if gt (len $extPorts) 0 }}
+    {{- if gt (len $extModelPorts) 0 }}
     # External model API backends configured in spec.core.models (excluding link-local/IMDS, VPC, and Service CIDRs).
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
               - 169.254.0.0/16
-              - {{ $.Values.installation.vpcCidr }}
-              - {{ $.Values.installation.serviceCidr }}
+              - {{ .Values.installation.vpcCidr }}
+              - {{ .Values.installation.serviceCidr }}
       ports:
-        {{- range $p := $extPorts }}
+        {{- range $p := $extModelPorts }}
         - {protocol: TCP, port: {{ $p }}}
         {{- end }}
-    {{- end }}
     {{- end }}
     - to:
         - ipBlock: {cidr: {{ .Values.installation.kubeDns }}/32}
@@ -91,7 +111,9 @@ spec:
           podSelector: {matchLabels: {k8s-app: kube-dns}}
       ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
 ---
-# Disjoint internal W9 gateway: admits only kernel node pods on 9443; reaches agentgateway xDS 9978 and DNS 53.
+# Disjoint internal W9 gateway (SPEC 4.11, 6.11, Issue #120): admits ONLY core/nexus-kernel node pods on 9443
+# (never Stream, adapter-*, or scheduler-* pods); reaches agentgateway xDS 9978, gateway-ratelimit 8081,
+# otel-collector 4321 (when spec.kosten is set), configured spec.core.models backends, and DNS 53 (never Keycloak or kernel).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -111,12 +133,42 @@ spec:
           podSelector: {matchLabels: {app.kubernetes.io/name: agentgateway}}
       ports: [{protocol: TCP, port: 9978}]
     - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: gateway-ratelimit}}
+      ports: [{protocol: TCP, port: 8081}]
+    {{- if .Values.spec.kosten }}
+    # Dedicated OTLP/HTTP log port for per-call internal advisor model usage export to the cost ledger (Issues #106, #120).
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: otel-collector}}
+      ports: [{protocol: TCP, port: 4321}]
+    {{- end }}
+    {{- range $m := $inClusterModels }}
+    # In-cluster model API Service configured in spec.core.models.
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $m.ns | quote }}}}
+      ports: [{protocol: TCP, port: {{ $m.port }}}]
+    {{- end }}
+    {{- if gt (len $extModelPorts) 0 }}
+    # External model API backends configured in spec.core.models (excluding link-local/IMDS, VPC, and Service CIDRs).
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.0.0/16
+              - {{ .Values.installation.vpcCidr }}
+              - {{ .Values.installation.serviceCidr }}
+      ports:
+        {{- range $p := $extModelPorts }}
+        - {protocol: TCP, port: {{ $p }}}
+        {{- end }}
+    {{- end }}
+    - to:
         - ipBlock: {cidr: {{ .Values.installation.kubeDns }}/32}
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
           podSelector: {matchLabels: {k8s-app: kube-dns}}
       ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
 ---
-# Token-limit gRPC service: accepts 8081 strictly from model-gateway; reaches gateway-valkey 6379 and DNS 53 only.
+# Token-limit gRPC service: accepts 8081 strictly from model-gateway and model-gateway-internal; reaches gateway-valkey 6379 and DNS 53 only.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -128,6 +180,7 @@ spec:
   ingress:
     - from:
         - podSelector: {matchLabels: {gateway.networking.k8s.io/gateway-name: model-gateway}}
+        - podSelector: {matchLabels: {gateway.networking.k8s.io/gateway-name: model-gateway-internal}}
       ports: [{protocol: TCP, port: 8081}]
   egress:
     - to:

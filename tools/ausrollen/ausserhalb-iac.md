@@ -514,24 +514,80 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
     --output "type=oci,dest=$WORK/workspace-controller.oci.tar,rewrite-timestamp=true" "$LAYER_DIR/controller"
   tar -xf "$WORK/workspace-controller.oci.tar" -C "$WORK/ctrl-oci"
 
-  # 2. Authenticate to ECR in an isolated DOCKER_CONFIG and push image + charts.
+  # 2. Authenticate to ECR in an isolated DOCKER_CONFIG, preflight optional chart repositories, and push any missing immutable tags.
   export DOCKER_CONFIG="$WORK/docker"
   aws ecr get-login-password --region "$R" | crane auth login "${REGISTRY%%/*}" -u AWS --password-stdin
-  crane push "$WORK/ctrl-oci" "$REGISTRY/spiegel/nexus-workspaces/workspace-controller:$CTRL_TAG"
 
-  helm package "$LAYER_DIR/charts/installation" --version "$INST_VER" --destination "$WORK/charts"
-  helm package "$LAYER_DIR/charts/boundary" --version "$BND_VER" --destination "$WORK/charts"
-  helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/installation-$INST_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
-  helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/boundary-$BND_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+  ecr_tag_present() {
+    local repo="$1" tag="$2" err
+    if err=$(aws ecr describe-images --region "$R" --repository-name "$repo" --image-ids "imageTag=$tag" 2>&1 >/dev/null); then
+      return 0
+    elif printf '%s\n' "$err" | grep -q 'ImageNotFoundException'; then
+      return 1
+    else
+      printf 'A6.1 failed checking ECR tag %s:%s: %s\n' "$repo" "$tag" "$err" >&2; exit 1
+    fi
+  }
 
   ADAPTER_REF="$REGISTRY/spiegel/nexus-workspaces/charts/adapter"
   ADAPTER_REPO="${ADAPTER_REF#*/}"
-  ADP_VER=""; ADP_DIGEST=""
-  if [ -f "$LAYER_DIR/charts/adapter/Chart.yaml" ] && aws ecr describe-repositories --region "$R" --repository-names "$ADAPTER_REPO" >/dev/null 2>&1; then
+  PUSH_ADAPTER=0; ADP_VER=""; ADP_DIGEST=""
+  if [ -f "$LAYER_DIR/charts/adapter/Chart.yaml" ]; then
+    if ecr_err=$(aws ecr describe-repositories --region "$R" --repository-names "$ADAPTER_REPO" 2>&1 >/dev/null); then
+      PUSH_ADAPTER=1
+    elif printf '%s\n' "$ecr_err" | grep -q 'RepositoryNotFoundException'; then
+      PUSH_ADAPTER=0
+    else
+      printf 'A6.1 failed checking ECR repository %s: %s\n' "$ADAPTER_REPO" "$ecr_err" >&2; exit 1
+    fi
+  fi
+
+  SCHEDULER_REF="$REGISTRY/spiegel/nexus-workspaces/charts/scheduler"
+  SCHEDULER_REPO="${SCHEDULER_REF#*/}"
+  PUSH_SCHEDULER=0; SCH_VER=""; SCH_DIGEST=""
+  if [ -f "$LAYER_DIR/charts/scheduler/Chart.yaml" ]; then
+    if ecr_err=$(aws ecr describe-repositories --region "$R" --repository-names "$SCHEDULER_REPO" 2>&1 >/dev/null); then
+      PUSH_SCHEDULER=1
+    elif printf '%s\n' "$ecr_err" | grep -q 'RepositoryNotFoundException'; then
+      PUSH_SCHEDULER=0
+    else
+      printf 'A6.1 failed checking ECR repository %s: %s\n' "$SCHEDULER_REPO" "$ecr_err" >&2; exit 1
+    fi
+  fi
+
+  CTRL_REF="$REGISTRY/spiegel/nexus-workspaces/workspace-controller"
+  if ! ecr_tag_present "${CTRL_REF#*/}" "$CTRL_TAG"; then
+    crane push "$WORK/ctrl-oci" "$CTRL_REF:$CTRL_TAG"
+  fi
+
+  INST_REF="$REGISTRY/spiegel/nexus-workspaces/charts/installation"
+  helm package "$LAYER_DIR/charts/installation" --version "$INST_VER" --destination "$WORK/charts"
+  if ! ecr_tag_present "${INST_REF#*/}" "$INST_VER"; then
+    helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/installation-$INST_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+  fi
+
+  BND_REF="$REGISTRY/spiegel/nexus-workspaces/charts/boundary"
+  helm package "$LAYER_DIR/charts/boundary" --version "$BND_VER" --destination "$WORK/charts"
+  if ! ecr_tag_present "${BND_REF#*/}" "$BND_VER"; then
+    helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/boundary-$BND_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+  fi
+
+  if [ "$PUSH_ADAPTER" -eq 1 ]; then
     ADP_VER="$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/adapter/Chart.yaml")-$C7"
     helm package "$LAYER_DIR/charts/adapter" --version "$ADP_VER" --destination "$WORK/charts"
-    helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/adapter-$ADP_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+    if ! ecr_tag_present "$ADAPTER_REPO" "$ADP_VER"; then
+      helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/adapter-$ADP_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+    fi
     ADP_DIGEST=$(crane digest "$ADAPTER_REF:$ADP_VER")
+  fi
+
+  if [ "$PUSH_SCHEDULER" -eq 1 ]; then
+    SCH_VER="$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/scheduler/Chart.yaml")-$C7"
+    helm package "$LAYER_DIR/charts/scheduler" --version "$SCH_VER" --destination "$WORK/charts"
+    if ! ecr_tag_present "$SCHEDULER_REPO" "$SCH_VER"; then
+      helm push --registry-config "$DOCKER_CONFIG/config.json" "$WORK/charts/scheduler-$SCH_VER.tgz" "oci://$REGISTRY/spiegel/nexus-workspaces/charts"
+    fi
+    SCH_DIGEST=$(crane digest "$SCHEDULER_REF:$SCH_VER")
   fi
 
   # 3. Read back immutable digests and confirm linux/arm64 architecture.
@@ -544,14 +600,18 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
   if [ -n "$ADP_DIGEST" ]; then
     printf 'adapterChart: %s@%s\n' "$ADP_VER" "$ADP_DIGEST"
   fi
+  if [ -n "$SCH_DIGEST" ]; then
+    printf 'schedulerChart: %s@%s\n' "$SCH_VER" "$SCH_DIGEST"
+  fi
 )
 ```
 
-Expected output: three `sha256:<64 hex>` digests, every version and tag ending in `-<commit7>` (the controller's tag equals the installation chart's version), and `(linux/arm64)` for `controller.image` (plus `adapterChart: <ver>@<digest>` when `charts/adapter` exists in `$LAYER_DIR` and its ECR repository exists). **Set** these values in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest):
+Expected output: three `sha256:<64 hex>` digests, every version and tag ending in `-<commit7>` (the controller's tag equals the installation chart's version), and `(linux/arm64)` for `controller.image` (plus `adapterChart: <ver>@<digest>` and `schedulerChart: <ver>@<digest>` when `charts/adapter` / `charts/scheduler` exist in `$LAYER_DIR` and their ECR repositories exist). **Set** these values in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest):
 - `spec.workspaces.installationChart`: `{commit: <LAYER_COMMIT>, version: <INST_VER>, digest: <INST_DIGEST>}`
 - `spec.workspaces.controller.image`: `{tag: <CTRL_TAG>, digest: <CTRL_DIGEST>}`
 - `spec.workspaces.rings."0".boundaryChart`: `{version: <BND_VER>, digest: <BND_DIGEST>}`
 - `spec.core.adapterChart` (when `spec.core` uses W1 binding adapters): `{version: <ADP_VER>, digest: <ADP_DIGEST>}`
+- `spec.core.schedulerChart` (when `spec.core` uses dedicated non-stream schedulers): `{version: <SCH_VER>, digest: <SCH_DIGEST>}`
 
 If upgrading an existing host to host chart `0.1.14` and observability chart `0.1.3`, follow the five-step order in `## B4 · Metrics and alerts (issue #11)` below (`TG_FILTER=./infra/cell make ausrollen`, `make spiegel`, set both chart versions and digests in `infra/installationen/<installation>.yaml`, `TG_FILTER=./infra/cell-addons make ausrollen` followed by a full `make ausrollen` so `infra/cell`'s `cell_identity.manifest_sha256` output updates, then sync `host` and `observability`).
 

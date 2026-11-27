@@ -55,22 +55,48 @@ data "terraform_remote_state" "cell" {
 }
 
 locals {
-  has_core                     = local.standalone && try(local.spec.core, null) != null
-  kernel_ready                 = local.has_core && try(local.spec.core.kernelReady, false)
-  kernel_signer_kms            = local.has_core && try(local.spec.core.signer.kms, false)
-  kernel_chart                 = try(local.spec.core.kernelChart, null)
-  kernel_image                 = try(local.spec.core.kernelImage, null)
-  kernel_pin_commit            = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
-  kernel_pin_version           = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
-  kernel_chart_repo            = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
-  kernel_image_repo            = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
-  core_adapters_list_valid     = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
-  enterprise_rds_adapters      = [for a in try([for x in local.spec.core.adapters : x], []) : a if local.standalone && try(a.kind, null) == "schema-pg-rds"]
-  has_enterprise_db            = length(local.enterprise_rds_adapters) > 0
-  layer_supports_schema_pg_rds = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
-  enterprise_rds_adapter       = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
-  enterprise_rds_ready         = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.ready, false)
-  enterprise_adapter_repo      = "${local.ecr_pfad}spiegel/nexus-v2/schema-pg-adapter"
+  has_core                 = local.standalone && try(local.spec.core, null) != null
+  kernel_ready             = local.has_core && try(local.spec.core.kernelReady, false)
+  kernel_signer_kms        = local.has_core && try(local.spec.core.signer.kms, false)
+  kernel_chart             = try(local.spec.core.kernelChart, null)
+  kernel_image             = try(local.spec.core.kernelImage, null)
+  kernel_pin_commit        = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json")).commit
+  kernel_pin_version       = tostring(yamldecode(file("${path.module}/../host/chart/ci/kernel-contract/Chart.yaml.pinned")).version)
+  kernel_chart_repo        = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
+  kernel_image_repo        = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
+  core_adapters_list_valid = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  core_schedulers_list_valid = (
+    try(local.spec.core, null) == null ||
+    !contains(try(keys(local.spec.core), []), "schedulers") ||
+    (
+      can([for x in local.spec.core.schedulers : true]) &&
+      !can(keys(local.spec.core.schedulers)) &&
+      alltrue([
+        for s in local.spec.core.schedulers :
+        can(keys(s)) &&
+        try(s.name == tostring(s.name) && length(s.name) > 0, false) &&
+        (!contains(keys(s), "lifecycle") || try(contains(["active", "disabled"], s.lifecycle) && s.lifecycle == tostring(s.lifecycle), false))
+      ])
+    )
+  )
+  # Normalize each scheduler entry to a uniform object shape without coalesce(..., "") so neither mixed omitted/explicit
+  # lifecycle nor a single malformed entry can collapse the entire list to [] and hide active siblings from the pin gates.
+  core_schedulers = local.standalone ? try([
+    for s in local.spec.core.schedulers : {
+      name      = try(tostring(s.name), "")
+      lifecycle = try(s.lifecycle != null && tostring(s.lifecycle) != "" ? tostring(s.lifecycle) : "active", "active")
+    }
+  ], []) : []
+  has_schedulers_slot                    = local.has_core && (length(local.core_schedulers) > 0 || try(local.spec.core.schedulerChart, null) != null)
+  has_active_schedulers                  = length([for s in local.core_schedulers : s if s.lifecycle != "disabled"]) > 0
+  layer_supports_core_schedulers         = try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json")).properties.installation.properties.core.properties.schedulers, null) != null && try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json")).properties.installation.properties.core.properties.schedulerRuntime, null) != null
+  kernel_supports_installation_authority = try(jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/values.schema.json")).properties.installationAuthority, null) != null
+  enterprise_rds_adapters                = [for a in try([for x in local.spec.core.adapters : x], []) : a if local.standalone && try(a.kind, null) == "schema-pg-rds"]
+  has_enterprise_db                      = length(local.enterprise_rds_adapters) > 0
+  layer_supports_schema_pg_rds           = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
+  enterprise_rds_adapter                 = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
+  enterprise_rds_ready                   = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.ready, false)
+  enterprise_adapter_repo                = "${local.ecr_pfad}spiegel/nexus-v2/schema-pg-adapter"
   enterprise_adapter_pin_valid = !local.has_enterprise_db ? true : (
     try(local.enterprise_rds_adapter.rds.image.tag, null) != null &&
     can(regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", local.enterprise_rds_adapter.rds.image.tag)) &&
@@ -370,6 +396,18 @@ resource "helm_release" "host" {
       error_message = "spec.core.adapters must be a list when present."
     }
     precondition {
+      condition     = local.core_schedulers_list_valid
+      error_message = "spec.core.schedulers must be a list of objects with non-empty string name and optional lifecycle (active or disabled)."
+    }
+    precondition {
+      condition     = !local.has_schedulers_slot || local.layer_supports_core_schedulers
+      error_message = "spec.core.schedulers / spec.core.schedulerChart is refused until infra/installation/schema/installation.schema.json defines installation.core.schedulers and installation.core.schedulerRuntime."
+    }
+    precondition {
+      condition     = !local.has_active_schedulers || local.kernel_supports_installation_authority
+      error_message = "active spec.core.schedulers is refused until infra/host/chart/ci/kernel-contract/values.schema.json defines top-level installationAuthority."
+    }
+    precondition {
       condition     = !local.has_enterprise_db || local.layer_supports_schema_pg_rds
       error_message = "kind: schema-pg-rds is refused until infra/installation/schema/installation.schema.json admits schema-pg-rds alongside NW-1 (charts/adapter, A9 admission policies, ResourceQuota)."
     }
@@ -605,7 +643,8 @@ resource "terraform_data" "karpenter_drain" {
       fi
 
       # Remove SPIFFE-CSI consumers (Application/kernel, W1 binding adapters Application/adapter-* plus their non-cascaded
-      # adapter-* Deployments, and Gateways such as core-gateway/model-gateway*) while spiffe-csi-driver
+      # adapter-* Deployments, dedicated non-stream schedulers Application/scheduler-* plus their non-cascaded scheduler-*
+      # Deployments, and Gateways such as core-gateway/model-gateway*) while spiffe-csi-driver
       # (Application/spire) and agentgateway still run, wait until zero active or terminating pods anywhere mount
       # csi.spiffe.io, and delete every PodDisruptionBudget outside protected control-plane namespaces before deleting
       # Karpenter NodePools so degraded workloads (such as nexus-kernel-node after RDS teardown) or any other
@@ -622,15 +661,15 @@ resource "terraform_data" "karpenter_drain" {
         fi
         while IFS= read -r child_app || [ -n "$child_app" ]; do
           case "$child_app" in
-            adapter-*) k -n argocd delete application.argoproj.io "$child_app" --ignore-not-found --wait=true --timeout=300s ;;
+            adapter-*|scheduler-*) k -n argocd delete application.argoproj.io "$child_app" --ignore-not-found --wait=true --timeout=300s ;;
           esac
         done <"$tmp/child_apps"
       fi
-      # Application/adapter-* carries zero cascading finalizers (SPEC.md 8.5, U17), so remove adapter-* Deployments explicitly.
+      # Defense-in-depth fallback cleanup: remove any remaining adapter-* or scheduler-* Deployments explicitly in case an Application lacked a cascading finalizer or left pods behind.
       k get namespaces -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' >"$tmp/namespaces"
       while IFS= read -r ns || [ -n "$ns" ]; do
         case "$ns" in
-          adapter-*) k -n "$ns" delete deployments.apps --all --ignore-not-found --wait=true --timeout=300s ;;
+          adapter-*|scheduler-*) k -n "$ns" delete deployments.apps --all --ignore-not-found --wait=true --timeout=300s ;;
         esac
       done <"$tmp/namespaces"
       gw_crd=$(k get crd gateways.gateway.networking.k8s.io --ignore-not-found -o name)

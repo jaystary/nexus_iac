@@ -101,12 +101,17 @@ class RunbookTest(unittest.TestCase):
         self.assertIn("LAYER_COMMIT=$(jq -r .commit infra/installation/schema/PIN.json)", block)
         self.assertIn("C7=$(printf '%s' \"$LAYER_COMMIT\" | cut -c1-7)", block)
         self.assertIn('CTRL_TAG="$INST_VER"', block)
-        for chart, var in (("installation", "INST_VER"), ("boundary", "BND_VER"), ("adapter", "ADP_VER")):
+        for chart, var in (("installation", "INST_VER"), ("boundary", "BND_VER"), ("adapter", "ADP_VER"), ("scheduler", "SCH_VER")):
             with self.subTest(chart=chart):
                 self.assertRegex(block, rf'{var}="\$\(awk [^\n]*charts/{chart}/Chart\.yaml"\)-\$C7"')
                 self.assertIn(f'helm package "$LAYER_DIR/charts/{chart}" --version "${var}"', block)
                 self.assertIn(f'"$WORK/charts/{chart}-${var}.tgz"', block)
-        self.assertEqual(block.count("helm package "), 3)
+        self.assertEqual(block.count("helm package "), 4)
+        # Optional adapter/scheduler ECR repository checks must distinguish RepositoryNotFoundException from real AWS errors before pushing,
+        # and reruns at the same layer pin must skip already-present immutable tags via ImageNotFoundException.
+        self.assertEqual(block.count("RepositoryNotFoundException"), 2)
+        self.assertLess(block.index("RepositoryNotFoundException"), block.index("crane push "))
+        self.assertIn("ImageNotFoundException", block)
 
 
 if __name__ == "__main__":

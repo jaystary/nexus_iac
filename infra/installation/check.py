@@ -97,6 +97,7 @@ def render_with_tofu(
 
         vars_payload = dict(tfvars)
         vars_payload.setdefault("images_txt_path", str(IMAGES_TXT))
+        vars_payload.setdefault("schema_path", str(SCHEMA_FILE))
         vars_file = workdir / "vars.tfvars.json"
         vars_file.write_text(json.dumps(vars_payload, indent=2) + "\n", encoding="utf-8")
 
@@ -685,6 +686,215 @@ class InstallationRootTests(unittest.TestCase):
             self.assertNotEqual(rc_b, 0, f"expected OpenTofu validation failure for {label}")
             self.assertIn(expected, err_b, f"{label}: missing {expected!r} in {err_b}")
 
+    def _ws154_scheduler_extended_schema(self, tmp_dir: pathlib.Path) -> pathlib.Path:
+        """Return a Draft 2020-12 copy of the pinned schema extended with WS#154 core.schedulerRuntime, core.schedulers,
+        and coreGatewayEndpoint internal gateway fields."""
+        schema = copy.deepcopy(json.loads(SCHEMA_FILE.read_text(encoding="utf-8")))
+        schema["$defs"].setdefault(
+            "httpOrHttpsUrl",
+            {
+                "type": "string",
+                "minLength": 10,
+                "maxLength": 2048,
+                "pattern": r"^https?://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$",
+            },
+        )
+        schema["$defs"]["schedulerName"] = {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 45,
+            "pattern": r"^[a-z](?:[a-z0-9-]{0,43}[a-z0-9])?$",
+        }
+        schema["$defs"]["coreSchedulerRuntime"] = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["schedulerChart", "spiffeHelperImage", "podSecurityVersion", "nodeSelector"],
+            "properties": {
+                "schedulerChart": {"$ref": "#/$defs/ociChartRef", "not": {"pattern": "@sha256:0{64}$"}},
+                "spiffeHelperImage": {"$ref": "#/$defs/pinnedImageRef", "not": {"pattern": "@sha256:0{64}$"}},
+                "podSecurityVersion": {"type": "string", "pattern": r"^v1\.(?:29|[3-9][0-9])$"},
+                "nodeSelector": {"$ref": "#/$defs/k8sLabelMap"},
+            },
+        }
+        schema["$defs"]["coreScheduler"] = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["name", "bindings", "startCapabilities", "adapters"],
+            "properties": {
+                "name": {"$ref": "#/$defs/schedulerName"},
+                "lifecycle": {"type": "string", "enum": ["active", "disabled"]},
+                "bindings": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "uniqueItems": True,
+                    "items": {"$ref": "#/$defs/dnsLabel"},
+                },
+                "startCapabilities": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "uniqueItems": True,
+                    "items": {"$ref": "#/$defs/dnsLabel"},
+                },
+                "adapters": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 32,
+                    "uniqueItems": True,
+                    "items": {"$ref": "#/$defs/coreAdapterDeclared"},
+                },
+            },
+        }
+        gw_props = schema["$defs"]["coreGatewayEndpoint"]["properties"]
+        gw_props["internalGatewayName"] = {"$ref": "#/$defs/rfc1035ServiceName"}
+        gw_props["internalPort"] = {"$ref": "#/$defs/portNumber"}
+        gw_props["internalMaxRequestBytes"] = {"type": "integer", "minimum": 1, "maximum": 8388608}
+        gw_props["internalAccessLogCollector"] = {"$ref": "#/$defs/httpOrHttpsUrl"}
+        schema["properties"]["installation"]["properties"]["dataClasses"]["maxItems"] = 32
+        core_props = schema["properties"]["installation"]["properties"]["core"]["properties"]
+        core_props["schedulerRuntime"] = {"$ref": "#/$defs/coreSchedulerRuntime"}
+        core_props["schedulers"] = {
+            "type": "array",
+            "maxItems": 32,
+            "items": {"$ref": "#/$defs/coreScheduler"},
+        }
+        out_path = tmp_dir / "installation-ws154.schema.json"
+        out_path.write_text(json.dumps(schema), encoding="utf-8")
+        return out_path
+
+    def test_non_stream_schedulers_render_disjoint_node_selector_and_parity(self):
+        """Verify installation.core.{schedulerRuntime,schedulers} and schema-gated core.gateway internal gateway
+        fields, mathematical nodeSelector disjointness against pools.{shared,controlPlane}, fixed old-schema refusal,
+        and OpenTofu validation guards (NIAC-2 / C2+C3, Issue #120)."""
+        pin7 = json.loads(PIN_FILE.read_text(encoding="utf-8"))["commit"][:7]
+        manifest = second_installation_manifest()
+        manifest["spec"]["core"] = {
+            "kernelReady": True,
+            "kernelAudience": "nexus-kernel",
+            "kernelPath": "core/kernel",
+            "controllerPath": "core/workspace-controller",
+            "tokenProxyPath": "/oidc/token",
+            "models": {"maxRequestBytes": 2097152},
+            "usageKinds": {
+                "cpu": {"name": "workspace-cpu", "unit": "mcpu-s"},
+                "memory": {"name": "workspace-memory", "unit": "mib-s"},
+                "storage": {"name": "workspace-storage", "unit": "gib-h"},
+                "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
+            },
+            "kernelChart": {
+                "commit": "e91d8e064203493dc288b13484c86234a773a49c",
+                "version": "0.2.3",
+                "digest": "sha256:" + "a" * 64,
+            },
+            "kernelImage": {"tag": "0.2.3-e91d8e0", "digest": "sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236"},
+            "signer": {"kms": True, "key": "node-1"},
+            "adapterChart": {"version": f"0.1.0-{pin7}", "digest": "sha256:" + "d" * 64},
+            "adapters": [{"name": "enterprise-store", "port": 8443}],
+            "schedulerChart": {"version": f"0.1.0-{pin7}", "digest": "sha256:" + "c" * 64},
+            "schedulers": [
+                {
+                    "name": "schedule-ticker",
+                    "lifecycle": "active",
+                    "bindings": ["tick-binding"],
+                    "startCapabilities": ["tick-cap"],
+                    "adapters": [{"name": "enterprise-store", "port": 8443}],
+                }
+            ],
+        }
+        inputs = self._render_manifest_inputs(manifest)
+
+        with tempfile.TemporaryDirectory(prefix="nw-inst-sched-") as tmp:
+            tmp_path = pathlib.Path(tmp)
+            # Explicit fixed pre-WS#154 schema fixture (SF1: independent of live PIN.json bumps).
+            old_schema_doc = copy.deepcopy(json.loads(SCHEMA_FILE.read_text(encoding="utf-8")))
+            old_core_props = old_schema_doc["properties"]["installation"]["properties"]["core"]["properties"]
+            old_core_props.pop("schedulerRuntime", None)
+            old_core_props.pop("schedulers", None)
+            old_gw_props = old_schema_doc["$defs"]["coreGatewayEndpoint"]["properties"]
+            for k in ("internalGatewayName", "internalPort", "internalMaxRequestBytes", "internalAccessLogCollector"):
+                old_gw_props.pop(k, None)
+            old_schema = tmp_path / "installation-pre-ws154.schema.json"
+            old_schema.write_text(json.dumps(old_schema_doc), encoding="utf-8")
+
+            # Against pre-WS#154 schema: internalGatewayName is NOT emitted (zero drift), while schedulers are refused by jv.
+            rc_old, rendered_old, err_old = render_with_tofu(self.tofu, dict(inputs, schema_path=str(old_schema)))
+            self.assertEqual(rc_old, 0, err_old)
+            self.assertNotIn("nordwind", rendered_old)
+            old_inst = yaml.safe_load(rendered_old)["installation"]
+            self.assertNotIn("internalGatewayName", old_inst["core"]["gateway"])
+            self.assertNotIn("internalPort", old_inst["core"]["gateway"])
+            jv_pin_rc, jv_pin_out = jv_validate(self.jv, old_schema, rendered_old)
+            self.assertNotEqual(jv_pin_rc, 0)
+            self.assertIn("scheduler", jv_pin_out)
+
+            # Against WS#154 schema: emits internalGatewayName/internalPort/internalMaxRequestBytes/internalAccessLogCollector
+            # alongside schedulerRuntime + schedulers and validates cleanly with jv (MF5).
+            ws154_schema = self._ws154_scheduler_extended_schema(tmp_path)
+            rc, rendered, err = render_with_tofu(self.tofu, dict(inputs, schema_path=str(ws154_schema)))
+            self.assertEqual(rc, 0, err)
+            jv_rc, jv_out = jv_validate(self.jv, ws154_schema, rendered)
+            self.assertEqual(jv_rc, 0, jv_out)
+
+            inst = yaml.safe_load(rendered)["installation"]
+            gw = inst["core"]["gateway"]
+            self.assertEqual(gw["internalGatewayName"], "model-gateway-internal")
+            self.assertEqual(gw["internalPort"], 9443)
+            self.assertEqual(gw["internalMaxRequestBytes"], 2097152)
+            self.assertEqual(gw["internalAccessLogCollector"], "http://otel-collector.observability.svc.cluster.local:4321")
+
+            # Without spec.kosten (kosten_enabled=False), internalAccessLogCollector is omitted; >8MiB maxRequestBytes caps at 8MiB.
+            no_cost_inputs = copy.deepcopy(inputs)
+            no_cost_inputs["kosten_enabled"] = False
+            no_cost_inputs["core"]["maxRequestBytes"] = 16777216
+            rc_nc, rendered_nc, err_nc = render_with_tofu(self.tofu, dict(no_cost_inputs, schema_path=str(ws154_schema)))
+            self.assertEqual(rc_nc, 0, err_nc)
+            jv_nc_rc, jv_nc_out = jv_validate(self.jv, ws154_schema, rendered_nc)
+            self.assertEqual(jv_nc_rc, 0, jv_nc_out)
+            gw_nc = yaml.safe_load(rendered_nc)["installation"]["core"]["gateway"]
+            self.assertEqual(gw_nc["internalMaxRequestBytes"], 8388608)
+            self.assertNotIn("internalAccessLogCollector", gw_nc)
+
+            rt = inst["core"]["schedulerRuntime"]
+            self.assertEqual(
+                rt["schedulerChart"],
+                f"oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/spiegel/nexus-workspaces/charts/scheduler:0.1.0-{pin7}@sha256:" + "c" * 64,
+            )
+            self.assertEqual(rt["podSecurityVersion"], "v1.36")
+            self.assertEqual(rt["nodeSelector"], {"eks.amazonaws.com/nodegroup": "system-ondemand"})
+            self.assertNotEqual(rt["nodeSelector"], inst["pools"]["shared"]["nodeSelector"])
+            self.assertNotEqual(rt["nodeSelector"], inst["pools"]["controlPlane"]["nodeSelector"])
+            self.assertNotIn(f"{inst['labelPrefix']}/pool", rt["nodeSelector"])
+            self.assertEqual(inst["core"]["schedulers"], manifest["spec"]["core"]["schedulers"])
+
+            # SF2: unreadable or corrupt schema_path must fail loudly (never silently swallow JSON decode errors).
+            bad_schema = tmp_path / "corrupt.schema.json"
+            bad_schema.write_text("{not-json", encoding="utf-8")
+            rc_bad_schema, _, err_bad_schema = render_with_tofu(self.tofu, dict(inputs, schema_path=str(bad_schema)))
+            self.assertNotEqual(rc_bad_schema, 0, "expected OpenTofu failure on corrupt schema_path JSON")
+            self.assertIn("jsondecode", err_bad_schema)
+
+        # Negative OpenTofu variable validation guards for core.schedulers and workspaces.dataClasses.
+        for label, mutate, expected in (
+            ("missing-scheduler-chart", lambda inp: inp["core"].update(schedulerChart=None), "core.schedulers"),
+            ("zero-scheduler-chart-digest", lambda inp: inp["core"].update(schedulerChart={"version": "0.1.0", "digest": "sha256:" + "0" * 64}), "core.schedulers"),
+            ("dup-scheduler-name", lambda inp: inp["core"]["schedulers"].append(copy.deepcopy(inp["core"]["schedulers"][0])), "core.schedulers"),
+            ("undeclared-adapter", lambda inp: inp["core"]["schedulers"][0].update(adapters=[{"name": "ghost", "port": 8443}]), "core.schedulers"),
+            ("mismatched-adapter-port", lambda inp: inp["core"]["schedulers"][0].update(adapters=[{"name": "enterprise-store", "port": 9999}]), "core.schedulers"),
+            ("adapter-name-collision", lambda inp: inp["core"]["schedulers"][0].update(name="enterprise-store"), "core.schedulers"),
+            ("stream-name-collision", lambda inp: inp["core"]["schedulers"][0].update(name="versand"), "core.schedulers"),
+            ("invalid-lifecycle", lambda inp: inp["core"]["schedulers"][0].update(lifecycle="paused"), "core.schedulers"),
+            ("too-many-schedulers", lambda inp: inp["core"].update(schedulers=[{"name": f"sched-{i:02d}", "lifecycle": "active", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "enterprise-store", "port": 8443}]} for i in range(33)]), "core.schedulers"),
+            ("too-many-bindings", lambda inp: inp["core"]["schedulers"][0].update(bindings=[f"b-{i}" for i in range(17)]), "core.schedulers"),
+            ("too-many-start-caps", lambda inp: inp["core"]["schedulers"][0].update(startCapabilities=[f"c-{i}" for i in range(17)]), "core.schedulers"),
+            ("too-many-data-classes", lambda inp: inp["workspaces"].update(dataClasses=["open"] + [f"cls-{i}" for i in range(32)]), "workspaces.dataClasses"),
+        ):
+            bad_inputs = copy.deepcopy(inputs)
+            mutate(bad_inputs)
+            rc_b, _, err_b = render_with_tofu(self.tofu, bad_inputs)
+            self.assertNotEqual(rc_b, 0, f"expected OpenTofu validation failure for {label}")
+            self.assertIn(expected, err_b, f"{label}: missing {expected!r} in {err_b}")
+
     def test_negative_removed_core_key_fails_naming_key(self):
         main_tf = (ROOT_DIR / "main.tf").read_text(encoding="utf-8")
         mutated = re.sub(r'(?m)^\s*metricsQuery\s*=.*\n', "", main_tf)
@@ -786,6 +996,7 @@ class InstallationRootTests(unittest.TestCase):
             shutil.copy2(ROOT_DIR / "terragrunt.hcl", inst_dir / "terragrunt.hcl")
             shutil.copy2(ROOT_DIR / "variables.tf", inst_dir / "variables.tf")
             shutil.copy2(ROOT_DIR / "outputs.tf", inst_dir / "outputs.tf")
+            shutil.copytree(ROOT_DIR / "schema", inst_dir / "schema")
             raw_main = (ROOT_DIR / "main.tf").read_text(encoding="utf-8")
             local_main = re.sub(r'(?ms)^\s*backend\s+"s3"\s*\{.*?\n\s*\}\n?', "", raw_main)
             self.assertNotEqual(local_main, raw_main)

@@ -28,6 +28,7 @@ LAYER_PIN = HERE.parent / "installation" / "schema" / "PIN.json"
 LAYER_SCHEMA = HERE.parent / "installation" / "schema" / "installation.schema.json"
 KERNEL_PIN = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "PIN.json"
 KERNEL_CHART = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "Chart.yaml.pinned"
+KERNEL_SCHEMA = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "values.schema.json"
 AENDERBAR = ("jederzeit", "mit-neuaufbau", "nie")
 # shortcut: a throw-away Cell is rolled out at most 14 days before its end (Vorschlag), until the owner sets the longest proof run.
 ENDE_TAGE = 14
@@ -429,9 +430,15 @@ W1_ADAPTER_GATE_CLASS_FLOORS = (
     ("adapters/*/binding.json", 2),
     ("adapters/*/keys.json", 2),
 )
+W3_SCHEDULER_GATE_CLASS_FLOORS = (
+    ("schedulers/*/scheduler.yaml", 3),
+)
 
 
-def _validate_operator_call(name, idx, entry, ctrl_spiffe, stream_prefix, stream_pattern, factory):
+RESERVED_MODEL_NAMESPACES = RESERVED_HOST_NAMESPACES | {"kosten"}
+
+
+def _validate_operator_call(name, idx, entry, ctrl_spiffe, stream_prefix, stream_pattern, factory, sched_exact=None, sched_prefix=None):
     """Enforce nexus_v2@60f28c5 _input.tpl, kernel-node config.rs, and lib.rs beyond() guards on one spec.core.operatorCalls entry."""
     out = []
     if not isinstance(entry, dict):
@@ -445,6 +452,8 @@ def _validate_operator_call(name, idx, entry, ctrl_spiffe, stream_prefix, stream
     if isinstance(subj, str):
         if ctrl_spiffe is not None and subj == ctrl_spiffe:
             out.append(f"{prefix}.subject must not be the controller SPIFFE ID {ctrl_spiffe!r}")
+        elif sched_exact is not None and (subj.lower() == sched_exact or subj.lower().startswith(sched_prefix)):
+            out.append(f"{prefix}.subject {subj!r} must not grant rights to a reserved scheduler SPIFFE ID")
         elif "{stream}" in subj:
             if stream_pattern is not None and subj != stream_pattern:
                 out.append(f"{prefix}.subject {subj!r} must not bind {{stream}} outside {stream_pattern!r}")
@@ -571,6 +580,22 @@ def layer_schema_supports_gateway_appproject(schema_path=None):
     path = LAYER_SCHEMA if schema_path is None else pathlib.Path(schema_path)
     schema = json.loads(path.read_text(encoding="utf-8"))
     return isinstance(dig(schema, "properties", "installation", "properties", "budgets"), dict)
+
+
+def layer_schema_supports_core_schedulers(schema_path=None):
+    """True once the pinned layer schema defines installation.core.schedulers and installation.core.schedulerRuntime
+    (landing alongside WS-ENT-3 / nexus-workspaces#150)."""
+    path = LAYER_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    core_props = dig(schema, "properties", "installation", "properties", "core", "properties")
+    return isinstance(dig(core_props, "schedulers"), dict) and isinstance(dig(core_props, "schedulerRuntime"), dict)
+
+
+def kernel_schema_supports_installation_authority(schema_path=None):
+    """True once the pinned nexus-kernel values.schema.json defines top-level installationAuthority."""
+    path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    return isinstance(dig(schema, "properties", "installationAuthority"), dict)
 
 
 def kernel_pin_commit():
@@ -808,6 +833,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(f"{name}: spec.core.{field_name} {sp_path!r} must not use reserved stream/ SPIFFE path")
                 if sp_path == "adapter" or sp_path.startswith("adapter/"):
                     out.append(f"{name}: spec.core.{field_name} {sp_path!r} must not use reserved adapter/ SPIFFE path")
+                if sp_path == "scheduler" or sp_path.startswith("scheduler/"):
+                    out.append(f"{name}: spec.core.{field_name} {sp_path!r} must not use reserved scheduler/ SPIFFE path")
                 if ".." in sp_path.split("/"):
                     out.append(f"{name}: spec.core.{field_name} {sp_path!r} must not contain '..' segments")
         if isinstance(k_path, str) and isinstance(c_path, str) and k_path == c_path:
@@ -909,6 +936,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
         ctrl_spiffe = f"spiffe://{td}/{c_path}" if isinstance(td, str) and isinstance(c_path, str) else None
         stream_prefix = f"spiffe://{td}/stream/" if isinstance(td, str) else None
         stream_pattern = f"spiffe://{td}/stream/{{stream}}" if isinstance(td, str) else None
+        sched_exact = f"spiffe://{td}/scheduler".lower() if isinstance(td, str) else None
+        sched_prefix = f"spiffe://{td}/scheduler/".lower() if isinstance(td, str) else None
         seen_inst_calls = set()
         if isinstance(publish, dict):
             if publish.get("chain") == "installation":
@@ -918,6 +947,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     continue
                 if ctrl_spiffe is not None and subj == ctrl_spiffe:
                     out.append(f"{name}: spec.core.publish.subjects[{idx}] must not be the controller SPIFFE ID {ctrl_spiffe!r}")
+                elif sched_exact is not None and (subj.lower() == sched_exact or subj.lower().startswith(sched_prefix)):
+                    out.append(f"{name}: spec.core.publish.subjects[{idx}] {subj!r} must not target a reserved scheduler SPIFFE ID")
                 if "{stream}" in subj or (stream_prefix is not None and subj.startswith(stream_prefix)):
                     out.append(f"{name}: spec.core.publish.subjects[{idx}] {subj!r} must not bind a Stream")
                 elif "{" in subj or "}" in subj:
@@ -928,7 +959,10 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
         op_calls = core.get("operatorCalls")
         if isinstance(op_calls, list):
             for idx, entry in enumerate(op_calls):
-                out += _validate_operator_call(name, idx, entry, ctrl_spiffe, stream_prefix, stream_pattern, spec.get("factory"))
+                out += _validate_operator_call(
+                    name, idx, entry, ctrl_spiffe, stream_prefix, stream_pattern, spec.get("factory"),
+                    sched_exact=sched_exact, sched_prefix=sched_prefix,
+                )
                 if isinstance(entry, dict) and isinstance(entry.get("subject"), str) and isinstance(entry.get("call"), str):
                     norm_key = (
                         entry["subject"],
@@ -1016,6 +1050,7 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                 if not ((len(s_parts) == 3 and s_parts[2] == "svc") or (len(s_parts) == 5 and s_parts[2:] == ["svc", "cluster", "local"])):
                     out.append(f"{name}: spec.core.signer.endpoint {signer['endpoint']!r} must target <service>.<namespace>.svc[.cluster.local]")
         models = core.get("models")
+        ctrl_ns = dig(spec, "workspaces", "controller", "namespace")
         if isinstance(models, dict):
             gateway_isolated = layer_schema_supports_gateway_appproject()
             for m_key in ("hosted", "selfHosted"):
@@ -1023,11 +1058,46 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                 if not isinstance(m_cfg, dict):
                     continue
                 m_host = m_cfg.get("host")
-                in_cluster = isinstance(m_host, str) and (m_host.endswith(".svc") or m_host.endswith(".svc.cluster.local"))
-                if in_cluster:
-                    m_parts = m_host.split(".")
-                    if not ((len(m_parts) == 3 and m_parts[2] == "svc") or (len(m_parts) == 5 and m_parts[2:] == ["svc", "cluster", "local"])):
-                        out.append(f"{name}: spec.core.models.{m_key}.host {m_host!r} must target <service>.<namespace>.svc[.cluster.local]")
+                in_cluster = False
+                if isinstance(m_host, str):
+                    canonical_host = (
+                        len(m_host) <= 253
+                        and bool(re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+", m_host))
+                        and not re.search(r"(?:^|\.)[0-9]+$", m_host)
+                    )
+                    if not canonical_host:
+                        out.append(
+                            f"{name}: spec.core.models.{m_key}.host {m_host!r} must be a canonical lowercase RFC 1123 DNS hostname "
+                            "(<= 253 chars, non-numeric TLD, no IPv4 literal, trailing dot, or whitespace)"
+                        )
+                    else:
+                        m_parts = m_host.split(".")
+                        if m_host.endswith((".svc", ".svc.cluster.local", ".cluster.local", ".local")):
+                            in_cluster = True
+                            if not ((len(m_parts) == 3 and m_parts[2] == "svc") or (len(m_parts) == 5 and m_parts[2:] == ["svc", "cluster", "local"])):
+                                out.append(f"{name}: spec.core.models.{m_key}.host {m_host!r} must target <service>.<namespace>.svc[.cluster.local]")
+                            else:
+                                m_ns = m_parts[1]
+                                if (
+                                    m_ns in RESERVED_MODEL_NAMESPACES
+                                    or (isinstance(ctrl_ns, str) and m_ns == ctrl_ns.lower())
+                                    or m_ns.startswith(("stream-", "adapter-", "scheduler-"))
+                                ):
+                                    out.append(
+                                        f"{name}: spec.core.models.{m_key}.host {m_host!r} must not target reserved host, "
+                                        f"controller, stream, adapter, or scheduler namespace {m_ns!r}"
+                                    )
+                        elif len(m_parts) == 2:
+                            short_ns = m_parts[1]
+                            if (
+                                short_ns in RESERVED_MODEL_NAMESPACES
+                                or (isinstance(ctrl_ns, str) and short_ns == ctrl_ns.lower())
+                                or short_ns.startswith(("stream-", "adapter-", "scheduler-"))
+                            ):
+                                out.append(
+                                    f"{name}: spec.core.models.{m_key}.host {m_host!r} must not target reserved host, "
+                                    f"controller, stream, adapter, or scheduler namespace {short_ns!r}"
+                                )
                 m_auth = m_cfg.get("auth")
                 has_secret = isinstance(m_auth, dict) and bool(m_auth.get("secretName"))
                 if has_secret and not gateway_isolated:
@@ -1039,7 +1109,6 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     )
                 if not in_cluster and m_cfg.get("tls") is False and has_secret:
                     out.append(f"{name}: spec.core.models.{m_key} refuses tls=false with auth.secretName on external host {m_host!r}")
-        ctrl_ns = dig(spec, "workspaces", "controller", "namespace")
         if ctrl_ns in ("core", "core-gateway"):
             out.append(f"{name}: spec.workspaces.controller.namespace {ctrl_ns!r} collides with reserved core namespaces")
         adapters = core.get("adapters")
@@ -1142,6 +1211,104 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     out.append(
                         f"{name}: spec.core.gate.rules.classes[{cls_key!r}] must be >= {min_cls} "
                         "when W1 binding adapters (spec.core.adapters / spec.core.adapterChart) are enabled"
+                    )
+        schedulers = core.get("schedulers")
+        scheduler_chart = core.get("schedulerChart")
+        has_schedulers_slot = isinstance(scheduler_chart, dict) or (isinstance(schedulers, list) and len(schedulers) > 0)
+        pin_commit = layer_pin_commit()
+        if not layer_schema_supports_core_schedulers():
+            if scheduler_chart is not None:
+                out.append(
+                    f"{name}: spec.core.schedulerChart is refused until the pinned layer schema "
+                    f"(infra/installation/schema/installation.schema.json, commit {pin_commit}) defines "
+                    "installation.core.schedulers and installation.core.schedulerRuntime"
+                )
+            if isinstance(schedulers, list) and len(schedulers) > 0:
+                out.append(
+                    f"{name}: spec.core.schedulers is refused until the pinned layer schema "
+                    f"(infra/installation/schema/installation.schema.json, commit {pin_commit}) defines "
+                    "installation.core.schedulers and installation.core.schedulerRuntime"
+                )
+        if isinstance(scheduler_chart, dict):
+            sc_ver = scheduler_chart.get("version")
+            if isinstance(sc_ver, str) and not sc_ver.endswith(f"-{pin_commit[:7]}"):
+                out.append(
+                    f"{name}: spec.core.schedulerChart.version {sc_ver!r} must end with "
+                    f"-{pin_commit[:7]}, the pinned commit A6.1 pushes it under"
+                )
+        if isinstance(schedulers, list) and schedulers and isinstance(adapter_chart, dict):
+            ac_ver = adapter_chart.get("version")
+            if isinstance(ac_ver, str) and not ac_ver.endswith(f"-{pin_commit[:7]}"):
+                out.append(
+                    f"{name}: spec.core.adapterChart.version {ac_ver!r} must end with "
+                    f"-{pin_commit[:7]} when spec.core.schedulers is non-empty so charts/adapter matches the pinned scheduler-aware layer commit"
+                )
+        declared_streams = set(s for s in (dig(spec, "identity", "streams") or []) if isinstance(s, str))
+        declared_adapters_by_name = {
+            a["name"]: a["port"]
+            for a in (adapters if isinstance(adapters, list) else [])
+            if isinstance(a, dict) and isinstance(a.get("name"), str) and isinstance(a.get("port"), int) and not isinstance(a.get("port"), bool)
+        }
+        if isinstance(schedulers, list):
+            if schedulers and not isinstance(scheduler_chart, dict):
+                out.append(f"{name}: spec.core.schedulerChart is required when spec.core.schedulers is non-empty")
+            seen_scheduler_names = set()
+            has_active_scheduler = False
+            for idx, entry in enumerate(schedulers):
+                if not isinstance(entry, dict):
+                    continue
+                s_name = entry.get("name")
+                s_lifecycle = entry.get("lifecycle", "active")
+                if s_lifecycle == "active":
+                    has_active_scheduler = True
+                if isinstance(s_name, str):
+                    if s_name in seen_scheduler_names:
+                        out.append(f"{name}: spec.core.schedulers[{idx}].name {s_name!r} is duplicated")
+                    seen_scheduler_names.add(s_name)
+                    if s_name in RESERVED_HOST_NAMESPACES or (isinstance(ctrl_ns, str) and s_name == ctrl_ns):
+                        out.append(f"{name}: spec.core.schedulers[{idx}].name {s_name!r} collides with a reserved host namespace")
+                    if s_name in declared_streams:
+                        out.append(f"{name}: spec.core.schedulers[{idx}].name {s_name!r} collides with Stream {s_name!r} in spec.identity.streams")
+                    if s_name in declared_adapters_by_name:
+                        out.append(f"{name}: spec.core.schedulers[{idx}].name {s_name!r} collides with binding adapter {s_name!r} in spec.core.adapters")
+                s_adapters = entry.get("adapters")
+                if isinstance(s_adapters, list):
+                    seen_sa_names = set()
+                    for sa_idx, sa in enumerate(s_adapters):
+                        if not isinstance(sa, dict):
+                            continue
+                        sa_name = sa.get("name")
+                        sa_port = sa.get("port")
+                        if isinstance(sa_name, str):
+                            if sa_name in seen_sa_names:
+                                out.append(f"{name}: spec.core.schedulers[{idx}].adapters[{sa_idx}].name {sa_name!r} is duplicated")
+                            seen_sa_names.add(sa_name)
+                            if sa_name not in declared_adapters_by_name:
+                                out.append(
+                                    f"{name}: spec.core.schedulers[{idx}].adapters[{sa_idx}] targets undeclared adapter "
+                                    f"{sa_name!r} not in spec.core.adapters"
+                                )
+                            elif isinstance(sa_port, int) and not isinstance(sa_port, bool) and sa_port != declared_adapters_by_name[sa_name]:
+                                out.append(
+                                    f"{name}: spec.core.schedulers[{idx}].adapters[{sa_idx}] port {sa_port} mismatches "
+                                    f"declared port {declared_adapters_by_name[sa_name]} for adapter {sa_name!r}"
+                                )
+            if has_active_scheduler and not kernel_schema_supports_installation_authority():
+                k_commit = kernel_pin_commit()
+                k_ver = kernel_pin_version()
+                out.append(
+                    f"{name}: active spec.core.schedulers is refused until the pinned nexus-kernel schema "
+                    f"(infra/host/chart/ci/kernel-contract/values.schema.json, chart {k_ver} @ {k_commit[:7]}) "
+                    "defines top-level installationAuthority"
+                )
+        if has_schedulers_slot and isinstance(gate, dict) and isinstance(gate.get("rules"), dict):
+            cls_map = gate["rules"].get("classes")
+            for cls_key, min_cls in W3_SCHEDULER_GATE_CLASS_FLOORS:
+                got_cls = cls_map.get(cls_key) if isinstance(cls_map, dict) else None
+                if not isinstance(got_cls, int) or isinstance(got_cls, bool) or got_cls < min_cls:
+                    out.append(
+                        f"{name}: spec.core.gate.rules.classes[{cls_key!r}] must be >= {min_cls} "
+                        "when non-stream schedulers (spec.core.schedulers / spec.core.schedulerChart) are enabled"
                     )
     kosten = spec.get("kosten")
     if isinstance(kosten, dict):

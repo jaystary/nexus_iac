@@ -135,12 +135,29 @@ variable "workspaces" {
     }))
   })
   description = "Workspace layer settings from spec.workspaces."
+  validation {
+    condition     = length(var.workspaces.dataClasses) >= 1 && length(var.workspaces.dataClasses) <= 32
+    error_message = "workspaces.dataClasses must contain 1..=32 entries (matching installation.schema.json)."
+  }
 }
 
 variable "images_txt_path" {
   type        = string
   default     = null
   description = "Path to the digest-pinned mirror catalog; defaults to infra/spiegel/images.txt."
+}
+
+variable "schema_path" {
+  type        = string
+  default     = null
+  description = "Path to the pinned workspace-layer installation.schema.json used to gate schema-dependent optional core.gateway fields; defaults to schema/installation.schema.json."
+}
+
+variable "kosten_enabled" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "True when spec.kosten is declared in the installation manifest (enables internalAccessLogCollector on core.gateway once the pinned layer schema admits it)."
 }
 
 variable "registry" {
@@ -203,10 +220,11 @@ variable "sandboxed" {
 
 variable "core" {
   type = object({
-    kernelAudience = string
-    kernelPath     = string
-    controllerPath = string
-    tokenProxyPath = string
+    kernelAudience  = string
+    kernelPath      = string
+    controllerPath  = string
+    tokenProxyPath  = string
+    maxRequestBytes = optional(number)
     usageKinds = object({
       cpu     = object({ name = string, unit = string })
       memory  = object({ name = string, unit = string })
@@ -237,11 +255,26 @@ variable "core" {
         catalogSyncDeadlineSeconds = optional(number)
       }))
     })), [])
+    schedulerChart = optional(object({
+      version = string
+      digest  = string
+    }))
+    schedulers = optional(list(object({
+      name              = string
+      lifecycle         = optional(string)
+      bindings          = list(string)
+      startCapabilities = list(string)
+      adapters = list(object({
+        name = string
+        port = number
+      }))
+    })), [])
   })
   default     = null
   description = "Optional spec.core settings from the installation manifest; null omits core.* from installation.yaml (standalone mode)."
   validation {
     condition = var.core == null ? true : (
+      (var.core.maxRequestBytes == null ? true : (floor(var.core.maxRequestBytes) == var.core.maxRequestBytes && var.core.maxRequestBytes >= 1)) &&
       (length(coalesce(var.core.adapters, [])) == 0 || var.core.adapterChart != null) &&
       (var.core.adapterChart == null ? true : (
         can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", var.core.adapterChart.version)) &&
@@ -265,6 +298,46 @@ variable "core" {
       ])
     )
     error_message = "core.adapters must have unique 1..=45 char RFC 1035 names (not colliding with reserved host namespaces, controller.namespace, or identity.streams), integer ports 1024..=65535, and a valid non-zero core.adapterChart {version, digest} whenever non-empty."
+  }
+  validation {
+    condition = var.core == null ? true : (
+      (length(coalesce(var.core.schedulers, [])) == 0 || var.core.schedulerChart != null) &&
+      length(coalesce(var.core.schedulers, [])) <= 32 &&
+      (var.core.schedulerChart == null ? true : (
+        can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", var.core.schedulerChart.version)) &&
+        can(regex("^sha256:[0-9a-f]{64}$", var.core.schedulerChart.digest)) &&
+        var.core.schedulerChart.digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      )) &&
+      length(distinct([for s in coalesce(var.core.schedulers, []) : s.name])) == length(coalesce(var.core.schedulers, [])) &&
+      alltrue([for s in coalesce(var.core.schedulers, []) :
+        s.name != null &&
+        can(regex("^[a-z]([a-z0-9-]{0,43}[a-z0-9])?$", s.name)) &&
+        !contains([
+          "agentgateway-system", "argocd", "cert-manager", "core", "core-gateway", "default",
+          "external-secrets", "karpenter", "kata-system", "kube-node-lease", "kube-public",
+          "kube-system", "observability", "spire", "zentrale",
+        ], s.name) &&
+        s.name != var.workspaces.controller.namespace &&
+        !contains(coalesce(var.identity.streams, []), s.name) &&
+        !contains([for a in coalesce(var.core.adapters, []) : a.name], s.name) &&
+        (s.lifecycle == null || contains(["active", "disabled"], s.lifecycle)) &&
+        length(s.bindings) >= 1 && length(s.bindings) <= 16 &&
+        length(distinct(s.bindings)) == length(s.bindings) &&
+        alltrue([for b in s.bindings : b != null && can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", b))]) &&
+        length(s.startCapabilities) >= 1 && length(s.startCapabilities) <= 16 &&
+        length(distinct(s.startCapabilities)) == length(s.startCapabilities) &&
+        alltrue([for c in s.startCapabilities : c != null && can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", c))]) &&
+        length(s.adapters) >= 1 && length(s.adapters) <= 32 &&
+        length(distinct([for sa in s.adapters : sa.name])) == length(s.adapters) &&
+        alltrue([for sa in s.adapters :
+          sa.name != null &&
+          sa.port != null &&
+          floor(sa.port) == sa.port &&
+          anytrue([for a in coalesce(var.core.adapters, []) : a.name == sa.name && a.port == sa.port])
+        ])
+      ])
+    )
+    error_message = "core.schedulers must have 1..=32 unique RFC 1035 names (not colliding with reserved host namespaces, controller.namespace, identity.streams, or core.adapters), valid lifecycle, 1..=16 bindings/startCapabilities, adapters matching declared core.adapters {name, port}, a non-colliding system pool label, and a valid non-zero core.schedulerChart {version, digest} whenever non-empty."
   }
 }
 

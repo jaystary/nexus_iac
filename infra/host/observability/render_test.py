@@ -1143,6 +1143,8 @@ class ObservabilityRenderTest(unittest.TestCase):
             "coreEnabled": True,
             "costBucket": "nordwind-999988887777-kosten",
             "costRegion": "eu-central-1",
+            "hostedModelProvider": "hosted-example",
+            "selfHostedModelProvider": "vllm-example",
         })
         objs = by_kind_name(docs)
         self.assertEqual(rbac_findings(docs), [])
@@ -1150,16 +1152,22 @@ class ObservabilityRenderTest(unittest.TestCase):
         svc_ports = {p["name"]: p["port"] for p in objs[("Service", "otel-collector")]["spec"]["ports"]}
         self.assertEqual(svc_ports, {"https": 4318, "otlp-core": 4320, "otlp-gw-logs": 4321})
 
-        # Port 4321 admits STRICTLY core-gateway/model-gateway (never Stream pods, which share port 4320).
+        # Port 4321 admits STRICTLY core-gateway/{model-gateway,model-gateway-internal} (never Stream pods, which share port 4320).
         collector_np = objs[("NetworkPolicy", "collector-backends")]["spec"]
         port_4321_rules = [r for r in collector_np["ingress"] if r["ports"] == [{"protocol": "TCP", "port": 4321}]]
         self.assertEqual(len(port_4321_rules), 1)
         self.assertEqual(
             port_4321_rules[0]["from"],
-            [{
-                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "core-gateway"}},
-                "podSelector": {"matchLabels": {"gateway.networking.k8s.io/gateway-name": "model-gateway"}},
-            }],
+            [
+                {
+                    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "core-gateway"}},
+                    "podSelector": {"matchLabels": {"gateway.networking.k8s.io/gateway-name": "model-gateway"}},
+                },
+                {
+                    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "core-gateway"}},
+                    "podSelector": {"matchLabels": {"gateway.networking.k8s.io/gateway-name": "model-gateway-internal"}},
+                },
+            ],
         )
 
         # CiliumNetworkPolicy opens EKS Pod Identity (host:80) and HTTPS S3 outside link-local/VPC/Service CIDRs.
@@ -1198,12 +1206,51 @@ class ObservabilityRenderTest(unittest.TestCase):
         self.assertEqual(s3_exp["s3uploader"]["file_prefix"], "gw-")
         self.assertEqual(s3_exp["s3uploader"]["compression"], "gzip")
         self.assertEqual(cfg["processors"]["batch/model_usage"]["send_batch_max_size"], 200)
+        filter_conds = cfg["processors"]["filter/model_usage"]["logs"]["log_record"]
+        self.assertIn(
+            'resource.attributes["gateway.name"] != "model-gateway" and resource.attributes["gateway.name"] != "model-gateway-internal"',
+            filter_conds,
+        )
         log_stmts = cfg["processors"]["transform/model_usage"]["log_statements"][0]["statements"]
+        self.assertIn('set(body["gateway"], resource.attributes["gateway.name"])', log_stmts)
+        self.assertIn(
+            'set(body["provider"], "hosted-example") where resource.attributes["gateway.name"] == "model-gateway-internal" and attributes["provider"] == "hosted"',
+            log_stmts,
+        )
+        self.assertIn(
+            'set(body["provider"], "vllm-example") where resource.attributes["gateway.name"] == "model-gateway-internal" and attributes["provider"] == "self-hosted"',
+            log_stmts,
+        )
         self.assertIn('set(body["invocation_id"], UUID())', log_stmts)
+        self.assertIn(
+            'set(body["task"], attributes["task"]) where IsString(attributes["task"]) and IsMatch(attributes["task"], "^[A-Za-z0-9._:/#-]{1,128}$")',
+            log_stmts,
+        )
+        self.assertIn(
+            'set(body["epic"], attributes["epic"]) where IsString(attributes["epic"]) and IsMatch(attributes["epic"], "^[A-Za-z0-9._:/#-]{1,128}$")',
+            log_stmts,
+        )
+        self.assertIn(
+            'set(body["data_class"], attributes["data_class"]) where IsString(attributes["data_class"]) and IsMatch(attributes["data_class"], "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")',
+            log_stmts,
+        )
+        self.assertIn('delete_key(attributes, "task") where body["task"] == nil', log_stmts)
+        self.assertIn('delete_key(attributes, "epic") where body["epic"] == nil', log_stmts)
+        self.assertIn('delete_key(attributes, "data_class") where body["data_class"] == nil', log_stmts)
+        keep_stmt = next(s for s in log_stmts if s.startswith("keep_keys(attributes,"))
+        for attr in ("task", "epic", "data_class"):
+            self.assertIn(f'"{attr}"', keep_stmt)
         self.assertFalse(any("trace_id" in s for s in log_stmts))
-        # Negative gate: costBucket without costRegion fails template render.
+        # Negative gates: costBucket without costRegion and malformed model provider slugs fail render.
         bad = try_render_observability({"coreEnabled": True, "costBucket": "nordwind-999988887777-kosten", "costRegion": ""})
         self.assertNotEqual(bad.returncode, 0)
+        bad_prov = try_render_observability({
+            "coreEnabled": True,
+            "costBucket": "nordwind-999988887777-kosten",
+            "costRegion": "eu-central-1",
+            "hostedModelProvider": 'bad"quote',
+        })
+        self.assertNotEqual(bad_prov.returncode, 0)
 
 
 if __name__ == "__main__":

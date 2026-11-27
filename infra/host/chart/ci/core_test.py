@@ -29,6 +29,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -58,6 +59,7 @@ DEFAULT_GATE_RULES = {
         "enterprise/*": 3,
         "installation.yaml": 3,
         "kernel/enterprise.generated.yaml": 2,
+        "schedulers/*/scheduler.yaml": 3,
         "tombstones.yaml": 3,
     },
     "names": {
@@ -84,7 +86,7 @@ DEFAULT_GATE_RULES = {
         },
     ],
 }
-DEFAULT_GATE_DIGEST = "sha256:dd2aade7029cbabe9851aff64e6d9fbec78fb0bf8524bdfd04be59bdc728b1b5"
+DEFAULT_GATE_DIGEST = "sha256:4253812f0ed906f9943b065d62800db69c84e67fa13b6cdecfec0f882ea149cc"
 # Enterprise-owned kernel chart members (nexus-workspaces SPEC.md §8.4): sole writer is kernel/enterprise.generated.yaml.
 ENTERPRISE_OWNED_KERNEL_PATHS = frozenset({
     ("streams", "reads"),
@@ -233,10 +235,19 @@ def walk_kernel_schema_members(schema, defaults_yaml=None):
     return leaves, open_objects
 
 
-def audit_values_object_against_kernel_schema(vals, schema, defaults_yaml=None):
-    """Return findings if any schema/default member is neither pinned in valuesObject nor explicitly unwritten."""
+def audit_values_object_against_kernel_schema(vals, schema, defaults_yaml=None, expect_installation_authority=False):
+    """Return findings if any schema/default member is neither pinned in valuesObject nor explicitly unwritten.
+    installationAuthority.* is conditionally pinned strictly when active non-stream schedulers exist."""
     leaves, open_objects = walk_kernel_schema_members(schema, defaults_yaml)
     findings = []
+    schema_has_inst_auth = "installationAuthority" in (schema.get("properties") or {})
+    if expect_installation_authority:
+        if not schema_has_inst_auth:
+            findings.append("expect_installation_authority=True requires installationAuthority in kernel schema")
+        elif not isinstance(vals.get("installationAuthority"), dict) or not vals["installationAuthority"].get("start"):
+            findings.append("active-scheduler top-level installationAuthority.start must be non-empty in valuesObject")
+    elif "installationAuthority" in vals:
+        findings.append("inactive-scheduler top-level installationAuthority must NOT be present in valuesObject")
     for path in sorted(leaves):
         dotted = ".".join(path)
         cur = vals
@@ -253,6 +264,12 @@ def audit_values_object_against_kernel_schema(vals, schema, defaults_yaml=None):
         elif path in KERNEL_OPTIONAL_DECLARED_PATHS:
             if present:
                 findings.append(f"optional kernel declaration {dotted} must NOT be written in valuesObject")
+        elif path and path[0] == "installationAuthority":
+            if expect_installation_authority:
+                if not present:
+                    findings.append(f"active-scheduler kernel member {dotted} is not pinned in valuesObject")
+            elif present:
+                findings.append(f"inactive-scheduler kernel member {dotted} must NOT be written in valuesObject")
         else:
             if not present:
                 findings.append(f"non-enterprise kernel member {dotted} is not pinned in valuesObject")
@@ -1484,11 +1501,15 @@ class CoreHostChartTest(unittest.TestCase):
             ("merged-keylist-exceeds-64", ("merged kernel key list has 65 keys (max 64)",), lambda c: c["spec"]["core"].update(keyList=extra_keylist(64))),
             ("publish-reserved-chain", ("must not be reserved 'installation'",), lambda c: c["spec"]["core"].update(publish={"chain": "installation", "task": "betrieb", "max": 64})),
             ("publish-controller-subj", ("must not be the controller SPIFFE ID",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/core/workspace-controller"]})),
+            ("publish-scheduler-root", ("must not target a reserved scheduler SPIFFE ID",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/scheduler"]})),
+            ("publish-scheduler-named", ("must not target a reserved scheduler SPIFFE ID",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/scheduler/schedule-ticker"]})),
             ("publish-stream-pattern", ("must not bind a Stream",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/stream/{stream}"]})),
             ("publish-concrete-stream", ("must not bind a Stream",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/stream/probe"]})),
             ("publish-brace-placeholder", ("must not contain placeholders or wildcards",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/core/{foo}"]})),
             ("publish-wildcard", ("must not contain placeholders or wildcards",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/core/*"]})),
             ("ops-controller-subj", ("must not grant rights to the controller SPIFFE ID",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/workspace-controller", "call": "checkpoint"}])),
+            ("ops-scheduler-root", ("must not grant rights to a reserved scheduler SPIFFE ID",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/scheduler", "call": "checkpoint"}])),
+            ("ops-scheduler-named", ("must not grant rights to a reserved scheduler SPIFFE ID",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/scheduler/schedule-ticker", "call": "records", "capability": "tick-cap"}])),
             ("ops-bad-stream-pattern", ("binds {stream} outside",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/ops/{stream}", "call": "checkpoint"}])),
             ("ops-subject-placeholder", ("must not contain placeholders or wildcards",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/{foo}", "call": "checkpoint"}])),
             ("ops-subject-wildcard", ("must not contain placeholders or wildcards",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/*", "call": "checkpoint"}])),
@@ -2325,6 +2346,506 @@ class CoreHostChartTest(unittest.TestCase):
             )),
         ):
             bad = copy.deepcopy(base_core)
+            mutate(bad)
+            with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+                yaml.safe_dump(bad, f)
+                f.flush()
+                cmd = [helm_bin(), "template", "t", "--namespace", "argocd"]
+                if skip_schema:
+                    cmd.append("--skip-schema-validation")
+                cmd += [str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", f.name]
+                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertNotEqual(proc.returncode, 0, f"expected host chart to refuse {label}")
+            self.assertIn(expected_part, proc.stdout + proc.stderr, label)
+
+    def test_model_gateway_internal_egress_ratelimit_and_otel_wiring(self):
+        """Verify model-gateway-internal:9443 egress reaches gateway-ratelimit:8081, otel-collector:4321 (when spec.kosten),
+        and configured spec.core.models backends (matching model-gateway), keeps ingress strictly core/nexus-kernel:9443,
+        never reaches Keycloak/kernel, and gateway-ratelimit admits both gateways on TCP 8081 (NIAC-2 / C2, Issue #120)."""
+        # Default core-golden.yaml (with spec.kosten, without spec.core.models): ratelimit + otel + xDS + DNS only.
+        int_np = self.core_by_id[("NetworkPolicy", "core-gateway", "model-gateway-internal")]["spec"]
+        self.assertEqual(
+            int_np["ingress"],
+            [{
+                "from": [{
+                    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "core"}},
+                    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "nexus-kernel", "app.kubernetes.io/component": "node"}},
+                }],
+                "ports": [{"protocol": "TCP", "port": 9443}],
+            }],
+        )
+        self.assertIn(
+            {"to": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "gateway-ratelimit"}}}], "ports": [{"protocol": "TCP", "port": 8081}]},
+            int_np["egress"],
+        )
+        self.assertIn(
+            {
+                "to": [{
+                    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "observability"}},
+                    "podSelector": {"matchLabels": {"app.kubernetes.io/name": "otel-collector"}},
+                }],
+                "ports": [{"protocol": "TCP", "port": 4321}],
+            },
+            int_np["egress"],
+        )
+        int_egress_yaml = yaml.safe_dump(int_np["egress"])
+        self.assertNotIn("keycloak", int_egress_yaml)
+        self.assertNotIn("nexus-kernel", int_egress_yaml)
+        self.assertNotIn("0.0.0.0/0", int_egress_yaml)
+
+        # gateway-ratelimit admits strictly model-gateway and model-gateway-internal on TCP 8081.
+        rl_np = self.core_by_id[("NetworkPolicy", "core-gateway", "gateway-ratelimit")]["spec"]
+        self.assertEqual(
+            rl_np["ingress"],
+            [{
+                "from": [
+                    {"podSelector": {"matchLabels": {"gateway.networking.k8s.io/gateway-name": "model-gateway"}}},
+                    {"podSelector": {"matchLabels": {"gateway.networking.k8s.io/gateway-name": "model-gateway-internal"}}},
+                ],
+                "ports": [{"protocol": "TCP", "port": 8081}],
+            }],
+        )
+
+        # Configured hosted (external 443) + selfHosted (in-cluster ml-models:8000) backends mirror onto model-gateway-internal.
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        with_models = copy.deepcopy(base_core)
+        with_models["spec"]["core"]["models"] = {
+            "hosted": {
+                "provider": "hosted-a",
+                "host": "api.models.example.org",
+                "port": 443,
+                "tls": True,
+                "auth": {"secretName": "hosted-key"},
+            },
+            "selfHosted": {
+                "provider": "local-vllm",
+                "host": "vllm.ml-models.svc.cluster.local",
+                "port": 8000,
+                "tls": False,
+                "auth": {"none": True},
+            },
+        }
+        with tempfile.TemporaryDirectory(prefix="nexus-int-gw-") as tmp:
+            mf = pathlib.Path(tmp) / "models.yaml"
+            mf.write_text(yaml.safe_dump(with_models), encoding="utf-8")
+            docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, mf))
+            gw_ext = docs[("NetworkPolicy", "core-gateway", "model-gateway")]["spec"]["egress"]
+            gw_int = docs[("NetworkPolicy", "core-gateway", "model-gateway-internal")]["spec"]["egress"]
+
+            expected_in_cluster = {
+                "to": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ml-models"}}}],
+                "ports": [{"protocol": "TCP", "port": 8000}],
+            }
+            expected_external = {
+                "to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": ["169.254.0.0/16", "10.61.0.0/16", "172.20.0.0/16"]}}],
+                "ports": [{"protocol": "TCP", "port": 443}],
+            }
+            for rule in (expected_in_cluster, expected_external):
+                self.assertIn(rule, gw_ext)
+                self.assertIn(rule, gw_int)
+            self.assertNotIn("keycloak", yaml.safe_dump(gw_int))
+            self.assertNotIn("nexus-kernel", yaml.safe_dump(gw_int))
+            obs_vo = docs[("Application", "argocd", "observability")]["spec"]["source"]["helm"]["valuesObject"]
+            self.assertEqual(obs_vo["hostedModelProvider"], "hosted-a")
+            self.assertEqual(obs_vo["selfHostedModelProvider"], "local-vllm")
+
+            # Without spec.kosten, model-gateway-internal omits otel-collector:4321 egress.
+            no_cost_manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+            no_cost_manifest["spec"].pop("kosten", None)
+            no_cost_file = pathlib.Path(tmp) / "no-cost.yaml"
+            no_cost_file.write_text(yaml.safe_dump(no_cost_manifest), encoding="utf-8")
+            nc_docs = by_id(render_helm(HOST_CHART, "argocd", no_cost_file, HOST_VALUES, mf))
+            nc_int_egress = nc_docs[("NetworkPolicy", "core-gateway", "model-gateway-internal")]["spec"]["egress"]
+            self.assertNotIn("otel-collector", yaml.safe_dump(nc_int_egress))
+            self.assertIn(expected_external, nc_int_egress)
+
+            # Malformed *.svc host fails closed in template even under --skip-schema-validation.
+            bad_svc = copy.deepcopy(with_models)
+            bad_svc["spec"]["core"]["models"]["selfHosted"]["host"] = "bad.svc"
+            bad_svc_file = pathlib.Path(tmp) / "bad-svc.yaml"
+            bad_svc_file.write_text(yaml.safe_dump(bad_svc), encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                    str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bad_svc_file),
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("must target <service>.<namespace>.svc[.cluster.local]", proc.stdout + proc.stderr)
+
+            # MF4 + Round 2 MF1: in-cluster model backend hosts targeting reserved host, controller, stream, adapter, or
+            # scheduler namespaces, non-canonical hostnames (uppercase, trailing dot, whitespace, .local/.cluster.local),
+            # and 2-label <svc>.<reserved-ns> short forms fail closed in values.schema.json and core-gateway/netz.yaml.
+            for bad_host, want_msg, test_schema in (
+                ("svc.zentrale.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.core.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.core-gateway.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.kube-system.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.kosten.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.ws-ctrl.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.stream-alpha.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.adapter-ent.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.scheduler-tick.svc.cluster.local", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("nexus-kernel-node.core", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("keycloak.zentrale", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.ws-ctrl", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.stream-alpha", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.adapter-ent", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.scheduler-tick", "must not target reserved host, controller, stream, adapter, or scheduler namespace", False),
+                ("svc.core.SVC", "canonical lowercase RFC 1123 DNS hostname", True),
+                ("svc.core.svc.cluster.local.", "canonical lowercase RFC 1123 DNS hostname", True),
+                ("svc.core.svc ", "canonical lowercase RFC 1123 DNS hostname", True),
+                ("127.0.0.1", "canonical lowercase RFC 1123 DNS hostname", True),
+                ("192.0.2.1", "canonical lowercase RFC 1123 DNS hostname", True),
+                ("svc.123", "canonical lowercase RFC 1123 DNS hostname", True),
+                ("svc.local", "must target <service>.<namespace>.svc[.cluster.local]", False),
+                ("svc.cluster.local", "must target <service>.<namespace>.svc[.cluster.local]", False),
+            ):
+                bad_host_cfg = copy.deepcopy(with_models)
+                bad_host_cfg["spec"]["core"]["models"]["selfHosted"]["host"] = bad_host
+                bad_host_file = pathlib.Path(tmp) / f"bad-host-{abs(hash(bad_host))}.yaml"
+                bad_host_file.write_text(yaml.safe_dump(bad_host_cfg), encoding="utf-8")
+                if test_schema:
+                    schema_proc = subprocess.run(
+                        [
+                            helm_bin(), "template", "t", "--namespace", "argocd",
+                            str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bad_host_file),
+                        ],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(schema_proc.returncode, 0, f"expected values.schema.json to refuse {bad_host!r}")
+                proc = subprocess.run(
+                    [
+                        helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                        str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bad_host_file),
+                    ],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0, f"expected core-gateway/netz.yaml to refuse {bad_host!r}")
+                self.assertIn(want_msg, proc.stdout + proc.stderr)
+
+    def test_non_stream_schedulers_kernel_callers_authority_revocation_and_guards(self):
+        """Verify spec.core.schedulers[] fans out deterministically into Application/kernel callers[],
+        Layer-2 installationCalls (call: inbound), and installationAuthority.start[] (without kind), revokes
+        immediately on lifecycle: disabled, keeps model-gateway(-internal) closed to scheduler-*, cross-renders
+        against an extended kernel chart admitting installationAuthority, and enforces all fail-closed guards (NIAC-2 / C3, Issue #120)."""
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        kernel_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
+        kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
+
+        layer_pin7 = json.loads((ROOT / "infra/installation/schema/PIN.json").read_text(encoding="utf-8"))["commit"][:7]
+        with_scheds = copy.deepcopy(base_core)
+        with_scheds["spec"]["core"]["adapterChart"] = {"version": f"0.1.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
+        with_scheds["spec"]["core"]["adapters"] = [
+            {"name": "enterprise-store", "port": 8443},
+            {"name": "ledger-adapter", "port": 9444},
+        ]
+        with_scheds["spec"]["core"]["schedulerChart"] = {"version": f"0.1.0-{layer_pin7}", "digest": "sha256:" + "c" * 64}
+        with_scheds["spec"]["core"]["schedulers"] = [
+            {
+                "name": "schedule-ticker",
+                "lifecycle": "active",
+                "bindings": ["tick-b", "tick-a"],
+                "startCapabilities": ["tick-cap", "batch-cap"],
+                "adapters": [{"name": "enterprise-store", "port": 8443}],
+            },
+            {
+                "name": "paused-ticker",
+                "lifecycle": "disabled",
+                "bindings": ["paused-tick"],
+                "startCapabilities": ["paused-cap"],
+                "adapters": [{"name": "ledger-adapter", "port": 9444}],
+            },
+        ]
+
+        with tempfile.TemporaryDirectory(prefix="nexus-schedulers-") as tmp:
+            tmp_path = pathlib.Path(tmp)
+            ov = tmp_path / "schedulers.yaml"
+            ov.write_text(yaml.safe_dump(with_scheds), encoding="utf-8")
+            docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, ov))
+
+            vals = kernel_values(docs[("Application", "argocd", "kernel")])
+            # Active scheduler admitted to core/nexus-kernel:8443 via exact WS#154 namespace+pod labels; disabled excluded.
+            callers = vals["callers"]
+            self.assertEqual(len(callers), 4)
+            self.assertEqual(
+                callers[3],
+                {
+                    "namespaceSelector": {
+                        "matchLabels": {
+                            "kubernetes.io/metadata.name": "scheduler-schedule-ticker",
+                            "ws.nordwind.example.org/installation": "nordwind",
+                            "ws.nordwind.example.org/scheduler": "schedule-ticker",
+                            "ws.nordwind.example.org/role": "scheduler",
+                        }
+                    },
+                    "podSelector": {
+                        "matchLabels": {
+                            "app.kubernetes.io/name": "scheduler",
+                            "app.kubernetes.io/instance": "schedule-ticker",
+                            "app.kubernetes.io/component": "scheduler",
+                            "ws.nordwind.example.org/installation": "nordwind",
+                            "ws.nordwind.example.org/scheduler": "schedule-ticker",
+                        }
+                    },
+                },
+            )
+            self.assertNotIn("paused-ticker", yaml.safe_dump(callers))
+
+            # Layer-2 installationCalls: sorted (name, binding) inbound entries for active scheduler only.
+            spiffe_active = "spiffe://nordwind.example.org/scheduler/schedule-ticker"
+            self.assertEqual(
+                vals["installationCalls"],
+                [
+                    {"call": "inbound", "capability": "", "object_type": "tick-a", "subject": spiffe_active},
+                    {"call": "inbound", "capability": "", "object_type": "tick-b", "subject": spiffe_active},
+                ],
+            )
+            # Layer-2 installationAuthority.start[]: sorted (name, cap), strictly {subject, capability} (NO kind!).
+            self.assertEqual(
+                vals["installationAuthority"],
+                {
+                    "start": [
+                        {"capability": "batch-cap", "subject": spiffe_active},
+                        {"capability": "tick-cap", "subject": spiffe_active},
+                    ]
+                },
+            )
+            for entry in vals["installationAuthority"]["start"]:
+                self.assertEqual(set(entry.keys()), {"subject", "capability"})
+                self.assertNotIn("kind", entry)
+
+            # scheduler-* is NEVER admitted to model-gateway or model-gateway-internal.
+            for gw_name in ("model-gateway", "model-gateway-internal"):
+                gw_ingress = docs[("NetworkPolicy", "core-gateway", gw_name)]["spec"]["ingress"]
+                self.assertNotIn("scheduler", yaml.safe_dump(gw_ingress))
+
+            # Cross-render against extended kernel-contract chart admitting installationAuthority:
+            # proves NetworkPolicy/t-node ingress admits scheduler-schedule-ticker on TCP 8443 ONLY.
+            chart_dir, _ = materialize_pinned_kernel_chart(tmp)
+            ext_schema = json.loads((chart_dir / "values.schema.json").read_text(encoding="utf-8"))
+            ext_schema["properties"]["installationAuthority"] = {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "start": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["subject", "capability"],
+                            "properties": {
+                                "subject": {"type": "string", "minLength": 1},
+                                "capability": {"type": "string", "minLength": 1},
+                                "role": {"type": "string", "minLength": 1},
+                            },
+                        },
+                    }
+                },
+            }
+            (chart_dir / "values.schema.json").write_text(json.dumps(ext_schema), encoding="utf-8")
+            vals_file = tmp_path / "kernel-vals.yaml"
+            vals_file.write_text(yaml.safe_dump(vals), encoding="utf-8")
+            subprocess.run([helm_bin(), "lint", "--quiet", "--namespace", "core", str(chart_dir), "-f", str(vals_file)], check=True)
+            k_docs = by_id(render_helm(chart_dir, "core", vals_file))
+            k_np_ingress = k_docs[("NetworkPolicy", None, "t-node")]["spec"]["ingress"]
+            self.assertEqual(len(k_np_ingress), 1)
+            self.assertEqual(k_np_ingress[0]["ports"], [{"protocol": "TCP", "port": "api"}])
+            self.assertIn(callers[3], k_np_ingress[0]["from"])
+            node_ports = k_docs[("Deployment", None, "t-node")]["spec"]["template"]["spec"]["containers"][0]["ports"]
+            self.assertIn({"name": "api", "containerPort": 8443}, node_ports)
+            k_gate = json.loads(k_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])["gate"]
+            self.assertEqual(k_gate["rules"]["classes"]["schedulers/*/scheduler.yaml"], 3)
+
+            # Verify rollout-path fail-closed pin gates, commit-suffix parity, and ECR digest check in infra/cell-addons/{host,installation}.tf.
+            host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
+            inst_tf = (ROOT / "infra/cell-addons/installation.tf").read_text(encoding="utf-8")
+            self.assertIn("local.core_schedulers_list_valid", host_tf)
+            self.assertIn("!local.has_schedulers_slot || local.layer_supports_core_schedulers", host_tf)
+            self.assertIn("!local.has_active_schedulers || local.kernel_supports_installation_authority", host_tf)
+            self.assertIn('data "aws_ecr_image" "scheduler_chart"', inst_tf)
+            self.assertIn("local.scheduler_pin_valid", inst_tf)
+            self.assertIn("data.aws_ecr_image.scheduler_chart[0].image_digest == local.scheduler_chart.digest", inst_tf)
+            self.assertIn('endswith(local.scheduler_chart.version, "-${substr(local.layer_pin_commit, 0, 7)}")', inst_tf)
+            self.assertIn('endswith(local.adapter_chart.version, "-${substr(local.layer_pin_commit, 0, 7)}")', inst_tf)
+
+            # MF3 regression test: evaluate host.tf's exact core_schedulers HCL expressions with real OpenTofu when
+            # one scheduler omits lifecycle and another explicitly sets lifecycle: "disabled" (must never fail HCL
+            # tuple-to-list unification).
+            tofu_bin = shutil.which("tofu")
+            if not tofu_bin:
+                tc_dir = subprocess.check_output(
+                    [sys.executable, str(ROOT / "tools/toolchain/fetch.py"), "--dir"],
+                    text=True,
+                ).strip()
+                tofu_bin = str(pathlib.Path(tc_dir) / "bin" / "tofu")
+            sched_block_m = re.search(
+                r"(^\s*core_schedulers_list_valid\s*=.*?^\s*has_active_schedulers\s*=[^\n]+)",
+                host_tf,
+                re.M | re.S,
+            )
+            self.assertIsNotNone(sched_block_m, "failed to extract core_schedulers locals block from infra/cell-addons/host.tf")
+            hcl_dir = tmp_path / "hcl-mf3"
+            hcl_dir.mkdir()
+            (hcl_dir / "main.tf").write_text(
+                'variable "standalone" { type = bool }\n'
+                'variable "spec_yaml" { type = string }\n'
+                "locals {\n"
+                "  standalone = var.standalone\n"
+                "  spec       = yamldecode(var.spec_yaml)\n"
+                "  has_core   = local.standalone && try(local.spec.core, null) != null\n"
+                f"{sched_block_m.group(1)}\n"
+                "}\n"
+                'output "res" {\n'
+                "  value = {\n"
+                "    list_valid = local.core_schedulers_list_valid\n"
+                "    count      = length(local.core_schedulers)\n"
+                "    has_slot   = local.has_schedulers_slot\n"
+                "    has_active = local.has_active_schedulers\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            tf_env = {**os.environ, "TF_IN_AUTOMATION": "1", "TF_CLI_ARGS": ""}
+            tf_env.pop("TF_WORKSPACE", None)
+            tf_env.pop("TF_DATA_DIR", None)
+            subprocess.run([tofu_bin, "init", "-input=false", "-no-color"], cwd=hcl_dir, env=tf_env, check=True, capture_output=True)
+            for case_label, standalone_flag, sched_entries, want in (
+                (
+                    "mixed-omitted-and-disabled",
+                    True,
+                    [
+                        {"name": "s-default", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "a1", "port": 8443}]},
+                        {"name": "s-paused", "lifecycle": "disabled", "bindings": ["b2"], "startCapabilities": ["c2"], "adapters": [{"name": "a1", "port": 8443}]},
+                    ],
+                    {"list_valid": True, "count": 2, "has_slot": True, "has_active": True},
+                ),
+                (
+                    "all-disabled",
+                    True,
+                    [
+                        {"name": "s-paused", "lifecycle": "disabled", "bindings": ["b2"], "startCapabilities": ["c2"], "adapters": [{"name": "a1", "port": 8443}]},
+                    ],
+                    {"list_valid": True, "count": 1, "has_slot": True, "has_active": False},
+                ),
+                (
+                    "non-standalone-mixed",
+                    False,
+                    [
+                        {"name": "s-default", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "a1", "port": 8443}]},
+                        {"name": "s-paused", "lifecycle": "disabled", "bindings": ["b2"], "startCapabilities": ["c2"], "adapters": [{"name": "a1", "port": 8443}]},
+                    ],
+                    {"list_valid": True, "count": 0, "has_slot": False, "has_active": False},
+                ),
+                (
+                    "active-plus-empty-malformed-item",
+                    True,
+                    [
+                        {"name": "s-active", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "a1", "port": 8443}]},
+                        {},
+                    ],
+                    {"list_valid": False, "count": 2, "has_slot": True, "has_active": True},
+                ),
+                (
+                    "active-plus-invalid-lifecycle",
+                    True,
+                    [
+                        {"name": "s-active", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "a1", "port": 8443}]},
+                        {"name": "s-bad", "lifecycle": "paused", "bindings": ["b2"], "startCapabilities": ["c2"], "adapters": [{"name": "a1", "port": 8443}]},
+                    ],
+                    {"list_valid": False, "count": 2, "has_slot": True, "has_active": True},
+                ),
+            ):
+                tfvars = hcl_dir / f"{case_label}.tfvars.json"
+                tfvars.write_text(
+                    json.dumps({
+                        "standalone": standalone_flag,
+                        "spec_yaml": yaml.safe_dump({"core": {"schedulers": sched_entries}}),
+                    }),
+                    encoding="utf-8",
+                )
+                subprocess.run(
+                    [tofu_bin, "apply", "-auto-approve", "-input=false", "-no-color", f"-var-file={tfvars}"],
+                    cwd=hcl_dir, env=tf_env, check=True, capture_output=True,
+                )
+                out = subprocess.check_output([tofu_bin, "output", "-json", "res"], cwd=hcl_dir, env=tf_env, text=True)
+                self.assertEqual(json.loads(out), want, case_label)
+
+            # SF3: pin-upgrade-safe audit proves active schedulers pin installationAuthority.* on extended kernel schema,
+            # while disabling all schedulers omits installationAuthority completely and passes BOTH current and extended schemas.
+            self.assertEqual(
+                audit_values_object_against_kernel_schema(vals, ext_schema, kernel_defaults, expect_installation_authority=True),
+                [],
+            )
+            self.assertTrue(
+                any("installationAuthority.start must NOT be written" in f for f in audit_values_object_against_kernel_schema(vals, ext_schema, kernel_defaults, expect_installation_authority=False))
+            )
+
+            all_disabled = copy.deepcopy(with_scheds)
+            all_disabled["spec"]["core"]["schedulers"][0]["lifecycle"] = "disabled"
+            dis_file = tmp_path / "all-disabled.yaml"
+            dis_file.write_text(yaml.safe_dump(all_disabled), encoding="utf-8")
+            dis_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, dis_file))
+            dis_vals = kernel_values(dis_docs[("Application", "argocd", "kernel")])
+            self.assertEqual(len(dis_vals["callers"]), 3)
+            self.assertEqual(dis_vals["installationCalls"], [])
+            self.assertNotIn("installationAuthority", dis_vals)
+            self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, kernel_schema, kernel_defaults, expect_installation_authority=False), [])
+            self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, ext_schema, kernel_defaults, expect_installation_authority=False), [])
+            # SF2: empty installationAuthority: {} or unexpected installationAuthority under 0.2.3 fails loudly.
+            self.assertTrue(
+                any("top-level installationAuthority must NOT be present" in f for f in audit_values_object_against_kernel_schema({**dis_vals, "installationAuthority": {}}, kernel_schema, kernel_defaults, expect_installation_authority=False))
+            )
+            self.assertTrue(
+                any("requires installationAuthority in kernel schema" in f for f in audit_values_object_against_kernel_schema(vals, kernel_schema, kernel_defaults, expect_installation_authority=True))
+            )
+
+        # Negative guards (both schema-checked and --skip-schema-validation).
+        def gate_bundle(cls_map):
+            bundle = {
+                "classes": cls_map,
+                "names": {"evidenz.befugnis.grant": "int", "evidenz.code.approved": "int"},
+                "required": {"authority": ["authority-no-grant"], "code": ["code-peer-approvals"]},
+                "rules": [
+                    {"name": "code-peer-approvals", "gilt": 'art == "code"', "regel": "evidenz.code.approved >= 1 && (klasse < 3 || evidenz.code.approved >= 2)", "meldung": "peer approvals"},
+                    {"name": "authority-no-grant", "gilt": 'art == "authority"', "regel": "evidenz.befugnis.grant == 0", "meldung": "no grants"},
+                ],
+            }
+            return {"digest": "sha256:" + hashlib.sha256(canonical_json_bytes(bundle)).hexdigest(), "rules": bundle}
+
+        base_classes = {
+            "adapters/*/adapter.yaml": 3,
+            "adapters/*/binding.json": 2,
+            "adapters/*/keys.json": 2,
+            "budgets.yaml": 3,
+            "enterprise/*": 3,
+            "installation.yaml": 3,
+            "kernel/enterprise.generated.yaml": 2,
+            "tombstones.yaml": 3,
+        }
+
+        for label, expected_part, skip_schema, mutate in (
+            ("missing-scheduler-chart", "spec.core.schedulerChart is required", False, lambda c: c["spec"]["core"].pop("schedulerChart")),
+            ("zero-scheduler-chart-digest", "non-zero sha256 digest", True, lambda c: c["spec"]["core"]["schedulerChart"].update(digest="sha256:" + "0" * 64)),
+            ("dup-scheduler-name", "duplicates scheduler name", False, lambda c: c["spec"]["core"]["schedulers"].append({**copy.deepcopy(c["spec"]["core"]["schedulers"][0]), "bindings": ["other-tick"]})),
+            ("reserved-scheduler-name", "collides with a reserved host namespace", False, lambda c: c["spec"]["core"]["schedulers"][0].update(name="kube-system")),
+            ("ctrl-ns-scheduler-collision", "collides with a reserved host namespace", False, lambda c: c["spec"]["core"]["schedulers"][0].update(name="ws-ctrl")),
+            ("stream-scheduler-collision", "collides with Stream", False, lambda c: (c["spec"].update(identity={"streams": ["alpha"]}), c["spec"]["core"]["schedulers"][0].update(name="alpha"))),
+            ("adapter-scheduler-collision", "collides with binding adapter", False, lambda c: c["spec"]["core"]["schedulers"][0].update(name="enterprise-store")),
+            ("undeclared-adapter-target", "targets undeclared adapter", False, lambda c: c["spec"]["core"]["schedulers"][0].update(adapters=[{"name": "ghost-adapter", "port": 8443}])),
+            ("mismatched-adapter-port", "mismatches declared port", False, lambda c: c["spec"]["core"]["schedulers"][0].update(adapters=[{"name": "enterprise-store", "port": 9999}])),
+            ("dup-scheduler-adapter", "duplicates adapter", True, lambda c: c["spec"]["core"]["schedulers"][0].update(adapters=[{"name": "enterprise-store", "port": 8443}, {"name": "enterprise-store", "port": 8443}])),
+            ("bad-lifecycle-tpl", "must be active or disabled", True, lambda c: c["spec"]["core"]["schedulers"][0].update(lifecycle="paused")),
+            ("empty-bindings-tpl", "bindings must be a non-empty list", True, lambda c: c["spec"]["core"]["schedulers"][0].update(bindings=[])),
+            ("empty-start-caps-tpl", "startCapabilities must be a non-empty list", True, lambda c: c["spec"]["core"]["schedulers"][0].update(startCapabilities=[])),
+            ("schedulers-null-tpl", "spec.core.schedulers must be a list", True, lambda c: c["spec"]["core"].update(schedulers=None)),
+            ("kernel-path-scheduler", "reserved scheduler/ SPIFFE path", False, lambda c: c["spec"]["core"].update(kernelPath="scheduler/kernel")),
+            ("ctrl-path-scheduler", "reserved scheduler/ SPIFFE path", False, lambda c: c["spec"]["core"].update(controllerPath="scheduler/ctrl")),
+            ("ctrl-ns-scheduler-prefix", "reserved host/stream/adapter/scheduler namespaces", True, lambda c: c["spec"].update(workspaces={"controller": {"namespace": "scheduler-ctrl"}})),
+            ("gate-weakened-scheduler-yaml", 'spec.core.gate.rules.classes["schedulers/*/scheduler.yaml"] must be >= 3', False, lambda c: c["spec"]["core"].update(gate=gate_bundle({**base_classes, "schedulers/*/scheduler.yaml": 2}))),
+        ):
+            bad = copy.deepcopy(with_scheds)
             mutate(bad)
             with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
                 yaml.safe_dump(bad, f)

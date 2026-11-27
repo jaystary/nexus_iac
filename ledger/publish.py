@@ -33,6 +33,7 @@ import bezug
 import cloud_run as ledger
 
 NAME = re.compile(r"[a-z]([a-z0-9-]*[a-z0-9])?")
+TASK = re.compile(r"[A-Za-z0-9._:/#-]{1,128}")
 CURRENCY = re.compile(r"[A-Z]{3}")
 AMOUNT = re.compile(r"-?(0|[1-9][0-9]{0,25})(\.[0-9]{1,12})?")
 TOKENS = re.compile(r"0|[1-9][0-9]{0,31}")
@@ -286,7 +287,9 @@ def check_document(doc):
     seen = set()
     for item in items:
         key = (item["stream"], item["task"], item["waehrung"])
-        if (key in seen or not all(isinstance(n, str) and NAME.fullmatch(n) and len(n) <= 63 for n in key[:2])
+        if (key in seen
+                or not isinstance(key[0], str) or not NAME.fullmatch(key[0]) or len(key[0]) > 63
+                or not isinstance(key[1], str) or not TASK.fullmatch(key[1])
                 or not isinstance(key[2], str) or not CURRENCY.fullmatch(key[2])
                 or not isinstance(item["tokens"], str) or not TOKENS.fullmatch(item["tokens"])
                 or not all(AMOUNT.fullmatch(item[f]) for f in ("betrag", "betrag_abgerechnet", "betrag_geschaetzt"))):
