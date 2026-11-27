@@ -49,6 +49,42 @@ the same two forms; the endpoint beside `region` is only for an input a test wri
 {{- else if or (hasKey $ks "service_key") (hasKey $ks "roots") -}}
 {{- fail "key_service of the input: the stand-in names endpoint and key only" -}}
 {{- end -}}
+{{- /* Feature: N61. Enforce attested installation_typ matches installation.typ (default "prod")
+and stays within the allowed installation types, even when --set-file input=... is supplied. */ -}}
+{{- $allowedTyps := list "prod" "bau" "exp" -}}
+{{- $wantTyp := dig "typ" "prod" .Values.installation -}}
+{{- if not (has $wantTyp $allowedTyps) -}}
+{{- fail (printf "installation.typ %q is invalid: expected one of prod, bau, exp" $wantTyp) -}}
+{{- end -}}
+{{- $fileTyp := dig "installation_typ" "prod" $in -}}
+{{- if not (has $fileTyp $allowedTyps) -}}
+{{- fail (printf "installation_typ of the input (%q) is invalid: expected one of prod, bau, exp" $fileTyp) -}}
+{{- end -}}
+{{- if ne $fileTyp $wantTyp -}}
+{{- fail (printf "installation_typ of the input (%s) does not match installation.typ (%s)" $fileTyp $wantTyp) -}}
+{{- end -}}
+{{- $clockMode := dig "clockMode" "system" .Values.installation -}}
+{{- if not (has $clockMode (list "system" "sim")) -}}
+{{- fail (printf "installation.clockMode %q is invalid: expected system or sim" $clockMode) -}}
+{{- end -}}
+{{- if and (eq $clockMode "sim") (eq $wantTyp "prod") -}}
+{{- fail "installation.clockMode=sim is forbidden when installation.typ=prod" -}}
+{{- end -}}
+{{- /* Feature: N61 (SF1). Refuse `sim-clock` grants on any stream workload SPIFFE ID (any trust
+domain, ASCII case-insensitive first path segment `stream`) on the final parsed input — covering
+both rendered values and `--set-file input=...`. */ -}}
+{{- range (dig "calls" list $in) -}}
+{{- if eq (toString (dig "call" "" .)) "sim-clock" -}}
+{{- $sub := toString (dig "subject" "" .) -}}
+{{- if hasPrefix "spiffe://" (lower $sub) -}}
+{{- $rest := trimPrefix "spiffe://" (lower $sub) -}}
+{{- $parts := splitList "/" $rest -}}
+{{- if and (gt (len $parts) 1) (eq (index $parts 1) "stream") -}}
+{{- fail (printf "calls: %s is a stream workload and may not hold sim-clock" $sub) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $file -}}
 {{- end -}}
 

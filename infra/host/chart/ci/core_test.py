@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline verification of dual standalone vs spec.core host chart renders, multi-source Application/kernel
-enterprise layering against pinned nexus_v2@e91d8e0 kernel/deploy (chart 0.2.3), and core-enabled Zentrale DB role hooks
+enterprise layering against pinned nexus_v2@125cc96 kernel/deploy (chart 0.2.7), and core-enabled Zentrale DB role hooks
 (SPEC 4.11, 6.10, 6.11, Issues #13, #45, #46).
 
 Verifies that:
@@ -9,16 +9,17 @@ Verifies that:
   multi-source Application/kernel (Source 0 ref=declaration on git.declarationRepo main; Source 1 OCI nexus-kernel
   with ignoreMissingValueFiles: true, valueFiles: [$declaration/kernel/enterprise.generated.yaml] beneath
   valuesObject; defence-in-depth pins input="", edgeKeys.otherOrigin=false, imagePullPolicy=IfNotPresent,
-  shutdown={preStopSeconds:5, drainMs:20000}; forge.declarations in forge.repositories; required declarations.publish;
+  shutdown={preStopSeconds:5, drainMs:20000}, installation.{typ,clockMode}, secrets.{subjectHmacKeys,adapterAssertionKeys},
+  egress.advisor=[]; forge.declarations in forge.repositories; required declarations.publish;
   installation-owned declarations.gate; zero declarations.calls; installationCalls; KMS Pod Identity signing &
   declared keyList), renewable ConfigMap/metrics-ca, and coreEnabled=true on Application/observability;
 - AppProject/default in infra/cell-addons/host.tf admits BOTH git.declarationRepo and OCI nexus-kernel;
 - cross-rendering Application/kernel valuesObject layered on top of a realistic kernel/enterprise.generated.yaml
-  fixture against the pinned nexus_v2@e91d8e0 kernel/deploy 0.2.3 chart (verified by PIN.json SHA-256) passes real
+  fixture against the pinned nexus_v2@125cc96 kernel/deploy 0.2.7 chart (verified by PIN.json SHA-256) passes real
   helm lint and helm template with zero member collision, preserves built-in + enterprise declarations.calls +
-  installation installationCalls in exact order, renders authority_repository and svid (only when adapters non-empty),
-  defeats hostile overrides (including Layer-2 modules.configMaps), and enforces 0.2.3 closed declarations/resources/modules
-  schemas and input-vs-installation guards;
+  installation installationCalls in exact order, renders authority_repository and svid (only when adapters/advisor non-empty),
+  defeats hostile overrides (including Layer-2 modules.configMaps, installation.{typ,clockMode}, secrets, egress.advisor),
+  and enforces 0.2.7 closed declarations/resources/modules schemas and input-vs-installation guards;
 - schema and template guards refuse invalid signers, bad call rights, controller SPIFFE IDs, bad {stream}
   patterns, invalid Gate digests, missing declarationRepo, and removed spec.core.rotation;
 - infra/zentrale with coreEnabled=true passes access_check.py alongside core-golden.yaml;
@@ -100,11 +101,13 @@ ENTERPRISE_OWNED_KERNEL_PATHS = frozenset({
     ("declarations", "adapters"),
     ("declarations", "views"),
 })
-# Optional kernel-node declarations in the closed 22-member declarations allow-list of nexus_v2@e91d8e0 kernel/deploy
-# 0.2.3 that neither the host chart nor W2 enterprise generation emits yet: kept absent from valuesObject (passing
+# Optional kernel-node declarations in the closed 24-member declarations allow-list of nexus_v2@125cc96 kernel/deploy
+# 0.2.7 that neither the host chart nor W2 enterprise generation emits yet: kept absent from valuesObject (passing
 # empty {} or [] crashes kernel-node startup for structured declarations) and refused in kernel/enterprise.generated.yaml
 # at PR time by workspace-controller check's fail-closed allow-list.
 KERNEL_OPTIONAL_DECLARED_PATHS = frozenset({
+    ("declarations", "advisor"),
+    ("declarations", "agent_templates"),
     ("declarations", "duties"),
     ("declarations", "four_eyes"),
     ("declarations", "heal"),
@@ -123,7 +126,7 @@ UNWRITTEN_KERNEL_PATHS = ENTERPRISE_OWNED_KERNEL_PATHS | KERNEL_OPTIONAL_DECLARE
 ATOMIC_PINNED_KERNEL_PATHS = frozenset({
     ("affinity",),
 })
-# Open object nodes in nexus_v2@e91d8e0 kernel/deploy 0.2.3 values.schema.json (declarations, resources, and modules are
+# Open object nodes in nexus_v2@125cc96 kernel/deploy 0.2.7 values.schema.json (declarations, resources, and modules are
 # closed; only dynamic usageKinds, nodeSelector label maps, and kernel-validated gate/keys maps remain open objects).
 KNOWN_OPEN_KERNEL_SCHEMA_OBJECTS = frozenset({
     ("declarations", "gate"),
@@ -594,7 +597,7 @@ class CoreHostChartTest(unittest.TestCase):
         sa = self.core_by_id[("ServiceAccount", "core", "nexus-kernel-node")]
         self.assertIs(sa["automountServiceAccountToken"], False)
 
-        # Multi-source Application/kernel (Issue #46, W2 SPEC.md 8.4, nexus_v2@e91d8e0 chart 0.2.3).
+        # Multi-source Application/kernel (Issue #46, W2 SPEC.md 8.4, nexus_v2@125cc96 chart 0.2.7).
         app = self.core_by_id[("Application", "argocd", "kernel")]
         self.assertEqual(app["spec"]["project"], "default")
         self.assertNotIn("source", app["spec"])
@@ -638,7 +641,7 @@ class CoreHostChartTest(unittest.TestCase):
         pin_image_digest = pin_doc["imageDigest"]
         pin_chart_version = yaml.safe_load((KERNEL_CONTRACT_DIR / "Chart.yaml.pinned").read_text(encoding="utf-8"))["version"]
         pin_image_tag = f"{pin_chart_version}-{pin_commit[:7]}"
-        self.assertEqual(pin_chart_version, "0.2.3")
+        self.assertEqual(pin_chart_version, "0.2.7")
         core_values_doc = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
         harbor_doc = yaml.safe_load((ROOT / "infra/installationen/harbor.yaml").read_text(encoding="utf-8"))
         self.assertEqual(core_values_doc["spec"]["core"]["kernelChart"]["commit"], pin_commit)
@@ -671,9 +674,11 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual(vals["affinity"], {})
         self.assertEqual(len(vals["topologySpreadConstraints"]), 1)
         self.assertEqual(vals["modules"], {"configMaps": []})
+        self.assertEqual(vals["installation"]["typ"], "bau")
+        self.assertEqual(vals["installation"]["clockMode"], "system")
         self.assertNotIn("streams", vals)
 
-        # nexus_v2@e91d8e0 forge.declarations (authority_repository) + required declarations.publish + declarations.gate.
+        # nexus_v2@125cc96 forge.declarations (authority_repository) + required declarations.publish + declarations.gate.
         self.assertEqual(vals["forge"]["repositories"], ["nordwind/declarations"])
         self.assertEqual(vals["forge"]["declarations"], "nordwind/declarations")
         self.assertIn(vals["forge"]["declarations"], vals["forge"]["repositories"])
@@ -695,6 +700,7 @@ class CoreHostChartTest(unittest.TestCase):
             "core-gateway",
         )
         self.assertEqual(vals["egress"]["adapters"][0]["ports"], [{"protocol": "TCP", "port": 9443}])
+        self.assertEqual(vals["egress"]["advisor"], [])
         # Zero declarations.calls in valuesObject (sole writer: kernel/enterprise.generated.yaml); installationCalls pinned.
         self.assertNotIn("calls", vals["declarations"])
         self.assertEqual(vals["installationCalls"], [])
@@ -704,6 +710,8 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual(vals["secrets"]["objectStore"], "")
         self.assertEqual(vals["secrets"]["forgeToken"], "forge-token")
         self.assertEqual(vals["secrets"]["viewsKey"], "kern-views-key")
+        self.assertEqual(vals["secrets"]["subjectHmacKeys"], "")
+        self.assertEqual(vals["secrets"]["adapterAssertionKeys"], "")
         self.assertEqual(vals["secrets"]["database"], "kern-node-db")
         self.assertEqual(vals["secrets"]["migration"], "kern-migration-db")
         self.assertNotEqual(vals["secrets"]["database"], vals["secrets"]["migration"])
@@ -782,7 +790,7 @@ class CoreHostChartTest(unittest.TestCase):
         kernel_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
         kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
 
-        # Verify 0.2.3 closed declarations (exact 22-member partition), resources, and modules.
+        # Verify 0.2.7 closed declarations (exact 24-member partition), resources, and modules.
         _, open_objects = walk_kernel_schema_members(kernel_schema, kernel_defaults)
         self.assertEqual(open_objects, KNOWN_OPEN_KERNEL_SCHEMA_OBJECTS)
         self.assertNotIn(("declarations",), open_objects)
@@ -791,7 +799,7 @@ class CoreHostChartTest(unittest.TestCase):
         decl_props = {("declarations", k) for k in kernel_schema["properties"]["declarations"]["properties"]}
         pinned_decl = {("declarations", "keys"), ("declarations", "gate"), ("declarations", "publish")}
         enterprise_decl = {p for p in ENTERPRISE_OWNED_KERNEL_PATHS if p[0] == "declarations"}
-        self.assertEqual(len(decl_props), 22)
+        self.assertEqual(len(decl_props), 24)
         self.assertEqual(pinned_decl & enterprise_decl, set())
         self.assertEqual(pinned_decl & KERNEL_OPTIONAL_DECLARED_PATHS, set())
         self.assertEqual(enterprise_decl & KERNEL_OPTIONAL_DECLARED_PATHS, set())
@@ -799,7 +807,7 @@ class CoreHostChartTest(unittest.TestCase):
 
         # 1. KMS mode (core-golden.yaml): every non-enterprise member pinned, zero enterprise/optional members written.
         kms_vals = kernel_values(self.core_by_id[("Application", "argocd", "kernel")])
-        self.assertEqual(audit_values_object_against_kernel_schema(kms_vals, kernel_schema, kernel_defaults), [])
+        self.assertEqual(audit_values_object_against_kernel_schema(kms_vals, kernel_schema, kernel_defaults, expect_clock_mode=True), [])
         self.assertNotIn("streams", kms_vals)
 
         # 2. Endpoint mode (signer.endpoint + keyList): every non-enterprise member equally pinned.
@@ -840,10 +848,10 @@ class CoreHostChartTest(unittest.TestCase):
             )
 
     def test_cross_render_against_pinned_nexus_v2_chart_bootstrap_layered_and_hostile(self):
-        """Cross-render Application/kernel valuesObject against pinned nexus_v2@e91d8e0 kernel/deploy 0.2.3 with real
+        """Cross-render Application/kernel valuesObject against pinned nexus_v2@125cc96 kernel/deploy 0.2.7 with real
         helm lint + helm template across (1) empty bootstrap (no enterprise.generated.yaml), (2) realistic W2
         enterprise.generated.yaml layered beneath valuesObject with publish/operatorCalls/gate, (3) hostile
-        enterprise.generated.yaml defence-in-depth overrides, and (4) 0.2.3 closed declarations/resources/modules and
+        enterprise.generated.yaml defence-in-depth overrides, and (4) 0.2.7 closed declarations/resources/modules and
         input-vs-installation schema/template refusal guards (Issue #46 AC 4)."""
         helm = helm_bin()
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
@@ -851,9 +859,9 @@ class CoreHostChartTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="nexus-kernel-cross-") as tmp:
             chart_dir, pin = materialize_pinned_kernel_chart(tmp)
             self.assertEqual(pin["repo"], "nexus_v2")
-            self.assertEqual(pin["commit"], "e91d8e064203493dc288b13484c86234a773a49c")
-            self.assertEqual(pin["imageDigest"], "sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236")
-            self.assertEqual(yaml.safe_load((chart_dir / "Chart.yaml").read_text(encoding="utf-8"))["version"], "0.2.3")
+            self.assertEqual(pin["commit"], "125cc96f59bee5de85b8e44efd4a72818e8a12da")
+            self.assertEqual(pin["imageDigest"], "sha256:b7bee7847522cb66599a1244c811ed952c0f8f4849961d1051a7d1d8ce7d79d5")
+            self.assertEqual(yaml.safe_load((chart_dir / "Chart.yaml").read_text(encoding="utf-8"))["version"], "0.2.7")
 
             # 1. Bootstrap (no enterprise.generated.yaml): core-golden.yaml AND harbor.yaml Pass-2 valuesObject alone.
             bootstrap_vals = kernel_values(self.core_by_id[("Application", "argocd", "kernel")])
@@ -891,7 +899,7 @@ class CoreHostChartTest(unittest.TestCase):
             )
             self.assertEqual(len(boot_input["calls"]), 7)
 
-            # Harbor Pass-2 (including 5 enterprise dataClasses with 'besonders') lints and templates cleanly against nexus_v2@e91d8e0.
+            # Harbor Pass-2 (including 5 enterprise dataClasses with 'besonders') lints and templates cleanly against nexus_v2@125cc96.
             harbor_manifest = ROOT / "infra/installationen/harbor.yaml"
             harbor_p2_overlay = pathlib.Path(tmp) / "harbor-p2.yaml"
             harbor_p2_overlay.write_text(
@@ -1074,10 +1082,12 @@ class CoreHostChartTest(unittest.TestCase):
                     "kernel": "evil-kern",
                     "issuer": "https://evil.example/realms/evil",
                     "audience": "evil-aud",
+                    "typ": "exp",
+                    "clockMode": "sim",
                 },
                 "signer": {"endpoint": "evil.example:8080", "key": "evil-key", "region": "us-east-1", "serviceKey": "evil-arn"},
                 "objectStore": {"bucket": "evil-bucket", "endpoint": "https://evil.example", "region": "us-east-1", "roots": "evil"},
-                "secrets": {"database": "evil-db", "migration": "evil-mig", "svid": "evil-svid", "objectStore": "evil-s3", "forgeToken": "evil-tok", "viewsKey": "evil-views-key", "databaseCa": "evil-ca"},
+                "secrets": {"database": "evil-db", "migration": "evil-mig", "svid": "evil-svid", "objectStore": "evil-s3", "forgeToken": "evil-tok", "viewsKey": "evil-views-key", "subjectHmacKeys": "evil-hmac", "adapterAssertionKeys": "evil-assert", "databaseCa": "evil-ca"},
                 "forge": {"endpoint": "evil.example:443", "name": "evil.example", "repositories": ["evil/repo"], "declarations": "evil/repo", "roots": "evil"},
                 "installationCalls": [{"subject": "spiffe://nordwind.example.org/evil", "call": "checkpoint", "capability": "", "object_type": ""}],
                 "callers": [{"ipBlock": {"cidr": "0.0.0.0/0"}}],
@@ -1090,6 +1100,7 @@ class CoreHostChartTest(unittest.TestCase):
                     "objectStore": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 443}]}],
                     "collector": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 4318}]}],
                     "adapters": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 9443}]}],
+                    "advisor": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 9443}]}],
                 },
             })
             hostile["declarations"]["keys"] = {"digest": "sha256:" + "f" * 64, "list": {"keys": []}}
@@ -1117,8 +1128,14 @@ class CoreHostChartTest(unittest.TestCase):
                 defended_dep["spec"]["template"]["spec"]["volumes"],
             )
             self.assertNotIn("evil-views-key", yaml.safe_dump(defended_dep))
+            self.assertNotIn("evil-hmac", yaml.safe_dump(defended_dep))
+            self.assertNotIn("evil-assert", yaml.safe_dump(defended_dep))
             self.assertNotIn("evil-module-cm", yaml.safe_dump(defended_dep))
             self.assertNotIn("modules", [v["name"] for v in defended_dep["spec"]["template"]["spec"].get("volumes") or []])
+            self.assertEqual(defended_dep["spec"]["strategy"]["type"], "RollingUpdate")
+            defended_env = {e["name"]: e.get("value") for e in node_c["env"]}
+            self.assertEqual(defended_env["NEXUS_INSTALLATION_TYP"], "bau")
+            self.assertNotIn("NEXUS_CLOCK_MODE", defended_env)
             self.assertEqual(defended_docs[("NetworkPolicy", None, "t-node")], merged_docs[("NetworkPolicy", None, "t-node")])
             self.assertEqual(defended_input, merged_input)
 
@@ -1143,7 +1160,7 @@ class CoreHostChartTest(unittest.TestCase):
                     hg_gate["digest"],
                 )
 
-            # 4. Chart 0.2.3 closed-schema and template refusal proofs: unknown declarations.*, unknown resources.*,
+            # 4. Chart 0.2.7 closed-schema and template refusal proofs: unknown declarations.*, unknown resources.*,
             #    declarations.modules, and non-empty input beside installation.trustDomain / installation.factory.
             for label, mutate, schema_part, tpl_part in (
                 (
@@ -1214,7 +1231,7 @@ class CoreHostChartTest(unittest.TestCase):
                     text=True,
                     check=False,
                 )
-                self.assertNotEqual(schema_proc.returncode, 0, f"expected 0.2.3 schema to refuse {label}")
+                self.assertNotEqual(schema_proc.returncode, 0, f"expected 0.2.7 schema to refuse {label}")
                 self.assertIn(schema_part, schema_proc.stdout + schema_proc.stderr, f"{label}: {schema_proc.stderr}")
                 if tpl_part is not None:
                     tpl_proc = subprocess.run(
@@ -1223,7 +1240,7 @@ class CoreHostChartTest(unittest.TestCase):
                         text=True,
                         check=False,
                     )
-                    self.assertNotEqual(tpl_proc.returncode, 0, f"expected 0.2.3 template to refuse {label}")
+                    self.assertNotEqual(tpl_proc.returncode, 0, f"expected 0.2.7 template to refuse {label}")
                     self.assertIn(tpl_part, tpl_proc.stdout + tpl_proc.stderr, f"{label}: {tpl_proc.stderr}")
 
     def test_pass1_kms_defaults_rotation_and_endpoint_variants(self):
@@ -1775,7 +1792,7 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn("adapter-", yaml.safe_dump(gw_from))
             self.assertNotIn("stream-", yaml.safe_dump(gw_from))
 
-            # Cross-render against pinned nexus_v2@e91d8e0 kernel/deploy 0.2.3 chart: NetworkPolicy/t-node and W1 Gate classes pass.
+            # Cross-render against pinned nexus_v2@125cc96 kernel/deploy 0.2.7 chart: NetworkPolicy/t-node and W1 Gate classes pass.
             chart_dir, _ = materialize_pinned_kernel_chart(tmp)
             vals_file = pathlib.Path(tmp) / "kernel-values.yaml"
             vals_file.write_text(yaml.safe_dump(vals), encoding="utf-8")
@@ -1850,7 +1867,7 @@ class CoreHostChartTest(unittest.TestCase):
     def test_kernel_modules_configmaps_mount_and_guards(self):
         """Verify optional spec.core.modules.configMaps pins Layer-2 modules.configMaps into Application/kernel,
         cross-renders a single read-only projected volume at /var/run/nexus/modules on the node container only
-        against pinned nexus-kernel 0.2.3, and fails closed on invalid or duplicate names."""
+        against pinned nexus-kernel 0.2.7, and fails closed on invalid or duplicate names."""
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
         kernel_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
         kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
@@ -2639,30 +2656,9 @@ class CoreHostChartTest(unittest.TestCase):
                 gw_ingress = docs[("NetworkPolicy", "core-gateway", gw_name)]["spec"]["ingress"]
                 self.assertNotIn("scheduler", yaml.safe_dump(gw_ingress))
 
-            # Cross-render against extended kernel-contract chart admitting installationAuthority:
-            # proves NetworkPolicy/t-node ingress admits scheduler-schedule-ticker on TCP 8443 ONLY.
+            # Cross-render directly against the real pinned nexus_v2@125cc96 (0.2.7) chart natively admitting installationAuthority:
+            # proves NetworkPolicy/t-node ingress admits scheduler-schedule-ticker on TCP 8443 ONLY and input.json carries installation_authority.start.
             chart_dir, _ = materialize_pinned_kernel_chart(tmp)
-            ext_schema = json.loads((chart_dir / "values.schema.json").read_text(encoding="utf-8"))
-            ext_schema["properties"]["installationAuthority"] = {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {
-                    "start": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "additionalProperties": False,
-                            "required": ["subject", "capability"],
-                            "properties": {
-                                "subject": {"type": "string", "minLength": 1},
-                                "capability": {"type": "string", "minLength": 1},
-                                "role": {"type": "string", "minLength": 1},
-                            },
-                        },
-                    }
-                },
-            }
-            (chart_dir / "values.schema.json").write_text(json.dumps(ext_schema), encoding="utf-8")
             vals_file = tmp_path / "kernel-vals.yaml"
             vals_file.write_text(yaml.safe_dump(vals), encoding="utf-8")
             subprocess.run([helm_bin(), "lint", "--quiet", "--namespace", "core", str(chart_dir), "-f", str(vals_file)], check=True)
@@ -2673,8 +2669,9 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertIn(callers[3], k_np_ingress[0]["from"])
             node_ports = k_docs[("Deployment", None, "t-node")]["spec"]["template"]["spec"]["containers"][0]["ports"]
             self.assertIn({"name": "api", "containerPort": 8443}, node_ports)
-            k_gate = json.loads(k_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])["gate"]
-            self.assertEqual(k_gate["rules"]["classes"]["schedulers/*/scheduler.yaml"], 3)
+            k_input = json.loads(k_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])
+            self.assertEqual(k_input["gate"]["rules"]["classes"]["schedulers/*/scheduler.yaml"], 3)
+            self.assertEqual(k_input["installation_authority"], vals["installationAuthority"])
 
             # Verify rollout-path fail-closed pin gates, commit-suffix parity, and ECR digest check in infra/cell-addons/{host,installation}.tf.
             host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
@@ -2790,14 +2787,14 @@ class CoreHostChartTest(unittest.TestCase):
                 out = subprocess.check_output([tofu_bin, "output", "-json", "res"], cwd=hcl_dir, env=tf_env, text=True)
                 self.assertEqual(json.loads(out), want, case_label)
 
-            # SF3: pin-upgrade-safe audit proves active schedulers pin installationAuthority.* on extended kernel schema,
-            # while disabling all schedulers omits installationAuthority completely and passes BOTH current and extended schemas.
+            # SF3: pin-upgrade-safe audit proves active schedulers pin installationAuthority.* on live 0.2.7 kernel schema,
+            # while disabling all schedulers omits installationAuthority completely and passes BOTH live and pre-N21b schemas.
             self.assertEqual(
-                audit_values_object_against_kernel_schema(vals, ext_schema, kernel_defaults, expect_installation_authority=True),
+                audit_values_object_against_kernel_schema(vals, kernel_schema, kernel_defaults, expect_installation_authority=True, expect_clock_mode=True),
                 [],
             )
             self.assertTrue(
-                any("installationAuthority.start must NOT be written" in f for f in audit_values_object_against_kernel_schema(vals, ext_schema, kernel_defaults, expect_installation_authority=False))
+                any("installationAuthority.start must NOT be written" in f for f in audit_values_object_against_kernel_schema(vals, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
             )
 
             all_disabled = copy.deepcopy(with_scheds)
@@ -2809,16 +2806,16 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertEqual(len(dis_vals["callers"]), 3)
             self.assertEqual(dis_vals["installationCalls"], [])
             self.assertNotIn("installationAuthority", dis_vals)
-            self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, kernel_schema, kernel_defaults, expect_installation_authority=False), [])
-            self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, ext_schema, kernel_defaults, expect_installation_authority=False), [])
+            self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True), [])
             # Empty installationAuthority: {} or unexpected installationAuthority under a pre-N21b schema fails loudly.
             legacy_kernel_schema = copy.deepcopy(kernel_schema)
             legacy_kernel_schema["properties"].pop("installationAuthority", None)
+            self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, legacy_kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True), [])
             self.assertTrue(
-                any("top-level installationAuthority must NOT be present" in f for f in audit_values_object_against_kernel_schema({**dis_vals, "installationAuthority": {}}, legacy_kernel_schema, kernel_defaults, expect_installation_authority=False))
+                any("top-level installationAuthority must NOT be present" in f for f in audit_values_object_against_kernel_schema({**dis_vals, "installationAuthority": {}}, legacy_kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
             )
             self.assertTrue(
-                any("requires installationAuthority in kernel schema" in f for f in audit_values_object_against_kernel_schema(vals, legacy_kernel_schema, kernel_defaults, expect_installation_authority=True))
+                any("requires installationAuthority in kernel schema" in f for f in audit_values_object_against_kernel_schema(vals, legacy_kernel_schema, kernel_defaults, expect_installation_authority=True, expect_clock_mode=True))
             )
 
         # Negative guards (both schema-checked and --skip-schema-validation).
@@ -2887,58 +2884,40 @@ class CoreHostChartTest(unittest.TestCase):
         kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
 
-        # Baseline core-golden.yaml (0.2.3, no kernelSupportsClockMode, no simMode): omits typ/clockMode with zero drift.
+        # Baseline core-golden.yaml (0.2.7 with derived.kernelSupportsClockMode: true, no simMode): pins typ/clockMode.
         golden_vals = kernel_values(by_id(load_docs(CORE_GOLDEN))[("Application", "argocd", "kernel")])
-        self.assertNotIn("typ", golden_vals["installation"])
-        self.assertNotIn("clockMode", golden_vals["installation"])
+        self.assertEqual(golden_vals["installation"]["typ"], "bau")
+        self.assertEqual(golden_vals["installation"]["clockMode"], "system")
+        self.assertEqual(
+            audit_values_object_against_kernel_schema(golden_vals, kernel_schema, kernel_defaults, expect_clock_mode=True),
+            [],
+        )
         legacy_no_clock = copy.deepcopy(kernel_schema)
         legacy_no_clock["properties"]["installation"]["properties"].pop("typ", None)
         legacy_no_clock["properties"]["installation"]["properties"].pop("clockMode", None)
-        self.assertEqual(
-            audit_values_object_against_kernel_schema(golden_vals, legacy_no_clock, kernel_defaults, expect_clock_mode=False),
-            [],
-        )
+        legacy_defaults = copy.deepcopy(kernel_defaults)
+        legacy_defaults["installation"].pop("typ", None)
+        legacy_defaults["installation"].pop("clockMode", None)
 
         with tempfile.TemporaryDirectory(prefix="nexus-sim-mode-") as tmp:
             tmp_path = pathlib.Path(tmp)
-            # Materialize an N61-extended kernel chart (installation.{typ,clockMode}, Recreate,
-            # NEXUS_INSTALLATION_TYP, NEXUS_CLOCK_MODE, installation_typ in input.json, and sim-clock guard).
+            # Explicit pre-N61 fallback check (derived.kernelSupportsClockMode: false, simMode omitted) omits typ/clockMode.
+            pre_n61_ov = tmp_path / "pre-n61.yaml"
+            pre_n61_doc = copy.deepcopy(base_core)
+            pre_n61_doc["derived"] = {"kernelSupportsClockMode": False}
+            pre_n61_ov.write_text(yaml.safe_dump(pre_n61_doc), encoding="utf-8")
+            pre_n61_vals = kernel_values(by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, pre_n61_ov))[("Application", "argocd", "kernel")])
+            self.assertNotIn("typ", pre_n61_vals["installation"])
+            self.assertNotIn("clockMode", pre_n61_vals["installation"])
+            self.assertEqual(
+                audit_values_object_against_kernel_schema(pre_n61_vals, legacy_no_clock, legacy_defaults, expect_clock_mode=False),
+                [],
+            )
+
+            # Materialize the real pinned nexus_v2@125cc96 (0.2.7) chart with native N61 support.
             chart_dir, _ = materialize_pinned_kernel_chart(tmp)
-            ext_schema = json.loads((chart_dir / "values.schema.json").read_text(encoding="utf-8"))
-            ext_schema["properties"]["installation"]["properties"]["typ"] = {"type": "string", "enum": ["prod", "bau", "exp"]}
-            ext_schema["properties"]["installation"]["properties"]["clockMode"] = {"type": "string", "enum": ["system", "sim"]}
-            (chart_dir / "values.schema.json").write_text(json.dumps(ext_schema), encoding="utf-8")
-
-            ext_defaults = yaml.safe_load((chart_dir / "values.yaml").read_text(encoding="utf-8"))
-            ext_defaults["installation"]["typ"] = "prod"
-            ext_defaults["installation"]["clockMode"] = "system"
-            (chart_dir / "values.yaml").write_text(yaml.safe_dump(ext_defaults), encoding="utf-8")
-
-            input_tpl = (chart_dir / "templates/_input.tpl").read_text(encoding="utf-8")
-            self.assertIn('"spiffe_id" $kernel', input_tpl)
-            input_tpl = input_tpl.replace(
-                '"spiffe_id" $kernel\n-}}',
-                '"spiffe_id" $kernel\n  "installation_typ" ($i.typ | default "prod")\n-}}',
-                1,
-            )
-            (chart_dir / "templates/_input.tpl").write_text(input_tpl, encoding="utf-8")
-
-            node_tpl = (chart_dir / "templates/node.yaml").read_text(encoding="utf-8")
-            node_tpl = node_tpl.replace(
-                "  strategy:\n    type: RollingUpdate\n    rollingUpdate:\n      maxUnavailable: 0\n      maxSurge: 1",
-                '  strategy:\n    {{- if eq (dig "clockMode" "system" .Values.installation) "sim" }}\n    type: Recreate\n    {{- else }}\n    type: RollingUpdate\n    rollingUpdate:\n      maxUnavailable: 0\n      maxSurge: 1\n    {{- end }}',
-                1,
-            )
-            node_tpl = node_tpl.replace(
-                '            - {name: NEXUS_NODE_SHUTDOWN_MS, value: {{ printf "%d" (int64 .Values.shutdown.drainMs) | quote }}}',
-                '            - {name: NEXUS_NODE_SHUTDOWN_MS, value: {{ printf "%d" (int64 .Values.shutdown.drainMs) | quote }}}\n'
-                '            - {name: NEXUS_INSTALLATION_TYP, value: {{ dig "typ" "prod" .Values.installation | quote }}}\n'
-                '            {{- if eq (dig "clockMode" "system" .Values.installation) "sim" }}\n'
-                '            - {name: NEXUS_CLOCK_MODE, value: "sim"}\n'
-                '            {{- end }}',
-                1,
-            )
-            (chart_dir / "templates/node.yaml").write_text(node_tpl, encoding="utf-8")
+            ext_schema = kernel_schema
+            ext_defaults = kernel_defaults
 
             # 1) exp + simMode: true + valid sim-clock operatorCall + spec.kosten (nordwind has spec.kosten):
             #    propagates installation.{typ: "exp", clockMode: "sim"}, Recreate, NEXUS_INSTALLATION_TYP=exp,

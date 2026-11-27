@@ -316,6 +316,9 @@ class InstallationRootTests(unittest.TestCase):
         self.assertEqual(inst["core"]["kernelSpiffeId"], "spiffe://harbor.example/core/kernel")
         self.assertEqual(inst["core"]["controllerSpiffeId"], "spiffe://harbor.example/workspace-controller")
         self.assertEqual(inst["core"]["gateway"]["identityTokenPath"], "/realms/harbor/protocol/openid-connect/token")
+        self.assertEqual(inst["core"]["gateway"]["internalGatewayName"], "model-gateway-internal")
+        self.assertEqual(inst["core"]["gateway"]["internalPort"], 9443)
+        self.assertNotIn("internalAccessLogCollector", inst["core"]["gateway"])
         self.assertEqual(
             inst["core"]["usageKinds"],
             {
@@ -356,11 +359,11 @@ class InstallationRootTests(unittest.TestCase):
                 "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
             },
             "kernelChart": {
-                "commit": "e91d8e064203493dc288b13484c86234a773a49c",
-                "version": "0.2.3",
+                "commit": "125cc96f59bee5de85b8e44efd4a72818e8a12da",
+                "version": "0.2.7",
                 "digest": "sha256:" + "a" * 64,
             },
-            "kernelImage": {"tag": "0.2.3-e91d8e0", "digest": "sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236"},
+            "kernelImage": {"tag": "0.2.7-125cc96", "digest": "sha256:b7bee7847522cb66599a1244c811ed952c0f8f4849961d1051a7d1d8ce7d79d5"},
             "signer": {"kms": True, "key": "node-1"},
         }
         return self._render_manifest_inputs(manifest)
@@ -463,6 +466,9 @@ class InstallationRootTests(unittest.TestCase):
         self.assertEqual(core["gateway"]["gatewayName"], "model-gateway")
         self.assertEqual(core["gateway"]["identityBackend"], "identity-token-endpoint")
         self.assertEqual(core["gateway"]["identityTokenPath"], "/realms/suedsee/protocol/openid-connect/token")
+        self.assertEqual(core["gateway"]["internalGatewayName"], "model-gateway-internal")
+        self.assertEqual(core["gateway"]["internalPort"], 9443)
+        self.assertEqual(core["gateway"]["internalAccessLogCollector"], "http://otel-collector.observability.svc.cluster.local:4321")
         self.assertEqual(core["gateway"]["tokenLimitService"], {"name": "gateway-ratelimit", "port": 8081, "domain": "workspace-tokens"})
         self.assertEqual(core["telemetry"]["service"], "observability/otel-collector")
         self.assertEqual(core["telemetry"]["port"], 4320)
@@ -532,11 +538,11 @@ class InstallationRootTests(unittest.TestCase):
                 "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
             },
             "kernelChart": {
-                "commit": "e91d8e064203493dc288b13484c86234a773a49c",
-                "version": "0.2.3",
+                "commit": "125cc96f59bee5de85b8e44efd4a72818e8a12da",
+                "version": "0.2.7",
                 "digest": "sha256:" + "a" * 64,
             },
-            "kernelImage": {"tag": "0.2.3-e91d8e0", "digest": "sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236"},
+            "kernelImage": {"tag": "0.2.7-125cc96", "digest": "sha256:b7bee7847522cb66599a1244c811ed952c0f8f4849961d1051a7d1d8ce7d79d5"},
             "signer": {"kms": True, "key": "node-1"},
             "adapterChart": {"version": "0.1.0", "digest": "sha256:" + "d" * 64},
             "adapters": [
@@ -686,83 +692,6 @@ class InstallationRootTests(unittest.TestCase):
             self.assertNotEqual(rc_b, 0, f"expected OpenTofu validation failure for {label}")
             self.assertIn(expected, err_b, f"{label}: missing {expected!r} in {err_b}")
 
-    def _ws154_scheduler_extended_schema(self, tmp_dir: pathlib.Path) -> pathlib.Path:
-        """Return a Draft 2020-12 copy of the pinned schema extended with WS#154 core.schedulerRuntime, core.schedulers,
-        and coreGatewayEndpoint internal gateway fields."""
-        schema = copy.deepcopy(json.loads(SCHEMA_FILE.read_text(encoding="utf-8")))
-        schema["$defs"].setdefault(
-            "httpOrHttpsUrl",
-            {
-                "type": "string",
-                "minLength": 10,
-                "maxLength": 2048,
-                "pattern": r"^https?://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?$",
-            },
-        )
-        schema["$defs"]["schedulerName"] = {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 45,
-            "pattern": r"^[a-z](?:[a-z0-9-]{0,43}[a-z0-9])?$",
-        }
-        schema["$defs"]["coreSchedulerRuntime"] = {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["schedulerChart", "spiffeHelperImage", "podSecurityVersion", "nodeSelector"],
-            "properties": {
-                "schedulerChart": {"$ref": "#/$defs/ociChartRef", "not": {"pattern": "@sha256:0{64}$"}},
-                "spiffeHelperImage": {"$ref": "#/$defs/pinnedImageRef", "not": {"pattern": "@sha256:0{64}$"}},
-                "podSecurityVersion": {"type": "string", "pattern": r"^v1\.(?:29|[3-9][0-9])$"},
-                "nodeSelector": {"$ref": "#/$defs/k8sLabelMap"},
-            },
-        }
-        schema["$defs"]["coreScheduler"] = {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["name", "bindings", "startCapabilities", "adapters"],
-            "properties": {
-                "name": {"$ref": "#/$defs/schedulerName"},
-                "lifecycle": {"type": "string", "enum": ["active", "disabled"]},
-                "bindings": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 16,
-                    "uniqueItems": True,
-                    "items": {"$ref": "#/$defs/dnsLabel"},
-                },
-                "startCapabilities": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 16,
-                    "uniqueItems": True,
-                    "items": {"$ref": "#/$defs/dnsLabel"},
-                },
-                "adapters": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 32,
-                    "uniqueItems": True,
-                    "items": {"$ref": "#/$defs/coreAdapterDeclared"},
-                },
-            },
-        }
-        gw_props = schema["$defs"]["coreGatewayEndpoint"]["properties"]
-        gw_props["internalGatewayName"] = {"$ref": "#/$defs/rfc1035ServiceName"}
-        gw_props["internalPort"] = {"$ref": "#/$defs/portNumber"}
-        gw_props["internalMaxRequestBytes"] = {"type": "integer", "minimum": 1, "maximum": 8388608}
-        gw_props["internalAccessLogCollector"] = {"$ref": "#/$defs/httpOrHttpsUrl"}
-        schema["properties"]["installation"]["properties"]["dataClasses"]["maxItems"] = 32
-        core_props = schema["properties"]["installation"]["properties"]["core"]["properties"]
-        core_props["schedulerRuntime"] = {"$ref": "#/$defs/coreSchedulerRuntime"}
-        core_props["schedulers"] = {
-            "type": "array",
-            "maxItems": 32,
-            "items": {"$ref": "#/$defs/coreScheduler"},
-        }
-        out_path = tmp_dir / "installation-ws154.schema.json"
-        out_path.write_text(json.dumps(schema), encoding="utf-8")
-        return out_path
-
     def test_non_stream_schedulers_render_disjoint_node_selector_and_parity(self):
         """Verify installation.core.{schedulerRuntime,schedulers} and schema-gated core.gateway internal gateway
         fields, mathematical nodeSelector disjointness against pools.{shared,controlPlane}, fixed old-schema refusal,
@@ -783,11 +712,11 @@ class InstallationRootTests(unittest.TestCase):
                 "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
             },
             "kernelChart": {
-                "commit": "e91d8e064203493dc288b13484c86234a773a49c",
-                "version": "0.2.3",
+                "commit": "125cc96f59bee5de85b8e44efd4a72818e8a12da",
+                "version": "0.2.7",
                 "digest": "sha256:" + "a" * 64,
             },
-            "kernelImage": {"tag": "0.2.3-e91d8e0", "digest": "sha256:bfd7a6f571f98d269fbcedb8b280efa472ef8551c411661de1ae58d5386c1236"},
+            "kernelImage": {"tag": "0.2.7-125cc96", "digest": "sha256:b7bee7847522cb66599a1244c811ed952c0f8f4849961d1051a7d1d8ce7d79d5"},
             "signer": {"kms": True, "key": "node-1"},
             "adapterChart": {"version": f"0.1.0-{pin7}", "digest": "sha256:" + "d" * 64},
             "adapters": [{"name": "enterprise-store", "port": 8443}],
@@ -828,12 +757,11 @@ class InstallationRootTests(unittest.TestCase):
             self.assertNotEqual(jv_pin_rc, 0)
             self.assertIn("scheduler", jv_pin_out)
 
-            # Against WS#154 schema: emits internalGatewayName/internalPort/internalMaxRequestBytes/internalAccessLogCollector
-            # alongside schedulerRuntime + schedulers and validates cleanly with jv (MF5).
-            ws154_schema = self._ws154_scheduler_extended_schema(tmp_path)
-            rc, rendered, err = render_with_tofu(self.tofu, dict(inputs, schema_path=str(ws154_schema)))
+            # Against live pinned WS#154+ schema (SCHEMA_FILE): emits internalGatewayName/internalPort/
+            # internalMaxRequestBytes/internalAccessLogCollector alongside schedulerRuntime + schedulers and validates cleanly with jv.
+            rc, rendered, err = render_with_tofu(self.tofu, inputs)
             self.assertEqual(rc, 0, err)
-            jv_rc, jv_out = jv_validate(self.jv, ws154_schema, rendered)
+            jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered)
             self.assertEqual(jv_rc, 0, jv_out)
 
             inst = yaml.safe_load(rendered)["installation"]
@@ -847,9 +775,9 @@ class InstallationRootTests(unittest.TestCase):
             no_cost_inputs = copy.deepcopy(inputs)
             no_cost_inputs["kosten_enabled"] = False
             no_cost_inputs["core"]["maxRequestBytes"] = 16777216
-            rc_nc, rendered_nc, err_nc = render_with_tofu(self.tofu, dict(no_cost_inputs, schema_path=str(ws154_schema)))
+            rc_nc, rendered_nc, err_nc = render_with_tofu(self.tofu, no_cost_inputs)
             self.assertEqual(rc_nc, 0, err_nc)
-            jv_nc_rc, jv_nc_out = jv_validate(self.jv, ws154_schema, rendered_nc)
+            jv_nc_rc, jv_nc_out = jv_validate(self.jv, SCHEMA_FILE, rendered_nc)
             self.assertEqual(jv_nc_rc, 0, jv_nc_out)
             gw_nc = yaml.safe_load(rendered_nc)["installation"]["core"]["gateway"]
             self.assertEqual(gw_nc["internalMaxRequestBytes"], 8388608)

@@ -126,6 +126,7 @@ letters, digits, `.`, `-` and `_`, none empty, `.` or `..` (the SPIFFE ID specif
   "reservation_deadline" 60000
   "origin" (printf "%s/%s/journal" $td $factory)
   "spiffe_id" $kernel
+  "installation_typ" ($i.typ | default "prod")
 -}}
 {{- with .Values.forge -}}
 {{- if .endpoint -}}
@@ -148,13 +149,58 @@ the declarations never bring it, and empty none, so every such change closes. */
 {{- else if hasKey .Values.declarations "views" -}}
 {{- fail "declarations.views needs secrets.viewsKey, the Secret of the cursor key" -}}
 {{- end -}}
-{{- if .Values.declarations.adapters -}}
+{{- /* Feature: N11c. Optional versioned subject HMAC keyring from its Secret. */ -}}
+{{- if .Values.secrets.subjectHmacKeys -}}
+{{- $_ := set $input "subject_hmac_keys" "/var/run/nexus/subject-hmac/keys.json" -}}
+{{- end -}}
+{{- /* Feature: N21b (C4). Optional adapter request-assertion HMAC keyring from its Secret;
+required whenever `declarations.views` declares an `over: "object"` view. */ -}}
+{{- if .Values.secrets.adapterAssertionKeys -}}
+{{- $_ := set $input "adapter_assertion_keys" "/var/run/nexus/adapter-assertion/keys.json" -}}
+{{- else if kindIs "slice" .Values.declarations.views -}}
+{{- range $v := .Values.declarations.views -}}
+{{- if and (kindIs "map" $v) (eq (toString $v.over) "object") -}}
+{{- fail "declarations.views with over: \"object\" needs secrets.adapterAssertionKeys" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* Feature: N21b. Optional Layer-2 installation start rows merged beside declarations.authority. */ -}}
+{{- with .Values.installationAuthority -}}
+{{- $starts := .start | default list -}}
+{{- if gt (len $starts) 0 -}}
+{{- $tdPrefix := printf "spiffe://%s/" $td -}}
+{{- $streamPrefix := printf "spiffe://%s/stream/" $td -}}
+{{- range $entry := $starts -}}
+{{- $subject := toString $entry.subject -}}
+{{- if eq $subject $controller -}}
+{{- fail (printf "installationAuthority.start: %s is the controller, which holds its seven rights only" $controller) -}}
+{{- end -}}
+{{- if eq $subject $kernel -}}
+{{- fail (printf "installationAuthority.start: %s is the kernel's own SPIFFE id" $kernel) -}}
+{{- end -}}
+{{- if or (not (hasPrefix $tdPrefix $subject)) (eq $subject $tdPrefix) -}}
+{{- fail (printf "installationAuthority.start: %s must be a SPIFFE id under trust domain %s" $subject $td) -}}
+{{- end -}}
+{{- $pathRest := trimPrefix $tdPrefix $subject -}}
+{{- range $seg := splitList "/" $pathRest -}}
+{{- if or (eq $seg "") (eq $seg ".") (eq $seg "..") -}}
+{{- fail (printf "installationAuthority.start: %s contains an invalid SPIFFE path segment" $subject) -}}
+{{- end -}}
+{{- end -}}
+{{- if or (contains "{stream}" $subject) (contains "*" $subject) (hasPrefix $streamPrefix (lower $subject)) -}}
+{{- fail (printf "installationAuthority.start: %s must be a fixed non-stream subject" $subject) -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $input "installation_authority" (dict "start" $starts) -}}
+{{- end -}}
+{{- end -}}
+{{- if or .Values.declarations.adapters .Values.declarations.advisor -}}
 {{- $_ := set $input "svid" $svid -}}
 {{- end -}}
 {{- $_ := required "declarations.keys is the key list of the Cell" .Values.declarations.keys -}}
-{{- $declared := list "adapters" "authority" "bindings" "capabilities" "duties" "flow" "four_eyes" "gate" "heal" "inbound" "keys" "new_runs" "obligations" "principles" "publish" "questions" "rule_sets" "rule_signatures" "tables" "views" "windows" -}}
+{{- $declared := list "adapters" "advisor" "agent_templates" "authority" "bindings" "capabilities" "duties" "flow" "four_eyes" "gate" "heal" "inbound" "keys" "new_runs" "obligations" "principles" "publish" "questions" "rule_sets" "rule_signatures" "tables" "views" "windows" -}}
 {{- range $member, $value := omit .Values.declarations "calls" -}}
-{{- if or (hasKey $input $member) (has $member (list "forge" "svid" "views_key")) -}}
+{{- if or (hasKey $input $member) (has $member (list "forge" "svid" "views_key" "subject_hmac_keys" "adapter_assertion_keys" "installation_authority")) -}}
 {{- fail (printf "declarations.%s is the chart's: it comes from the values of the installation" $member) -}}
 {{- end -}}
 {{- if not (has $member $declared) -}}
@@ -174,6 +220,14 @@ the controller holds one, so `values.schema.json` requires it. */ -}}
 {{- end -}}
 {{- if and (contains "{stream}" $subject) (ne $subject $stream) -}}
 {{- fail (printf "%s: %s binds {stream} outside %s" $name $subject $stream) -}}
+{{- end -}}
+{{- $subLower := lower $subject -}}
+{{- $streamPrefix := lower (printf "spiffe://%s/stream" $td) -}}
+{{- if and (eq $name "declarations.calls") (eq (toString $call.call) "sim-clock") -}}
+{{- fail (printf "%s: sim-clock may only be granted via installationCalls, never declarations.calls" $name) -}}
+{{- end -}}
+{{- if and (eq (toString $call.call) "sim-clock") (or (eq $subLower $streamPrefix) (hasPrefix (printf "%s/" $streamPrefix) $subLower)) -}}
+{{- fail (printf "%s: %s is a stream workload and may not hold sim-clock" $name $subject) -}}
 {{- end -}}
 {{- end -}}
 {{- $calls = concat $calls (index $source 1) -}}
