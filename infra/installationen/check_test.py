@@ -529,6 +529,11 @@ class CoreKeys(unittest.TestCase):
             spec["core"]["usageKinds"]["cpu"]["name"] = "wasm-fuel"
         one(self, reserved_wasm, "wasm-fuel")
 
+        def reserved_tokens(spec):
+            spec["core"] = sample_core()
+            spec["core"]["usageKinds"]["cpu"]["name"] = "tokens"
+        one(self, reserved_tokens, "tokens")
+
         def duplicate_name(spec):
             spec["core"] = sample_core()
             spec["core"]["usageKinds"]["memory"]["name"] = spec["core"]["usageKinds"]["cpu"]["name"]

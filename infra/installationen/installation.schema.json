@@ -1448,7 +1448,7 @@
               }
             },
             "usageKinds": {
-              "description": "core.usageKinds of installation.yaml and installation.usageKinds of the kernel: four distinct usage kind names bound to the canonical integer units emitted by workspace-controller (mcpu-s, mib-s, gib-h, node-s); never wasm-fuel or wasm-pages.",
+              "description": "core.usageKinds of installation.yaml and installation.usageKinds of the kernel: four distinct usage kind names bound to the canonical integer units emitted by workspace-controller (mcpu-s, mib-s, gib-h, node-s); never wasm-fuel, wasm-pages, or tokens (the host chart emits tokens: token automatically in Application/kernel).",
               "type": "object",
               "additionalProperties": false,
               "required": ["cpu", "memory", "storage", "ownNode"],

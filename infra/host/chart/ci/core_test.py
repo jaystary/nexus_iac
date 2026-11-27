@@ -1997,6 +1997,24 @@ class CoreHostChartTest(unittest.TestCase):
                 rr_matches = [k for k in rendered_keys if k["id"] == expected_id]
                 self.assertEqual(len(rr_matches), 1, rendered_keys)
                 self.assertEqual(rr_matches[0]["kinds"], ["rule-release"])
+        # Issue #133: Application/kernel always emits tokens: token alongside infrastructure usageKinds,
+        # and refuses colliding spec.core.usageKinds names.
+        self.assertEqual(
+            rr_app["spec"]["sources"][1]["helm"]["valuesObject"]["installation"]["usageKinds"].get("tokens"),
+            "token",
+        )
+        bad_tok_overlay = copy.deepcopy(base_core)
+        bad_tok_overlay["spec"]["core"]["usageKinds"]["cpu"]["name"] = "tokens"
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump(bad_tok_overlay, f)
+            f.flush()
+            proc = subprocess.run(
+                [helm_bin(), "template", "t", "--namespace", "argocd",
+                 str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", f.name],
+                capture_output=True, text=True, check=False,
+            )
+        self.assertNotEqual(proc.returncode, 0, "expected host chart to refuse usageKinds name 'tokens'")
+        self.assertIn("tokens", proc.stdout + proc.stderr)
 
         for bad_id in (":leading-colon", "/leading-slash", "trailing-slash/", "has space"):
             bad_id_overlay = copy.deepcopy(base_core)
