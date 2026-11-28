@@ -2,11 +2,12 @@
      No policy selects CoreDNS for ingress; each pod carries its own egress rule to kube-dns. */ -}}
 {{- if .Values.spec.core }}
 {{- $ctrlNs := dig "workspaces" "controller" "namespace" "workspace-controller" .Values.spec }}
-{{- $reservedModelNs := list "agentgateway-system" "argocd" "cert-manager" "core" "core-gateway" "default" "external-secrets" "karpenter" "kata-system" "kosten" "kube-node-lease" "kube-public" "kube-system" "observability" "spire" "zentrale" }}
+{{- $reservedModelNs := list "agentgateway-system" "argocd" "cert-manager" "core" "core-gateway" "default" "external-secrets" "karpenter" "kata-system" "kosten" "kube-node-lease" "kube-public" "kube-system" "observability" "rule-store" "spire" "zentrale" }}
 {{- $inClusterModels := list }}
+{{- $inClusterSeen := list }}
 {{- $extModelPorts := list }}
 {{- with .Values.spec.core.models }}
-{{- range $m := list .hosted .selfHosted }}
+{{- range $m := list .hosted .selfHosted .systemOne }}
 {{- if $m }}
 {{- if or (not (kindIs "string" $m.host)) (gt (len $m.host) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$" $m.host)) (regexMatch "(^|\\.)[0-9]+$" $m.host) }}
 {{- fail (printf "spec.core.models host %q must be a canonical lowercase RFC 1123 DNS hostname (<= 253 chars, non-numeric TLD, no IPv4 literal, trailing dot, or whitespace)" $m.host) }}
@@ -20,7 +21,11 @@
 {{- if or (has $mNs $reservedModelNs) (eq $mNs (lower $ctrlNs)) (hasPrefix "stream-" $mNs) (hasPrefix "adapter-" $mNs) (hasPrefix "scheduler-" $mNs) }}
 {{- fail (printf "spec.core.models host %q must not target reserved host, controller, stream, adapter, or scheduler namespace %q" $m.host $mNs) }}
 {{- end }}
+{{- $icKey := printf "%s:%d" $mNs (int $m.port) }}
+{{- if not (has $icKey $inClusterSeen) }}
+{{- $inClusterSeen = append $inClusterSeen $icKey }}
 {{- $inClusterModels = append $inClusterModels (dict "ns" $mNs "port" (int $m.port)) }}
+{{- end }}
 {{- else }}
 {{- if eq (len $mParts) 2 }}
 {{- $shortNs := index $mParts 1 }}

@@ -531,6 +531,7 @@ W3_SCHEDULER_GATE_CLASS_FLOORS = (
 
 
 RESERVED_MODEL_NAMESPACES = RESERVED_HOST_NAMESPACES | {"kosten"}
+MODEL_API_FORMATS = frozenset({"Completions", "Responses", "Messages", "SystemOne"})
 
 
 def _validate_operator_call(
@@ -1542,7 +1543,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
         ctrl_ns = dig(spec, "workspaces", "controller", "namespace")
         if isinstance(models, dict):
             gateway_isolated = layer_schema_supports_gateway_appproject()
-            for m_key in ("hosted", "selfHosted"):
+            model_secret_keys: dict[str, str] = {}
+            for m_key in ("hosted", "selfHosted", "systemOne"):
                 m_cfg = models.get(m_key)
                 if not isinstance(m_cfg, dict):
                     continue
@@ -1598,6 +1600,37 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     )
                 if not in_cluster and m_cfg.get("tls") is False and has_secret:
                     out.append(f"{name}: spec.core.models.{m_key} refuses tls=false with auth.secretName on external host {m_host!r}")
+                if has_secret:
+                    s_name = m_auth.get("secretName")
+                    s_key = m_auth.get("key") or "Authorization"
+                    if isinstance(s_name, str) and isinstance(s_key, str):
+                        prev_key = model_secret_keys.get(s_name)
+                        if prev_key is not None and prev_key != s_key:
+                            out.append(
+                                f"{name}: spec.core.models reuses secretName {s_name!r} with conflicting keys ({prev_key!r} vs {s_key!r})"
+                            )
+                        else:
+                            model_secret_keys[s_name] = s_key
+                if m_key in ("hosted", "selfHosted") and "maxTokens" in m_cfg:
+                    raw_formats = m_cfg.get("formats")
+                    if raw_formats is None:
+                        eff_formats = ["Completions"]
+                    elif (
+                        isinstance(raw_formats, list)
+                        and raw_formats
+                        and all(isinstance(f, str) and f in MODEL_API_FORMATS for f in raw_formats)
+                    ):
+                        eff_formats = raw_formats
+                    else:
+                        eff_formats = None
+                    if eff_formats is not None:
+                        fmt_set = set(eff_formats)
+                        if "Responses" in fmt_set or "SystemOne" in fmt_set:
+                            out.append(
+                                f"{name}: spec.core.models.{m_key}.maxTokens cannot be combined with formats {eff_formats!r} "
+                                "(max_tokens override applies only to Completions/Messages backends until live Responses/SystemOne "
+                                "behavior is verified; omit maxTokens and rely on gateway day caps)"
+                            )
         if ctrl_ns in ("core", "core-gateway", "rule-store"):
             out.append(f"{name}: spec.workspaces.controller.namespace {ctrl_ns!r} collides with reserved core namespaces")
         adapters = core.get("adapters")
@@ -2045,7 +2078,7 @@ def manifest_findings(paths, schema):
                         "must not declare 'kern-views-key' (owned solely by infra/external-secrets)"
                     )
             model_secrets = sorted({
-                s for m_key in ("hosted", "selfHosted")
+                s for m_key in ("hosted", "selfHosted", "systemOne")
                 for s in [dig(doc, "spec", "core", "models", m_key, "auth", "secretName")]
                 if isinstance(s, str) and s
             })

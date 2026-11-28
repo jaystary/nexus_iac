@@ -484,9 +484,9 @@ Steps outside OpenTofu for publishing the workspace layer's OCI artifacts, deliv
 | `<proxyPort>` | local port printed by `python3 infra/zentrale/wurzel/keycloak_proxy.py --context <installation>` (or `<keycloakPort>`, A5.1) |
 | `TOOLCHAIN` | `python3 tools/toolchain/fetch.py --dir` (contains pinned `crane`, `helm`, `jv`) |
 
-### A6.1 · Build and push the workspace layer's OCI artifacts (`linux/arm64` and multi-arch `terminal-workbench`)
+### A6.1 · Build and push the workspace layer's OCI artifacts (`linux/arm64` and multi-arch workbench images)
 
-Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,charts/boundary,charts/terminal-workbench,workspace-controller,terminal-workbench}` repositories exist in ECR, plus `spiegel/nexus-workspaces/{charts/adapter,charts/scheduler}` when `spec.core` is declared), and a multi-arch `docker buildx` builder (verify `docker buildx inspect --bootstrap` lists both `linux/amd64` and `linux/arm64` under `Platforms` before building `terminal-workbench`). The layer's `deploy/throwaway-host/scripts/oci-push.py` is not reused because it only pushes unauthenticated to the local throwaway registry and does not cross-build `controller/Containerfile` for `linux/arm64`, build multi-arch `terminal-workbench` for `linux/amd64,linux/arm64`, or authenticate to ECR. Host nodes are Graviton (`linux/arm64`), so `workspace-controller` is built with `docker buildx build --platform linux/arm64 --provenance=false --sbom=false` (before switching `DOCKER_CONFIG` so BuildKit keeps its configured builder), then pushed from its extracted OCI layout directory via toolchain `crane push`. When `$LAYER_DIR/charts/terminal-workbench/Chart.yaml` and `$LAYER_DIR/tools/terminal-workbench/Containerfile` exist and both `spiegel/nexus-workspaces/terminal-workbench` and `spiegel/nexus-workspaces/charts/terminal-workbench` ECR repositories exist, the optional terminal workbench image is built as a multi-arch (`--platform linux/amd64,linux/arm64`, covering Graviton `shared`/`steuerung` nodes and x86_64 `m7i` `sandboxed` Kata nodes) OCI image index and verified with `crane manifest` + `jq` *(live multi-arch build/push unverified)*; the charts (`installation`, `boundary`, and optionally `adapter`, `scheduler`, and `terminal-workbench` when present in `$LAYER_DIR` and their ECR repositories exist) are packaged and pushed via toolchain `helm` with an isolated `DOCKER_CONFIG`. The subshell keeps `set -euo pipefail`, `DOCKER_CONFIG`, and the `EXIT` trap isolated from your interactive shell. Every artifact is tagged `<Chart.yaml version>-<commit7>` of the pinned commit (the charts by `helm package --version`): the repositories are immutable and the layer keeps a chart's version while its content changes between commits, so a new pin always pushes new tags (`docs/SPEC.md` 4.6, "Tags of the layer's artifacts"), while reruns at the same pin skip tags already present in ECR.
+Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,charts/boundary,charts/terminal-workbench,workspace-controller,terminal-workbench,desktop-workbench,terminal-session-codex}` repositories exist in ECR, plus `spiegel/nexus-workspaces/{charts/adapter,charts/scheduler}` when `spec.core` is declared), and a multi-arch `docker buildx` builder (verify `docker buildx inspect --bootstrap` lists both `linux/amd64` and `linux/arm64` under `Platforms` before building workbench images). The layer's `deploy/throwaway-host/scripts/oci-push.py` is not reused because it only pushes unauthenticated to the local throwaway registry and does not cross-build `controller/Containerfile` for `linux/arm64`, build multi-arch workbench images for `linux/amd64,linux/arm64`, or authenticate to ECR. Host nodes are Graviton (`linux/arm64`), so `workspace-controller` is built with `docker buildx build --platform linux/arm64 --provenance=false --sbom=false` (before switching `DOCKER_CONFIG` so BuildKit keeps its configured builder), then pushed from its extracted OCI layout directory via toolchain `crane push`. When `$LAYER_DIR/charts/terminal-workbench/Chart.yaml` and the matching Containerfile exist (`$LAYER_DIR/tools/terminal-workbench/Containerfile` for `terminal-workbench`; `$LAYER_DIR/tools/desktop-workbench/Containerfile` or `$LAYER_DIR/tools/terminal-workbench/Containerfile.desktop` for `desktop-workbench`; `$LAYER_DIR/tools/terminal-session-codex/Containerfile` or `$LAYER_DIR/tools/terminal-workbench/Containerfile.codex` for `terminal-session-codex`) and their ECR repositories exist, each optional workbench image is built as a multi-arch (`--platform linux/amd64,linux/arm64`, covering Graviton `shared`/`steuerung` nodes and x86_64 `m7i` `sandboxed` Kata nodes) OCI image index and verified with `crane manifest` + `jq` *(live multi-arch build/push unverified)*; the charts (`installation`, `boundary`, and optionally `adapter`, `scheduler`, and `terminal-workbench` when present in `$LAYER_DIR` and their ECR repositories exist) are packaged and pushed via toolchain `helm` with an isolated `DOCKER_CONFIG`. The subshell keeps `set -euo pipefail`, `DOCKER_CONFIG`, and the `EXIT` trap isolated from your interactive shell. Every artifact is tagged `<Chart.yaml version>-<commit7>` of the pinned commit (the charts by `helm package --version`): the repositories are immutable and the layer keeps a chart's version while its content changes between commits, so a new pin always pushes new tags (`docs/SPEC.md` 4.6, "Tags of the layer's artifacts"), while reruns at the same pin skip tags already present in ECR.
 
 ```sh
 (
@@ -505,7 +505,7 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
   SOURCE_DATE_EPOCH=$(git -C "$LAYER_DIR" show -s --format=%ct "$LAYER_COMMIT")
 
   WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
-  mkdir -p "$WORK/docker" "$WORK/charts" "$WORK/ctrl-oci" "$WORK/tw-oci"
+  mkdir -p "$WORK/docker" "$WORK/charts" "$WORK/ctrl-oci" "$WORK/tw-oci" "$WORK/dw-oci" "$WORK/codex-oci"
 
   ecr_tag_present() {
     local repo="$1" tag="$2" err
@@ -544,17 +544,47 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
     PUSH_SCHEDULER=1
   fi
 
+  TW_VER=""
+  if [ -f "$LAYER_DIR/charts/terminal-workbench/Chart.yaml" ]; then
+    TW_VER="$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/terminal-workbench/Chart.yaml")-$C7"
+  fi
+
   TW_IMG_REF="$REGISTRY/spiegel/nexus-workspaces/terminal-workbench"
   TW_IMG_REPO="${TW_IMG_REF#*/}"
   TW_CHART_REF="$REGISTRY/spiegel/nexus-workspaces/charts/terminal-workbench"
   TW_CHART_REPO="${TW_CHART_REF#*/}"
-  PUSH_TW=0; TW_VER=""; TW_TAG=""; TW_IMG_DIGEST=""; TW_CHART_DIGEST=""; TW_PLATFORMS=""
-  if [ -f "$LAYER_DIR/charts/terminal-workbench/Chart.yaml" ] && [ -f "$LAYER_DIR/tools/terminal-workbench/Containerfile" ]; then
+  PUSH_TW=0; TW_TAG=""; TW_IMG_DIGEST=""; TW_CHART_DIGEST=""; TW_PLATFORMS=""
+  if [ -n "$TW_VER" ] && [ -f "$LAYER_DIR/tools/terminal-workbench/Containerfile" ]; then
     if ecr_repo_present "$TW_IMG_REPO" && ecr_repo_present "$TW_CHART_REPO"; then
       PUSH_TW=1
-      TW_VER="$(awk '$1 == "version:" {print $2}' "$LAYER_DIR/charts/terminal-workbench/Chart.yaml")-$C7"
       TW_TAG="$TW_VER"
     fi
+  fi
+
+  DW_IMG_REF="$REGISTRY/spiegel/nexus-workspaces/desktop-workbench"
+  DW_IMG_REPO="${DW_IMG_REF#*/}"
+  PUSH_DW=0; DW_TAG=""; DW_CF=""; DW_CTX=""; DW_IMG_DIGEST=""; DW_PLATFORMS=""
+  if [ -f "$LAYER_DIR/tools/desktop-workbench/Containerfile" ]; then
+    DW_CF="$LAYER_DIR/tools/desktop-workbench/Containerfile"; DW_CTX="$LAYER_DIR/tools/desktop-workbench"
+  elif [ -f "$LAYER_DIR/tools/terminal-workbench/Containerfile.desktop" ]; then
+    DW_CF="$LAYER_DIR/tools/terminal-workbench/Containerfile.desktop"; DW_CTX="$LAYER_DIR/tools/terminal-workbench"
+  fi
+  if [ -n "$TW_VER" ] && [ -n "$DW_CF" ] && ecr_repo_present "$DW_IMG_REPO"; then
+    PUSH_DW=1
+    DW_TAG="$TW_VER"
+  fi
+
+  CODEX_IMG_REF="$REGISTRY/spiegel/nexus-workspaces/terminal-session-codex"
+  CODEX_IMG_REPO="${CODEX_IMG_REF#*/}"
+  PUSH_CODEX=0; CODEX_TAG=""; CODEX_CF=""; CODEX_CTX=""; CODEX_IMG_DIGEST=""; CODEX_PLATFORMS=""
+  if [ -f "$LAYER_DIR/tools/terminal-session-codex/Containerfile" ]; then
+    CODEX_CF="$LAYER_DIR/tools/terminal-session-codex/Containerfile"; CODEX_CTX="$LAYER_DIR/tools/terminal-session-codex"
+  elif [ -f "$LAYER_DIR/tools/terminal-workbench/Containerfile.codex" ]; then
+    CODEX_CF="$LAYER_DIR/tools/terminal-workbench/Containerfile.codex"; CODEX_CTX="$LAYER_DIR/tools/terminal-workbench"
+  fi
+  if [ -n "$TW_VER" ] && [ -n "$CODEX_CF" ] && ecr_repo_present "$CODEX_IMG_REPO"; then
+    PUSH_CODEX=1
+    CODEX_TAG="$TW_VER"
   fi
 
   # 2. Build missing OCI images using the host's configured buildx builder before isolating DOCKER_CONFIG.
@@ -580,6 +610,32 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
         -f "$LAYER_DIR/tools/terminal-workbench/Containerfile" \
         --output "type=oci,dest=$WORK/terminal-workbench.oci.tar,rewrite-timestamp=true" "$LAYER_DIR/tools/terminal-workbench"
       tar -xf "$WORK/terminal-workbench.oci.tar" -C "$WORK/tw-oci"
+    fi
+  fi
+
+  DW_IMG_PRESENT=0
+  if [ "$PUSH_DW" -eq 1 ]; then
+    if ecr_tag_present "$DW_IMG_REPO" "$DW_TAG"; then
+      DW_IMG_PRESENT=1
+    else
+      docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
+        --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
+        -f "$DW_CF" \
+        --output "type=oci,dest=$WORK/desktop-workbench.oci.tar,rewrite-timestamp=true" "$DW_CTX"
+      tar -xf "$WORK/desktop-workbench.oci.tar" -C "$WORK/dw-oci"
+    fi
+  fi
+
+  CODEX_IMG_PRESENT=0
+  if [ "$PUSH_CODEX" -eq 1 ]; then
+    if ecr_tag_present "$CODEX_IMG_REPO" "$CODEX_TAG"; then
+      CODEX_IMG_PRESENT=1
+    else
+      docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
+        --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
+        -f "$CODEX_CF" \
+        --output "type=oci,dest=$WORK/terminal-session-codex.oci.tar,rewrite-timestamp=true" "$CODEX_CTX"
+      tar -xf "$WORK/terminal-session-codex.oci.tar" -C "$WORK/codex-oci"
     fi
   fi
 
@@ -639,6 +695,32 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
     TW_CHART_DIGEST=$(crane digest "$TW_CHART_REF:$TW_VER")
   fi
 
+  if [ "$PUSH_DW" -eq 1 ]; then
+    if [ "$DW_IMG_PRESENT" -eq 0 ]; then
+      if [ "$(jq '.manifests | length' "$WORK/dw-oci/index.json")" -gt 1 ]; then
+        crane push --index "$WORK/dw-oci" "$DW_IMG_REF:$DW_TAG"
+      else
+        crane push "$WORK/dw-oci" "$DW_IMG_REF:$DW_TAG"
+      fi
+    fi
+    DW_IMG_DIGEST=$(crane digest "$DW_IMG_REF:$DW_TAG")
+    DW_PLATFORMS=$(crane manifest "$DW_IMG_REF@$DW_IMG_DIGEST" | jq -r '[.manifests[]? | select(.platform.os != null and .platform.architecture != null and .platform.os != "unknown") | "\(.platform.os)/\(.platform.architecture)"] | sort | join(",")')
+    [ "$DW_PLATFORMS" = "linux/amd64,linux/arm64" ] || { printf 'A6.1 expected linux/amd64,linux/arm64 in %s@%s, got %s\n' "$DW_IMG_REF" "$DW_IMG_DIGEST" "$DW_PLATFORMS" >&2; exit 1; }
+  fi
+
+  if [ "$PUSH_CODEX" -eq 1 ]; then
+    if [ "$CODEX_IMG_PRESENT" -eq 0 ]; then
+      if [ "$(jq '.manifests | length' "$WORK/codex-oci/index.json")" -gt 1 ]; then
+        crane push --index "$WORK/codex-oci" "$CODEX_IMG_REF:$CODEX_TAG"
+      else
+        crane push "$WORK/codex-oci" "$CODEX_IMG_REF:$CODEX_TAG"
+      fi
+    fi
+    CODEX_IMG_DIGEST=$(crane digest "$CODEX_IMG_REF:$CODEX_TAG")
+    CODEX_PLATFORMS=$(crane manifest "$CODEX_IMG_REF@$CODEX_IMG_DIGEST" | jq -r '[.manifests[]? | select(.platform.os != null and .platform.architecture != null and .platform.os != "unknown") | "\(.platform.os)/\(.platform.architecture)"] | sort | join(",")')
+    [ "$CODEX_PLATFORMS" = "linux/amd64,linux/arm64" ] || { printf 'A6.1 expected linux/amd64,linux/arm64 in %s@%s, got %s\n' "$CODEX_IMG_REF" "$CODEX_IMG_DIGEST" "$CODEX_PLATFORMS" >&2; exit 1; }
+  fi
+
   # 4. Read back immutable digests and confirm target architectures.
   INST_DIGEST=$(crane digest "$REGISTRY/spiegel/nexus-workspaces/charts/installation:$INST_VER")
   BND_DIGEST=$(crane digest "$REGISTRY/spiegel/nexus-workspaces/charts/boundary:$BND_VER")
@@ -656,17 +738,23 @@ Needs: `infra/cell` applied (`spiegel/nexus-workspaces/{charts/installation,char
     printf 'terminalWorkbenchChart: %s@%s\nterminalWorkbench.image: %s@%s (%s)\n' \
       "$TW_VER" "$TW_CHART_DIGEST" "$TW_TAG" "$TW_IMG_DIGEST" "$TW_PLATFORMS"
   fi
+  if [ -n "$DW_IMG_DIGEST" ]; then
+    printf 'desktopWorkbench.image: %s@%s (%s)\n' "$DW_TAG" "$DW_IMG_DIGEST" "$DW_PLATFORMS"
+  fi
+  if [ -n "$CODEX_IMG_DIGEST" ]; then
+    printf 'terminalSessionCodex.image: %s@%s (%s)\n' "$CODEX_TAG" "$CODEX_IMG_DIGEST" "$CODEX_PLATFORMS"
+  fi
 )
 ```
 
-Expected output: three `sha256:<64 hex>` digests, every version and tag ending in `-<commit7>` (the controller's tag equals the installation chart's version), and `(linux/arm64)` for `controller.image` (plus `adapterChart: <ver>@<digest>`, `schedulerChart: <ver>@<digest>`, and `terminalWorkbenchChart: <ver>@<digest>` / `terminalWorkbench.image: <tag>@<digest> (linux/amd64,linux/arm64)` when their directories exist in `$LAYER_DIR` and their ECR repositories exist). **Set** these values in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest):
+Expected output: three `sha256:<64 hex>` digests, every version and tag ending in `-<commit7>` (the controller's tag equals the installation chart's version), and `(linux/arm64)` for `controller.image` (plus `adapterChart: <ver>@<digest>`, `schedulerChart: <ver>@<digest>`, `terminalWorkbenchChart: <ver>@<digest>` / `terminalWorkbench.image: <tag>@<digest> (linux/amd64,linux/arm64)`, `desktopWorkbench.image: <tag>@<digest> (linux/amd64,linux/arm64)`, and `terminalSessionCodex.image: <tag>@<digest> (linux/amd64,linux/arm64)` when their files exist in `$LAYER_DIR` and their ECR repositories exist). **Set** these values in `infra/installationen/<installation>.yaml` (do not commit a real installation's manifest):
 - `spec.workspaces.installationChart`: `{commit: <LAYER_COMMIT>, version: <INST_VER>, digest: <INST_DIGEST>}`
 - `spec.workspaces.controller.image`: `{tag: <CTRL_TAG>, digest: <CTRL_DIGEST>}`
 - `spec.workspaces.rings."0".boundaryChart`: `{version: <BND_VER>, digest: <BND_DIGEST>}`
 - `spec.core.adapterChart` (when `spec.core` uses W1 binding adapters): `{version: <ADP_VER>, digest: <ADP_DIGEST>}`
 - `spec.core.schedulerChart` (when `spec.core` uses dedicated non-stream schedulers): `{version: <SCH_VER>, digest: <SCH_DIGEST>}`
 
-`terminalWorkbenchChart` and `terminalWorkbench.image` are not keys of `infra/installationen/<installation>.yaml`; pass `image.tag=<TW_TAG>` and `image.digest=<TW_IMG_DIGEST>` (`spiegel/nexus-workspaces/terminal-workbench`) directly when installing `oci://<registry>/spiegel/nexus-workspaces/charts/terminal-workbench` at `<TW_VER>@<TW_CHART_DIGEST>` into a Stream declaring `stream.terminal` *(unverified live)*.
+`terminalWorkbenchChart`, `terminalWorkbench.image`, `desktopWorkbench.image`, and `terminalSessionCodex.image` are not keys of `infra/installationen/<installation>.yaml`; pass their tags and digests directly when installing `oci://<registry>/spiegel/nexus-workspaces/charts/terminal-workbench` at `<TW_VER>@<TW_CHART_DIGEST>` into a Stream declaring `stream.terminal` *(unverified live)*.
 
 If upgrading an existing host to host chart `0.1.14` and observability chart `0.1.3`, follow the five-step order in `## B4 · Metrics and alerts (issue #11)` below (`TG_FILTER=./infra/cell make ausrollen`, `make spiegel`, set both chart versions and digests in `infra/installationen/<installation>.yaml`, `TG_FILTER=./infra/cell-addons make ausrollen` followed by a full `make ausrollen` so `infra/cell`'s `cell_identity.manifest_sha256` output updates, then sync `host` and `observability`).
 

@@ -6,6 +6,8 @@
 {{- $models := .Values.spec.core.models | default dict }}
 {{- $hosted := $models.hosted | default dict }}
 {{- $selfHosted := $models.selfHosted | default dict }}
+{{- $allowedFormats := list "Completions" "Responses" "Messages" "SystemOne" }}
+{{- $formatRoutes := dict "Completions" "/chat/completions" "Responses" "/responses" "Messages" "/messages" "SystemOne" "/systemone" }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayParameters
 metadata:
@@ -203,7 +205,7 @@ spec:
         failureMode: FailClosed
     {{- end }}
 ---
-# Hosted model LLM backend (W10, W11, Issue #107): uses spec.ai.provider so agentgateway counts usage tokens;
+# Hosted model LLM backend (W10, W11, Issues #107, #144): uses spec.ai.provider so agentgateway counts usage tokens;
 # targets spec.core.models.hosted when configured, else fails closed on RFC 2606 .invalid with TLS SNI.
 # Never uses policies.auth.passthrough: the gateway attaches its own Secret from core-gateway (synced by ESO).
 {{- $hostedHost := $hosted.host | default "hosted-models.core-gateway.invalid" }}
@@ -216,7 +218,32 @@ spec:
 {{- if and $hostedHasAuth (not $hostedTls) (not $hostedInCluster) }}
 {{- fail (printf "spec.core.models.hosted refuses tls=false with auth.secretName on external host %q" $hostedHost) }}
 {{- end }}
-{{- $hostedHasAi := hasKey $hosted "maxTokens" }}
+{{- $hostedFormats := list "Completions" }}
+{{- if hasKey $hosted "formats" }}
+{{- if not (kindIs "slice" $hosted.formats) }}
+{{- fail "spec.core.models.hosted.formats must be a non-empty list of allowed API formats" }}
+{{- end }}
+{{- if or (lt (len $hosted.formats) 1) (gt (len $hosted.formats) 4) }}
+{{- fail (printf "spec.core.models.hosted.formats must contain 1..4 entries, got %d" (len $hosted.formats)) }}
+{{- end }}
+{{- $seenHosted := list }}
+{{- range $fmt := $hosted.formats }}
+{{- if or (not (kindIs "string" $fmt)) (not (has $fmt $allowedFormats)) }}
+{{- fail (printf "spec.core.models.hosted.formats contains unsupported format %v (allowed: Completions, Responses, Messages, SystemOne)" $fmt) }}
+{{- end }}
+{{- if has $fmt $seenHosted }}
+{{- fail (printf "spec.core.models.hosted.formats duplicates format %q" $fmt) }}
+{{- end }}
+{{- $seenHosted = append $seenHosted $fmt }}
+{{- end }}
+{{- $hostedFormats = $hosted.formats }}
+{{- end }}
+{{- $hostedNeedsRoutes := not (and (eq (len $hostedFormats) 1) (eq (index $hostedFormats 0) "Completions")) }}
+{{- $hostedHasMaxTokens := hasKey $hosted "maxTokens" }}
+{{- if and $hostedHasMaxTokens (or (has "Responses" $hostedFormats) (has "SystemOne" $hostedFormats)) }}
+{{- fail (printf "spec.core.models.hosted.maxTokens cannot be combined with formats %v (max_tokens override applies only to Completions/Messages backends until live Responses/SystemOne behavior is verified; omit maxTokens and rely on gateway day caps)" $hostedFormats) }}
+{{- end }}
+{{- $hostedHasAi := or $hostedHasMaxTokens $hostedNeedsRoutes }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayBackend
 metadata:
@@ -235,7 +262,9 @@ spec:
       port: {{ $hostedPort }}
       custom:
         formats:
-          - type: Completions
+          {{- range $fmt := $hostedFormats }}
+          - type: {{ $fmt }}
+          {{- end }}
   {{- if or $hostedHasAuth $hostedTls $hostedHasAi }}
   policies:
     {{- if $hostedHasAuth }}
@@ -256,9 +285,17 @@ spec:
     {{- end }}
     {{- if $hostedHasAi }}
     ai:
+      {{- if $hostedHasMaxTokens }}
       overrides:
         - field: max_tokens
           value: {{ int $hosted.maxTokens }}
+      {{- end }}
+      {{- if $hostedNeedsRoutes }}
+      routes:
+        {{- range $fmt := $hostedFormats }}
+        {{ index $formatRoutes $fmt | quote }}: {{ $fmt }}
+        {{- end }}
+      {{- end }}
     {{- end }}
     {{- if $hostedTls }}
     tls:
@@ -266,7 +303,7 @@ spec:
     {{- end }}
   {{- end }}
 ---
-# Self-hosted model LLM backend (W11, Issue #107): uses spec.ai.provider for token accounting; targets
+# Self-hosted model LLM backend (W11, Issues #107, #144): uses spec.ai.provider for token accounting; targets
 # spec.core.models.selfHosted when configured, else fails closed on RFC 2606 .invalid with TLS SNI.
 # Never uses policies.auth.passthrough: either auth.none: true (caller headers still stripped) or ESO-synced secretRef.
 {{- $selfHost := $selfHosted.host | default "self-hosted-models.core-gateway.invalid" }}
@@ -279,7 +316,32 @@ spec:
 {{- if and $selfHasAuth (not $selfTls) (not $selfInCluster) }}
 {{- fail (printf "spec.core.models.selfHosted refuses tls=false with auth.secretName on external host %q" $selfHost) }}
 {{- end }}
-{{- $selfHasAi := hasKey $selfHosted "maxTokens" }}
+{{- $selfFormats := list "Completions" }}
+{{- if hasKey $selfHosted "formats" }}
+{{- if not (kindIs "slice" $selfHosted.formats) }}
+{{- fail "spec.core.models.selfHosted.formats must be a non-empty list of allowed API formats" }}
+{{- end }}
+{{- if or (lt (len $selfHosted.formats) 1) (gt (len $selfHosted.formats) 4) }}
+{{- fail (printf "spec.core.models.selfHosted.formats must contain 1..4 entries, got %d" (len $selfHosted.formats)) }}
+{{- end }}
+{{- $seenSelf := list }}
+{{- range $fmt := $selfHosted.formats }}
+{{- if or (not (kindIs "string" $fmt)) (not (has $fmt $allowedFormats)) }}
+{{- fail (printf "spec.core.models.selfHosted.formats contains unsupported format %v (allowed: Completions, Responses, Messages, SystemOne)" $fmt) }}
+{{- end }}
+{{- if has $fmt $seenSelf }}
+{{- fail (printf "spec.core.models.selfHosted.formats duplicates format %q" $fmt) }}
+{{- end }}
+{{- $seenSelf = append $seenSelf $fmt }}
+{{- end }}
+{{- $selfFormats = $selfHosted.formats }}
+{{- end }}
+{{- $selfNeedsRoutes := not (and (eq (len $selfFormats) 1) (eq (index $selfFormats 0) "Completions")) }}
+{{- $selfHasMaxTokens := hasKey $selfHosted "maxTokens" }}
+{{- if and $selfHasMaxTokens (or (has "Responses" $selfFormats) (has "SystemOne" $selfFormats)) }}
+{{- fail (printf "spec.core.models.selfHosted.maxTokens cannot be combined with formats %v (max_tokens override applies only to Completions/Messages backends until live Responses/SystemOne behavior is verified; omit maxTokens and rely on gateway day caps)" $selfFormats) }}
+{{- end }}
+{{- $selfHasAi := or $selfHasMaxTokens $selfNeedsRoutes }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayBackend
 metadata:
@@ -298,7 +360,9 @@ spec:
       port: {{ $selfPort }}
       custom:
         formats:
-          - type: Completions
+          {{- range $fmt := $selfFormats }}
+          - type: {{ $fmt }}
+          {{- end }}
   {{- if or $selfHasAuth $selfTls $selfHasAi }}
   policies:
     {{- if $selfHasAuth }}
@@ -319,19 +383,94 @@ spec:
     {{- end }}
     {{- if $selfHasAi }}
     ai:
+      {{- if $selfHasMaxTokens }}
       overrides:
         - field: max_tokens
           value: {{ int $selfHosted.maxTokens }}
+      {{- end }}
+      {{- if $selfNeedsRoutes }}
+      routes:
+        {{- range $fmt := $selfFormats }}
+        {{ index $formatRoutes $fmt | quote }}: {{ $fmt }}
+        {{- end }}
+      {{- end }}
     {{- end }}
     {{- if $selfTls }}
     tls:
       sni: {{ $selfHost | quote }}
     {{- end }}
   {{- end }}
+{{- if $models.systemOne }}
+{{- $sysOne := $models.systemOne }}
+{{- $sysOneHost := $sysOne.host }}
+{{- $sysOnePort := int $sysOne.port }}
+{{- $sysOneTls := true }}
+{{- if hasKey $sysOne "tls" }}{{- $sysOneTls = $sysOne.tls }}{{- end }}
+{{- $sysOneAuth := $sysOne.auth | default dict }}
+{{- $sysOneHasAuth := not (empty $sysOneAuth.secretName) }}
+{{- $sysOneNone := eq $sysOneAuth.none true }}
+{{- if eq $sysOneHasAuth $sysOneNone }}
+{{- fail "spec.core.models.systemOne.auth must set exactly one of none: true or secretName" }}
+{{- end }}
+{{- $sysOneInCluster := or (hasSuffix ".svc" $sysOneHost) (hasSuffix ".svc.cluster.local" $sysOneHost) }}
+{{- if and $sysOneHasAuth (not $sysOneTls) (not $sysOneInCluster) }}
+{{- fail (printf "spec.core.models.systemOne refuses tls=false with auth.secretName on external host %q" $sysOneHost) }}
+{{- end }}
+---
+# Dedicated SystemOne routing-judge backend (SPEC 4.11, 6.11, Issue #144): rendered only when spec.core.models.systemOne is declared.
+# Never uses policies.auth.passthrough: either auth.none: true (caller headers still stripped) or ESO-synced secretRef.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: systemone-models
+  namespace: core-gateway
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  ai:
+    provider:
+      host: {{ $sysOneHost | quote }}
+      port: {{ $sysOnePort }}
+      custom:
+        formats:
+          - type: SystemOne
+  policies:
+    {{- if $sysOneHasAuth }}
+    auth:
+      secretRef:
+        name: {{ $sysOneAuth.secretName | quote }}
+        {{- if $sysOneAuth.key }}
+        key: {{ $sysOneAuth.key | quote }}
+        {{- end }}
+      {{- with $sysOneAuth.header }}
+      location:
+        header:
+          name: {{ .name | quote }}
+          {{- if .prefix }}
+          prefix: {{ .prefix | quote }}
+          {{- end }}
+      {{- end }}
+    {{- end }}
+    ai:
+      routes:
+        "/systemone": SystemOne
+    {{- if $sysOneTls }}
+    tls:
+      sni: {{ $sysOneHost | quote }}
+    {{- end }}
+{{- end }}
 {{- if .Values.spec.kosten }}
 {{- $spiffePrefix := printf "spiffe://%s/stream/" $td }}
 {{- $hostedProvider := $hosted.provider | default "hosted" }}
 {{- $selfProvider := $selfHosted.provider | default "self-hosted" }}
+{{- $sysOneProvider := dig "systemOne" "provider" "systemone" $models }}
+{{- if or (not (regexMatch "^[a-z0-9][a-z0-9._-]{0,63}$" $hostedProvider)) (not (regexMatch "^[a-z0-9][a-z0-9._-]{0,63}$" $selfProvider)) (not (regexMatch "^[a-z0-9][a-z0-9._-]{0,63}$" $sysOneProvider)) }}
+{{- fail "spec.core.models.{hosted,selfHosted,systemOne}.provider must match ^[a-z0-9][a-z0-9._-]{0,63}$" }}
+{{- end }}
 ---
 # Per-call model usage export (SPEC 4.11, 6.12, Issue #106): exports one OTLP/HTTP log record per LLM request
 # to observability/otel-collector:4321 (dedicated gateway-only port). Stream comes strictly from verified
@@ -374,7 +513,11 @@ spec:
             - name: backend
               expression: "has(backend.name) ? backend.name : ''"
             - name: provider
+              {{- if $models.systemOne }}
+              expression: {{ printf "has(backend.name) && backend.name.contains('self-hosted-models') ? '%s' : (has(backend.name) && backend.name.contains('hosted-models') ? '%s' : (has(backend.name) && backend.name.contains('systemone-models') ? '%s' : (has(llm.provider) ? llm.provider : 'unknown')))" $selfProvider $hostedProvider $sysOneProvider | quote }}
+              {{- else }}
               expression: {{ printf "has(backend.name) && backend.name.contains('self-hosted-models') ? '%s' : (has(backend.name) && backend.name.contains('hosted-models') ? '%s' : (has(llm.provider) ? llm.provider : 'unknown'))" $selfProvider $hostedProvider | quote }}
+              {{- end }}
             - name: model
               expression: "has(llm.requestModel) ? llm.requestModel : ''"
             - name: response_model
