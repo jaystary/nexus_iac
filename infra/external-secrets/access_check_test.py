@@ -124,6 +124,26 @@ class Root(unittest.TestCase):
                 'enterprise_assertion_key_adapter_name = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-assertion-keys" : null',
                 'enterprise_assertion_key_adapter_name = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/zentrale/enterprise-assertion-keys" : null',
             ),
+            "rule_store DB roles widened to rule-store/*": TF.replace(
+                '[for n in local.rule_store_db_secret_names : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/rule-store/${n}-??????"]',
+                '["arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/rule-store/*"]',
+            ),
+            "rule_store DB roles granted to every namespace": TF.replace(
+                'local.has_rule_store_db && each.key == "zentrale"',
+                "local.has_rule_store_db",
+            ),
+            "rule_store seal keys KMS decrypt for every namespace": TF.replace(
+                'local.has_rule_store_db && each.key == "rule-store"',
+                "local.has_rule_store_db",
+            ),
+            "rule_store seal keys KMS decrypt without SecretARN condition": TF.replace(
+                '          "kms:EncryptionContext:SecretARN" = [aws_secretsmanager_secret.rule_store_seal_key[0].arn, aws_secretsmanager_secret.rule_store_t6_seal_key[0].arn]\n',
+                "",
+            ),
+            "rule_store seal key secret name moved out of rule-store": TF.replace(
+                'rule_store_seal_key_name    = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-seal-key" : null',
+                'rule_store_seal_key_name    = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/zentrale/rule-store-seal-key" : null',
+            ),
             "kern views key KMS decrypt for every namespace": TF.replace('local.has_core && each.key == "core"', "local.has_core"),
             "kern views key KMS decrypt widened to key/*": TF.replace(
                 "Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]",
@@ -142,8 +162,8 @@ class Root(unittest.TestCase):
                 "",
             ),
             "kern views key secret name moved out of core": TF.replace(
-                'kern_views_key_name                   = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
-                'kern_views_key_name                   = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
+                'kern_views_key_name         = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
+                'kern_views_key_name         = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
             ),
             "core-gateway model KMS decrypt for every namespace": TF.replace(
                 'length(local.core_gateway_model_secrets) > 0 && each.key == "core-gateway"',
@@ -362,6 +382,71 @@ class Render(unittest.TestCase):
         adapter_reads_core_assert = copy.deepcopy(assert_docs)
         adapter_reads_core_assert[-1]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("core") + "adapter-assertion-keys"
         self.assertTrue(ac.render_findings(e_rds_core, spec_rds, adapter_reads_core_assert, HOST_TF), "adapter read core assertion keys")
+
+    def test_rule_store_namespace_isolation_and_rds_master_denied(self):
+        ref = {"kind": "SecretStore", "name": "secrets-manager"}
+        hook_anns = {
+            "helm.sh/hook": "pre-install,pre-upgrade",
+            "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded,hook-failed",
+        }
+        ephemeral_target = {"creationPolicy": "Owner", "deletionPolicy": "Delete"}
+        rs_secrets = [
+            "rule-store-migrator-db", "rule-store-auditor-db", "rs-writer-db", "rs-reader-db", "rs-idp-sync-db", "rs-declass-db",
+            "t6-rs-writer-db", "t6-rs-reader-db", "t6-declass-db",
+            "vertrag-writer-db", "vertrag-reader-db", "receipt-registrar-db",
+            "cohort-publisher-db", "gate-batch-prover-db", "audit-verifikator-db",
+        ]
+        e_rs = copy.deepcopy(E)
+        e_rs["namensraeume"]["rule-store"] = []
+        e_rs["uebernahme"]["rule-store"] = rs_secrets
+        spec_rs = copy.deepcopy(SPEC)
+        spec_rs["core"] = {
+            "kernelAudience": "nexus-kernel",
+            "ruleStore": {
+                "ready": False,
+                "image": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "a" * 64},
+            },
+        }
+        rs_docs = gut() + [
+            konto("rule-store"),
+            store("rule-store"),
+            {"kind": "ExternalSecret", "metadata": {"name": "rs-writer-db", "namespace": "rule-store"},
+             "spec": {"secretStoreRef": ref, "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX("rule-store") + "rs-writer-db"}}]}},
+            {"kind": "ExternalSecret", "metadata": {"name": "rule-store-seal-key", "namespace": "rule-store"},
+             "spec": {"secretStoreRef": ref, "data": [{"secretKey": "key", "remoteRef": {"key": PREFIX("rule-store") + "rule-store-seal-key", "property": "key"}}]}},
+            {"kind": "ExternalSecret", "metadata": {"name": "rule-store-t6-seal-key", "namespace": "rule-store"},
+             "spec": {"secretStoreRef": ref, "data": [{"secretKey": "key", "remoteRef": {"key": PREFIX("rule-store") + "rule-store-t6-seal-key", "property": "key"}}]}},
+            {"kind": "PushSecret", "metadata": {"name": "rs-writer-db", "namespace": "rule-store"},
+             "spec": {"updatePolicy": "IfNotExists", "deletionPolicy": "None", "secretStoreRefs": [ref], "dataTo": [{"remoteKey": PREFIX("rule-store") + "rs-writer-db"}]}},
+            {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-rule-store-migrator", "namespace": "zentrale", "annotations": hook_anns},
+             "spec": {"secretStoreRef": ref, "target": copy.deepcopy(ephemeral_target), "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX("rule-store") + "rule-store-migrator-db"}}]}},
+            {"kind": "ExternalSecret", "metadata": {"name": "datenbank-rollen-rs-writer", "namespace": "zentrale", "annotations": hook_anns},
+             "spec": {"secretStoreRef": ref, "target": copy.deepcopy(ephemeral_target), "data": [{"secretKey": "password", "remoteRef": {"key": PREFIX("rule-store") + "rs-writer-db"}}]}},
+        ]
+        self.assertEqual(ac.render_findings(e_rs, spec_rs, rs_docs, HOST_TF), [])
+
+        # rule-store must NEVER read RDS master or core/*.
+        rs_master = copy.deepcopy(rs_docs) + [
+            {"kind": "ExternalSecret", "metadata": {"name": "bad-rds-master", "namespace": "rule-store", "annotations": hook_anns},
+             "spec": {"secretStoreRef": ref, "target": copy.deepcopy(ephemeral_target), "data": [{"secretKey": "password", "remoteRef": {"key": MASTER}}]}},
+        ]
+        self.assertTrue(ac.render_findings(e_rs, spec_rs, rs_master, HOST_TF), "rule-store read RDS master")
+        # Without spec.core.ruleStore declared, zentrale may NOT read rule-store DB role passwords.
+        spec_no_rs = copy.deepcopy(SPEC)
+        spec_no_rs["core"] = {"kernelAudience": "nexus-kernel"}
+        self.assertTrue(ac.render_findings(e_rs, spec_no_rs, rs_docs, HOST_TF), "zentrale read rule-store DB roles without spec.core.ruleStore")
+        # Standing or retained hook ExternalSecret in zentrale fails.
+        standing_rs = copy.deepcopy(rs_docs)
+        standing_rs[-1]["metadata"].pop("annotations")
+        self.assertTrue(ac.render_findings(e_rs, spec_rs, standing_rs, HOST_TF), "standing zentrale read rule-store DB role")
+        retained_rs = copy.deepcopy(rs_docs)
+        retained_rs[-1]["spec"]["target"]["deletionPolicy"] = "Retain"
+        self.assertTrue(ac.render_findings(e_rs, spec_rs, retained_rs, HOST_TF), "retained zentrale hook read rule-store DB role")
+        # zentrale may NEVER read rule-store seal keys.
+        for bad_leaf in ("rule-store-seal-key", "rule-store-t6-seal-key", "other-secret"):
+            other_rs = copy.deepcopy(rs_docs)
+            other_rs[-1]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("rule-store") + bad_leaf
+            self.assertTrue(ac.render_findings(e_rs, spec_rs, other_rs, HOST_TF), f"zentrale read rule-store/{bad_leaf}")
 
     def test_a_render_without_objects_of_external_secrets_fails(self):
         with tempfile.TemporaryDirectory() as d:

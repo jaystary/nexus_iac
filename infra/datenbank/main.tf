@@ -1,4 +1,4 @@
-# The installation's database (SPEC 6.7): one RDS for PostgreSQL instance, single-AZ, in the private subnets.
+# The installation's database (SPEC 6.7): one RDS for PostgreSQL instance (single-AZ on bau/exp, Multi-AZ on prod) in private subnets.
 # Class, engine version, size and backup days come from spec.datenbank of the manifest. The databases and owner roles
 # (bootstrap.sql) are written by the Job datenbank-rollen of the release zentrale, the only one that reaches the instance.
 terraform {
@@ -37,7 +37,10 @@ locals {
   major = split(".", local.db.version)[0]
   # Days of automated backups, the window of a point-in-time restore (SPEC 6.7).
   tage                 = try(local.db.sicherungTage, 7)
+  multi_az             = try(local.db.multiAz, local.spec.typ == "prod")
+  gp3_iops             = try(local.db.gp3Iops, null)
   has_core             = try(local.spec.core, null) != null
+  has_rule_store_db    = try(local.spec.core.ruleStore, null) != null
   kern_blobs_retention = try(local.spec.core.blobRetention, local.spec.typ == "prod")
   kern_namespace       = "core"
   kern_service_account = "nexus-kernel-node"
@@ -75,8 +78,20 @@ data "aws_vpc" "cell" {
     }
     # The schema's rules again, because tofu does not read the schema.
     precondition {
-      condition     = can(regex("^db\\.t4g\\.(micro|small|medium)$", local.db.klasse)) && can(regex("^[0-9]+\\.[0-9]+$", local.db.version))
-      error_message = "spec.datenbank.klasse is db.t4g.micro, small or medium; spec.datenbank.version is <major>.<minor>."
+      condition     = can(regex("^db\\.(t4g\\.(micro|small|medium)|m7g\\.(large|xlarge|2xlarge|4xlarge))$", local.db.klasse)) && can(regex("^[0-9]+\\.[0-9]+$", local.db.version))
+      error_message = "spec.datenbank.klasse must be db.t4g.{micro,small,medium} or db.m7g.{large,xlarge,2xlarge,4xlarge}; spec.datenbank.version is <major>.<minor>."
+    }
+    precondition {
+      condition     = local.db.speicherGb >= 20 && local.db.speicherGb <= 16384
+      error_message = "spec.datenbank.speicherGb must be between 20 and 16384 GiB."
+    }
+    precondition {
+      condition     = local.spec.typ != "prod" || local.multi_az
+      error_message = "spec.datenbank.multiAz: false is forbidden on spec.typ: prod installations; production databases must run Multi-AZ."
+    }
+    precondition {
+      condition     = local.gp3_iops == null || (local.gp3_iops >= 12000 && local.gp3_iops <= 64000 && local.db.speicherGb >= 400)
+      error_message = "spec.datenbank.gp3Iops must be in 12000..64000 and requires spec.datenbank.speicherGb >= 400."
     }
     # 0 would turn automated backups and point-in-time restore off.
     precondition {
@@ -94,6 +109,10 @@ data "aws_vpc" "cell" {
     precondition {
       condition     = !local.has_enterprise_db || tonumber(local.major) >= 18
       error_message = "kind: schema-pg-rds requires PostgreSQL 18 or newer (spec.datenbank.version >= 18) for btree_gist bitemporal tables."
+    }
+    precondition {
+      condition     = !local.has_rule_store_db || tonumber(local.major) >= 18
+      error_message = "spec.core.ruleStore requires PostgreSQL 18 or newer (spec.datenbank.version >= 18) for btree_gist bitemporal tables and FORCE ROW LEVEL SECURITY."
     }
     precondition {
       condition     = !local.has_core || local.spec.typ != "prod" || local.kern_blobs_retention
@@ -145,8 +164,8 @@ resource "aws_security_group" "rds" {
   }
 }
 
-# Every connection is TLS; the clients verify the server with rds-ca/<region>-bundle.pem. rds.force_ssl is static: RDS takes
-# it only with pending-reboot, and a new instance starts with it.
+# Every connection is TLS; clients verify the server with rds-ca/<region>-bundle.pem. rds.force_ssl is static (pending-reboot).
+# log_parameter_max_length* = 0 suppresses bind parameter values in RDS logs (SQL literals in statement text may still log on error); track_functions = all profiles SQL/PLpgSQL.
 resource "aws_db_parameter_group" "zentrale" {
   name   = "${var.installation}-zentrale-pg${local.major}"
   family = "postgres${local.major}"
@@ -154,6 +173,21 @@ resource "aws_db_parameter_group" "zentrale" {
     name         = "rds.force_ssl"
     value        = "1"
     apply_method = "pending-reboot"
+  }
+  parameter {
+    name         = "log_parameter_max_length"
+    value        = "0"
+    apply_method = "immediate"
+  }
+  parameter {
+    name         = "log_parameter_max_length_on_error"
+    value        = "0"
+    apply_method = "immediate"
+  }
+  parameter {
+    name         = "track_functions"
+    value        = "all"
+    apply_method = "immediate"
   }
   lifecycle {
     # A new major's group exists before the instance moves to it.
@@ -177,7 +211,8 @@ resource "aws_db_instance" "zentrale" {
   instance_class              = local.db.klasse
   allocated_storage           = local.db.speicherGb
   storage_type                = "gp3"
-  multi_az                    = false
+  iops                        = local.gp3_iops
+  multi_az                    = local.multi_az
   storage_encrypted           = true
   kms_key_id                  = data.terraform_remote_state.cell.outputs.ebs_key_arn
   publicly_accessible         = false
@@ -598,5 +633,42 @@ output "enterprise_database" {
     address              = aws_db_instance.zentrale.address
     port                 = aws_db_instance.zentrale.port
     bootstrap_sql_sha256 = filesha256("${path.module}/bootstrap-enterprise.sql")
+  } : null
+}
+
+output "rule_store_database" {
+  description = "Unified logical rule_store database contract (Slice 1 + Track 6) on the installation's RDS instance when spec.core.ruleStore is declared; null otherwise (never holds credentials)."
+  value = local.has_rule_store_db ? {
+    database      = "rule_store"
+    namespace     = "rule-store"
+    secret_prefix = "fabrik/${local.spec.factory}/${var.installation}/rule-store"
+    extensions    = ["btree_gist"]
+    migrator_role = "rule_store_migrator"
+    auditor_role  = "rule_store_auditor"
+    owner_roles = [
+      "rule_store_owner",
+      "siegel_rs_eigner",
+      "rule_store_t6_owner",
+      "siegel_t6_eigner",
+      "vertrag_owner",
+    ]
+    runtime_login_roles = {
+      rs_writer_login         = "rule_store_writer"
+      rs_reader_login         = "rule_store_reader"
+      rs_idp_sync_login       = "idp_membership_sync"
+      rs_declass_login        = "declass_registrar"
+      t6_rs_writer_login      = "rule_store_t6_writer"
+      t6_rs_reader_login      = "rule_store_t6_reader"
+      t6_declass_login        = "declass_t6_registrar"
+      vertrag_writer_login    = "vertrag_writer"
+      vertrag_reader_login    = "vertrag_reader"
+      receipt_registrar_login = "receipt_registrar"
+      cohort_publisher_login  = "cohort_publisher"
+      gate_batch_prover_login = "gate_batch_prover"
+      audit_verifikator_login = "audit_verifikator"
+    }
+    address              = aws_db_instance.zentrale.address
+    port                 = aws_db_instance.zentrale.port
+    bootstrap_sql_sha256 = filesha256("${path.module}/bootstrap-rule-store.sql")
   } : null
 }

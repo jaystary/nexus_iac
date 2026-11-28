@@ -419,6 +419,54 @@ def _duration_seconds(value):
     return None
 
 
+def _memory_mib(value):
+    if isinstance(value, str):
+        m = re.fullmatch(r"([1-9][0-9]*)(Mi|Gi)", value)
+        if m:
+            n = int(m.group(1))
+            return n * 1024 if m.group(2) == "Gi" else n
+    return None
+
+
+def _cpu_millicores(value):
+    if isinstance(value, str):
+        if re.fullmatch(r"[1-9][0-9]*m", value):
+            return int(value[:-1])
+        if re.fullmatch(r"[1-9][0-9]*(?:\.[0-9]{1,3})?", value):
+            return int(round(float(value) * 1000))
+    return None
+
+
+RULE_STORE_DB_SECRETS = (
+    "rule-store-migrator-db",
+    "rule-store-auditor-db",
+    "rs-writer-db",
+    "rs-reader-db",
+    "rs-idp-sync-db",
+    "rs-declass-db",
+    "t6-rs-writer-db",
+    "t6-rs-reader-db",
+    "t6-declass-db",
+    "vertrag-writer-db",
+    "vertrag-reader-db",
+    "receipt-registrar-db",
+    "cohort-publisher-db",
+    "gate-batch-prover-db",
+    "audit-verifikator-db",
+)
+
+# Conservative RDS max_connections per instance class (proposal: lower than nominal RAM/9531392 due to RDS DBInstanceClassMemory) + 40 headroom (proposal).
+RDS_CLASS_MAX_CONNECTIONS = {
+    "db.t4g.micro": 80,
+    "db.t4g.small": 190,
+    "db.t4g.medium": 400,
+    "db.m7g.large": 840,
+    "db.m7g.xlarge": 1700,
+    "db.m7g.2xlarge": 3450,
+    "db.m7g.4xlarge": 5000,
+}
+
+
 def _canonical_json_bytes(value):
     """RFC 8785 canonical JSON for Gate bundles and key lists (UTF-16 code unit key order, zero whitespace, no HTML escaping)."""
     if isinstance(value, dict):
@@ -461,6 +509,7 @@ RESERVED_HOST_NAMESPACES = frozenset({
     "kube-public",
     "kube-system",
     "observability",
+    "rule-store",
     "spire",
     "zentrale",
 })
@@ -676,6 +725,15 @@ def layer_schema_supports_schema_pg_rds(schema_path=None):
     return isinstance(kind_enum, list) and "schema-pg-rds" in kind_enum
 
 
+def layer_schema_supports_adapter_pgbouncer(schema_path=None):
+    """True once the pinned workspace layer schema and A9 admission policy admit pgbouncer-enterprise in adapter-<name>."""
+    path = LAYER_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    declared_item = dig(schema, "$defs", "coreAdapterDeclared") or {}
+    props = dig(declared_item, "properties") or {}
+    return isinstance(props, dict) and ("usePgBouncer" in props or "pgbouncer" in props)
+
+
 def layer_schema_supports_gateway_appproject(schema_path=None):
     """True once the pinned layer schema includes installation.budgets (landing alongside AppProject/workspace-gateway,
     which removes Secrets, Jobs, Services, and RBAC in core-gateway from AppProject/workspace-host)."""
@@ -827,6 +885,17 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
     if isinstance(spec.get("netz"), dict) and spec["netz"].get("cni") == "eni":
         out.append(f"{name}: spec.netz.cni eni is not built: it needs infra/cell without the vpc-cni add-on, an IAM role for "
                    "the Cilium operator, the taint node.cilium.io/agent-not-ready and Cilium's ENI values (docs/SPEC.md 4.2)")
+    db_cfg = spec.get("datenbank")
+    if isinstance(db_cfg, dict):
+        if spec.get("typ") == "prod" and db_cfg.get("multiAz") is False:
+            out.append(f"{name}: spec.datenbank.multiAz: false is forbidden when spec.typ is 'prod'")
+        gp3_iops = db_cfg.get("gp3Iops")
+        speicher_gb = db_cfg.get("speicherGb")
+        if isinstance(gp3_iops, int) and not isinstance(gp3_iops, bool):
+            if gp3_iops < 12000 or gp3_iops > 64000:
+                out.append(f"{name}: spec.datenbank.gp3Iops ({gp3_iops}) must be in 12000..64000 for AWS RDS gp3")
+            if isinstance(speicher_gb, int) and not isinstance(speicher_gb, bool) and speicher_gb < 400:
+                out.append(f"{name}: spec.datenbank.gp3Iops ({gp3_iops}) requires spec.datenbank.speicherGb >= 400 (got {speicher_gb})")
     host = dig(spec, "eintritt", "identityHost")
     if host is not None and host != IDENTITY_HOST:
         out.append(f"{name}: spec.eintritt.identityHost {host} is not {IDENTITY_HOST}; the CoreDNS rewrite that would resolve "
@@ -921,7 +990,7 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
             reserved_ns = {
                 "agentgateway-system", "argocd", "cert-manager", "core", "core-gateway", "default",
                 "external-secrets", "karpenter", "kata-system", "kosten", "kube-node-lease",
-                "kube-public", "kube-system", "observability", "spire", "zentrale",
+                "kube-public", "kube-system", "observability", "rule-store", "spire", "zentrale",
             }
             ctrl_ns = dig(spec, "workspaces", "controller", "namespace")
             if isinstance(b_ns, str):
@@ -1471,7 +1540,7 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     )
                 if not in_cluster and m_cfg.get("tls") is False and has_secret:
                     out.append(f"{name}: spec.core.models.{m_key} refuses tls=false with auth.secretName on external host {m_host!r}")
-        if ctrl_ns in ("core", "core-gateway"):
+        if ctrl_ns in ("core", "core-gateway", "rule-store"):
             out.append(f"{name}: spec.workspaces.controller.namespace {ctrl_ns!r} collides with reserved core namespaces")
         adapters = core.get("adapters")
         adapter_chart = core.get("adapterChart")
@@ -1683,6 +1752,103 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                         f"{name}: spec.core.gate.rules.classes[{cls_key!r}] must be >= {min_cls} "
                         "when non-stream schedulers (spec.core.schedulers / spec.core.schedulerChart) are enabled"
                     )
+        # NC-2 (#137): kernel-node compute resources, PgBouncer pool sizing, adapter usePgBouncer, and ruleStore checks.
+        k_res = core.get("resources")
+        if isinstance(k_res, dict):
+            req_cpu = _cpu_millicores(dig(k_res, "requests", "cpu") or "250m")
+            lim_cpu = _cpu_millicores(dig(k_res, "limits", "cpu") or "2")
+            req_mem = _memory_mib(dig(k_res, "requests", "memory") or "512Mi")
+            lim_mem = _memory_mib(dig(k_res, "limits", "memory") or "1Gi")
+            if lim_mem is not None and (lim_mem < 1024 or lim_mem > 2048):
+                out.append(f"{name}: spec.core.resources.limits.memory must be between 1Gi (1024Mi) and 2Gi (2048Mi) (got {dig(k_res, 'limits', 'memory')!r})")
+            if req_mem is not None and lim_mem is not None and req_mem > lim_mem:
+                out.append(f"{name}: spec.core.resources.requests.memory ({dig(k_res, 'requests', 'memory')}) exceeds limits.memory ({dig(k_res, 'limits', 'memory') or '1Gi'})")
+            if req_cpu is not None and lim_cpu is not None and req_cpu > lim_cpu:
+                out.append(f"{name}: spec.core.resources.requests.cpu ({dig(k_res, 'requests', 'cpu')}) exceeds limits.cpu ({dig(k_res, 'limits', 'cpu') or '2'})")
+        pgb = core.get("pgbouncer")
+        pgb_enabled = isinstance(pgb, dict) and pgb.get("enabled") is True
+        rule_store = core.get("ruleStore")
+        adapter_pgb_supported = layer_schema_supports_adapter_pgbouncer()
+        if isinstance(pgb, dict):
+            min_p = pgb.get("minPoolSize", 0)
+            def_p = pgb.get("defaultPoolSize", 16)
+            max_db = pgb.get("maxDbConnections", 32)
+            pgb_rep = pgb.get("replicas", 2)
+            if isinstance(min_p, int) and isinstance(def_p, int) and min_p > def_p:
+                out.append(f"{name}: spec.core.pgbouncer.minPoolSize ({min_p}) must not exceed defaultPoolSize ({def_p})")
+            if isinstance(max_db, int) and isinstance(def_p, int) and max_db < def_p:
+                out.append(f"{name}: spec.core.pgbouncer.maxDbConnections ({max_db}) must be >= defaultPoolSize ({def_p})")
+            if pgb.get("journalSessionPool") is True and not pgb_enabled:
+                out.append(f"{name}: spec.core.pgbouncer.journalSessionPool: true requires spec.core.pgbouncer.enabled: true")
+            if pgb_enabled and isinstance(max_db, int) and isinstance(pgb_rep, int) and isinstance(min_p, int):
+                active_pools = []
+                if any(
+                    isinstance(a, dict)
+                    and a.get("kind") == "schema-pg-rds"
+                    and isinstance(a.get("rds"), dict)
+                    and a["rds"].get("usePgBouncer") is True
+                    for a in (adapters if isinstance(adapters, list) else [])
+                ) and adapter_pgb_supported:
+                    active_pools.append(("pgbouncer-enterprise", 1))
+                if isinstance(rule_store, dict):
+                    active_pools.append(("pgbouncer-rule-store", 13))
+                if pgb.get("journalSessionPool") is True:
+                    active_pools.append(("pgbouncer-journal", 1))
+                for pname, nusers in active_pools:
+                    if min_p * nusers > max_db:
+                        out.append(f"{name}: spec.core.pgbouncer {pname} minPoolSize ({min_p}) * {nusers} users exceeds maxDbConnections ({max_db})")
+                db_klasse = dig(spec, "datenbank", "klasse")
+                rds_max = RDS_CLASS_MAX_CONNECTIONS.get(db_klasse)
+                if active_pools and rds_max is not None:
+                    total_need = len(active_pools) * pgb_rep * max_db + 40
+                    if total_need > rds_max:
+                        out.append(
+                            f"{name}: spec.core.pgbouncer backend cap ({len(active_pools)} pools * {pgb_rep} replicas * "
+                            f"{max_db} maxDbConnections + 40 headroom = {total_need}) exceeds {db_klasse} max_connections (~{rds_max})"
+                        )
+        ent_wave1 = 0
+        ent_wave2 = 0
+        for idx, entry in enumerate(adapters if isinstance(adapters, list) else []):
+            if isinstance(entry, dict) and entry.get("kind") == "schema-pg-rds":
+                rds_cfg = entry.get("rds")
+                if isinstance(rds_cfg, dict):
+                    ent_wave1 = rds_cfg.get("migrationDeadlineSeconds", 240) if isinstance(rds_cfg.get("migrationDeadlineSeconds", 240), int) else 240
+                    if rds_cfg.get("catalogConfigMap"):
+                        ent_wave2 = rds_cfg.get("catalogSyncDeadlineSeconds", 240) if isinstance(rds_cfg.get("catalogSyncDeadlineSeconds", 240), int) else 240
+                    if rds_cfg.get("usePgBouncer") is True:
+                        if not pgb_enabled:
+                            out.append(f"{name}: spec.core.adapters[{idx}].rds.usePgBouncer: true requires spec.core.pgbouncer.enabled: true")
+                        elif not adapter_pgb_supported:
+                            out.append(
+                                f"{name}: spec.core.adapters[{idx}].rds.usePgBouncer: true is refused until the pinned "
+                                "workspace-layer A9 admission policy admits pgbouncer-enterprise in adapter-<name> (Issue #137)"
+                            )
+        if isinstance(rule_store, dict):
+            db_ver = dig(spec, "datenbank", "version")
+            if isinstance(db_ver, str) and re.fullmatch(r"[0-9]+\.[0-9]+", db_ver):
+                if int(db_ver.split(".", 1)[0]) < 18:
+                    out.append(f"{name}: spec.core.ruleStore requires spec.datenbank.version >= 18 (got {db_ver!r})")
+            if rule_store.get("ready") is True:
+                if core.get("kernelReady") is not True:
+                    out.append(f"{name}: spec.core.ruleStore.ready: true requires spec.core.kernelReady: true")
+                out.append(
+                    f"{name}: spec.core.ruleStore.ready: true is refused until upstream nexus-normen catalog_check.py "
+                    "queries RDS-safe pg_catalog.pg_user_mappings instead of superuser-only pg_catalog.pg_user_mapping (Issue #137)"
+                )
+            rs_mig = rule_store.get("migrationDeadlineSeconds", 150)
+            rs_aud = rule_store.get("auditDeadlineSeconds", 60)
+            if isinstance(rs_mig, int) and isinstance(rs_aud, int):
+                if (2 * rs_mig + rs_aud) > 540:
+                    out.append(
+                        f"{name}: spec.core.ruleStore 2*migrationDeadlineSeconds ({rs_mig}) + auditDeadlineSeconds ({rs_aud}) "
+                        "exceeds 540s budget inside Argo CD's 600s sync timeout"
+                    )
+                combined_wave = max(ent_wave1, rs_mig) + max(ent_wave2, rs_mig) + rs_aud
+                if combined_wave > 540:
+                    out.append(
+                        f"{name}: combined enterprise + ruleStore Sync hook wave budget ({combined_wave}s) "
+                        "exceeds 540s budget inside Argo CD's 600s sync timeout"
+                    )
     kosten = spec.get("kosten")
     if isinstance(kosten, dict):
         target_ccy = kosten.get("waehrung", "USD")
@@ -1874,6 +2040,35 @@ def manifest_findings(paths, schema):
                             f"{path.name}: external-secrets/eingabe/{path.name} {section}.core "
                             "must not declare 'adapter-assertion-keys' (owned solely by infra/external-secrets)"
                         )
+            if isinstance(dig(doc, "spec", "core", "ruleStore"), dict):
+                if not isinstance(dig(es_doc, "namensraeume"), dict) or "rule-store" not in es_doc["namensraeume"]:
+                    out.append(
+                        f"{path.name}: external-secrets/eingabe/{path.name} namensraeume must include 'rule-store' "
+                        "when spec.core.ruleStore is declared"
+                    )
+                rs_ueb = dig(es_doc, "uebernahme", "rule-store")
+                rs_ueb_list = rs_ueb if isinstance(rs_ueb, list) else []
+                for db_sec in RULE_STORE_DB_SECRETS:
+                    if db_sec not in rs_ueb_list:
+                        out.append(
+                            f"{path.name}: external-secrets/eingabe/{path.name} uebernahme.rule-store "
+                            f"must include {db_sec!r} when spec.core.ruleStore is declared"
+                        )
+                    for section in ("namensraeume", "erzeugen"):
+                        sec_entry = dig(es_doc, section, "rule-store")
+                        if isinstance(sec_entry, (list, dict)) and db_sec in sec_entry:
+                            out.append(
+                                f"{path.name}: external-secrets/eingabe/{path.name} {section}.rule-store "
+                                f"must not declare {db_sec!r} (owned by PushSecret via uebernahme)"
+                            )
+                for section in ("namensraeume", "uebernahme", "erzeugen"):
+                    sec_entry = dig(es_doc, section, "rule-store")
+                    for owned_sec in ("rule-store-seal-key", "rule-store-t6-seal-key"):
+                        if isinstance(sec_entry, (list, dict)) and owned_sec in sec_entry:
+                            out.append(
+                                f"{path.name}: external-secrets/eingabe/{path.name} {section}.rule-store "
+                                f"must not declare {owned_sec!r} (owned solely by infra/external-secrets)"
+                            )
         if port is not None:
             if port in ports:
                 out.append(f"{path.name}: tunnelPort {port} is also used by {ports[port]}")

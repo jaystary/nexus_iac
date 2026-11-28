@@ -2712,6 +2712,168 @@ class CoreKeys(unittest.TestCase):
             self.assertEqual(proc_exp_on.returncode, 0, proc_exp_on.stdout + proc_exp_on.stderr)
             self.assertEqual(check.main([str(exp_fixture)]), 0)
 
+    def test_nc2_rds_sizing_kernel_resources_pgbouncer_and_rule_store_guards(self):
+        """Issue #137 (NC-2): verify schema + cross-field check.py guards for RDS db.m7g/multiAz/gp3Iops,
+        spec.core.resources (1Gi..2Gi), spec.core.pgbouncer, adapters[].rds.usePgBouncer, and spec.core.ruleStore."""
+        # 1. Production RDS sizing (db.m7g.2xlarge + 500 GiB + multiAz + gp3Iops 16000) passes on prod (non-kernelReady).
+        def prod_rds_ok(spec):
+            spec["typ"] = "prod"
+            spec["datenbank"]["klasse"] = "db.m7g.2xlarge"
+            spec["datenbank"]["speicherGb"] = 500
+            spec["datenbank"]["multiAz"] = True
+            spec["datenbank"]["gp3Iops"] = 16000
+        self.assertEqual(findings(prod_rds_ok), [])
+
+        # prod with multiAz: false is refused by BOTH schema allOf and check.py cross-field guard.
+        def prod_multi_az_false(spec):
+            spec["typ"] = "prod"
+            spec["datenbank"]["multiAz"] = False
+        f_maz = findings(prod_multi_az_false)
+        self.assertTrue(any("allOf" in f for f in f_maz), f_maz)
+        self.assertTrue(any("multiAz: false is forbidden when spec.typ is 'prod'" in f for f in f_maz), f_maz)
+
+        # gp3Iops < 12000 refused by BOTH schema minimum and check.py; gp3Iops requires speicherGb >= 400 (schema dependentSchemas + check.py).
+        def gp3_iops_below_12000(spec):
+            spec["datenbank"]["speicherGb"] = 500
+            spec["datenbank"]["gp3Iops"] = 11999
+        f_low_iops = findings(gp3_iops_below_12000)
+        self.assertTrue(any("12000" in f for f in f_low_iops), f_low_iops)
+
+        def gp3_iops_small_storage(spec):
+            spec["datenbank"]["speicherGb"] = 100
+            spec["datenbank"]["gp3Iops"] = 16000
+        f_small = findings(gp3_iops_small_storage)
+        self.assertTrue(any("speicherGb" in f for f in f_small), f_small)
+        self.assertTrue(any("gp3Iops" in f for f in f_small), f_small)
+
+        # 2. spec.core.resources bounds (1Gi..2Gi, requests <= limits).
+        def resources_ok(spec):
+            spec["core"] = sample_core()
+            spec["core"]["resources"] = {
+                "requests": {"cpu": "500m", "memory": "1Gi"},
+                "limits": {"cpu": "2", "memory": "2Gi"},
+            }
+        self.assertEqual(findings(resources_ok), [])
+
+        def resources_below_1gi(spec):
+            spec["core"] = sample_core()
+            spec["core"]["resources"] = {"limits": {"memory": "512Mi"}}
+        one(self, resources_below_1gi, "between 1Gi")
+
+        def resources_above_2gi(spec):
+            spec["core"] = sample_core()
+            spec["core"]["resources"] = {"limits": {"memory": "4Gi"}}
+        one(self, resources_above_2gi, "between 1Gi")
+
+        def resources_req_exceeds_lim(spec):
+            spec["core"] = sample_core()
+            spec["core"]["resources"] = {
+                "requests": {"memory": "2Gi"},
+                "limits": {"memory": "1Gi"},
+            }
+        one(self, resources_req_exceeds_lim, "exceeds limits.memory")
+
+        # 3. spec.core.pgbouncer + adapters[].rds.usePgBouncer (A9 gated) + RDS max_connections cap guards.
+        def pgb_journal_without_enabled(spec):
+            spec["core"] = sample_core()
+            spec["core"]["pgbouncer"] = {"enabled": False, "journalSessionPool": True}
+        one(self, pgb_journal_without_enabled, "journalSessionPool: true requires spec.core.pgbouncer.enabled: true")
+
+        def pgb_min_gt_default(spec):
+            spec["core"] = sample_core()
+            spec["core"]["pgbouncer"] = {"enabled": True, "defaultPoolSize": 8, "minPoolSize": 16}
+        one(self, pgb_min_gt_default, "minPoolSize")
+
+        layer_pin7 = json.loads((HERE.parent / "installation" / "schema" / "PIN.json").read_text(encoding="utf-8"))["commit"][:7]
+
+        def adapter_use_pgb_without_enabled(spec):
+            spec["core"] = sample_core()
+            spec["core"]["adapterChart"] = {"version": f"0.2.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
+            spec["core"]["adapters"] = [{
+                "name": "enterprise-store",
+                "port": 8443,
+                "kind": "schema-pg-rds",
+                "rds": {
+                    "ready": False,
+                    "usePgBouncer": True,
+                    "image": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "e" * 64},
+                    "schemaConfigMap": "enterprise-schema",
+                },
+            }]
+        one(self, adapter_use_pgb_without_enabled, "usePgBouncer: true requires spec.core.pgbouncer.enabled: true")
+
+        def adapter_use_pgb_refused_by_a9_gate(spec):
+            adapter_use_pgb_without_enabled(spec)
+            spec["datenbank"]["klasse"] = "db.t4g.small"
+            spec["core"]["pgbouncer"] = {"enabled": True}
+        one(self, adapter_use_pgb_refused_by_a9_gate, "A9 admission policy")
+
+        # 4. spec.core.ruleStore guards: PG >= 18, ready refused until pg_user_mappings fix, RDS conn cap, combined wave budget.
+        def rule_store_valid(spec):
+            spec["datenbank"]["klasse"] = "db.t4g.small"
+            spec["core"] = sample_core()
+            spec["core"]["pgbouncer"] = {"enabled": True, "replicas": 2, "journalSessionPool": True}
+            spec["core"]["ruleStore"] = {
+                "ready": False,
+                "image": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "a" * 64},
+                "versionTimelineHashPartitions": 8,
+            }
+        self.assertEqual(findings(rule_store_valid), [])
+
+        def pgb_exceeds_rds_micro_max_conn(spec):
+            rule_store_valid(spec)
+            spec["datenbank"]["klasse"] = "db.t4g.micro"
+        one(self, pgb_exceeds_rds_micro_max_conn, "exceeds db.t4g.micro max_connections")
+
+        def rule_store_pg17(spec):
+            rule_store_valid(spec)
+            spec["datenbank"]["version"] = "17.11"
+        one(self, rule_store_pg17, "spec.datenbank.version >= 18")
+
+        def rule_store_ready_refused_until_upstream_fix(spec):
+            rule_store_valid(spec)
+            spec["core"]["kernelReady"] = True
+            spec["core"]["signer"] = {"kms": True, "key": "kms-node-1", "from": "1970-01-01T00:00:00Z"}
+            spec["core"]["ruleStore"]["ready"] = True
+        one(self, rule_store_ready_refused_until_upstream_fix, "pg_catalog.pg_user_mappings")
+
+        def rule_store_deadline_over_budget(spec):
+            rule_store_valid(spec)
+            spec["core"]["ruleStore"]["migrationDeadlineSeconds"] = 240
+            spec["core"]["ruleStore"]["auditDeadlineSeconds"] = 120
+        f_dl = findings(rule_store_deadline_over_budget)
+        self.assertTrue(any("exceeds 540s budget" in f for f in f_dl), f_dl)
+
+        def combined_enterprise_rule_store_wave_over_budget(spec):
+            rule_store_valid(spec)
+            spec["core"]["adapterChart"] = {"version": f"0.2.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
+            spec["core"]["adapters"] = [{
+                "name": "enterprise-store",
+                "port": 8443,
+                "kind": "schema-pg-rds",
+                "rds": {
+                    "ready": False,
+                    "image": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "e" * 64},
+                    "schemaConfigMap": "enterprise-schema",
+                    "catalogConfigMap": "enterprise-catalog",
+                    "migrationDeadlineSeconds": 240,
+                    "catalogSyncDeadlineSeconds": 240,
+                },
+            }]
+            spec["core"]["ruleStore"]["auditDeadlineSeconds"] = 120
+        one(self, combined_enterprise_rule_store_wave_over_budget, "combined enterprise + ruleStore Sync hook wave budget")
+
+        def reserved_rule_store_ctrl_ns(spec):
+            spec["core"] = sample_core()
+            spec["workspaces"]["controller"]["namespace"] = "rule-store"
+        one(self, reserved_rule_store_ctrl_ns, "collides with reserved core namespaces")
+
+        def reserved_rule_store_adapter(spec):
+            spec["core"] = sample_core()
+            spec["core"]["adapterChart"] = {"version": f"0.2.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
+            spec["core"]["adapters"] = [{"name": "rule-store", "port": 8443}]
+        one(self, reserved_rule_store_adapter, "reserved host namespace")
+
 
 class HarborExample(unittest.TestCase):
     def test_harbor_and_nordwind_pass_together_and_keep_distinct_data_classes(self):

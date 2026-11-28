@@ -37,7 +37,7 @@
 {{- fail "spec.core.simMode: true is refused when derived.kernelSupportsClockMode is false (pinned kernel schema lacks installation.{typ,clockMode})" }}
 {{- end }}
 {{- $ctrlNs := dig "workspaces" "controller" "namespace" "workspace-controller" .Values.spec }}
-{{- if or (eq $ctrlNs "core") (eq $ctrlNs "core-gateway") (hasPrefix "stream-" $ctrlNs) (hasPrefix "adapter-" $ctrlNs) (hasPrefix "scheduler-" $ctrlNs) }}
+{{- if or (eq $ctrlNs "core") (eq $ctrlNs "core-gateway") (eq $ctrlNs "rule-store") (hasPrefix "stream-" $ctrlNs) (hasPrefix "adapter-" $ctrlNs) (hasPrefix "scheduler-" $ctrlNs) }}
 {{- fail (printf "spec.workspaces.controller.namespace %q must not collide with reserved host/stream/adapter/scheduler namespaces" $ctrlNs) }}
 {{- end }}
 {{- range $pathField := list (list "kernelPath" $core.kernelPath) (list "controllerPath" $core.controllerPath) }}
@@ -58,7 +58,7 @@
 {{- if and (gt (len $adapters) 0) (empty $core.adapterChart) }}
 {{- fail "spec.core.adapterChart is required when spec.core.adapters is non-empty" }}
 {{- end }}
-{{- $reservedNamespaces := list "agentgateway-system" "argocd" "cert-manager" "core" "core-gateway" "default" "external-secrets" "karpenter" "kata-system" "kube-node-lease" "kube-public" "kube-system" "observability" "spire" "zentrale" }}
+{{- $reservedNamespaces := list "agentgateway-system" "argocd" "cert-manager" "core" "core-gateway" "default" "external-secrets" "karpenter" "kata-system" "kube-node-lease" "kube-public" "kube-system" "observability" "rule-store" "spire" "zentrale" }}
 {{- $declaredStreams := dig "identity" "streams" (list) .Values.spec }}
 {{- $seenAdapters := dict }}
 {{- $adapterPorts := dict }}
@@ -563,13 +563,65 @@ spec:
           shutdown:
             preStopSeconds: 5
             drainMs: 20000
+{{- /* Compute resources for nexus-kernel-node (Issue #137): default 250m/512Mi -> "2"/1Gi; limits.memory in 1Gi..2Gi. */ -}}
+{{- $res := $core.resources | default dict }}
+{{- $reqCpu := dig "requests" "cpu" "250m" $res | toString }}
+{{- $reqMem := dig "requests" "memory" "512Mi" $res | toString }}
+{{- $limCpu := dig "limits" "cpu" "2" $res | toString }}
+{{- $limMem := dig "limits" "memory" "1Gi" $res | toString }}
+{{- if not (regexMatch "^([1-9][0-9]*m|[1-9][0-9]*(\\.[0-9]{1,3})?)$" $reqCpu) }}
+{{- fail (printf "spec.core.resources.requests.cpu %q must match ^([1-9][0-9]*m|[1-9][0-9]*(\\.[0-9]{1,3})?)$" $reqCpu) }}
+{{- end }}
+{{- if not (regexMatch "^([1-9][0-9]*m|[1-9][0-9]*(\\.[0-9]{1,3})?)$" $limCpu) }}
+{{- fail (printf "spec.core.resources.limits.cpu %q must match ^([1-9][0-9]*m|[1-9][0-9]*(\\.[0-9]{1,3})?)$" $limCpu) }}
+{{- end }}
+{{- $reqCpuMilli := 0 }}
+{{- if hasSuffix "m" $reqCpu }}
+{{- $reqCpuMilli = int (trimSuffix "m" $reqCpu) }}
+{{- else if contains "." $reqCpu }}
+{{- $parts := splitList "." $reqCpu }}
+{{- $frac := index $parts 1 }}
+{{- $scale := ternary 100 (ternary 10 1 (eq (len $frac) 2)) (eq (len $frac) 1) }}
+{{- $reqCpuMilli = add (mul (int (index $parts 0)) 1000) (mul (int $frac) $scale) }}
+{{- else }}
+{{- $reqCpuMilli = mul (int $reqCpu) 1000 }}
+{{- end }}
+{{- $limCpuMilli := 0 }}
+{{- if hasSuffix "m" $limCpu }}
+{{- $limCpuMilli = int (trimSuffix "m" $limCpu) }}
+{{- else if contains "." $limCpu }}
+{{- $parts := splitList "." $limCpu }}
+{{- $frac := index $parts 1 }}
+{{- $scale := ternary 100 (ternary 10 1 (eq (len $frac) 2)) (eq (len $frac) 1) }}
+{{- $limCpuMilli = add (mul (int (index $parts 0)) 1000) (mul (int $frac) $scale) }}
+{{- else }}
+{{- $limCpuMilli = mul (int $limCpu) 1000 }}
+{{- end }}
+{{- if gt $reqCpuMilli $limCpuMilli }}
+{{- fail (printf "spec.core.resources.requests.cpu %q (%dm) exceeds limits.cpu %q (%dm)" $reqCpu $reqCpuMilli $limCpu $limCpuMilli) }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]*(Mi|Gi)$" $reqMem) }}
+{{- fail (printf "spec.core.resources.requests.memory %q must match ^[1-9][0-9]*(Mi|Gi)$" $reqMem) }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]*(Mi|Gi)$" $limMem) }}
+{{- fail (printf "spec.core.resources.limits.memory %q must match ^[1-9][0-9]*(Mi|Gi)$" $limMem) }}
+{{- end }}
+{{- $reqMemMib := ternary (mul (int (trimSuffix "Gi" $reqMem)) 1024) (int (trimSuffix "Mi" $reqMem)) (hasSuffix "Gi" $reqMem) }}
+{{- $limMemMib := ternary (mul (int (trimSuffix "Gi" $limMem)) 1024) (int (trimSuffix "Mi" $limMem)) (hasSuffix "Gi" $limMem) }}
+{{- if or (lt $limMemMib 1024) (gt $limMemMib 2048) }}
+{{- fail (printf "spec.core.resources.limits.memory %q (%dMi) must be between 1Gi (1024Mi) and 2Gi (2048Mi)" $limMem $limMemMib) }}
+{{- end }}
+{{- if gt $reqMemMib $limMemMib }}
+{{- fail (printf "spec.core.resources.requests.memory %q (%dMi) exceeds limits.memory %q (%dMi)" $reqMem $reqMemMib $limMem $limMemMib) }}
+{{- end }}
+{{- $pgbJournalEnabled := and (eq (dig "pgbouncer" "enabled" false $core) true) (eq (dig "pgbouncer" "journalSessionPool" false $core) true) }}
           resources:
             requests:
-              cpu: 100m
-              memory: 128Mi
+              cpu: {{ $reqCpu | quote }}
+              memory: {{ $reqMem | quote }}
             limits:
-              cpu: 500m
-              memory: 256Mi
+              cpu: {{ $limCpu | quote }}
+              memory: {{ $limMem | quote }}
           # Native pod placement (nexus_v2#248, docs/SPEC.md 4.1): places node pods and migration Job on system-ondemand
           # and spreads node replicas one per system node without a MutatingAdmissionPolicy.
           nodeSelector:
@@ -759,6 +811,16 @@ spec:
                 ports:
                   - protocol: TCP
                     port: 5432
+              {{- if $pgbJournalEnabled }}
+              - to:
+                  - podSelector:
+                      matchLabels:
+                        app.kubernetes.io/name: pgbouncer-journal
+                        app.kubernetes.io/component: pooler
+                ports:
+                  - protocol: TCP
+                    port: 6432
+              {{- end }}
             dns:
               - to:
                   - ipBlock:

@@ -305,6 +305,68 @@ class Render(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 render_values(bad_prefix)
 
+    def test_rule_store_db_enabled_bootstraps_15_logins_and_btree_gist_in_zentrale_hooks(self):
+        kern_sql = (ROOT / "infra" / "datenbank" / "bootstrap-kern.sql").read_text(encoding="utf-8")
+        rs_sql = (ROOT / "infra" / "datenbank" / "bootstrap-rule-store.sql").read_text(encoding="utf-8")
+        rs_roles = (
+            ("datenbank-rollen-rule-store-migrator", "rule-store-migrator-db"),
+            ("datenbank-rollen-rule-store-auditor", "rule-store-auditor-db"),
+            ("datenbank-rollen-rs-writer", "rs-writer-db"),
+            ("datenbank-rollen-rs-reader", "rs-reader-db"),
+            ("datenbank-rollen-rs-idp-sync", "rs-idp-sync-db"),
+            ("datenbank-rollen-rs-declass", "rs-declass-db"),
+            ("datenbank-rollen-t6-rs-writer", "t6-rs-writer-db"),
+            ("datenbank-rollen-t6-rs-reader", "t6-rs-reader-db"),
+            ("datenbank-rollen-t6-declass", "t6-declass-db"),
+            ("datenbank-rollen-vertrag-writer", "vertrag-writer-db"),
+            ("datenbank-rollen-vertrag-reader", "vertrag-reader-db"),
+            ("datenbank-rollen-receipt-registrar", "receipt-registrar-db"),
+            ("datenbank-rollen-cohort-publisher", "cohort-publisher-db"),
+            ("datenbank-rollen-gate-batch-prover", "gate-batch-prover-db"),
+            ("datenbank-rollen-audit-verifikator", "audit-verifikator-db"),
+        )
+        for name, docs in self.docs.items():
+            standalone_text = "\n---\n".join(docs)
+            self.assertNotIn("datenbank-rollen-rule-store-migrator", standalone_text, name)
+            self.assertNotIn("bootstrap-rule-store.sql", standalone_text, name)
+
+            v_rs = values(name)
+            v_rs["coreEnabled"] = True
+            v_rs["ruleStoreDbEnabled"] = True
+            v_rs["datenbank"] = dict(
+                v_rs["datenbank"],
+                kernRollenSQL=kern_sql,
+                kernSecretPraefix=f"fabrik/{v_rs['factory']}/{name}/core",
+                ruleStoreRollenSQL=rs_sql,
+                ruleStoreSecretPraefix=f"fabrik/{v_rs['factory']}/{name}/rule-store",
+            )
+            with_rs = render_values(v_rs)
+            for es_name, key_suffix in rs_roles:
+                es = [d for d in with_rs if kind_name(d) == ("ExternalSecret", es_name)]
+                self.assertEqual(len(es), 1, (name, es_name))
+                self.assertIn("helm.sh/hook: pre-install,pre-upgrade", es[0])
+                self.assertIn("hook-succeeded,hook-failed", es[0])
+                self.assertIn("creationPolicy: Owner", es[0])
+                self.assertIn("deletionPolicy: Delete", es[0])
+                self.assertIn(f"fabrik/{v_rs['factory']}/{name}/rule-store/{key_suffix}", es[0])
+            # Managed NOLOGIN owner roles must NEVER have an ExternalSecret.
+            rendered_all = "\n---\n".join(with_rs)
+            for nologin_es in ("datenbank-rollen-rule-store-owner", "datenbank-rollen-siegel-rs-eigner", "datenbank-rollen-vertrag-owner"):
+                self.assertNotIn(nologin_es, rendered_all, name)
+            jobs = [d for d in with_rs if kind_name(d)[0] == "Job" and kind_name(d)[1].startswith("datenbank-rollen-")]
+            self.assertEqual(len(jobs), 1, name)
+            self.assertIn("bootstrap-rule-store.sql", jobs[0])
+            self.assertIn(":5432:rule_store:", jobs[0])
+            cms = [d for d in with_rs if kind_name(d)[0] == "ConfigMap" and kind_name(d)[1] == kind_name(jobs[0])[1]]
+            self.assertEqual(len(cms), 1, name)
+            self.assertIn("bootstrap-rule-store.sql:", cms[0])
+
+            # Negative: ruleStoreDbEnabled without coreEnabled or with non-rule-store prefix fails closed.
+            with self.assertRaises(AssertionError):
+                render_values(dict(v_rs, coreEnabled=False))
+            with self.assertRaises(AssertionError):
+                render_values(dict(v_rs, datenbank=dict(v_rs["datenbank"], ruleStoreSecretPraefix=f"fabrik/{v_rs['factory']}/{name}/core")))
+
     def test_argo_cd_reads_the_declaration_repository_with_its_token(self):
         for name, docs in self.docs.items():
             es = [d for d in docs if kind_name(d) == ("ExternalSecret", "deklaration-repo")]

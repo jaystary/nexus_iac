@@ -3730,6 +3730,240 @@ class CoreHostChartTest(unittest.TestCase):
                 out = subprocess.check_output([tofu_bin, "output", "-json", "res"], cwd=hcl_dir, env=tf_env, text=True)
                 self.assertEqual(json.loads(out), want, label)
 
+    def test_nc2_kernel_resources_pgbouncer_and_rule_store_rendering_and_guards(self):
+        """Issue #137 (NC-2): verify default lifted kernel-node resources (250m/512Mi, limits 2/1Gi), configurable
+        spec.core.resources (1Gi..2Gi), namespace-local PgBouncer 1.26.0 (tx pools for enterprise & rule-store,
+        session pool for core journal with LISTEN/NOTIFY), rds.usePgBouncer routing, and unified PG18 rule_store
+        ESO + 14 PushSecrets + 2 KMS seal keys + 3 ordered Sync hook Jobs + fail-closed guards."""
+        # 1. Default core-golden.yaml lifts kernel-node resources to 250m/512Mi requests and 2/1Gi limits.
+        k_vals = kernel_values(self.core_by_id[("Application", "argocd", "kernel")])
+        self.assertEqual(
+            k_vals["resources"],
+            {"requests": {"cpu": "250m", "memory": "512Mi"}, "limits": {"cpu": "2", "memory": "1Gi"}},
+        )
+
+        # 2. Pass-1 bootstrap safety (rueck.pgbouncer*Ca are placeholders): poolers render, while client URLs stay on
+        #    direct RDS :5432 and binding-adapter keeps RDS egress (zero two-apply TLS window); also confirms A9 gate
+        #    suppresses pgbouncer-enterprise at current layer pin (derived.layerSupportsAdapterPgBouncer unset).
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        layer_pin7 = json.loads((ROOT / "infra/installation/schema/PIN.json").read_text(encoding="utf-8"))["commit"][:7]
+        ov = copy.deepcopy(base_core)
+        ov["spec"]["datenbank"] = {"klasse": "db.m7g.large", "version": "18.6", "speicherGb": 400}
+        ov["spec"]["core"]["resources"] = {
+            "requests": {"cpu": "500m", "memory": "1Gi"},
+            "limits": {"cpu": "2", "memory": "2Gi"},
+        }
+        ov["spec"]["core"]["adapterChart"] = {"version": f"0.2.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
+        ov["spec"]["core"]["adapters"] = [{
+            "name": "enterprise-store",
+            "port": 8443,
+            "kind": "schema-pg-rds",
+            "rds": {
+                "ready": True,
+                "usePgBouncer": False,
+                "image": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "e" * 64},
+                "schemaConfigMap": "enterprise-schema",
+            },
+        }]
+        ov["spec"]["core"]["pgbouncer"] = {
+            "enabled": True,
+            "replicas": 2,
+            "maxClientConn": 1000,
+            "defaultPoolSize": 24,
+            "maxDbConnections": 48,
+            "journalSessionPool": True,
+        }
+        ov["spec"]["core"]["ruleStore"] = {
+            "ready": False,
+            "image": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "f" * 64},
+            "versionTimelineHashPartitions": 8,
+            "bundleRevision": "2026-11-28-r1",
+        }
+        ov["rueck"]["pgbouncerRuleStoreCa"] = "<<rueck:pgbouncerRuleStoreCa>>"
+        ov["rueck"]["pgbouncerJournalCa"] = "<<rueck:pgbouncerJournalCa>>"
+
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump(ov, f)
+            f.flush()
+            docs_p1 = render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name)
+        m_p1 = by_id(docs_p1)
+        self.assertNotIn(("Deployment", "adapter-enterprise-store", "pgbouncer-enterprise"), m_p1)
+        self.assertIn(("Deployment", "rule-store", "pgbouncer-rule-store"), m_p1)
+        self.assertIn(("Deployment", "core", "pgbouncer-journal"), m_p1)
+        # Before CA harvest (Pass 1), client URLs MUST stay on direct RDS :5432.
+        self.assertIn(":5432/kern", m_p1[("ExternalSecret", "core", "kern-node-db")]["spec"]["target"]["template"]["data"]["url"])
+        self.assertIn(":5432/rule_store?sslmode=verify-full", m_p1[("ExternalSecret", "rule-store", "rs-writer-db")]["spec"]["target"]["template"]["data"]["url"])
+
+        # 3. Pass-2 active overlay (simulating future layer A9 admission + RDS-safe audit pin + harvested PgBouncer CAs).
+        ov2 = copy.deepcopy(ov)
+        ov2["derived"] = {"layerSupportsAdapterPgBouncer": True, "ruleStoreAuditRdsSafe": True}
+        ov2["spec"]["core"]["adapters"][0]["rds"]["usePgBouncer"] = True
+        ov2["spec"]["core"]["ruleStore"]["ready"] = True
+        ov2["rueck"]["pgbouncerEnterpriseCa"] = "-----BEGIN CERTIFICATE-----\nUEdCRU5U\n-----END CERTIFICATE-----\n"
+        ov2["rueck"]["pgbouncerRuleStoreCa"] = "-----BEGIN CERTIFICATE-----\nUEdCUlM=\n-----END CERTIFICATE-----\n"
+        ov2["rueck"]["pgbouncerJournalCa"] = "-----BEGIN CERTIFICATE-----\nUEdCSlJO\n-----END CERTIFICATE-----\n"
+
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump(ov2, f)
+            f.flush()
+            docs = render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name)
+        m = by_id(docs)
+
+        # Kernel resources updated to 2Gi & egress.database matches exact pgbouncer-journal pod labels (name + component: pooler).
+        kv = kernel_values(m[("Application", "argocd", "kernel")])
+        self.assertEqual(kv["resources"]["limits"]["memory"], "2Gi")
+        pgb_j_labels = m[("Deployment", "core", "pgbouncer-journal")]["spec"]["template"]["metadata"]["labels"]
+        self.assertTrue(
+            any(
+                e.get("to")
+                and e["to"][0].get("podSelector", {}).get("matchLabels") == {
+                    "app.kubernetes.io/name": "pgbouncer-journal",
+                    "app.kubernetes.io/component": "pooler",
+                }
+                and all(pgb_j_labels.get(k) == v for k, v in e["to"][0]["podSelector"]["matchLabels"].items())
+                for e in kv["egress"]["database"]
+            ),
+            kv["egress"]["database"],
+        )
+        self.assertIn("pgbouncer-journal.core.svc.cluster.local:6432/kern", m[("ExternalSecret", "core", "kern-node-db")]["spec"]["target"]["template"]["data"]["url"])
+        self.assertIn(":5432/kern", m[("ExternalSecret", "core", "kern-migration-db")]["spec"]["target"]["template"]["data"]["url"])
+        self.assertIn("UEdCSlJO", m[("Secret", "core", "kern-db-ca")]["stringData"]["ca.pem"])
+
+        # enterprise-api-db routes through pgbouncer-enterprise:6432 while owner/catalog-writer stay direct :5432; A9 labels present!
+        self.assertIn(
+            "pgbouncer-enterprise.adapter-enterprise-store.svc.cluster.local:6432/enterprise?sslmode=verify-full",
+            m[("ExternalSecret", "adapter-enterprise-store", "enterprise-api-db")]["spec"]["target"]["template"]["data"]["url"],
+        )
+        self.assertIn(":5432/enterprise?sslmode=verify-full", m[("ExternalSecret", "adapter-enterprise-store", "enterprise-owner-db")]["spec"]["target"]["template"]["data"]["url"])
+        self.assertIn(":5432/enterprise?sslmode=verify-full", m[("ExternalSecret", "adapter-enterprise-store", "catalog-writer-db")]["spec"]["target"]["template"]["data"]["url"])
+        ent_eg = m[("CiliumNetworkPolicy", "adapter-enterprise-store", "enterprise-pgbouncer-client-egress")]
+        self.assertEqual(ent_eg["metadata"]["annotations"]["argocd.argoproj.io/sync-options"], "Prune=true")
+        self.assertEqual(ent_eg["spec"]["egress"][0]["toEndpoints"][0]["matchLabels"]["k8s:app.kubernetes.io/component"], "pooler")
+        self.assertNotIn("binding-adapter", m[("CiliumNetworkPolicy", "adapter-enterprise-store", "enterprise-rds-egress")]["spec"]["endpointSelector"]["matchExpressions"][0]["values"])
+        self.assertIn("UEdCRU5U", m[("ConfigMap", "adapter-enterprise-store", "enterprise-rds-ca")]["data"]["ca.pem"])
+        ent_dep = m[("Deployment", "adapter-enterprise-store", "pgbouncer-enterprise")]
+        self.assertEqual(ent_dep["spec"]["template"]["spec"]["priorityClassName"], "workspace-binding-adapter")
+        self.assertEqual(ent_dep["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/instance"], "enterprise-store")
+
+        # All 3 namespace-local PgBouncer Deployments: zero forced user=, CA nameConstraints contain every leaf SAN,
+        # SIGHUP cert-reload supervisor, scaled memory limit, server_reset_query_always, max_db_connections, Prune=true on SA/NP/CNP!
+        for pgb_ns, pgb_name, want_mode, want_db, want_reset_always, forbidden_secrets in (
+            ("adapter-enterprise-store", "pgbouncer-enterprise", "pool_mode = transaction", "enterprise", "server_reset_query_always = 1", ("enterprise-owner-db",)),
+            ("rule-store", "pgbouncer-rule-store", "pool_mode = transaction", "rule_store", "server_reset_query_always = 1", ("rule-store-migrator-db", "rule-store-auditor-db")),
+            ("core", "pgbouncer-journal", "pool_mode = session", "kern", "server_reset_query_always = 0", ("kern-migration-db",)),
+        ):
+            dep = m[("Deployment", pgb_ns, pgb_name)]
+            pspec = dep["spec"]["template"]["spec"]
+            self.assertEqual(pspec["nodeSelector"], {"eks.amazonaws.com/nodegroup": "system-ondemand"})
+            self.assertIs(pspec["automountServiceAccountToken"], False)
+            self.assertEqual(pspec["securityContext"]["runAsUser"], 998)
+            self.assertEqual(pspec["securityContext"]["runAsGroup"], 996)
+            init_cmd = "\n".join(pspec["initContainers"][0]["command"])
+            self.assertIn(want_mode, init_cmd)
+            self.assertIn(f"{want_db} = host=", init_cmd)
+            # M1 security invariant: NO [databases] entry may ever force user=<role>.
+            self.assertNotRegex(init_cmd, r"(?m)^\s*\w+\s*=\s*host=.*\buser=")
+            self.assertIn("auth_type = scram-sha-256", init_cmd)
+            self.assertIn("admin_users =", init_cmd)
+            self.assertIn("stats_users =", init_cmd)
+            self.assertIn("client_tls_protocols = tlsv1.3", init_cmd)
+            self.assertIn("server_tls_sslmode = verify-full", init_cmd)
+            self.assertIn("server_tls_protocols = tlsv1.3", init_cmd)
+            self.assertIn("default_pool_size = 24", init_cmd)
+            self.assertIn("max_db_connections = 48", init_cmd)
+            self.assertIn("max_user_connections = 28", init_cmd)
+            self.assertIn(want_reset_always, init_cmd)
+            self.assertIn("max_prepared_statements = 0", init_cmd)
+            # M6: live SIGHUP reload on cert-manager renewal + S11: scaled memory limit (maxClientConn=1000 -> 164Mi).
+            pgb_cmd = "\n".join(pspec["containers"][0]["command"])
+            self.assertIn("kill -HUP", pgb_cmd)
+            self.assertIn("/etc/pgbouncer/tls/tls.crt", pgb_cmd)
+            self.assertEqual(pspec["containers"][0]["resources"]["limits"]["memory"], "164Mi")
+            vol_secrets = {v["secret"]["secretName"] for v in pspec["volumes"] if "secret" in v}
+            for fs in forbidden_secrets:
+                self.assertNotIn(fs, vol_secrets)
+            # M2: EVERY leaf dnsName MUST fall strictly within its CA's critical nameConstraints.permitted.dnsDomains.
+            ca_cert = m[("Certificate", pgb_ns, f"{pgb_name}-ca")]
+            leaf_cert = m[("Certificate", pgb_ns, f"{pgb_name}-tls")]
+            permitted = ca_cert["spec"]["nameConstraints"]["permitted"]["dnsDomains"]
+            self.assertEqual(leaf_cert["spec"]["dnsNames"], [f"{pgb_name}.{pgb_ns}.svc.cluster.local"])
+            for san in leaf_cert["spec"]["dnsNames"]:
+                self.assertTrue(
+                    any(san == dom or san.endswith("." + dom) for dom in permitted),
+                    f"SAN {san!r} outside CA permitted dnsDomains {permitted!r}",
+                )
+            self.assertIn(("PodDisruptionBudget", pgb_ns, pgb_name), m)
+            self.assertIn(("Service", pgb_ns, pgb_name), m)
+            self.assertEqual(m[("ServiceAccount", pgb_ns, pgb_name)]["metadata"]["annotations"]["argocd.argoproj.io/sync-options"], "Prune=true")
+            self.assertEqual(m[("NetworkPolicy", pgb_ns, f"{pgb_name}-ingress")]["metadata"]["annotations"]["argocd.argoproj.io/sync-options"], "Prune=true")
+            self.assertEqual(m[("CiliumNetworkPolicy", pgb_ns, f"{pgb_name}-rds-egress")]["metadata"]["annotations"]["argocd.argoproj.io/sync-options"], "Prune=true")
+            self.assertNotIn("UEdC", m[("ConfigMap", pgb_ns, f"{pgb_name}-rds-ca")]["data"]["ca.pem"])
+
+        # rule-store namespace, VAP guard (S5), 15 PushSecrets (S4), 2 KMS seal keys, separate pgbouncer-ca.pem,
+        # runtime logins -> pgbouncer-rule-store:6432/rule_store (M1), migrator & auditor -> direct :5432,
+        # and 3 ordered Argo CD Sync hook Jobs (waves 1 -> 2 -> 3) with explicit roles (S6) & rule_store_auditor (S4)!
+        rs_ns = m[("Namespace", None, "rule-store")]
+        self.assertEqual(rs_ns["metadata"]["labels"]["pod-security.kubernetes.io/enforce"], "restricted")
+        self.assertIn(("ValidatingAdmissionPolicy", None, "rule-store-migrator-secret-guard"), m)
+        self.assertIn(("ValidatingAdmissionPolicyBinding", None, "rule-store-migrator-secret-guard"), m)
+        rs_pushes = [d for d in docs if d["kind"] == "PushSecret" and d["metadata"].get("namespace") == "rule-store"]
+        self.assertEqual(len(rs_pushes), 15)
+        self.assertIn(("ExternalSecret", "rule-store", "rule-store-seal-key"), m)
+        self.assertIn(("ExternalSecret", "rule-store", "rule-store-t6-seal-key"), m)
+        self.assertNotIn("UEdCUlM=", m[("ConfigMap", "rule-store", "rule-store-rds-ca")]["data"]["ca.pem"])
+        self.assertIn("UEdCUlM=", m[("ConfigMap", "rule-store", "rule-store-rds-ca")]["data"]["pgbouncer-ca.pem"])
+        self.assertIn(":5432/rule_store?sslmode=verify-full", m[("ExternalSecret", "rule-store", "rule-store-migrator-db")]["spec"]["target"]["template"]["data"]["url"])
+        self.assertIn(":5432/rule_store?sslmode=verify-full", m[("ExternalSecret", "rule-store", "rule-store-auditor-db")]["spec"]["target"]["template"]["data"]["url"])
+        self.assertIn(
+            "pgbouncer-rule-store.rule-store.svc.cluster.local:6432/rule_store?sslmode=verify-full",
+            m[("ExternalSecret", "rule-store", "rs-writer-db")]["spec"]["target"]["template"]["data"]["url"],
+        )
+        self.assertEqual(
+            m[("CiliumNetworkPolicy", "rule-store", "rule-store-pgbouncer-client-egress")]["spec"]["egress"][0]["toEndpoints"][0]["matchLabels"]["k8s:app.kubernetes.io/component"],
+            "pooler",
+        )
+        for job_name, want_wave, want_secret, want_snippets in (
+            ("rule-store-slice1-ddl", "1", "rule-store-migrator-db", ('seal_owner_role="siegel_rs_eigner"', 'owner_role="rule_store_owner"')),
+            ("rule-store-t6-ddl", "2", "rule-store-migrator-db", ('enterprise_owner_role="vertrag_owner"', 'rule_store_owner_role="rule_store_t6_owner"', 'seal_owner_role="siegel_t6_eigner"')),
+            ("rule-store-catalog-audit", "3", "rule-store-auditor-db", ("audit_combined_live_database", 'declared_admins=("rdsadmin", "rdsrepladmin", "fabrik_admin", "rule_store_migrator")', 'seal_owner_role="siegel_t6_eigner"')),
+        ):
+            job = m[("Job", "rule-store", job_name)]
+            anns = job["metadata"]["annotations"]
+            self.assertEqual(anns["argocd.argoproj.io/hook"], "Sync")
+            self.assertEqual(anns["argocd.argoproj.io/sync-wave"], want_wave)
+            self.assertEqual(anns["fabrik.example.org/migration-revision"], m[("ConfigMap", "rule-store", "rule-store-rds-ca")]["metadata"]["annotations"]["fabrik.example.org/migration-revision"])
+            self.assertEqual(job["spec"]["template"]["spec"]["containers"][0]["env"][0]["valueFrom"]["secretKeyRef"]["name"], want_secret)
+            cmd = "\n".join(job["spec"]["template"]["spec"]["containers"][0]["command"])
+            for sn in want_snippets:
+                self.assertIn(sn, cmd)
+            self.assertNotIn('"postgres"', cmd)
+            self.assertIn('ssl_mode="verify-full"', cmd)
+
+        # 4. Template fail-closed guards under --skip-schema-validation.
+        for neg_label, mutate, want_err in (
+            ("resources-limit-too-low", lambda c: c["spec"]["core"].update(resources={"limits": {"memory": "512Mi"}}), "between 1Gi"),
+            ("resources-cpu-req-gt-lim", lambda c: c["spec"]["core"].update(resources={"requests": {"cpu": "3"}, "limits": {"cpu": "2"}}), "exceeds limits.cpu"),
+            ("pgb-journal-without-enabled", lambda c: c["spec"]["core"].update(pgbouncer={"enabled": False, "journalSessionPool": True}), "requires spec.core.pgbouncer.enabled: true"),
+            ("pgb-exceeds-rds-max-conn", lambda c: c["spec"]["datenbank"].update(klasse="db.t4g.micro"), "exceeds db.t4g.micro max_connections"),
+            ("adapter-pgb-without-a9", lambda c: c["derived"].update(layerSupportsAdapterPgBouncer=False), "A9 admission policy"),
+            ("rule-store-ready-without-rds-safe-pin", lambda c: c["derived"].update(ruleStoreAuditRdsSafe=False), "pg_catalog.pg_user_mappings"),
+            ("rule-store-ready-without-kernel", lambda c: c["spec"]["core"].update(kernelReady=False), "requires spec.core.kernelReady: true"),
+            ("rule-store-deadline-budget", lambda c: c["spec"]["core"]["ruleStore"].update(migrationDeadlineSeconds=240, auditDeadlineSeconds=120), "exceeds 540s budget"),
+            ("combined-wave-budget", lambda c: (c["spec"]["core"]["adapters"][0]["rds"].update(catalogConfigMap="enterprise-catalog", migrationDeadlineSeconds=240, catalogSyncDeadlineSeconds=240), c["spec"]["core"]["ruleStore"].update(auditDeadlineSeconds=120)), "combined enterprise + ruleStore"),
+        ):
+            bad = copy.deepcopy(ov2)
+            mutate(bad)
+            with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+                yaml.safe_dump(bad, f)
+                f.flush()
+                proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", f.name],
+                    capture_output=True, text=True, check=False,
+                )
+            self.assertNotEqual(proc.returncode, 0, f"expected refusal for {neg_label}")
+            self.assertIn(want_err, proc.stdout + proc.stderr, neg_label)
+
 
 if __name__ == "__main__":
     unittest.main()

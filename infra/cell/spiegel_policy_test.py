@@ -277,7 +277,7 @@ class SpiegelPolicyAndIsolationGuard(unittest.TestCase):
                 want_push = [f"{ecr_prefix}{r}" for r in expected_repos]
                 for r in want_push:
                     self.assertNotIn("paket/", r)
-                    for own in ("nexus-workspaces", "nexus-v2", "nexus-iac"):
+                    for own in ("nexus-workspaces", "nexus-v2", "nexus-iac", "nexus-normen"):
                         self.assertNotIn(f"spiegel/{own}", r)
                     self.assertFalse(r.endswith("*"))
 
@@ -354,7 +354,7 @@ class SpiegelPolicyAndIsolationGuard(unittest.TestCase):
                         {
                             "Effect": "Deny",
                             "Action": EXPECTED_ECR_ACTIONS,
-                            "Resource": [f"{ecr_prefix}spiegel/{own}/*" for own in ("nexus-workspaces", "nexus-v2", "nexus-iac")],
+                            "Resource": [f"{ecr_prefix}spiegel/{own}/*" for own in ("nexus-workspaces", "nexus-v2", "nexus-iac", "nexus-normen")],
                         },
                     ],
                 )

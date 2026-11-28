@@ -42,6 +42,8 @@ REVOKE ALL ON DATABASE enterprise FROM PUBLIC;
 GRANT CONNECT ON DATABASE enterprise TO enterprise_api, catalog_writer;
 
 -- Revoke any drifted cross-database CONNECT privileges on sibling logical databases when present.
+-- rule_store revokes enterprise roles on its own database in bootstrap-rule-store.sql (since fabrik_admin
+-- revokes its temporary rule_store_owner membership immediately after creating rule_store).
 SELECT format('REVOKE CONNECT ON DATABASE %I FROM enterprise_owner, enterprise_api, catalog_writer, siegel_eigner', datname)
   FROM pg_database
   WHERE datname IN ('kern', 'keycloak', 'forgejo') \gexec
@@ -117,7 +119,7 @@ BEGIN
            SELECT 1
            FROM pg_database d
            CROSS JOIN unnest(ARRAY['enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner']) AS r(rolname)
-           WHERE d.datname IN ('kern', 'keycloak', 'forgejo')
+           WHERE d.datname IN ('kern', 'keycloak', 'forgejo', 'rule_store')
              AND has_database_privilege(r.rolname, d.datname, 'CONNECT')
        )
        OR has_schema_privilege('public', 'public', 'CREATE')

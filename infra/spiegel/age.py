@@ -77,6 +77,8 @@ IMAGE_RELEASES = {
     "ghcr.io/spiffe/spiffe-helper:0.12.3@sha256:58f28329f6be32ab5a80248931845157d858f0aebdf7e462217a43f019e3452f": "2026-10-28T03:54:12.688825456Z",
     # Issue #59, connect page oauth2-proxy sidecar: multi-arch index (amd64+arm64), linux/arm64 creation instant read on 2026-11-25.
     "quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048": "2026-11-05T15:20:02.381672788Z",
+    # Issue #137, PgBouncer 1.26.0 connection pooler: multi-arch index (amd64+arm64), linux/arm64 creation instant read on 2026-11-28.
+    "ghcr.io/cloudnative-pg/pgbouncer:1.26.0@sha256:5487ee7b54a5cf4a9ca3cef21654ac1c9f0b3964f8e6023e82744803cda4079d": "2026-10-19T07:55:44.794742471Z",
 }
 
 

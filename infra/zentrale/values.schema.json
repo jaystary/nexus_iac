@@ -258,6 +258,11 @@
       "default": false,
       "description": "true when a spec.core.adapters entry declares kind: schema-pg-rds: bootstraps logical RDS database enterprise (with btree_gist) and least-privilege roles enterprise_owner, enterprise_api, catalog_writer, and NOLOGIN siegel_eigner in datenbank-rollen (SPEC 4.11, 6.7, Issue #119)."
     },
+    "ruleStoreDbEnabled": {
+      "type": "boolean",
+      "default": false,
+      "description": "true when spec.core.ruleStore is declared: bootstraps unified logical RDS database rule_store (Slice 1 + Track 6 with btree_gist) and strictly non-colliding disjoint roles in datenbank-rollen (SPEC 4.11, 6.7, Issue #137)."
+    },
     "datenbank": {
       "type": "object",
       "additionalProperties": false,
@@ -311,6 +316,17 @@
           "default": "",
           "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/adapter-[a-z]([a-z0-9-]{0,30}[a-z0-9])?)?$",
           "description": "Secrets Manager prefix fabrik/<factory>/<installation>/adapter-<name> for enterprise-owner-db, enterprise-api-db, and catalog-writer-db when enterpriseDbEnabled is true; empty otherwise."
+        },
+        "ruleStoreRollenSQL": {
+          "type": "string",
+          "default": "",
+          "description": "infra/datenbank/bootstrap-rule-store.sql when ruleStoreDbEnabled is true; empty otherwise."
+        },
+        "ruleStoreSecretPraefix": {
+          "type": "string",
+          "default": "",
+          "pattern": "^(fabrik/[a-z0-9-]+/[a-z0-9-]+/rule-store)?$",
+          "description": "Secrets Manager prefix fabrik/<factory>/<installation>/rule-store for the 15 rule_store login role credentials when ruleStoreDbEnabled is true; empty otherwise."
         }
       }
     },

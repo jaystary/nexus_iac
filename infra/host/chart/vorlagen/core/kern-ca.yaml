@@ -50,6 +50,10 @@ data:
 {{ (.Values.rueck.s3Ca | default "<<rueck:s3Ca>>") | trim | indent 4 }}
 ---
 # Public AWS RDS CA certificates only (no private keys or credentials); nexus_v2 kernel/deploy requires Secret volume for secrets.databaseCa.
+# When spec.core.pgbouncer.journalSessionPool is true and cert-manager has issued pgbouncer-journal-tls, also appends
+# the public installation-local PgBouncer CA certificate (read from CertificateRequest status, zero private keys).
+{{- $pgbJournalCa := .Values.rueck.pgbouncerJournalCa | default "" }}
+{{- $hasPgbJournalCa := and (not (empty $pgbJournalCa)) (not (contains "<<rueck:" $pgbJournalCa)) }}
 apiVersion: v1
 kind: Secret
 metadata:
@@ -65,4 +69,7 @@ type: Opaque
 stringData:
   ca.pem: |
 {{ (.Values.rueck.rdsCa | default "<<rueck:rdsCa>>") | trim | indent 4 }}
+{{- if $hasPgbJournalCa }}
+{{ $pgbJournalCa | trim | indent 4 }}
+{{- end }}
 {{- end }}

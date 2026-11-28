@@ -30,11 +30,37 @@
 {{- $enterprisePrefix = required "datenbank.enterpriseSecretPraefix is fabrik/<factory>/<installation>/adapter-<name> when enterpriseDbEnabled is true" $d.enterpriseSecretPraefix }}
 {{- if not (regexMatch "^fabrik/[a-z0-9-]+/[a-z0-9-]+/adapter-[a-z]([a-z0-9-]{0,30}[a-z0-9])?$" $enterprisePrefix) }}{{ fail "datenbank.enterpriseSecretPraefix must match fabrik/<factory>/<installation>/adapter-<name> (namespace <= 40 chars)" }}{{- end }}
 {{- end }}
+{{- $ruleStoreSql := "" }}
+{{- $ruleStorePrefix := "" }}
+{{- $ruleStoreEntries := list
+      (dict "name" "rule-store-migrator" "leaf" "rule-store-migrator-db")
+      (dict "name" "rule-store-auditor" "leaf" "rule-store-auditor-db")
+      (dict "name" "rs-writer" "leaf" "rs-writer-db")
+      (dict "name" "rs-reader" "leaf" "rs-reader-db")
+      (dict "name" "rs-idp-sync" "leaf" "rs-idp-sync-db")
+      (dict "name" "rs-declass" "leaf" "rs-declass-db")
+      (dict "name" "t6-rs-writer" "leaf" "t6-rs-writer-db")
+      (dict "name" "t6-rs-reader" "leaf" "t6-rs-reader-db")
+      (dict "name" "t6-declass" "leaf" "t6-declass-db")
+      (dict "name" "vertrag-writer" "leaf" "vertrag-writer-db")
+      (dict "name" "vertrag-reader" "leaf" "vertrag-reader-db")
+      (dict "name" "receipt-registrar" "leaf" "receipt-registrar-db")
+      (dict "name" "cohort-publisher" "leaf" "cohort-publisher-db")
+      (dict "name" "gate-batch-prover" "leaf" "gate-batch-prover-db")
+      (dict "name" "audit-verifikator" "leaf" "audit-verifikator-db") }}
+{{- if .Values.ruleStoreDbEnabled }}
+{{- if not .Values.coreEnabled }}{{ fail "ruleStoreDbEnabled requires coreEnabled to be true" }}{{- end }}
+{{- $ruleStoreSql = required "datenbank.ruleStoreRollenSQL is infra/datenbank/bootstrap-rule-store.sql when ruleStoreDbEnabled is true" $d.ruleStoreRollenSQL }}
+{{- $ruleStorePrefix = required "datenbank.ruleStoreSecretPraefix is fabrik/<factory>/<installation>/rule-store when ruleStoreDbEnabled is true" $d.ruleStoreSecretPraefix }}
+{{- if not (regexMatch "^fabrik/[a-z0-9-]+/[a-z0-9-]+/rule-store$" $ruleStorePrefix) }}{{ fail "datenbank.ruleStoreSecretPraefix must match fabrik/<factory>/<installation>/rule-store" }}{{- end }}
+{{- end }}
 {{- /* Values reach the script only as shell words the patterns above allow; secrets only as mounted files. */}}
 {{- $pgpassExtra := "" }}
 {{- if .Values.enterpriseDbEnabled }}
-{{- $pgpassExtra = `
-printf '%s:5432:enterprise:%s:%s\n' "$host" "$(maskiert "$r/master/username")" "$(maskiert "$r/master/password")" >>/tmp/pgpass` }}
+{{- $pgpassExtra = printf "%s\nprintf '%%s:5432:enterprise:%%s:%%s\\n' \"$host\" \"$(maskiert \"$r/master/username\")\" \"$(maskiert \"$r/master/password\")\" >>/tmp/pgpass" $pgpassExtra }}
+{{- end }}
+{{- if .Values.ruleStoreDbEnabled }}
+{{- $pgpassExtra = printf "%s\nprintf '%%s:5432:rule_store:%%s:%%s\\n' \"$host\" \"$(maskiert \"$r/master/username\")\" \"$(maskiert \"$r/master/password\")\" >>/tmp/pgpass" $pgpassExtra }}
 {{- end }}
 {{- $kernStep := "" }}
 {{- if .Values.coreEnabled }}
@@ -54,6 +80,15 @@ for rolle in enterprise-owner enterprise-api catalog-writer; do
   printf '%s\n%s\n' "$(cat "$r/$rolle/password")" "$(cat "$r/$rolle/password")"
 done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/bootstrap-enterprise.sql"` }}
 {{- end }}
+{{- $ruleStoreStep := "" }}
+{{- if .Values.ruleStoreDbEnabled }}
+{{- $ruleStoreStep = `
+# When spec.core.ruleStore is declared, bootstrap unified logical database rule_store (Slice 1 + Track 6, btree_gist)
+# and its 18 NOLOGIN + 13 runtime LOGIN + migrator/auditor LOGIN roles in this same zentrale Job so rule-store never holds RDS master.
+for rolle in rule-store-migrator rule-store-auditor rs-writer rs-reader rs-idp-sync rs-declass t6-rs-writer t6-rs-reader t6-declass vertrag-writer vertrag-reader receipt-registrar cohort-publisher gate-batch-prover audit-verifikator; do
+  printf '%s\n%s\n' "$(cat "$r/$rolle/password")" "$(cat "$r/$rolle/password")"
+done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/bootstrap-rule-store.sql"` }}
+{{- end }}
 {{- $script := printf `set -euo pipefail
 umask 077
 r=/run/datenbank-rollen
@@ -68,9 +103,9 @@ for i in $(seq 60); do pg_isready -q -h "$host" -p 5432 -d postgres && break; [ 
 # stands in a statement or an argument.
 for rolle in keycloak forgejo; do
   printf '%%s\n%%s\n' "$(cat "$r/$rolle/password")" "$(cat "$r/$rolle/password")"
-done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/bootstrap.sql"%s%s
+done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$r/master/username")" -f "$r/sql/bootstrap.sql"%s%s%s
 echo 'datenbank-rollen ok'
-` $d.host $pgpassExtra $kernStep $enterpriseStep }}
+` $d.host $pgpassExtra $kernStep $enterpriseStep $ruleStoreStep }}
 {{- /* The chart never sees the role passwords; a rotation (SPEC 6.8) changes .Values.rotation, which renames the Job. */}}
 {{- $hashInput := printf "%s\n%s\n%s\n%s\n%d" $script $sql $d.caPEM $d.masterSecretARN (int .Values.rotation) }}
 {{- if .Values.coreEnabled }}
@@ -78,6 +113,9 @@ echo 'datenbank-rollen ok'
 {{- end }}
 {{- if .Values.enterpriseDbEnabled }}
 {{- $hashInput = printf "%s\n%s\n%s" $hashInput $enterpriseSql $enterprisePrefix }}
+{{- end }}
+{{- if .Values.ruleStoreDbEnabled }}
+{{- $hashInput = printf "%s\n%s\n%s" $hashInput $ruleStoreSql $ruleStorePrefix }}
 {{- end }}
 {{- $job := printf "datenbank-rollen-%s" (sha256sum $hashInput | trunc 12) }}
 # The public certificate bundle of RDS in the region; Keycloak, Forgejo and the Jobs verify the database with it.
@@ -184,6 +222,32 @@ spec:
       remoteRef: {key: {{ printf "%s/%s" $enterprisePrefix $entry.leaf | quote }}, property: password}
 {{- end }}
 {{- end }}
+{{- if .Values.ruleStoreDbEnabled }}
+{{- range $entry := $ruleStoreEntries }}
+---
+# Ephemeral hook Secret for {{ $entry.name }} password (read via ReadRuleStoreDbRoles in infra/external-secrets);
+# deleted on both hook-succeeded and hook-failed alongside datenbank-rollen-master (all 18 managed roles are NOLOGIN).
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: datenbank-rollen-{{ $entry.name }}
+  namespace: zentrale
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+  labels:
+    app.kubernetes.io/name: datenbank-rollen
+    {{- include "zentrale.labels" $ | nindent 4 }}
+spec:
+  refreshInterval: 0s
+  secretStoreRef: {kind: SecretStore, name: secrets-manager}
+  target: {name: datenbank-rollen-{{ $entry.name }}, creationPolicy: Owner, deletionPolicy: Delete}
+  data:
+    - secretKey: password
+      remoteRef: {key: {{ printf "%s/%s" $ruleStorePrefix $entry.leaf | quote }}, property: password}
+{{- end }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -204,6 +268,9 @@ data:
 {{- end }}
 {{- if .Values.enterpriseDbEnabled }}
   bootstrap-enterprise.sql: {{ $enterpriseSql | quote }}
+{{- end }}
+{{- if .Values.ruleStoreDbEnabled }}
+  bootstrap-rule-store.sql: {{ $ruleStoreSql | quote }}
 {{- end }}
   ca.crt: {{ $d.caPEM | quote }}
 ---
@@ -266,6 +333,11 @@ spec:
             - {name: enterprise-api, mountPath: /run/datenbank-rollen/enterprise-api, readOnly: true}
             - {name: catalog-writer, mountPath: /run/datenbank-rollen/catalog-writer, readOnly: true}
             {{- end }}
+            {{- if .Values.ruleStoreDbEnabled }}
+            {{- range $entry := $ruleStoreEntries }}
+            - {name: {{ $entry.name }}, mountPath: /run/datenbank-rollen/{{ $entry.name }}, readOnly: true}
+            {{- end }}
+            {{- end }}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: sql
@@ -296,6 +368,15 @@ spec:
         - name: {{ $rolle }}
           secret:
             secretName: datenbank-rollen-{{ $rolle }}
+            defaultMode: 0440
+            items: [{key: password, path: password}]
+        {{- end }}
+        {{- end }}
+        {{- if .Values.ruleStoreDbEnabled }}
+        {{- range $entry := $ruleStoreEntries }}
+        - name: {{ $entry.name }}
+          secret:
+            secretName: datenbank-rollen-{{ $entry.name }}
             defaultMode: 0440
             items: [{key: password, path: password}]
         {{- end }}

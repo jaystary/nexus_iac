@@ -105,6 +105,8 @@
 {{- fail (printf "ESO IAM role name %q exceeds AWS's 64-character limit" $esoRoleName) }}
 {{- end }}
 {{- $rdsCa := .Values.rueck.rdsCa | default "<<rueck:rdsCa>>" }}
+{{- $pgbCa := .Values.rueck.pgbouncerEnterpriseCa | default "" }}
+{{- $hasPgbCa := and (not (empty $pgbCa)) (not (contains "<<rueck:" $pgbCa)) }}
 {{- $bundleRev := $rds.bundleRevision | default "" }}
 {{- $migRev := "pending" }}
 {{- if $rdsReady }}
@@ -375,5 +377,10 @@ metadata:
 data:
   ca.pem: |
 {{ $rdsCa | trim | indent 4 }}
+{{- if $hasPgbCa }}
+{{ $pgbCa | trim | indent 4 }}
+  pgbouncer-ca.pem: |
+{{ $pgbCa | trim | indent 4 }}
+{{- end }}
 {{- end }}
 {{- end }}

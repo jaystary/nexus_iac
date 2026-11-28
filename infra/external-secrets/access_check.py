@@ -22,7 +22,8 @@ NAME = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 GRANT = re.compile(r'\b(Action|Resource|Condition|Principal|StringEquals|StringLike|permissions_boundary|policy_arn|managed_policy_arns|'
                    r'actions|resources|principals)\b|:sub"|:aud"|rds_instanz *=|kern_views_key_name *=|enterprise_seal_key_name *=|'
                    r'enterprise_assertion_key_core_name *=|enterprise_assertion_key_adapter_name *=|core_gateway_model_prefix *=|'
-                   r'enterprise_adapter_ns *=|kms_key_id *=|each\.key == "(?:zentrale|core|core-gateway)"|each\.key == local\.enterprise_adapter_ns|kms:ViaService|kms:EncryptionContext')
+                   r'rule_store_seal_key_name *=|rule_store_t6_seal_key_name *=|'
+                   r'enterprise_adapter_ns *=|kms_key_id *=|each\.key == "(?:zentrale|core|core-gateway|rule-store)"|each\.key == local\.enterprise_adapter_ns|kms:ViaService|kms:EncryptionContext')
 GRANTS = sorted([
     'core_gateway_model_prefix = "fabrik/${local.spec.factory}/${local.installation}/core-gateway/"',
     'enterprise_adapter_ns = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null',
@@ -30,6 +31,10 @@ GRANTS = sorted([
     'enterprise_assertion_key_core_name = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/core/adapter-assertion-keys" : null',
     'enterprise_seal_key_name = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-seal-key" : null',
     'kern_views_key_name = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
+    'rule_store_seal_key_name = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-seal-key" : null',
+    'rule_store_t6_seal_key_name = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-t6-seal-key" : null',
+    'kms_key_id = data.terraform_remote_state.cell[0].outputs.ebs_key_arn',
+    'kms_key_id = data.terraform_remote_state.cell[0].outputs.ebs_key_arn',
     'kms_key_id = data.terraform_remote_state.cell[0].outputs.ebs_key_arn',
     'kms_key_id = data.terraform_remote_state.cell[0].outputs.ebs_key_arn',
     'kms_key_id = data.terraform_remote_state.cell[0].outputs.ebs_key_arn',
@@ -59,6 +64,9 @@ GRANTS = sorted([
     'local.has_enterprise_db && each.key == "zentrale" ? [{',
     'Action = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]',
     'Resource = [for n in ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/${n}-??????"]',
+    'local.has_rule_store_db && each.key == "zentrale" ? [{',
+    'Action = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]',
+    'Resource = [for n in local.rule_store_db_secret_names : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/rule-store/${n}-??????"]',
     'local.has_core && each.key == "core" ? [{',
     'Action = ["kms:Decrypt"]',
     'Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]',
@@ -93,6 +101,13 @@ GRANTS = sorted([
     'StringEquals = {',
     '"kms:ViaService" = "secretsmanager.${local.spec.region}.amazonaws.com"',
     '"kms:EncryptionContext:SecretARN" = [for k in sort(tolist(local.core_gateway_model_secrets)) : aws_secretsmanager_secret.core_gateway_model[k].arn]',
+    'local.has_rule_store_db && each.key == "rule-store" ? [{',
+    'Action = ["kms:Decrypt"]',
+    'Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]',
+    'Condition = {',
+    'StringEquals = {',
+    '"kms:ViaService" = "secretsmanager.${local.spec.region}.amazonaws.com"',
+    '"kms:EncryptionContext:SecretARN" = [aws_secretsmanager_secret.rule_store_seal_key[0].arn, aws_secretsmanager_secret.rule_store_t6_seal_key[0].arn]',
     'permissions_boundary = aws_iam_policy.leser[each.key].arn',
     'Action = "sts:AssumeRoleWithWebIdentity"',
     'Principal = { Federated = data.aws_iam_openid_connect_provider.host.arn }',
@@ -211,11 +226,33 @@ def render_findings(e, spec, docs, host_tf=""):
                 for a in rds_adapters
                 for leaf in ("enterprise-owner-db", "enterprise-api-db", "catalog-writer-db")
             }
+            has_rule_store = isinstance((spec.get("core") or {}).get("ruleStore"), dict)
+            rule_store_db_keys = {
+                prefix("rule-store") + leaf
+                for leaf in (
+                    "rule-store-migrator-db",
+                    "rule-store-auditor-db",
+                    "rs-writer-db",
+                    "rs-reader-db",
+                    "rs-idp-sync-db",
+                    "rs-declass-db",
+                    "t6-rs-writer-db",
+                    "t6-rs-reader-db",
+                    "t6-declass-db",
+                    "vertrag-writer-db",
+                    "vertrag-reader-db",
+                    "receipt-registrar-db",
+                    "cohort-publisher-db",
+                    "gate-batch-prover-db",
+                    "audit-verifikator-db",
+                )
+            }
             for key in keys:
                 rds = ns == "zentrale" and e.get("rdsMaster") and is_ephemeral_hook and master.match(key)
                 kern_db = ns == "zentrale" and spec.get("core") is not None and is_ephemeral_hook and key in kern_db_keys
                 enterprise_db = ns == "zentrale" and bool(rds_adapters) and is_ephemeral_hook and key in enterprise_db_keys
-                if not key.startswith(prefix(ns)) and not rds and not kern_db and not enterprise_db:
+                rule_store_db = ns == "zentrale" and has_rule_store and is_ephemeral_hook and key in rule_store_db_keys
+                if not key.startswith(prefix(ns)) and not rds and not kern_db and not enterprise_db and not rule_store_db:
                     out.append(f"{where}: reads {key} outside {prefix(ns)}")
         elif kind == "PushSecret":
             out += [f"{where}: writes through a {r['kind']}" for r in fremd(list(s.get("secretStoreRefs") or []) + [x.get("storeRef") for x in s.get("dataTo") or []])]
