@@ -208,7 +208,7 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
                 "      kms: true\n"
                 "      key: node-1\n"
                 "    adapterChart:\n"
-                "      version: 0.2.0-aeb9beb\n"
+                "      version: 0.2.0-f579f52\n"
                 "      digest: sha256:" + "d" * 64 + "\n"
                 "    adapters:\n"
                 "      - name: legacy-adapter\n"
