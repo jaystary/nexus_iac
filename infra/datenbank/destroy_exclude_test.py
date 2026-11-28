@@ -239,7 +239,55 @@ class DatenbankDestroyGuard(unittest.TestCase):
     def test_kern_blobs_and_kms_signer_least_privilege_and_zero_static_keys(self):
         code = strip_comments((HERE / "main.tf").read_text(encoding="utf-8"))
         self.assertNotIn("aws_iam_access_key", code, "static S3 IAM access keys are forbidden")
-        self.assertNotIn("s3:DeleteObject", code, "content-addressed kernel blobs must not grant DeleteObject")
+        buckets = dict(resource_blocks("aws_s3_bucket"))
+        self.assertNotIn(
+            "object_lock_enabled",
+            buckets["aws_s3_bucket.kern_blobs"],
+            "aws_s3_bucket.kern_blobs must not set object_lock_enabled (forces replacement on existing buckets)",
+        )
+        lock_blocks = dict(resource_blocks("aws_s3_bucket_object_lock_configuration"))
+        self.assertIn("aws_s3_bucket_object_lock_configuration.kern_blobs", lock_blocks)
+        lock_body = lock_blocks["aws_s3_bucket_object_lock_configuration.kern_blobs"]
+        for required in (
+            'count               = local.has_core ? 1 : 0',
+            'bucket              = aws_s3_bucket.kern_blobs[0].id',
+            'object_lock_enabled = "Enabled"',
+            'for_each = local.kern_blobs_retention ? [1] : []',
+            'mode = (local.spec.typ == "prod" && !var.endet) ? "COMPLIANCE" : "GOVERNANCE"',
+            'days = (local.spec.typ == "prod" && !var.endet) ? 365 : 1',
+            'depends_on = [aws_s3_bucket_versioning.kern_blobs]',
+        ):
+            self.assertIn(required, lock_body, f"aws_s3_bucket_object_lock_configuration.kern_blobs missing {required}")
+        self.assertIn(
+            '!local.has_core || local.spec.typ != "prod" || local.kern_blobs_retention',
+            code,
+            "infra/datenbank/main.tf must refuse spec.core.blobRetention: false on spec.typ: prod",
+        )
+        self.assertIn(
+            '!local.has_core || local.spec.typ != "prod" || !try(local.spec.core.kernelReady, false)',
+            code,
+            "infra/datenbank/main.tf must refuse spec.typ: prod with spec.core.kernelReady: true until NC-0b checksums ship",
+        )
+
+        bucket_policies = dict(resource_blocks("aws_s3_bucket_policy"))
+        bp_body = bucket_policies["aws_s3_bucket_policy.kern_blobs"]
+        for required in (
+            'Sid       = "DenyInsecureTransport"',
+            '"aws:SecureTransport" = "false"',
+            'Sid       = "DenyPutObjectWithoutIfNoneMatch"',
+            'Null = { "s3:if-none-match" = "true" }',
+            'Sid       = "DenyPutObjectNonStarIfNoneMatch"',
+            'StringNotEquals = { "s3:if-none-match" = "*" }',
+            'Sid       = "DenyBlobDestruction"',
+            '"s3:DeleteObject"',
+            '"s3:DeleteObjectVersion"',
+            '"s3:BypassGovernanceRetention"',
+            '"s3:PutObjectRetention"',
+            '"s3:PutObjectLegalHold"',
+            'var.endet ? { Condition = { ArnEquals = { "aws:PrincipalArn" = local.kern_blobs_role_arn } } } : {}',
+        ):
+            self.assertIn(required, bp_body, f"aws_s3_bucket_policy.kern_blobs missing {required}")
+
         for required in (
             'count         = local.has_core ? 1 : 0',
             'force_destroy = var.endet',
@@ -253,7 +301,11 @@ class DatenbankDestroyGuard(unittest.TestCase):
             'variable = "aws:RequestTag/kubernetes-namespace"',
             'variable = "aws:RequestTag/kubernetes-service-account"',
             '"s3:ListBucket"',
-            '"s3:GetObject", "s3:PutObject"',
+            'Sid      = "BlobObjectsRead"',
+            'Action   = ["s3:GetObject"]',
+            'Sid       = "BlobObjectsWriteOnce"',
+            'Action    = ["s3:PutObject"]',
+            'Condition = { StringEquals = { "s3:if-none-match" = "*" } }',
             '"kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"',
             '"kms:ViaService" = "s3.${local.spec.region}.amazonaws.com"',
             'resource "aws_eks_pod_identity_association" "kern_blobs"',
@@ -275,6 +327,9 @@ class DatenbankDestroyGuard(unittest.TestCase):
 
         iam_blocks = dict(resource_blocks("aws_iam_policy"))
         pod_policy_body = iam_blocks["aws_iam_policy.kern_blobs"]
+        self.assertNotIn("s3:DeleteObject", pod_policy_body, "content-addressed kernel blobs must not grant DeleteObject")
+        self.assertNotIn("s3:BypassGovernanceRetention", pod_policy_body, "pod role must not bypass governance retention")
+        self.assertNotIn("s3:PutObjectRetention", pod_policy_body, "pod role must not alter object retention")
         for required in (
             'Sid       = "KernelSignerKmsSign"',
             'Action    = ["kms:Sign"]',

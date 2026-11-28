@@ -578,12 +578,13 @@
                         "additionalProperties": false,
                         "required": ["id", "scheme", "public", "kinds", "from"],
                         "properties": {
-                          "id": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._:/-]*[A-Za-z0-9])?$", "maxLength": 128, "not": {"pattern": "^example-|//|/\\.|\\./|::"}},
+                          "id": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._:/-]*[A-Za-z0-9])?$", "maxLength": 128, "not": {"pattern": "(?i)^example|//|/\\.|\\./|::"}},
                           "scheme": {"const": "ed25519"},
                           "public": {"type": "string", "pattern": "^[0-9a-f]{64}$", "not": {"const": "0000000000000000000000000000000000000000000000000000000000000000"}},
                           "kinds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement", "rule-release"]}},
                           "from": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
-                          "until": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"}
+                          "until": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
+                          "ownerTeam": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$", "not": {"pattern": "(?i)^example|(?:^|[-:/._])(?:test|testing|tst|dev|demo|mock|fake|synthetic|dummy|sandbox|fixture)s?[0-9]*(?:$|[-:/._])|dev[-_]?key|local[-_]?dev"}}
                         }
                       }
                     }
@@ -598,7 +599,7 @@
               "properties": {
                 "kms": {"type": "boolean", "const": true},
                 "endpoint": {"type": "string", "minLength": 3},
-                "key": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._:/-]*[A-Za-z0-9])?$", "maxLength": 128, "not": {"pattern": "^example-|//|/\\.|\\./|::"}},
+                "key": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._:/-]*[A-Za-z0-9])?$", "maxLength": 128, "not": {"pattern": "(?i)^example|//|/\\.|\\./|::|(?:^|[-:/._])(?:test|testing|tst|dev|demo|mock|fake|synthetic|dummy|sandbox|fixture)s?[0-9]*(?:$|[-:/._])|dev[-_]?key|local[-_]?dev"}},
                 "kinds": {"type": "array", "minItems": 3, "uniqueItems": true, "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement"]}},
                 "from": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                 "until": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"}
@@ -929,6 +930,12 @@
               "type": "integer",
               "minimum": 1
             },
+            "blobRetention": {
+              "type": "boolean"
+            },
+            "allowStagingSyntheticKeys": {
+              "type": "boolean"
+            },
             "modules": {
               "type": "object",
               "additionalProperties": false,
@@ -945,7 +952,68 @@
                 }
               }
             }
-          }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "allowStagingSyntheticKeys": {"const": true}
+                },
+                "required": ["allowStagingSyntheticKeys"]
+              },
+              "then": {
+                "properties": {
+                  "keyList": {
+                    "properties": {
+                      "list": {
+                        "properties": {
+                          "keys": {
+                            "items": {
+                              "if": {
+                                "properties": {
+                                  "kinds": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "maxItems": 1,
+                                    "items": {"const": "rule-release"}
+                                  }
+                                },
+                                "required": ["kinds"]
+                              },
+                              "else": {
+                                "properties": {
+                                  "id": {"not": {"pattern": "(?i)(?:^|[-:/._])(?:test|testing|tst|dev|demo|mock|fake|synthetic|dummy|sandbox|fixture)s?[0-9]*(?:$|[-:/._])|dev[-_]?key|local[-_]?dev"}}
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "keyList": {
+                    "properties": {
+                      "list": {
+                        "properties": {
+                          "keys": {
+                            "items": {
+                              "properties": {
+                                "id": {"not": {"pattern": "(?i)(?:^|[-:/._])(?:test|testing|tst|dev|demo|mock|fake|synthetic|dummy|sandbox|fixture)s?[0-9]*(?:$|[-:/._])|dev[-_]?key|local[-_]?dev"}}
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
         }
       },
       "allOf": [
@@ -961,6 +1029,8 @@
               "core": {
                 "properties": {
                   "simMode": {"const": false},
+                  "allowStagingSyntheticKeys": {"const": false},
+                  "blobRetention": {"const": true},
                   "operatorCalls": {
                     "items": {
                       "properties": {

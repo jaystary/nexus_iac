@@ -38,6 +38,7 @@ locals {
   # Days of automated backups, the window of a point-in-time restore (SPEC 6.7).
   tage                 = try(local.db.sicherungTage, 7)
   has_core             = try(local.spec.core, null) != null
+  kern_blobs_retention = try(local.spec.core.blobRetention, local.spec.typ == "prod")
   kern_namespace       = "core"
   kern_service_account = "nexus-kernel-node"
   kern_blobs_role_name = "${var.installation}-kern-blobs"
@@ -93,6 +94,14 @@ data "aws_vpc" "cell" {
     precondition {
       condition     = !local.has_enterprise_db || tonumber(local.major) >= 18
       error_message = "kind: schema-pg-rds requires PostgreSQL 18 or newer (spec.datenbank.version >= 18) for btree_gist bitemporal tables."
+    }
+    precondition {
+      condition     = !local.has_core || local.spec.typ != "prod" || local.kern_blobs_retention
+      error_message = "spec.core.blobRetention: false is forbidden on spec.typ: prod installations; production cells must enforce S3 Object Lock default retention."
+    }
+    precondition {
+      condition     = !local.has_core || local.spec.typ != "prod" || !try(local.spec.core.kernelReady, false)
+      error_message = "spec.typ: prod with spec.core.kernelReady: true is refused until the pinned nexus-kernel sends x-amz-checksum-sha256 for S3 Object Lock default retention (Issue #136 / NC-0b)."
     }
   }
 }
@@ -251,6 +260,23 @@ resource "aws_s3_bucket_versioning" "kern_blobs" {
   }
 }
 
+# Standalone Object Lock config (keeps existing buckets in place; COMPLIANCE 365d on permanent prod, GOVERNANCE 1d otherwise; Issue #136).
+resource "aws_s3_bucket_object_lock_configuration" "kern_blobs" {
+  count               = local.has_core ? 1 : 0
+  bucket              = aws_s3_bucket.kern_blobs[0].id
+  object_lock_enabled = "Enabled"
+  dynamic "rule" {
+    for_each = local.kern_blobs_retention ? [1] : []
+    content {
+      default_retention {
+        mode = (local.spec.typ == "prod" && !var.endet) ? "COMPLIANCE" : "GOVERNANCE"
+        days = (local.spec.typ == "prod" && !var.endet) ? 365 : 1
+      }
+    }
+  }
+  depends_on = [aws_s3_bucket_versioning.kern_blobs]
+}
+
 resource "aws_s3_bucket_server_side_encryption_configuration" "kern_blobs" {
   count  = local.has_core ? 1 : 0
   bucket = aws_s3_bucket.kern_blobs[0].id
@@ -268,14 +294,54 @@ resource "aws_s3_bucket_policy" "kern_blobs" {
   bucket = aws_s3_bucket.kern_blobs[0].id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Sid       = "DenyInsecureTransport"
-      Effect    = "Deny"
-      Principal = "*"
-      Action    = "s3:*"
-      Resource  = [aws_s3_bucket.kern_blobs[0].arn, "${aws_s3_bucket.kern_blobs[0].arn}/*"]
-      Condition = { Bool = { "aws:SecureTransport" = "false" } }
-    }]
+    Statement = [
+      {
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = [aws_s3_bucket.kern_blobs[0].arn, "${aws_s3_bucket.kern_blobs[0].arn}/*"]
+        Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      },
+      # Both statements are required in AWS IAM: StringNotEquals (without IfExists) evaluates to false when the
+      # s3:if-none-match key is absent, so Null: true blocks unconditioned PutObject while StringNotEquals blocks
+      # any non-"*" header (also intentionally blocking multipart uploads; max kernel blob is 786,423 bytes).
+      {
+        Sid       = "DenyPutObjectWithoutIfNoneMatch"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        Resource  = "${aws_s3_bucket.kern_blobs[0].arn}/*"
+        Condition = { Null = { "s3:if-none-match" = "true" } }
+      },
+      {
+        Sid       = "DenyPutObjectNonStarIfNoneMatch"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        Resource  = "${aws_s3_bucket.kern_blobs[0].arn}/*"
+        Condition = { StringNotEquals = { "s3:if-none-match" = "*" } }
+      },
+      # On permanent installations (!var.endet), deny delete/delete-marker/retention tampering for ALL principals
+      # (preventing delete-marker shadowing followed by If-None-Match: * overwrite); on throw-away installations
+      # (var.endet), scope the deny to the kernel pod role so teardown force_destroy works cleanly.
+      merge(
+        {
+          Sid       = "DenyBlobDestruction"
+          Effect    = "Deny"
+          Principal = "*"
+          Action = [
+            "s3:DeleteObject",
+            "s3:DeleteObjectVersion",
+            "s3:BypassGovernanceRetention",
+            "s3:PutObjectRetention",
+            "s3:PutObjectLegalHold",
+          ]
+          Resource = "${aws_s3_bucket.kern_blobs[0].arn}/*"
+        },
+        var.endet ? { Condition = { ArnEquals = { "aws:PrincipalArn" = local.kern_blobs_role_arn } } } : {},
+      ),
+    ]
   })
 }
 
@@ -360,10 +426,17 @@ resource "aws_iam_policy" "kern_blobs" {
         Resource = [aws_s3_bucket.kern_blobs[0].arn]
       },
       {
-        Sid      = "BlobObjectsReadWrite"
+        Sid      = "BlobObjectsRead"
         Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:PutObject"]
+        Action   = ["s3:GetObject"]
         Resource = ["${aws_s3_bucket.kern_blobs[0].arn}/*"]
+      },
+      {
+        Sid       = "BlobObjectsWriteOnce"
+        Effect    = "Allow"
+        Action    = ["s3:PutObject"]
+        Resource  = ["${aws_s3_bucket.kern_blobs[0].arn}/*"]
+        Condition = { StringEquals = { "s3:if-none-match" = "*" } }
       },
       {
         Sid       = "BlobKmsKeyViaS3"

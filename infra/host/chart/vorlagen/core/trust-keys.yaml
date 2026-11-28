@@ -1,0 +1,83 @@
+{{- /* Standalone kernel trust key-list ConfigMap in namespace core (SPEC 6.11, Issue #136).
+     Reconciled directly by Application/host (wave -2) with zero dependency on git.declarationRepo or
+     $declaration/kernel/enterprise.generated.yaml, and protected by ValidatingAdmissionPolicy/nexus-kernel-trust-keys-owner
+     (wave -1) so no other Application in AppProject/default or non-host writer can overwrite or delete it.
+     Inactive for kernel-node runtime reads on pinned nexus-kernel 0.2.7 (which still reads declarations.keys);
+     runtime mounting activates in the follow-up kernel pin PR once trustKeys.configMap (mutually exclusive with
+     declarations.keys) lands in kernel-contract. Shares kern.keyListJson with ConfigMap/<controllerNs>/nexus-cell-key-list
+     and Application/kernel; host.yaml holds back rendering in Pass 1 until <<rueck:kernSignerPublicKey>> resolves. */ -}}
+{{- if .Values.spec.core }}
+{{- $keyListJson := include "kern.keyListJson" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nexus-kernel-trust-keys
+  namespace: core
+  labels:
+    app.kubernetes.io/name: nexus-kernel
+    app.kubernetes.io/component: trust-keys
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+data:
+  key-list.json: {{ $keyListJson | quote }}
+  digest: {{ printf "sha256:%s" ($keyListJson | sha256sum) | quote }}
+---
+# Single-writer admission guard: prevents any other Argo CD Application in AppProject/default (or any non-Argo CD
+# principal) from modifying or deleting ConfigMap/core/nexus-kernel-trust-keys.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: nexus-kernel-trust-keys-owner
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  labels:
+    app.kubernetes.io/name: nexus-kernel
+    app.kubernetes.io/component: trust-keys
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: core
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [configmaps]
+  matchConditions:
+    - name: trust-keys-configmap
+      expression: "request.name == 'nexus-kernel-trust-keys'"
+  validations:
+    - expression: >-
+        request.userInfo.username == 'system:serviceaccount:argocd:argocd-application-controller' &&
+        (request.operation == 'DELETE'
+          ? (has(oldObject.metadata.annotations) && 'argocd.argoproj.io/tracking-id' in oldObject.metadata.annotations && oldObject.metadata.annotations['argocd.argoproj.io/tracking-id'] == 'host:/ConfigMap:core/nexus-kernel-trust-keys')
+          : (has(object.metadata.annotations) && 'argocd.argoproj.io/tracking-id' in object.metadata.annotations && object.metadata.annotations['argocd.argoproj.io/tracking-id'] == 'host:/ConfigMap:core/nexus-kernel-trust-keys'))
+      message: ConfigMap core/nexus-kernel-trust-keys belongs exclusively to Application/host
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: nexus-kernel-trust-keys-owner
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  labels:
+    app.kubernetes.io/name: nexus-kernel
+    app.kubernetes.io/component: trust-keys
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  policyName: nexus-kernel-trust-keys-owner
+  validationActions: [Deny]
+{{- end }}

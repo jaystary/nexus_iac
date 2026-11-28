@@ -611,7 +611,9 @@ class CoreKeys(unittest.TestCase):
                 "key": "kms-2026",
                 "kinds": ["gate", "checkpoint", "report", "rule-release"],
             }
-        one(self, signer_cannot_hold_rule_release, "$.spec.core.signer.kinds[3]")
+        found = findings(signer_cannot_hold_rule_release)
+        self.assertTrue(any("$.spec.core.signer.kinds[3]" in f for f in found), found)
+        self.assertTrue(any("must not include 'rule-release'" in f for f in found), found)
 
         def dup_id(spec):
             spec["core"] = sample_core()
@@ -663,6 +665,290 @@ class CoreKeys(unittest.TestCase):
             spec["core"]["keyList"]["list"]["keys"][0]["until"] = "2026-01-01T00:00:00.0002Z"
             redigest(spec["core"])
         one(self, sub_ms_until_not_after_from, "must be after from")
+
+        # Issue #136: ban synthetic/test key IDs, synthetic: true, denylisted RFC 8032 / fixture
+        # public keys, duplicate public keys, bad revokedAfter, mixed rule-release kinds, and non-disjoint ownerTeam.
+        for bad_syn_id in (
+            "key:regelautor/kanzlei-nordlicht-test-1",
+            "key:regelautor/team-TEST-1",
+            "key:regelautor/team-dev-1",
+            "key:regelautor/team-demo-1",
+            "key:regelautor/team-mock-1",
+            "key:regelautor/team-fake-1",
+            "key:regelautor/synthetic-key-1",
+            "dev_key-1",
+            "local-dev-1",
+            "key:regelautor/team-test1",
+            "key:regelautor/team-tests",
+            "key:regelautor/team-fixtures",
+            "key:regelautor/team-demo01",
+            "examplekey",
+            "example_1",
+        ):
+            def synthetic_key_id(spec, kid=bad_syn_id):
+                spec["core"] = sample_core()
+                spec["core"]["keyList"]["list"]["keys"][0]["id"] = kid
+                redigest(spec["core"])
+            with self.subTest(bad_syn_id=bad_syn_id):
+                found = findings(synthetic_key_id)
+                self.assertTrue(any("$.spec.core" in f and "'not' failed" in f for f in found), found)
+                if not bad_syn_id.lower().startswith("example"):
+                    self.assertTrue(any("synthetic/test key identifier" in f for f in found), found)
+
+        def synthetic_signer_id(spec):
+            spec["core"] = sample_core()
+            spec["core"].pop("keyList", None)
+            spec["core"]["signer"] = {"kms": True, "key": "kms-test-1"}
+        found = findings(synthetic_signer_id)
+        self.assertTrue(any("$.spec.core.signer.key" in f for f in found), found)
+        self.assertTrue(any("synthetic/test key identifier" in f for f in found), found)
+
+        def synthetic_flag_rejected(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["synthetic"] = True
+            redigest(spec["core"])
+        found = findings(synthetic_flag_rejected)
+        self.assertTrue(any("additional properties 'synthetic'" in f for f in found), found)
+        self.assertTrue(any("must not set synthetic=True" in f for f in found), found)
+
+        for banned_pub in (
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",  # RFC 8032 TEST 1
+            "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29",  # 0x00*32 trivial seed
+            "2e87aa80b909a247f2603207bf543b622694ba75e91ecb6028e3fd78807ee85b",  # committed synthetic fixture
+        ):
+            def banned_public_key(spec, pub=banned_pub):
+                spec["core"] = sample_core()
+                spec["core"]["keyList"]["list"]["keys"][0]["public"] = pub
+                redigest(spec["core"])
+            with self.subTest(banned_pub=banned_pub):
+                one(self, banned_public_key, "denylisted synthetic/RFC 8032 test key")
+
+        def duplicate_public_key(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"].append({
+                "id": "node-2",
+                "scheme": "ed25519",
+                "public": spec["core"]["keyList"]["list"]["keys"][0]["public"],
+                "kinds": ["gate"],
+                "from": "2026-01-01T00:00:00Z",
+            })
+            redigest(spec["core"])
+        one(self, duplicate_public_key, "duplicates public key of 'node-1'")
+
+        def valid_disjoint_rule_release_and_sequential_rotation(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"].extend([
+                {
+                    "id": "key:release-author/legal-1",
+                    "scheme": "ed25519",
+                    "public": "2" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "until": "2026-06-01T00:00:00Z",
+                    "ownerTeam": "legal-board",
+                },
+                {
+                    "id": "key:release-author/legal-2",
+                    "scheme": "ed25519",
+                    "public": "3" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-06-01T00:00:00Z",
+                    "until": "9999-12-31T23:59:59Z",
+                    "ownerTeam": "legal-board",
+                },
+                {
+                    "id": "key:release-author/ops-1",
+                    "scheme": "ed25519",
+                    "public": "4" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "ownerTeam": "ops-council",
+                },
+            ])
+            redigest(spec["core"])
+        self.assertEqual(findings(valid_disjoint_rule_release_and_sequential_rotation), [])
+
+        # Issue #136: revokedAfter and witness kind stay refused across schema + check.py
+        # until the NC-0b pin PR updates both nexus-kernel and workspace-controller key-list parsers.
+        def revoked_after_refused_until_nc0b(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["from"] = "2026-01-01T00:00:00Z"
+            spec["core"]["keyList"]["list"]["keys"][0]["revokedAfter"] = "2026-06-01T00:00:00Z"
+            redigest(spec["core"])
+        found = findings(revoked_after_refused_until_nc0b)
+        self.assertTrue(any("additional properties 'revokedAfter'" in f for f in found), found)
+        self.assertTrue(any("revokedAfter is refused until" in f for f in found), found)
+
+        def witness_kind_refused_until_nc0b(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"].append({
+                "id": "key:witness/epoch-tsa-1",
+                "scheme": "ed25519",
+                "public": "6" * 64,
+                "kinds": ["witness"],
+                "from": "2026-01-01T00:00:00Z",
+            })
+            redigest(spec["core"])
+        found = findings(witness_kind_refused_until_nc0b)
+        self.assertTrue(any("$.spec.core.keyList.list.keys[1].kinds[0]" in f for f in found), found)
+        self.assertTrue(any("kind 'witness' is refused until" in f for f in found), found)
+
+        def mixed_rule_release_kind(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"].append({
+                "id": "key:release-author/mixed-1",
+                "scheme": "ed25519",
+                "public": "5" * 64,
+                "kinds": ["rule-release", "gate"],
+                "from": "2026-01-01T00:00:00Z",
+            })
+            redigest(spec["core"])
+        one(self, mixed_rule_release_kind, "mixes 'rule-release' with other kinds")
+
+        def missing_owner_team_on_quorum(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"].extend([
+                {
+                    "id": "key:release-author/legal-1",
+                    "scheme": "ed25519",
+                    "public": "2" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "ownerTeam": "legal-board",
+                },
+                {
+                    "id": "key:release-author/ops-1",
+                    "scheme": "ed25519",
+                    "public": "3" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                },
+            ])
+            redigest(spec["core"])
+        found = findings(missing_owner_team_on_quorum)
+        self.assertTrue(any("ownerTeam is required on rule-release key" in f for f in found), found)
+
+        def shared_owner_team_overlapping_quorum(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"].extend([
+                {
+                    "id": "key:release-author/legal-1",
+                    "scheme": "ed25519",
+                    "public": "2" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "ownerTeam": "Legal-Board",
+                },
+                {
+                    "id": "key:release-author/legal-2",
+                    "scheme": "ed25519",
+                    "public": "3" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "ownerTeam": "legal-board",
+                },
+            ])
+            redigest(spec["core"])
+        found = findings(shared_owner_team_overlapping_quorum)
+        self.assertTrue(any("shares ownerTeam" in f for f in found), found)
+        self.assertTrue(any("requires at least 2 distinct ownerTeam values" in f for f in found), found)
+
+        # blobRetention: false is forbidden on spec.typ: prod, admitted on non-prod (pre-NC-0b transition only).
+        def prod_blob_retention_off(spec):
+            spec["typ"] = "prod"
+            spec["core"] = sample_core()
+            spec["core"]["blobRetention"] = False
+        found = findings(prod_blob_retention_off)
+        self.assertTrue(any("blobRetention" in f for f in found), found)
+        self.assertTrue(any("forbidden when spec.typ is 'prod'" in f for f in found), found)
+
+        def bau_blob_retention_off(spec):
+            spec["typ"] = "bau"
+            spec["core"] = sample_core()
+            spec["core"]["blobRetention"] = False
+        self.assertEqual(findings(bau_blob_retention_off), [])
+
+        # Option A (Issue #136): allowStagingSyntheticKeys: true is strictly forbidden on prod,
+        # exempts ONLY kinds: ["rule-release"] staging keys on bau/exp, and NEVER weakens non-rule-release
+        # keys, signer.key, example-*, synthetic: true, or RFC 8032 / trivial-seed public keys.
+        def bau_staging_rule_release_ok(spec):
+            spec["typ"] = "bau"
+            spec["core"] = sample_core()
+            spec["core"]["allowStagingSyntheticKeys"] = True
+            spec["core"]["keyList"]["list"]["keys"].extend([
+                {
+                    "id": "key:regelautor/kanzlei-nordlicht-test-1",
+                    "scheme": "ed25519",
+                    "public": "2e87aa80b909a247f2603207bf543b622694ba75e91ecb6028e3fd78807ee85b",
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "until": "2028-01-01T00:00:00Z",
+                },
+                {
+                    "id": "key:regelautor/kanzlei-nordlicht-test-2",
+                    "scheme": "ed25519",
+                    "public": "3e7d5a46937aebc08e274c6b30b27c801adca647fcc3fb77ee909c7533cff351",
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "until": "2028-01-01T00:00:00Z",
+                },
+            ])
+            redigest(spec["core"])
+        self.assertEqual(findings(bau_staging_rule_release_ok), [])
+
+        def prod_staging_exemption_refused(spec):
+            bau_staging_rule_release_ok(spec)
+            spec["typ"] = "prod"
+        found = findings(prod_staging_exemption_refused)
+        self.assertTrue(any("allowStagingSyntheticKeys" in f for f in found), found)
+        self.assertTrue(any("forbidden when spec.typ is 'prod'" in f for f in found), found)
+
+        def staging_exemption_does_not_allow_synthetic_gate_key(spec):
+            spec["typ"] = "bau"
+            spec["core"] = sample_core()
+            spec["core"]["allowStagingSyntheticKeys"] = True
+            spec["core"]["keyList"]["list"]["keys"].append({
+                "id": "gate-test-1",
+                "scheme": "ed25519",
+                "public": "4" * 64,
+                "kinds": ["gate"],
+                "from": "2026-01-01T00:00:00Z",
+            })
+            redigest(spec["core"])
+        found = findings(staging_exemption_does_not_allow_synthetic_gate_key)
+        self.assertTrue(any("synthetic/test key identifier" in f for f in found), found)
+
+        def staging_exemption_still_refuses_rfc8032_and_stage3_pubkeys(spec):
+            spec["typ"] = "bau"
+            spec["core"] = sample_core()
+            spec["core"]["allowStagingSyntheticKeys"] = True
+            spec["core"]["keyList"]["list"]["keys"].append({
+                "id": "key:regelautor/kanzlei-nordlicht-test-1",
+                "scheme": "ed25519",
+                "public": "f372a6b2eb59ed0aa67b247394c25fbf9fd54ea5f3710ae09e1d4d444755a46c",
+                "kinds": ["rule-release"],
+                "from": "2026-01-01T00:00:00Z",
+            })
+            redigest(spec["core"])
+        one(self, staging_exemption_still_refuses_rfc8032_and_stage3_pubkeys, "denylisted synthetic/RFC 8032")
+
+        # Issue #136: typ: prod with kernelReady: true is refused until kernel sends x-amz-checksum-sha256.
+        def prod_kernel_ready_refused_until_nc0b(spec):
+            spec["typ"] = "prod"
+            spec["core"] = sample_core()
+            spec["core"]["kernelReady"] = True
+            spec["core"]["signer"] = {"kms": True, "key": "node-kms-1"}
+            spec["core"].pop("keyList", None)
+        one(self, prod_kernel_ready_refused_until_nc0b, "x-amz-checksum-sha256")
+
+        # KMS signer.kinds refuses rule-release and witness in check.py even without schema validation.
+        for bad_kms_kind in ("rule-release", "witness"):
+            def kms_forbidden_kind(spec, fk=bad_kms_kind):
+                spec["core"] = sample_core()
+                spec["core"].pop("keyList", None)
+                spec["core"]["signer"] = {"kms": True, "key": "node-kms-1", "kinds": ["gate", "checkpoint", "report", fk]}
+            found = findings(kms_forbidden_kind)
+            self.assertTrue(any(f"must not include {bad_kms_kind!r}" in f for f in found), found)
 
     def test_signer_key_port_and_kernel_ready_enforced(self):
         import hashlib

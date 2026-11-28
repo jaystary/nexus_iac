@@ -497,6 +497,7 @@ class CoreHostChartTest(unittest.TestCase):
                     ("Application", "kernel"),
                     ("ConfigMap", "metrics-ca"),
                     ("ConfigMap", "nexus-cell-key-list"),
+                    ("ConfigMap", "nexus-kernel-trust-keys"),
                     ("ExternalSecret", "forge-token"),
                     ("ExternalSecret", "kern-views-key"),
                     ("Gateway", "model-gateway"),
@@ -770,6 +771,19 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual(json.loads(raw_json), kl["list"])
         self.assertEqual("sha256:" + hashlib.sha256(raw_json.encode("utf-8")).hexdigest(), kl["digest"])
         self.assertEqual(kl["digest"], "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4")
+
+        # Issue #136: decoupled ConfigMap/core/nexus-kernel-trust-keys reconciled directly by Application/host
+        # carries byte-identical key-list.json and digest outside Application/kernel / enterprise.generated.yaml, protected
+        # by ValidatingAdmissionPolicy/nexus-kernel-trust-keys-owner (restricting mutations strictly to Application/host).
+        trust_cm = self.core_by_id[("ConfigMap", "core", "nexus-kernel-trust-keys")]
+        self.assertEqual(trust_cm["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "-2")
+        self.assertEqual(trust_cm["data"]["key-list.json"], raw_json)
+        self.assertEqual(trust_cm["data"]["digest"], kl["digest"])
+        self.assertNotIn("trustKeys", vals)
+        trust_vap = self.core_by_id[("ValidatingAdmissionPolicy", None, "nexus-kernel-trust-keys-owner")]
+        self.assertEqual(trust_vap["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "-1")
+        self.assertIn("host:/ConfigMap:core/nexus-kernel-trust-keys", trust_vap["spec"]["validations"][0]["expression"])
+        self.assertIn(("ValidatingAdmissionPolicyBinding", None, "nexus-kernel-trust-keys-owner"), self.core_by_id)
 
         for es_name, role in (("kern-migration-db", "kern_owner"), ("kern-node-db", "kern_node")):
             es = self.core_by_id[("ExternalSecret", "core", es_name)]
@@ -1279,6 +1293,7 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertIn(("SecretStore", "core", "secrets-manager"), p1_by_id)
         self.assertIn(("ExternalSecret", "core", "kern-views-key"), p1_by_id)
         self.assertNotIn(("ConfigMap", "ws-ctrl", "nexus-cell-key-list"), p1_by_id)
+        self.assertNotIn(("ConfigMap", "core", "nexus-kernel-trust-keys"), p1_by_id)
         self.assertNotIn(("Application", "argocd", "kernel"), p1_by_id)
         self.assertNotIn(("ExternalSecret", "core", "kern-node-db"), p1_by_id)
         self.assertNotIn(("ConfigMap", "core-gateway", "identity-ca"), p1_by_id)
@@ -1960,8 +1975,11 @@ class CoreHostChartTest(unittest.TestCase):
             for part in expected_parts:
                 self.assertIn(part, combined, f"{label}: missing {part!r} in {combined}")
 
-        # rule-release static verification keys (including scoped key:<scope>/<name> IDs, Issue #131)
-        # and scoped signer.key IDs propagate to BOTH Application/kernel and ConfigMap/nexus-cell-key-list.
+        # rule-release static verification keys (including scoped key:<scope>/<name> IDs, Issue #131, plus disjoint
+        # ownerTeam custody + decoupled ConfigMap/core/nexus-kernel-trust-keys + year-9999 safe date math, Issue #136)
+        # and scoped signer.key IDs propagate to Application/kernel, ConfigMap/ws-ctrl/nexus-cell-key-list, and
+        # ConfigMap/core/nexus-kernel-trust-keys with ownerTeam stripped from wire JSON (revokedAfter and witness
+        # stay refused until the NC-0b pin PR updates both kernel-keys and workspace-controller).
         rr_overlay = copy.deepcopy(base_core)
         rr_overlay["spec"]["core"]["signer"]["key"] = "key:signer/kms-2026"
         rr_list = {
@@ -1972,6 +1990,17 @@ class CoreHostChartTest(unittest.TestCase):
                     "public": "2" * 64,
                     "kinds": ["rule-release"],
                     "from": "2026-01-01T00:00:00Z",
+                    "until": "2028-01-01T00:00:00Z",
+                    "ownerTeam": "legal-board",
+                },
+                {
+                    "id": "key:release-author/legal-next-1",
+                    "scheme": "ed25519",
+                    "public": "4" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2028-01-01T00:00:00Z",
+                    "until": "9999-12-31T23:59:59Z",
+                    "ownerTeam": "legal-board",
                 },
                 {
                     "id": "key:release-author/team-a-1",
@@ -1979,6 +2008,7 @@ class CoreHostChartTest(unittest.TestCase):
                     "public": "3" * 64,
                     "kinds": ["rule-release"],
                     "from": "2026-01-01T00:00:00Z",
+                    "ownerTeam": "ops-council",
                 },
             ],
         }
@@ -1991,14 +2021,177 @@ class CoreHostChartTest(unittest.TestCase):
             f.flush()
             rr_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
         rr_app = rr_docs[("Application", "argocd", "kernel")]
-        rr_decl_keys = rr_app["spec"]["sources"][1]["helm"]["valuesObject"]["declarations"]["keys"]["list"]["keys"]
-        rr_cm_keys = json.loads(rr_docs[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"])["keys"]
-        self.assertEqual(rr_app["spec"]["sources"][1]["helm"]["valuesObject"]["signer"]["key"], "key:signer/kms-2026")
-        for expected_id in ("rule-release-2026", "key:release-author/team-a-1"):
-            for rendered_keys in (rr_decl_keys, rr_cm_keys):
+        rr_vals = rr_app["spec"]["sources"][1]["helm"]["valuesObject"]
+        rr_decl_keys = rr_vals["declarations"]["keys"]["list"]["keys"]
+        rr_cm_raw = rr_docs[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"]
+        rr_trust_cm = rr_docs[("ConfigMap", "core", "nexus-kernel-trust-keys")]
+        self.assertEqual(rr_trust_cm["data"]["key-list.json"], rr_cm_raw)
+        self.assertEqual(rr_trust_cm["data"]["digest"], rr_vals["declarations"]["keys"]["digest"])
+        self.assertNotIn("trustKeys", rr_vals)
+        rr_cm_keys = json.loads(rr_cm_raw)["keys"]
+        rr_trust_keys = json.loads(rr_trust_cm["data"]["key-list.json"])["keys"]
+        self.assertEqual(rr_vals["signer"]["key"], "key:signer/kms-2026")
+        for expected_id in ("rule-release-2026", "key:release-author/legal-next-1", "key:release-author/team-a-1"):
+            for rendered_keys in (rr_decl_keys, rr_cm_keys, rr_trust_keys):
                 rr_matches = [k for k in rendered_keys if k["id"] == expected_id]
                 self.assertEqual(len(rr_matches), 1, rendered_keys)
                 self.assertEqual(rr_matches[0]["kinds"], ["rule-release"])
+                self.assertNotIn("ownerTeam", rr_matches[0])
+
+        # Issue #136 (_kern_keys.tpl defense-in-depth negative tests with --skip-schema-validation):
+        # synthetic/test IDs, synthetic: true, revokedAfter/witness, KMS witness/rule-release,
+        # denylisted RFC 8032 / fixture / stage3 public keys, and shared/missing ownerTeam.
+        def _make_kl_overlay(keys, signer_key="node-1", kms_pub=None, signer_kinds=None):
+            ov = copy.deepcopy(base_core)
+            ov["spec"]["core"]["signer"]["key"] = signer_key
+            if signer_kinds is not None:
+                ov["spec"]["core"]["signer"]["kinds"] = signer_kinds
+            if kms_pub is not None:
+                ov["rueck"]["kernSignerPublicKey"] = kms_pub
+            if keys is not None:
+                kl_doc = {"keys": keys}
+                ov["spec"]["core"]["keyList"] = {
+                    "digest": "sha256:" + hashlib.sha256(
+                        json.dumps(kl_doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                    ).hexdigest(),
+                    "list": kl_doc,
+                }
+            return ov
+
+        for neg_label, neg_ov, want_msg in (
+            ("kms synthetic signer key", _make_kl_overlay(None, signer_key="node-test1"), "synthetic/test identifier"),
+            ("kms examplekey signer key", _make_kl_overlay(None, signer_key="examplekey"), "synthetic/test identifier"),
+            ("kms witness signer kind", _make_kl_overlay(None, signer_kinds=["gate", "checkpoint", "report", "witness"]), "must not include rule-release or witness"),
+            ("kms rule-release signer kind", _make_kl_overlay(None, signer_kinds=["gate", "checkpoint", "report", "rule-release"]), "must not include rule-release or witness"),
+            ("kms denylisted RFC 8032 pubkey", _make_kl_overlay(None, kms_pub="d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"), "denylisted"),
+            ("static keyList -test- id", _make_kl_overlay([{
+                "id": "key:regelautor/kanzlei-nordlicht-test-1", "scheme": "ed25519", "public": "2" * 64,
+                "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z",
+            }]), "synthetic/test identifier"),
+            ("static keyList -mocks id", _make_kl_overlay([{
+                "id": "key:regelautor/team-mocks", "scheme": "ed25519", "public": "2" * 64,
+                "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z",
+            }]), "synthetic/test identifier"),
+            ("static keyList synthetic true", _make_kl_overlay([{
+                "id": "key:regelautor/legal-1", "scheme": "ed25519", "public": "2" * 64,
+                "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "synthetic": True,
+            }]), "must not set synthetic"),
+            ("static keyList revokedAfter refused", _make_kl_overlay([{
+                "id": "key:regelautor/legal-1", "scheme": "ed25519", "public": "2" * 64,
+                "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "revokedAfter": "2026-06-01T00:00:00Z",
+            }]), "revokedAfter is refused until"),
+            ("static keyList witness refused", _make_kl_overlay([{
+                "id": "key:witness/epoch-1", "scheme": "ed25519", "public": "2" * 64,
+                "kinds": ["witness"], "from": "2026-01-01T00:00:00Z",
+            }]), "kind 'witness' is refused until"),
+            ("static keyList denylisted fixture pubkey", _make_kl_overlay([{
+                "id": "key:regelautor/legal-1", "scheme": "ed25519",
+                "public": "2e87aa80b909a247f2603207bf543b622694ba75e91ecb6028e3fd78807ee85b",
+                "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z",
+            }]), "denylisted synthetic/RFC 8032"),
+            ("static keyList denylisted stage3 pubkey", _make_kl_overlay([{
+                "id": "key:regelautor/fachbereich-betrieb-stage3-1", "scheme": "ed25519",
+                "public": "f372a6b2eb59ed0aa67b247394c25fbf9fd54ea5f3710ae09e1d4d444755a46c",
+                "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z",
+            }]), "denylisted synthetic/RFC 8032"),
+            ("static keyList shared ownerTeam", _make_kl_overlay([
+                {"id": "key:regelautor/legal-1", "scheme": "ed25519", "public": "2" * 64,
+                 "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "ownerTeam": "legal-board"},
+                {"id": "key:regelautor/legal-2", "scheme": "ed25519", "public": "3" * 64,
+                 "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "ownerTeam": "LEGAL-BOARD"},
+            ]), "shares ownerTeam"),
+            ("static keyList missing ownerTeam on quorum", _make_kl_overlay([
+                {"id": "key:regelautor/legal-1", "scheme": "ed25519", "public": "2" * 64,
+                 "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "ownerTeam": "legal-board"},
+                {"id": "key:regelautor/ops-1", "scheme": "ed25519", "public": "3" * 64,
+                 "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z"},
+            ]), "requires ownerTeam"),
+        ):
+            with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+                yaml.safe_dump(neg_ov, f)
+                f.flush()
+                proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", f.name],
+                    capture_output=True, text=True, check=False,
+                )
+            self.assertNotEqual(proc.returncode, 0, f"expected _kern_keys.tpl to refuse {neg_label}")
+            self.assertIn(want_msg, proc.stdout + proc.stderr, neg_label)
+
+        # Issue #136 Option A: allowStagingSyntheticKeys: true works strictly for rule-release keys on bau/exp,
+        # fails closed on prod (both schema & _kern_keys.tpl), and never weakens non-rule-release or RFC 8032 keys.
+        staging_ok_ov = _make_kl_overlay([
+            {
+                "id": "key:regelautor/kanzlei-nordlicht-test-1", "scheme": "ed25519",
+                "public": "2e87aa80b909a247f2603207bf543b622694ba75e91ecb6028e3fd78807ee85b",
+                "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z",
+            },
+            {
+                "id": "key:regelautor/kanzlei-nordlicht-test-2", "scheme": "ed25519",
+                "public": "3e7d5a46937aebc08e274c6b30b27c801adca647fcc3fb77ee909c7533cff351",
+                "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z",
+            },
+        ])
+        staging_ok_ov["spec"]["typ"] = "bau"
+        staging_ok_ov["spec"]["core"]["allowStagingSyntheticKeys"] = True
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump(staging_ok_ov, f)
+            f.flush()
+            st_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
+        self.assertIn(("ConfigMap", "core", "nexus-kernel-trust-keys"), st_docs)
+
+        staging_prod_ov = copy.deepcopy(staging_ok_ov)
+        staging_prod_ov["spec"]["typ"] = "prod"
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump(staging_prod_ov, f)
+            f.flush()
+            for skip_flag in ([], ["--skip-schema-validation"]):
+                proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", *skip_flag,
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", f.name],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0, f"prod must refuse allowStagingSyntheticKeys ({skip_flag})")
+
+        # Issue #136 host-reconciliation decoupling drill: even when $declaration/kernel/enterprise.generated.yaml holds
+        # unparseable YAML (freezing Application/kernel Helm rendering), Application/host reconciles an emergency key
+        # update cleanly into pre-staged ConfigMap/core/nexus-kernel-trust-keys and ConfigMap/ws-ctrl/nexus-cell-key-list.
+        with tempfile.TemporaryDirectory(prefix="nc0a-krl-drill-") as td:
+            k_chart_dir, _ = materialize_pinned_kernel_chart(td)
+            broken_ent = pathlib.Path(td) / "enterprise.generated.yaml"
+            broken_ent.write_text("declarations:\n  calls: [unterminated\n", encoding="utf-8")
+            vals_file = pathlib.Path(td) / "values-object.yaml"
+            vals_file.write_text(
+                yaml.safe_dump(kernel_values(self.core_by_id[("Application", "argocd", "kernel")])),
+                encoding="utf-8",
+            )
+            broken_kernel_proc = subprocess.run(
+                [helm_bin(), "template", "nexus-kernel", "--namespace", "core", str(k_chart_dir),
+                 "-f", str(broken_ent), "-f", str(vals_file)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(broken_kernel_proc.returncode, 0, "broken enterprise.generated.yaml must freeze Application/kernel")
+
+            emerg_overlay = copy.deepcopy(rr_overlay)
+            emerg_list = copy.deepcopy(rr_list)
+            emerg_list["keys"][2]["until"] = "2026-07-01T00:00:00Z"
+            emerg_overlay["spec"]["core"]["keyList"] = {
+                "digest": "sha256:" + hashlib.sha256(
+                    json.dumps(emerg_list, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                ).hexdigest(),
+                "list": emerg_list,
+            }
+            emerg_file = pathlib.Path(td) / "emerg.yaml"
+            emerg_file.write_text(yaml.safe_dump(emerg_overlay), encoding="utf-8")
+            emerg_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, emerg_file))
+            emerg_trust_cm = emerg_docs[("ConfigMap", "core", "nexus-kernel-trust-keys")]
+            self.assertNotEqual(emerg_trust_cm["data"]["digest"], rr_trust_cm["data"]["digest"])
+            emerg_keys = {k["id"]: k for k in json.loads(emerg_trust_cm["data"]["key-list.json"])["keys"]}
+            self.assertEqual(emerg_keys["key:release-author/team-a-1"]["until"], "2026-07-01T00:00:00Z")
+            self.assertEqual(
+                emerg_docs[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"],
+                emerg_trust_cm["data"]["key-list.json"],
+            )
         # Issue #133: Application/kernel always emits tokens: token alongside infrastructure usageKinds,
         # and refuses colliding/reserved/duplicate spec.core.usageKinds names.
         self.assertEqual(
