@@ -1,6 +1,7 @@
 """Input lint of the keys the host roots, Zentrale, and infra/installation read (docs/SPEC.md 4.12): each refusal names its key."""
 
 import copy
+import hashlib
 import json
 import pathlib
 import re
@@ -256,14 +257,27 @@ class WorkspacesKeys(unittest.TestCase):
                 "maxRequestBytes": 10485760,
             },
         }
-        # Fail-closed layer-contract pin gate: refused while pinned at 9358720 (predating Stage-2 UX-1a receiving-side MCP objects).
-        self.assertFalse(check.layer_contract_supports_mcp_ingress())
-        one(
-            self,
-            lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp)),
-            "allow-app-mcp-ingress and allow-entry-mcp-backend",
-        )
+        # Live pinned aeb9beb0 layer-contract renders both receiving-side MCP objects (allow-app-mcp-ingress + allow-entry-mcp-backend).
+        self.assertTrue(check.layer_contract_supports_mcp_ingress())
+        self.assertEqual(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp))), [])
+
+        # Fail-closed layer-contract pin gate: verify pre-MCP, partial-marker, and tampered-SHA fixtures are all refused.
         with tempfile.TemporaryDirectory() as tmp:
+            p_none = pathlib.Path(tmp) / "pre-mcp.yaml"
+            p_none.write_text("name: allow-apps-login-ingress\n", encoding="utf-8")
+            p_none_pin = pathlib.Path(tmp) / "pre-mcp-pin.json"
+            p_none_pin.write_text(
+                json.dumps({"commit": "93587201e81283877634161a446d8c87e0a3e7e7",
+                            "files": {"templates/applications.yaml": hashlib.sha256(p_none.read_bytes()).hexdigest()}}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(check, "LAYER_CONTRACT_APPS", p_none), mock.patch.object(check, "LAYER_CONTRACT_PIN", p_none_pin):
+                self.assertFalse(check.layer_contract_supports_mcp_ingress())
+                one(
+                    self,
+                    lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp)),
+                    "allow-app-mcp-ingress and allow-entry-mcp-backend",
+                )
             p_partial = pathlib.Path(tmp) / "partial.yaml"
             p_partial.write_text("name: allow-app-mcp-ingress\n", encoding="utf-8")
             self.assertFalse(check.layer_contract_supports_mcp_ingress(p_partial))
@@ -277,6 +291,11 @@ class WorkspacesKeys(unittest.TestCase):
             )
             with mock.patch.object(check, "LAYER_CONTRACT_APPS", p_full), mock.patch.object(check, "LAYER_CONTRACT_PIN", tampered_pin):
                 self.assertFalse(check.layer_contract_supports_mcp_ingress())
+                one(
+                    self,
+                    lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp)),
+                    "allow-app-mcp-ingress and allow-entry-mcp-backend",
+                )
 
         with mock.patch.object(check, "layer_contract_supports_mcp_ingress", return_value=True):
             self.assertEqual(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp))), [])
@@ -1779,7 +1798,7 @@ class CoreKeys(unittest.TestCase):
                 },
             }
 
-        # Pinned layer 9358720 (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
+        # Pinned layer aeb9beb0 (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
         # alongside installation.budgets, so auth.secretName is admitted directly against the pinned schema.
         self.assertTrue(check.layer_schema_supports_gateway_appproject())
         self.assertEqual(findings(valid_models), [])
@@ -1849,7 +1868,7 @@ class CoreKeys(unittest.TestCase):
             check.schema_findings(bad_one_of_schema),
         )
 
-        # Schema, TLS, and ESO dual-writer guards directly on the pinned 9358720 schema.
+        # Schema, TLS, and ESO dual-writer guards directly on the pinned aeb9beb0 schema.
         def hosted_missing_auth(spec):
             valid_models(spec)
             spec["core"]["models"]["hosted"].pop("auth")
@@ -2034,7 +2053,7 @@ class CoreKeys(unittest.TestCase):
         from unittest import mock
 
         self.assertEqual(check.schema_findings(SCHEMA), [])
-        # Pinned layer schema (93587201) includes charts/adapter 0.2.0 + A9 + ResourceQuota for schema-pg-rds.
+        # Pinned layer schema (aeb9beb0) includes charts/adapter 0.2.0 + A9 + ResourceQuota for schema-pg-rds.
         self.assertTrue(check.layer_schema_supports_schema_pg_rds())
         pin7 = check.layer_pin_commit()[:7]
 
@@ -2072,8 +2091,8 @@ class CoreKeys(unittest.TestCase):
                 self.assertFalse(check.layer_schema_supports_schema_pg_rds())
                 one(self, add_rds_adapter, "admits schema-pg-rds")
 
-            # Live pinned 93587201 layer schema admits kind: schema-pg-rds and enforces all positive & negative NIAC-1 checks.
-            with self.subTest(schema="live-93587201"):
+            # Live pinned aeb9beb0 layer schema admits kind: schema-pg-rds and enforces all positive & negative NIAC-1 checks.
+            with self.subTest(schema="live-aeb9beb0"):
                 self.assertTrue(check.layer_schema_supports_schema_pg_rds())
                 self.assertEqual(findings(add_rds_adapter), [])
 

@@ -1,12 +1,40 @@
-{{- /* Feature: WS-UX-2 */ -}}
-{{- /* SPEC.md sections 4.4 (item 8), 5.2 and 5.9: the login proxy, route and network rules of a Stream's applications. */ -}}
+{{- /* Feature: WS-UX-2, WS-UX-3a, WS-UX-4 */ -}}
+{{- /* SPEC.md sections 4.4 (item 8), 5.2, 5.9 and 5.10: the login proxy, route and network rules of a Stream's applications and interactive terminal workbench. */ -}}
 {{- include "boundary.requireInputs" . -}}
 {{- if eq (include "boundary.includeStream" .) "true" }}
 {{- $inst := .Values.installation -}}
 {{- $stream := .Values.stream -}}
 {{- $apps := index $stream "applications" | default list -}}
 {{- $lifecycle := include "boundary.lifecycle" . -}}
-{{- if and (gt (len $apps) 0) (ne $lifecycle "detached") -}}
+{{- $hasTerminal := eq (include "boundary.validateTerminal" .) "true" -}}
+{{- $term := dict -}}
+{{- $termNs := "" -}}
+{{- $termSvc := "" -}}
+{{- $termPort := int64 0 -}}
+{{- $termPath := "/terminal/" -}}
+{{- $termRoles := list -}}
+{{- $termAllowNativeAttach := true -}}
+{{- if $hasTerminal -}}
+  {{- $term = index $stream "terminal" -}}
+  {{- $termNs = toString (index $term "namespace") -}}
+  {{- $termSvc = toString (index $term "service") -}}
+  {{- $termPort = int64 (index $term "port") -}}
+  {{- if hasKey $term "path" -}}
+    {{- $termPath = toString (index $term "path") -}}
+  {{- end -}}
+  {{- $termRoles = index $term "roles" -}}
+  {{- if hasKey $term "allowNativeAttach" -}}
+    {{- $termAllowNativeAttach = index $term "allowNativeAttach" -}}
+  {{- end -}}
+{{- end -}}
+{{- $isolatedOrigin := and (hasKey $stream "isolatedConfirmationOrigin") (eq (index $stream "isolatedConfirmationOrigin") true) -}}
+{{- if and $isolatedOrigin (ne (len $apps) 1) -}}
+{{- fail "stream.isolatedConfirmationOrigin: true requires exactly one application in stream.applications (W5, UX-1a)" -}}
+{{- end -}}
+{{- if and (or (gt (len $apps) 0) $hasTerminal) (ne $lifecycle "detached") -}}
+{{- if and $isolatedOrigin (ne (toString (index $apps 0).path) "/") -}}
+{{- fail (printf "stream.isolatedConfirmationOrigin: true requires the single application to mount at path \"/\", got %q (W5, UX-1a)" (index $apps 0).path) -}}
+{{- end -}}
 {{- $ns := include "boundary.namespace" . -}}
 {{- $release := include "boundary.releaseName" . -}}
 {{- $prefix := include "boundary.labelPrefix" . -}}
@@ -30,10 +58,14 @@
 {{- if empty $issuerHostPort -}}
 {{- fail (printf "cannot extract host[:port] from installation.identity.issuer (%q)" $inst.identity.issuer) -}}
 {{- end -}}
-{{- $roles := index $stream "applicationRoles" | default list -}}
+{{- $appRoles := index $stream "applicationRoles" | default list -}}
 {{- /* `required` lets `[]` through; without a role the proxy would admit every person of the realm. */ -}}
-{{- if empty $roles -}}
+{{- if and (gt (len $apps) 0) (empty $appRoles) -}}
 {{- fail "stream.applicationRoles must be non-empty when stream.applications is declared" -}}
+{{- end -}}
+{{- $roles := $appRoles -}}
+{{- if and $hasTerminal (eq (len $apps) 0) -}}
+  {{- $roles = $termRoles -}}
 {{- end -}}
 {{- $ringKey := toString (required "stream.ring is required" $stream.ring) -}}
 {{- $ring := index $inst.rings $ringKey -}}
@@ -69,6 +101,9 @@
   {{- if not (regexMatch "^[a-z]([a-z0-9-]{0,57}[a-z0-9])?$" (toString $app.service)) -}}
     {{- fail (printf "stream.applications[].service %q must be an RFC 1035 label of 1..=59 characters" $app.service) -}}
   {{- end -}}
+  {{- if eq (toString $app.service) "mcp-ingress" -}}
+    {{- fail "stream.applications[].service \"mcp-ingress\" is reserved (collides with NetworkPolicy/allow-app-mcp-ingress, UX-1a)" -}}
+  {{- end -}}
   {{- if not (regexMatch "^/([A-Za-z0-9_~-][A-Za-z0-9._~-]*/)*$" (toString $app.path)) -}}
     {{- fail (printf "stream.applications[].path %q must start and end with / and hold only URL-safe segments" $app.path) -}}
   {{- end -}}
@@ -82,6 +117,9 @@
   {{- $_ := set $paths $app.path true -}}
   {{- /* The proxy's own objects are `apps-login*`, so `app-<service>` and `allow-app-<service>` never meet them. */ -}}
   {{- $dnsNames = append $dnsNames (printf "app-%s.%s.svc.cluster.local" $app.service $ns) -}}
+{{- end -}}
+{{- if $hasTerminal -}}
+  {{- $dnsNames = append $dnsNames (printf "app-%s.%s.svc.cluster.local" $termSvc $ns) -}}
 {{- end -}}
 {{- $proxyLabels := dict "app.kubernetes.io/name" "apps-login" "app.kubernetes.io/instance" $release (printf "%s/component" $prefix) "apps-login" -}}
 {{- if $hasCa }}
@@ -220,6 +258,15 @@ spec:
             {{- range $app := $apps }}
             - {{ printf "--upstream=http://app-%s.%s.svc.cluster.local.:%d%s" $app.service $ns (int $app.port) $app.path | quote }}
             {{- end }}
+            {{- if $hasTerminal }}
+            - --proxy-websockets=true
+            - --flush-interval=100ms
+            - --upstream-timeout=60s
+            {{- if $termAllowNativeAttach }}
+            - {{ printf "--skip-auth-route=GET=^%sws/attach/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$" (regexQuoteMeta $termPath) | quote }}
+            {{- end }}
+            - {{ printf "--upstream=http://app-%s.%s.svc.cluster.local.:%d%s" $termSvc $ns $termPort $termPath | quote }}
+            {{- end }}
             {{- if $hasCa }}
             - --provider-ca-file=/var/run/apps-login-ca/ca.crt
             - --use-system-trust-store=false
@@ -327,6 +374,14 @@ spec:
         - path:
             type: PathPrefix
             value: /oauth2/
+      {{- if and $hasTerminal $termAllowNativeAttach }}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove:
+              - X-Forwarded-Uri
+              - X-Original-URL
+      {{- end }}
       backendRefs:
         - name: apps-login
           port: {{ $proxyPort }}
@@ -335,6 +390,31 @@ spec:
         - path:
             type: PathPrefix
             value: {{ $app.path | quote }}
+      {{- if and $hasTerminal $termAllowNativeAttach }}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove:
+              - X-Forwarded-Uri
+              - X-Original-URL
+      {{- end }}
+      backendRefs:
+        - name: apps-login
+          port: {{ $proxyPort }}
+    {{- end }}
+    {{- if $hasTerminal }}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: {{ $termPath | quote }}
+      {{- if $termAllowNativeAttach }}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove:
+              - X-Forwarded-Uri
+              - X-Original-URL
+      {{- end }}
       backendRefs:
         - name: apps-login
           port: {{ $proxyPort }}
@@ -420,6 +500,17 @@ spec:
         - protocol: TCP
           port: {{ $app.port }}
     {{- end }}
+    {{- if $hasTerminal }}
+    - to:
+        - podSelector:
+            matchLabels:
+              vcluster.loft.sh/managed-by: {{ $release | quote }}
+              vcluster.loft.sh/namespace: {{ $termNs | quote }}
+              component: terminal-broker
+      ports:
+        - protocol: TCP
+          port: {{ $termPort }}
+    {{- end }}
 ---
 # Login proxy hostname-scoped DNS to host.dns: identity.issuer (with its search expansions) and the
 # absolute names of the application Services, exact matchName only (U8).
@@ -484,5 +575,251 @@ spec:
         - protocol: TCP
           port: {{ $app.port }}
 {{- end }}
+{{- if $hasTerminal }}
+---
+# Terminal broker ingress ({{ $termSvc }}): login proxy -> component: terminal-broker pods on port {{ $termPort }} only (SPEC.md section 5.10).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "allow-app-%s" $termSvc | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    {{- include "boundary.commonLabels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      vcluster.loft.sh/managed-by: {{ $release | quote }}
+      vcluster.loft.sh/namespace: {{ $termNs | quote }}
+      component: terminal-broker
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- toYaml $proxyLabels | nindent 14 }}
+            matchExpressions:
+              - key: vcluster.loft.sh/managed-by
+                operator: DoesNotExist
+      ports:
+        - protocol: TCP
+          port: {{ $termPort }}
+---
+# Terminal session pod isolation (SPEC.md section 5.10): component: terminal-session pods refuse direct
+# cross-session lateral ingress; only component: terminal-broker in the same virtual namespace may connect on TCP 7682.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-terminal-session-ingress
+  namespace: {{ $ns | quote }}
+  labels:
+    {{- include "boundary.commonLabels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      vcluster.loft.sh/managed-by: {{ $release | quote }}
+      vcluster.loft.sh/namespace: {{ $termNs | quote }}
+      component: terminal-session
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              vcluster.loft.sh/managed-by: {{ $release | quote }}
+              vcluster.loft.sh/namespace: {{ $termNs | quote }}
+              component: terminal-broker
+      ports:
+        - protocol: TCP
+          port: 7682
+---
+# Terminal broker -> terminal session PTY egress on TCP 7682 only (SPEC.md section 5.10).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-terminal-broker-to-sessions
+  namespace: {{ $ns | quote }}
+  labels:
+    {{- include "boundary.commonLabels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      vcluster.loft.sh/managed-by: {{ $release | quote }}
+      vcluster.loft.sh/namespace: {{ $termNs | quote }}
+      component: terminal-broker
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              vcluster.loft.sh/managed-by: {{ $release | quote }}
+              vcluster.loft.sh/namespace: {{ $termNs | quote }}
+              component: terminal-session
+      ports:
+        - protocol: TCP
+          port: 7682
+---
+# Terminal broker -> own control plane (API port 8443 TCP only, SPEC.md sections 5.2, 5.10).
+# Paired with vcluster.loft.sh/namespace NotIn [<terminal.namespace>] on allow-workload-to-control-plane
+# so session pods and any unlabelled pod in terminal.namespace fail closed on virtual K8s API access.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-terminal-broker-to-control-plane
+  namespace: {{ $ns | quote }}
+  labels:
+    {{- include "boundary.commonLabels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      vcluster.loft.sh/managed-by: {{ $release | quote }}
+      vcluster.loft.sh/namespace: {{ $termNs | quote }}
+      component: terminal-broker
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: vcluster
+              release: {{ $release | quote }}
+            matchExpressions:
+              - key: vcluster.loft.sh/managed-by
+                operator: DoesNotExist
+      ports:
+        - protocol: TCP
+          port: 8443
+---
+# Control plane ingress from terminal-broker only (API port 8443 TCP, SPEC.md sections 5.2, 5.10).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-control-plane-ingress-from-terminal-broker
+  namespace: {{ $ns | quote }}
+  labels:
+    {{- include "boundary.commonLabels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: vcluster
+      release: {{ $release | quote }}
+    matchExpressions:
+      - key: vcluster.loft.sh/managed-by
+        operator: DoesNotExist
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              vcluster.loft.sh/managed-by: {{ $release | quote }}
+              vcluster.loft.sh/namespace: {{ $termNs | quote }}
+              component: terminal-broker
+      ports:
+        - protocol: TCP
+          port: 8443
+{{- end }}
+{{- end }}
+{{- /* Feature: WS-UX-4 (UX-1a, #161): receiving-side MCP/CLI ingress NetworkPolicy and ReferenceGrant. */ -}}
+{{- if and (hasKey $stream "mcp") (not (kindIs "invalid" (index $stream "mcp"))) -}}
+  {{- $mcp := index $stream "mcp" -}}
+  {{- if or (not (kindIs "map" $mcp)) (empty $mcp) -}}
+    {{- fail "stream.mcp must be a non-empty mapping when present (UX-1a)" -}}
+  {{- end -}}
+  {{- if and (hasKey $stream "pushBroker") (not (kindIs "invalid" (index $stream "pushBroker"))) -}}
+    {{- fail "stream.pushBroker zero-egress profile forbids stream.mcp (SPEC.md section 8.7)" -}}
+  {{- end -}}
+  {{- $mcpAppDomain := required "installation.entry.appDomain is required when stream.mcp is declared" (index $inst.entry "appDomain") -}}
+  {{- $mcpHost := printf "%s-mcp.%s" $stream.name $mcpAppDomain -}}
+  {{- if gt (len $mcpHost) 253 -}}
+    {{- fail (printf "derived MCP hostname %q (%d chars) exceeds 253-character DNS limit (UX-1a)" $mcpHost (len $mcpHost)) -}}
+  {{- end -}}
+  {{- $mcpRoles := index $stream "applicationRoles" | default list -}}
+  {{- if empty $mcpRoles -}}
+    {{- fail "stream.applicationRoles must be non-empty when stream.mcp is declared (UX-1a)" -}}
+  {{- end -}}
+  {{- include "boundary.validateDnsLabel" (dict "name" "stream.mcp.namespace" "value" (required "stream.mcp.namespace is required" (index $mcp "namespace"))) -}}
+  {{- if eq (toString (index $mcp "namespace")) "kube-system" -}}
+    {{- fail "stream.mcp.namespace must not be \"kube-system\" (UX-1a)" -}}
+  {{- end -}}
+  {{- $mcpSvc := toString (required "stream.mcp.service is required" (index $mcp "service")) -}}
+  {{- if not (regexMatch "^[a-z]([a-z0-9-]{0,57}[a-z0-9])?$" $mcpSvc) -}}
+    {{- fail (printf "stream.mcp.service %q must be an RFC 1035 label of 1..=59 characters" $mcpSvc) -}}
+  {{- end -}}
+  {{- if eq $mcpSvc "mcp-ingress" -}}
+    {{- fail "stream.mcp.service \"mcp-ingress\" is reserved (UX-1a)" -}}
+  {{- end -}}
+  {{- $rawMcpPort := required "stream.mcp.port is required" (index $mcp "port") -}}
+  {{- if or (kindIs "bool" $rawMcpPort) (kindIs "string" $rawMcpPort) (kindIs "map" $rawMcpPort) (kindIs "slice" $rawMcpPort) -}}
+    {{- fail (printf "stream.mcp.port must be an integer in 1..65535, got %v" $rawMcpPort) -}}
+  {{- end -}}
+  {{- $mcpPort := int64 $rawMcpPort -}}
+  {{- if or (ne (float64 $mcpPort) (float64 $rawMcpPort)) (lt $mcpPort 1) (gt $mcpPort 65535) -}}
+    {{- fail (printf "stream.mcp.port must be in 1..65535, got %v" $rawMcpPort) -}}
+  {{- end -}}
+  {{- range $app := $apps -}}
+    {{- if eq (toString $app.service) $mcpSvc -}}
+      {{- fail (printf "stream.mcp.service %q must be distinct from stream.applications[].service (collides on host Service app-%s)" $mcpSvc $mcpSvc) -}}
+    {{- end -}}
+    {{- if and $isolatedOrigin (eq (toString $app.namespace) (toString $mcp.namespace)) -}}
+      {{- fail (printf "stream.mcp.namespace %q must differ from isolated confirmation application namespace %q when isolatedConfirmationOrigin is true (W5, UX-1a)" $mcp.namespace $app.namespace) -}}
+    {{- end -}}
+    {{- if and (eq (toString $app.namespace) (toString $mcp.namespace)) (eq (int64 $app.port) $mcpPort) -}}
+      {{- fail (printf "stream.mcp.port (%d) must differ from stream.applications[].port when sharing virtual namespace %q (W5)" $mcpPort $mcp.namespace) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if and (gt (len $apps) 0) $stream.usesKernel (not $isolatedOrigin) -}}
+    {{- fail "stream.isolatedConfirmationOrigin: true is required when stream.mcp, stream.applications, and stream.usesKernel: true are declared together (W5, UX-1a)" -}}
+  {{- end -}}
+  {{- if ne $lifecycle "detached" }}
+  {{- $ns := include "boundary.namespace" . -}}
+  {{- $release := include "boundary.releaseName" . }}
+---
+# Receiving-side MCP/CLI ingress: entry data plane -> MCP backend pods on stream.mcp.port only (UX-1a, SPEC.md sections 5.2, 5.9).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-app-mcp-ingress
+  namespace: {{ $ns | quote }}
+  labels:
+    {{- include "boundary.commonLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      vcluster.loft.sh/managed-by: {{ $release | quote }}
+      vcluster.loft.sh/namespace: {{ $mcp.namespace | quote }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $inst.entry.dataPlaneNamespace | quote }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $inst.entry.podSelector | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $mcpPort }}
+---
+# Gateway API ReferenceGrant admitting entry.dataPlaneNamespace HTTPRoutes strictly to host Service app-{{ $mcpSvc }} (UX-1a, SPEC.md section 5.9).
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-entry-mcp-backend
+  namespace: {{ $ns | quote }}
+  labels:
+    {{- include "boundary.commonLabels" . | nindent 4 }}
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: {{ $inst.entry.dataPlaneNamespace | quote }}
+  to:
+    - group: ""
+      kind: Service
+      name: {{ printf "app-%s" $mcpSvc | quote }}
+  {{- end -}}
 {{- end -}}
 {{- end }}

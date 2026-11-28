@@ -1,12 +1,13 @@
 {
   "repo": "nexus-workspaces",
-  "commit": "93587201e81283877634161a446d8c87e0a3e7e7",
+  "commit": "aeb9beb07402e4ba359ff5a32097f563852b9d86",
   "path": "charts/boundary",
   "files": {
     "Chart.yaml.pinned": "a02a4b5a53d1923b7ffe6c9a658669e468739886b17d29990e9ae5d17da58a21",
     "values.yaml": "40f799e1b6a3562204dc5b03db6f2d8673e57afffb4edd8f8e68deb9f97e4750",
-    "templates/_helpers.tpl": "0f79c5e4b3cdd97374b9aa9ae3514d1896a05c30fa6a10861a1c30bf5aeea55f",
-    "templates/namespace.yaml": "b49dae188d1ee3cf2f1fc02dd6278fb09a6c6089558149e35e6b25fcef038479",
-    "templates/applications.yaml": "52f78cfe38f858956d2d58772931075fdf1289ce8d7ace14f2d4be8413d9b893"
+    "templates/_helpers.tpl": "311f8e15c9ccea58c64c31e43115c4bce82401bb09bd08800cfc774deafe973a",
+    "templates/namespace.yaml": "f4e3d3ab8504cc5419a90565429bc71615d38daffa7d07c9b1a96553862c8d68",
+    "templates/applications.yaml": "a4bfe1cbb10482593c152d4522e44df01d1997c1007e3b4b65e82c0fd7990d6e",
+    "templates/networkpolicies.yaml": "b89427c576814b82421ca4ffebec8b3160cf075c92697387d54d50e6661e2bc3"
   }
 }
