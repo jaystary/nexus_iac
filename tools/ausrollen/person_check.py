@@ -556,17 +556,22 @@ class WSClient:
         del self._buf[:n]
         return out
 
+    def _send_frame(self, opcode, payload):
+        try:
+            self._sock.settimeout(self._timeout)
+            self._sock.sendall(ws_encode_frame(opcode, payload, masked=True))
+        except OSError as e:
+            self.closed = True
+            raise WSClosed(f"WebSocket write failed: {type(e).__name__}: {e}")
+
     def send_text(self, text):
-        self._sock.settimeout(self._timeout)
-        self._sock.sendall(ws_encode_frame(WS_OP_TEXT, text.encode("utf-8"), masked=True))
+        self._send_frame(WS_OP_TEXT, text.encode("utf-8"))
 
     def send_binary(self, data):
-        self._sock.settimeout(self._timeout)
-        self._sock.sendall(ws_encode_frame(WS_OP_BINARY, data, masked=True))
+        self._send_frame(WS_OP_BINARY, data)
 
     def send_pong(self, payload=b""):
-        self._sock.settimeout(self._timeout)
-        self._sock.sendall(ws_encode_frame(WS_OP_PONG, payload[:125], masked=True))
+        self._send_frame(WS_OP_PONG, payload[:125])
 
     def close(self, code=1000, reason=""):
         if self.closed:
@@ -717,10 +722,12 @@ class Net:
                 headers["Cookie"] = req.unredirected_hdrs["Cookie"]
         target = (p.path or "/") + (f"?{p.query}" if p.query else "")
         raw_req = ("\r\n".join([f"GET {target} HTTP/1.1"] + [f"{k}: {v}" for k, v in headers.items()]) + "\r\n\r\n").encode("utf-8")
+        raw_sock = None
         sock = None
         try:
             raw_sock = socket.create_connection(addr, self.timeout)
             sock = (ctx or self.ctx).wrap_socket(raw_sock, server_hostname=p.hostname)
+            raw_sock = None  # Ownership transferred to TLS socket wrapper.
             sock.settimeout(self.timeout)
             sock.sendall(raw_req)
             deadline = time.monotonic() + self.timeout
@@ -757,18 +764,20 @@ class Net:
                 raise Fail(f"WS {show(url)}: invalid Sec-WebSocket-Accept")
             return 101, resp_hdrs, WSClient(sock, initial_buffer=leftover, timeout=self.timeout)
         except Fail:
-            if sock is not None:
-                try:
-                    sock.close()
-                except OSError:
-                    pass
+            for s in (sock, raw_sock):
+                if s is not None:
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
             raise
         except OSError as e:
-            if sock is not None:
-                try:
-                    sock.close()
-                except OSError:
-                    pass
+            for s in (sock, raw_sock):
+                if s is not None:
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
             raise Fail(f"WS {show(url)}: {type(e).__name__}: {e}")
 
 
@@ -1297,7 +1306,17 @@ class Walk:
         term_url = f"{app_origin}{a.terminal_path}"
         callback = f"{app_origin}/oauth2/callback"
         client = f"stream-{a.stream}-apps"
-        st = {"seen": [], "json_urls": set(), "session_id": None, "slot_id": None}
+        st = {"seen": [], "json_urls": set(), "session_id": None, "session_ids": [], "slot_id": None}
+
+        def record_session_id(raw_body):
+            try:
+                parsed = json.loads(raw_body)
+            except ValueError:
+                return
+            if isinstance(parsed, dict):
+                sid = parsed.get("session_id")
+                if isinstance(sid, str) and TERMINAL_SESSION_ID_RE.fullmatch(sid) and sid not in st["session_ids"]:
+                    st["session_ids"].append(sid)
 
         def tcall(url, method="GET", **kw):
             status, hdrs, body = self.net.call(url, method, **kw)
@@ -1369,6 +1388,8 @@ class Walk:
 
         def terminal_unauth():
             s0, h0, _ = tcall(term_url, jar=http.cookiejar.CookieJar())
+            if s0 != 302:
+                raise Fail(f"expected 302 redirect to OIDC for unauth GET {show(term_url)}, came HTTP {s0}")
             url, _ = expect_redirect(s0, h0.get("Location"), term_url, f"{self.issuer}/protocol/openid-connect/auth")
             spoof_roles = a.app_roles or ["admin", "developer"]
             spoof = {
@@ -1378,18 +1399,18 @@ class Walk:
                 "X-Forwarded-Preferred-Username": "spoofed-terminal-admin",
                 "X-Forwarded-Groups": ",".join(f"/{a.factory or 'spoof'}/{a.stream}/{r}" for r in spoof_roles),
             }
-            s_ui, h_ui, _ = tcall(term_url, jar=http.cookiejar.CookieJar(), extra_headers=spoof)
-            if s_ui == 200 or s_ui not in (302, 303, 401, 403):
-                raise Fail(f"spoofed headers on {show(term_url)} did not fail closed: HTTP {s_ui}")
-            if s_ui in (302, 303):
-                expect_redirect(s_ui, h_ui.get("Location"), term_url, f"{self.issuer}/protocol/openid-connect/auth")
+            # Send BROWSER_ACCEPT on both UI and API spoof checks so apps-login must redirect 302 to OIDC;
+            # a 401 would be indistinguishable from an X-Forwarded-Uri bypass reaching terminal-broker directly.
+            s_ui, h_ui, _ = tcall(term_url, jar=http.cookiejar.CookieJar(), accept=BROWSER_ACCEPT, extra_headers=spoof)
+            if s_ui != 302:
+                raise Fail(f"spoofed headers on {show(term_url)} did not redirect 302 to OIDC: HTTP {s_ui}")
+            expect_redirect(s_ui, h_ui.get("Location"), term_url, f"{self.issuer}/protocol/openid-connect/auth")
             api_url = f"{app_origin}{base}/api/sessions"
-            s_api, h_api, _ = tcall(api_url, accept="application/json", jar=http.cookiejar.CookieJar(), extra_headers=spoof)
-            if s_api == 200 or s_api not in (302, 303, 401, 403):
-                raise Fail(f"spoofed headers on {show(api_url)} did not fail closed: HTTP {s_api}")
-            if s_api in (302, 303):
-                expect_redirect(s_api, h_api.get("Location"), api_url, f"{self.issuer}/protocol/openid-connect/auth")
-            return (f"unauth GET {a.terminal_path} 302 to {show(url)}; spoofed X-Forwarded-Uri/User refused (ui={s_ui}, api={s_api})",)
+            s_api, h_api, _ = tcall(api_url, jar=http.cookiejar.CookieJar(), accept=BROWSER_ACCEPT, extra_headers=spoof)
+            if s_api != 302:
+                raise Fail(f"spoofed headers on {show(api_url)} did not redirect 302 to OIDC: HTTP {s_api}")
+            expect_redirect(s_api, h_api.get("Location"), api_url, f"{self.issuer}/protocol/openid-connect/auth")
+            return (f"unauth GET {a.terminal_path} 302 to {show(url)}; spoofed X-Forwarded-Uri/User redirected 302 to OIDC (ui={s_ui}, api={s_api})",)
 
         def terminal_auth():
             s_cb, h_cb, ok_sess = oidc_login_apps(jar, user, password)
@@ -1408,26 +1429,27 @@ class Walk:
 
         def terminal_session():
             sess_url = f"{app_origin}{base}/api/sessions"
-            s_no_orig, _, _ = tcall(sess_url, "POST", jar=jar, accept="application/json", json_body={"title": "csrf-missing"})
+            s_no_orig, _, b_no_orig = tcall(sess_url, "POST", jar=jar, accept="application/json", json_body={"title": "csrf-missing"})
             if s_no_orig != 403:
+                record_session_id(b_no_orig)
                 raise Fail(f"expected 403 for POST {show(sess_url)} without Origin/X-Requested-With, came HTTP {s_no_orig}")
-            s_bad_orig, _, _ = tcall(sess_url, "POST", jar=jar, accept="application/json", json_body={"title": "csrf-evil"},
-                                     extra_headers={"Origin": "https://evil.example.invalid"})
+            s_bad_orig, _, b_bad_orig = tcall(sess_url, "POST", jar=jar, accept="application/json", json_body={"title": "csrf-evil"},
+                                              extra_headers={"Origin": "https://evil.example.invalid"})
             if s_bad_orig != 403:
+                record_session_id(b_bad_orig)
                 raise Fail(f"expected 403 for POST {show(sess_url)} with mismatched Origin, came HTTP {s_bad_orig}")
             status, hdrs, body = tcall(
                 sess_url, "POST", jar=jar, accept="application/json", json_body={"title": "person-check"},
                 extra_headers={"Origin": app_origin, "X-Requested-With": "nexus-terminal-workbench"},
             )
             if status != 201:
+                record_session_id(body)
                 raise Fail(f"expected 201 from POST {show(sess_url)}, came HTTP {status} ({answer(hdrs, body)})")
+            record_session_id(body)
             try:
                 data = json.loads(body)
             except ValueError:
                 raise Fail(f"expected JSON from POST {show(sess_url)}, came something else")
-            if isinstance(data, dict) and isinstance(data.get("session_id"), str) and TERMINAL_SESSION_ID_RE.fullmatch(data["session_id"]):
-                # Record session_id before validating remaining fields so finally: cleanup still runs on malformed responses.
-                st["session_id"] = data["session_id"]
             sid, slot, _ = terminal_session_facts(data)
             st["session_id"], st["slot_id"] = sid, slot
             return (f"CSRF guards 403/403; POST {base}/api/sessions 201 session={sid} slot={slot}",)
@@ -1465,11 +1487,13 @@ class Walk:
                     raise Fail(f"expected {label} password in ${other_pw_env}, the variable is empty or unset")
                 other_jar = http.cookiejar.CookieJar()
                 s_cb, _, has_sess = oidc_login_apps(other_jar, other_user, other_pw)
-                if require_broker_session and not has_sess:
-                    raise Fail(f"expected {label} to hold __Host-ws_app session cookie for peer isolation check, came HTTP {s_cb}")
-                if not has_sess and s_cb != 403:
-                    raise Fail(f"expected {label} apps-login callback 403 without session, came HTTP {s_cb}")
-                allowed = (403, 404) if has_sess else (302, 303, 401, 403)
+                if require_broker_session:
+                    if not has_sess:
+                        raise Fail(f"expected {label} to hold __Host-ws_app session cookie for peer isolation check, came HTTP {s_cb}")
+                else:
+                    if has_sess or s_cb != 403:
+                        raise Fail(f"expected {label} apps-login callback 403 without __Host-ws_app session cookie, came HTTP {s_cb} session={'yes' if has_sess else 'no'}")
+                allowed = (403, 404) if require_broker_session else (302, 303, 401, 403)
                 s_get, h_get, _ = tcall(sess_url, "GET", jar=other_jar, accept="application/json")
                 if s_get not in allowed:
                     raise Fail(f"expected {label} GET {show(sess_url)} in {allowed}, came HTTP {s_get}")
@@ -1520,24 +1544,34 @@ class Walk:
             return (f"reset 200 slot {prev_slot} -> {slot_seen} (reset_count={count}); post-reset PTY echo verified in {ms}ms",)
 
         def terminal_cleanup():
-            sid = st["session_id"]
-            sess_url = f"{app_origin}{base}/api/sessions/{sid}"
-            status, hdrs, body = tcall(
-                sess_url, "DELETE", jar=jar, accept="application/json",
-                extra_headers={"Origin": app_origin, "X-Requested-With": "nexus-terminal-workbench"},
-            )
-            if status != 200:
-                raise Fail(f"expected 200 from DELETE {show(sess_url)}, came HTTP {status} ({answer(hdrs, body)})")
-            try:
-                deleted = json.loads(body).get("deleted")
-            except (ValueError, AttributeError):
-                deleted = None
-            if deleted is not True:
-                raise Fail(f"expected deleted=true from DELETE {show(sess_url)}, came {deleted!r}")
-            s_after, _, _ = tcall(sess_url, "GET", jar=jar, accept="application/json")
-            if s_after != 404:
-                raise Fail(f"expected 404 after DELETE {show(sess_url)}, came HTTP {s_after}")
-            return (f"DELETE {base}/api/sessions/{sid} 200 (deleted=true); follow-up GET 404 (no leaked session)",)
+            cleaned, errs = [], []
+            for sid in list(st["session_ids"]):
+                sess_url = f"{app_origin}{base}/api/sessions/{sid}"
+                try:
+                    status, hdrs, body = tcall(
+                        sess_url, "DELETE", jar=jar, accept="application/json",
+                        extra_headers={"Origin": app_origin, "X-Requested-With": "nexus-terminal-workbench"},
+                    )
+                    if status != 200:
+                        errs.append(f"DELETE {show(sess_url)} HTTP {status} ({answer(hdrs, body)})")
+                        continue
+                    try:
+                        deleted = json.loads(body).get("deleted")
+                    except (ValueError, AttributeError):
+                        deleted = None
+                    if deleted is not True:
+                        errs.append(f"DELETE {show(sess_url)} deleted={deleted!r}")
+                        continue
+                    s_after, _, _ = tcall(sess_url, "GET", jar=jar, accept="application/json")
+                    if s_after != 404:
+                        errs.append(f"GET {show(sess_url)} after DELETE HTTP {s_after}")
+                        continue
+                    cleaned.append(sid)
+                except Fail as e:
+                    errs.append(str(e))
+            if errs:
+                raise Fail("; ".join(errs))
+            return (f"DELETE {base}/api/sessions/{{{','.join(cleaned)}}} 200 (deleted=true); follow-up GET 404 (no leaked session)",)
 
         def terminal_no_secret():
             hits = terminal_browser_hits(st["seen"], st["json_urls"])
@@ -1549,27 +1583,22 @@ class Walk:
         if not has_app_session(jar):
             pre_steps.append(("terminal-auth", terminal_auth))
         pre_steps += [("terminal-ui", terminal_ui)]
-        for name, fn in pre_steps:
-            if self.step("member", name, fn) is None:
-                print(f"FAIL member/terminal-rest: not run, {name} failed", flush=True)
-                return
-
         try:
-            for name, fn in (
+            for name, fn in pre_steps + [
                 ("terminal-session", terminal_session),
                 ("terminal-ws-origin", terminal_ws_origin),
                 ("terminal-ws-pty", terminal_ws_pty),
                 ("terminal-isolation", terminal_isolation),
                 ("terminal-reset", terminal_reset),
-            ):
+            ]:
                 if self.step("member", name, fn) is None:
                     print(f"FAIL member/terminal-rest: not run, {name} failed", flush=True)
                     return
         finally:
-            if st["session_id"]:
+            if st["session_ids"]:
                 self.step("member", "terminal-cleanup", terminal_cleanup)
-
-        self.step("member", "terminal-no-secret", terminal_no_secret)
+            if st["seen"]:
+                self.step("member", "terminal-no-secret", terminal_no_secret)
 
     def console_login(self, jar, user, password):
         """Log in to Keycloak's security-admin-console client with PKCE S256 and fragment response mode."""

@@ -90,12 +90,17 @@ class _MockTerminalCluster:
     """In-process loopback TLS HTTP + RFC 6455 WebSocket server exercising real Net/PinnedHTTPS/WSClient offline."""
 
     def __init__(self, cert_path, key_path, ca_pem, *, entry_port=443,
-                 allow_spoof=False, allow_ws_missing_origin=False, allow_ws_bad_origin=False,
+                 allow_spoof=False, bypass_apps_login_to_broker_401=False,
+                 allow_csrf_post=False, allow_outsider_app_session=False,
+                 allow_ws_missing_origin=False, allow_ws_bad_origin=False,
                  mute_pty=False, allow_other_user_session=False, stale_reset_slot=False,
                  leak_terminal_secret=False):
         self.ca_b64 = base64.b64encode(ca_pem.encode("utf-8")).decode("ascii")
         self.entry_port = entry_port
         self.allow_spoof = allow_spoof
+        self.bypass_apps_login_to_broker_401 = bypass_apps_login_to_broker_401
+        self.allow_csrf_post = allow_csrf_post
+        self.allow_outsider_app_session = allow_outsider_app_session
         self.allow_ws_missing_origin = allow_ws_missing_origin
         self.allow_ws_bad_origin = allow_ws_bad_origin
         self.mute_pty = mute_pty
@@ -356,7 +361,8 @@ class _MockTerminalCluster:
             with self._lock:
                 info = self._codes[q["code"]]
                 who = info["user"]
-            if who not in ("member-a", "peer-a"):
+            allowed_users = ("member-a", "peer-a", "outsider-a") if self.allow_outsider_app_session else ("member-a", "peer-a")
+            if who not in allowed_users:
                 self._send_http(conn, 403, '{"error":"forbidden"}')
                 return
             with self._lock:
@@ -374,14 +380,17 @@ class _MockTerminalCluster:
         if user is None and self.allow_spoof and headers.get("x-forwarded-user"):
             user = headers["x-forwarded-user"]
         if user is None:
+            # Planted R1-H1 fault: simulate X-Forwarded-Uri bypassing apps-login so terminal-broker answers 401.
+            if self.bypass_apps_login_to_broker_401 and path.startswith("/terminal/api/") and headers.get("x-forwarded-uri"):
+                self._send_http(conn, 401, '{"error":"missing apps-login verified X-Forwarded-User header"}')
+                return
             accept = headers.get("accept", "")
-            if "text/html" in accept and not path.startswith("/terminal/api/") and not path.startswith("/terminal/ws/"):
+            if "text/html" in accept and not path.startswith("/terminal/ws/"):
                 redir = urllib.parse.quote(f"{app_origin}/oauth2/callback", safe="")
                 with self._lock:
                     st_id = f"st-app-{len(self._codes) + 1}"
                 loc = (f"{issuer}/protocol/openid-connect/auth?client_id=stream-alpha-apps&response_type=code"
                        f"&state={st_id}&nonce=n2&code_challenge=ch2&code_challenge_method=S256&redirect_uri={redir}")
-                # Remember original path for callback redirect via next_path on auth if needed; callback uses /
                 self._send_http(conn, 302, b"", extra_headers=[
                     "Set-Cookie: __Host-ws_app_csrf=ok; Path=/; Secure; HttpOnly",
                     f"Location: {loc}",
@@ -429,7 +438,7 @@ class _MockTerminalCluster:
 
         # CSRF check on state-changing REST routes
         if method in ("POST", "DELETE"):
-            if not self._check_origin(headers, app_origin, require_origin=False):
+            if not self.allow_csrf_post and not self._check_origin(headers, app_origin, require_origin=False):
                 self._send_http(conn, 403, '{"error":"cross-origin or missing Origin/X-Requested-With"}')
                 return
 
@@ -1023,6 +1032,9 @@ class PersonCheckTest(unittest.TestCase):
     def test_terminal_probe_planted_failures_fail_closed_and_still_cleanup(self):
         cases = (
             ("allow_spoof", {"allow_spoof": True}, "FAIL member/terminal-unauth:", False),
+            ("spoof_bypass_broker_401", {"bypass_apps_login_to_broker_401": True}, "FAIL member/terminal-unauth:", False),
+            ("broken_csrf_post", {"allow_csrf_post": True}, "FAIL member/terminal-session:", True),
+            ("outsider_gets_apps_session", {"allow_outsider_app_session": True}, "FAIL member/terminal-isolation:", True),
             ("ws_missing_origin", {"allow_ws_missing_origin": True}, "FAIL member/terminal-ws-origin:", True),
             ("ws_bad_origin", {"allow_ws_bad_origin": True}, "FAIL member/terminal-ws-origin:", True),
             ("mute_pty", {"mute_pty": True}, "FAIL member/terminal-ws-pty:", True),
@@ -1039,6 +1051,9 @@ class PersonCheckTest(unittest.TestCase):
                 self.assertEqual(leftover, {}, f"case {name} leaked a terminal session")
                 if expect_cleanup:
                     self.assertIn("ok member/terminal-cleanup:", out)
+                # terminal-no-secret runs in finally: even when earlier steps fail.
+                if name != "leaked_secret":
+                    self.assertIn("ok member/terminal-no-secret:", out)
 
 
 if __name__ == "__main__":
