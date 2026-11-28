@@ -52,10 +52,14 @@ locals {
   kern_blobs_role_arn        = "arn:aws:iam::${local.spec.account}:role/${local.kern_blobs_role_name}"
   # Fourth logical database enterprise on the installation's RDS instance when a spec.core.adapters entry declares
   # kind: schema-pg-rds (SPEC 4.11, 6.7, Issue #119); bootstrapped by zentrale's datenbank-rollen Job.
-  core_adapters_list_valid = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
-  enterprise_rds_adapters  = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
-  has_enterprise_db        = length(local.enterprise_rds_adapters) > 0
-  enterprise_rds_adapter   = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
+  core_adapters_list_valid    = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  enterprise_rds_adapters     = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
+  has_enterprise_db           = length(local.enterprise_rds_adapters) > 0
+  enterprise_rds_adapter      = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
+  witness_verifier_role_arn   = try(local.spec.core.witness.verifierRoleArn, null)
+  witness_account_id          = try(local.spec.core.witness.accountId, null)
+  witness_allow_same_account  = try(local.spec.core.witness.allowSameAccountNonProd, false)
+  witness_arn_matches_account = local.witness_verifier_role_arn == null ? true : can(regex("^arn:aws:iam::${local.witness_account_id}:role/", local.witness_verifier_role_arn))
 }
 
 provider "aws" {
@@ -125,6 +129,14 @@ data "aws_vpc" "cell" {
     precondition {
       condition     = !local.has_core || local.spec.typ != "prod" || !try(local.spec.core.kernelReady, false) || local.kernel_supports_trust_keys
       error_message = "spec.typ: prod with spec.core.kernelReady: true is refused until the pinned nexus-kernel sends x-amz-checksum-sha256 for S3 Object Lock default retention (Issue #136 / NC-0b)."
+    }
+    precondition {
+      condition     = local.witness_verifier_role_arn == null || (local.has_core && local.witness_account_id != null && local.witness_arn_matches_account)
+      error_message = "spec.core.witness.verifierRoleArn requires spec.core and must belong to spec.core.witness.accountId."
+    }
+    precondition {
+      condition     = local.witness_verifier_role_arn == null || local.witness_account_id != local.spec.account || (local.spec.typ != "prod" && local.witness_allow_same_account)
+      error_message = "D17: spec.core.witness.accountId must be disjoint from spec.account (allowSameAccountNonProd is non-prod only)."
     }
   }
 }
@@ -333,54 +345,76 @@ resource "aws_s3_bucket_policy" "kern_blobs" {
   bucket = aws_s3_bucket.kern_blobs[0].id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      {
-        Sid       = "DenyInsecureTransport"
-        Effect    = "Deny"
-        Principal = "*"
-        Action    = "s3:*"
-        Resource  = [aws_s3_bucket.kern_blobs[0].arn, "${aws_s3_bucket.kern_blobs[0].arn}/*"]
-        Condition = { Bool = { "aws:SecureTransport" = "false" } }
-      },
-      # Both statements are required in AWS IAM: StringNotEquals (without IfExists) evaluates to false when the
-      # s3:if-none-match key is absent, so Null: true blocks unconditioned PutObject while StringNotEquals blocks
-      # any non-"*" header (also intentionally blocking multipart uploads; max kernel blob is 786,423 bytes).
-      {
-        Sid       = "DenyPutObjectWithoutIfNoneMatch"
-        Effect    = "Deny"
-        Principal = "*"
-        Action    = "s3:PutObject"
-        Resource  = "${aws_s3_bucket.kern_blobs[0].arn}/*"
-        Condition = { Null = { "s3:if-none-match" = "true" } }
-      },
-      {
-        Sid       = "DenyPutObjectNonStarIfNoneMatch"
-        Effect    = "Deny"
-        Principal = "*"
-        Action    = "s3:PutObject"
-        Resource  = "${aws_s3_bucket.kern_blobs[0].arn}/*"
-        Condition = { StringNotEquals = { "s3:if-none-match" = "*" } }
-      },
-      # On permanent installations (!var.endet), deny delete/delete-marker/retention tampering for ALL principals
-      # (preventing delete-marker shadowing followed by If-None-Match: * overwrite); on throw-away installations
-      # (var.endet), scope the deny to the kernel pod role so teardown force_destroy works cleanly.
-      merge(
+    Statement = concat(
+      [
         {
-          Sid       = "DenyBlobDestruction"
+          Sid       = "DenyInsecureTransport"
           Effect    = "Deny"
           Principal = "*"
-          Action = [
-            "s3:DeleteObject",
-            "s3:DeleteObjectVersion",
-            "s3:BypassGovernanceRetention",
-            "s3:PutObjectRetention",
-            "s3:PutObjectLegalHold",
-          ]
-          Resource = "${aws_s3_bucket.kern_blobs[0].arn}/*"
+          Action    = "s3:*"
+          Resource  = [aws_s3_bucket.kern_blobs[0].arn, "${aws_s3_bucket.kern_blobs[0].arn}/*"]
+          Condition = { Bool = { "aws:SecureTransport" = "false" } }
         },
-        var.endet ? { Condition = { ArnEquals = { "aws:PrincipalArn" = local.kern_blobs_role_arn } } } : {},
-      ),
-    ]
+        # Both statements are required in AWS IAM: StringNotEquals (without IfExists) evaluates to false when the
+        # s3:if-none-match key is absent, so Null: true blocks unconditioned PutObject while StringNotEquals blocks
+        # any non-"*" header (also intentionally blocking multipart uploads; max kernel blob is 786,423 bytes).
+        {
+          Sid       = "DenyPutObjectWithoutIfNoneMatch"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:PutObject"
+          Resource  = "${aws_s3_bucket.kern_blobs[0].arn}/*"
+          Condition = { Null = { "s3:if-none-match" = "true" } }
+        },
+        {
+          Sid       = "DenyPutObjectNonStarIfNoneMatch"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:PutObject"
+          Resource  = "${aws_s3_bucket.kern_blobs[0].arn}/*"
+          Condition = { StringNotEquals = { "s3:if-none-match" = "*" } }
+        },
+        # On permanent installations (!var.endet), deny delete/delete-marker/retention tampering for ALL principals
+        # (preventing delete-marker shadowing followed by If-None-Match: * overwrite); on throw-away installations
+        # (var.endet), scope the deny to the kernel pod role so teardown force_destroy works cleanly.
+        merge(
+          {
+            Sid       = "DenyBlobDestruction"
+            Effect    = "Deny"
+            Principal = "*"
+            Action = [
+              "s3:DeleteObject",
+              "s3:DeleteObjectVersion",
+              "s3:BypassGovernanceRetention",
+              "s3:PutObjectRetention",
+              "s3:PutObjectLegalHold",
+            ]
+            Resource = "${aws_s3_bucket.kern_blobs[0].arn}/*"
+          },
+          var.endet ? { Condition = { ArnEquals = { "aws:PrincipalArn" = local.kern_blobs_role_arn } } } : {},
+        ),
+      ],
+      # Opt-in strictly read-only cross-account grant for the off-host kernel-core replaying verifier (OD-NS-05, D17).
+      # Never grants PutObject, DeleteObject, or kms:Sign on witnessed keys; omitted when spec.core.witness is absent.
+      local.witness_verifier_role_arn != null ? [
+        {
+          Sid       = "AllowOffHostWitnessListBlobs"
+          Effect    = "Allow"
+          Principal = { AWS = local.witness_verifier_role_arn }
+          Action    = ["s3:ListBucket"]
+          Resource  = aws_s3_bucket.kern_blobs[0].arn
+          Condition = { Bool = { "aws:SecureTransport" = "true" } }
+        },
+        {
+          Sid       = "AllowOffHostWitnessGetBlobs"
+          Effect    = "Allow"
+          Principal = { AWS = local.witness_verifier_role_arn }
+          Action    = ["s3:GetObject"]
+          Resource  = "${aws_s3_bucket.kern_blobs[0].arn}/*"
+          Condition = { Bool = { "aws:SecureTransport" = "true" } }
+        },
+      ] : [],
+    )
   })
 }
 
@@ -620,6 +654,20 @@ output "kern_signer" {
     condition     = !local.has_core || module.kern_signer_pubkey[0].valid
     error_message = "Failed to decode a valid non-zero 32-byte Ed25519 public key from aws_kms_public_key.kern_signer."
   }
+}
+
+output "witness_source" {
+  description = "Read-only witnessed-cell coordinates fed into the independent off-host infra/witness root (OD-NS-05, D17); null in standalone mode."
+  value = local.has_core ? {
+    witnessed_installation = var.installation
+    witnessed_account_id   = local.spec.account
+    region                 = local.spec.region
+    bucket                 = aws_s3_bucket.kern_blobs[0].bucket
+    bucket_arn             = aws_s3_bucket.kern_blobs[0].arn
+    blob_kms_key_arn       = data.terraform_remote_state.cell.outputs.ebs_key_arn
+    signer_key_id          = aws_kms_key.kern_signer[0].key_id
+    signer_public_key_hex  = module.kern_signer_pubkey[0].public_key_hex
+  } : null
 }
 
 output "enterprise_database" {

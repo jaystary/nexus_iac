@@ -1079,6 +1079,16 @@
                 "migrationDeadlineSeconds": {"type": "integer", "minimum": 30, "maximum": 240},
                 "auditDeadlineSeconds": {"type": "integer", "minimum": 30, "maximum": 240}
               }
+            },
+            "witness": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["accountId", "verifierRoleArn"],
+              "properties": {
+                "accountId": {"type": "string", "pattern": "^[0-9]{12}$"},
+                "verifierRoleArn": {"type": "string", "pattern": "^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@/_-]{1,512}$"},
+                "allowSameAccountNonProd": {"type": "boolean"}
+              }
             }
           },
           "allOf": [
@@ -1159,6 +1169,11 @@
                   "simMode": {"const": false},
                   "allowStagingSyntheticKeys": {"const": false},
                   "blobRetention": {"const": true},
+                  "witness": {
+                    "properties": {
+                      "allowSameAccountNonProd": {"const": false}
+                    }
+                  },
                   "operatorCalls": {
                     "items": {
                       "properties": {

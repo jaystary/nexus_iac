@@ -1,0 +1,6 @@
+apiVersion: v2
+name: witness-replay-verifier
+description: Off-host deterministic kernel-core replaying verifier and ML-DSA-44-ready C2SP witness (D17, OD-NS-05; never installed on the witnessed host cluster)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

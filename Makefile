@@ -24,7 +24,7 @@ NOCH_NICHT_VALIDE :=
 BEISPIEL := nordwind
 # Charts with their namespace; each renders with <chart>/ci/$(BEISPIEL)-values.yaml, the observability chart with the
 # values the host chart passes it. pre-ci fails on a Chart.yaml not listed.
-CHARTS := infra/host/chart:host infra/host/observability:observability infra/zentrale:zentrale infra/cell-addons/objects:argocd
+CHARTS := infra/host/chart:host infra/host/observability:observability infra/zentrale:zentrale infra/cell-addons/objects:argocd infra/witness/chart:witness
 # The host chart reads the installation manifest as its values, with what infra/cell-addons computes beside it.
 HOST_VALUES := -f infra/installationen/$(BEISPIEL).yaml -f infra/host/chart/ci/$(BEISPIEL)-values.yaml
 HOST_GOLDEN := infra/host/chart/ci/$(BEISPIEL)-golden.yaml
@@ -77,6 +77,8 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) infra/datenbank/destroy_exclude_test.py
 	$(PYTHON) infra/datenbank/bootstrap_enterprise_test.py
 	$(PYTHON) infra/datenbank/bootstrap_rule_store_test.py
+	$(PYTHON) infra/witness/check.py
+	$(PYTHON) infra/witness/witness_test.py
 	$(PYTHON) tools/ausrollen/vergleich.py --check
 	$(PYTHON) tools/ausrollen/person_check.py --selftest
 	$(PYTHON) tools/ausrollen/person_check_test.py

@@ -1,0 +1,59 @@
+{{- include "witness.validate" . -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Values.witnessName }}-daily-root-anchor
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "witness.labels" . | nindent 4 }}
+    app.kubernetes.io/component: daily-root-anchor
+spec:
+  schedule: {{ .Values.dailyAnchorSchedule | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 7
+  failedJobsHistoryLimit: 7
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            {{- include "witness.labels" . | nindent 12 }}
+            app.kubernetes.io/component: daily-root-anchor
+        spec:
+          serviceAccountName: {{ .Values.serviceAccount.name }}
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: daily-root-anchor
+              image: {{ include "witness.imageRef" . | quote }}
+              imagePullPolicy: IfNotPresent
+              args:
+                - --mode=daily-root-anchor
+                - --checkpoint-format=c2sp-3line-no-extensions
+                - --no-checkpoint-extensions
+                - --max-runtime-seconds=240
+              env:
+                {{- include "witness.env" . | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+              resources:
+                {{- toYaml .Values.resources | nindent 16 }}
+          volumes:
+            - name: tmp
+              emptyDir: {}
