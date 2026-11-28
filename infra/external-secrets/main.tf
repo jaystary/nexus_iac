@@ -75,8 +75,29 @@ locals {
   enterprise_assertion_key_core_name    = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/core/adapter-assertion-keys" : null
   enterprise_assertion_key_adapter_name = local.has_enterprise_db ? "fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/enterprise-assertion-keys" : null
   enterprise_assertion_key_ver          = local.has_enterprise_db ? coalesce(try(local.enterprise_rds_adapters[0].rds.assertionKeyVersion, null), 1) : 1
-  kern_views_key_name                   = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
-  kern_views_key_version                = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
+  has_rule_store_db                     = local.has_core && try(local.spec.core.ruleStore, null) != null
+  rule_store_db_secret_names = [
+    "rule-store-migrator-db",
+    "rule-store-auditor-db",
+    "rs-writer-db",
+    "rs-reader-db",
+    "rs-idp-sync-db",
+    "rs-declass-db",
+    "t6-rs-writer-db",
+    "t6-rs-reader-db",
+    "t6-declass-db",
+    "vertrag-writer-db",
+    "vertrag-reader-db",
+    "receipt-registrar-db",
+    "cohort-publisher-db",
+    "gate-batch-prover-db",
+    "audit-verifikator-db",
+  ]
+  rule_store_seal_key_name    = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-seal-key" : null
+  rule_store_t6_seal_key_name = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-t6-seal-key" : null
+  rule_store_seal_key_ver     = local.has_rule_store_db ? coalesce(try(local.spec.core.ruleStore.sealKeyVersion, null), 1) : 1
+  kern_views_key_name         = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
+  kern_views_key_version      = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
   core_gateway_model_secrets = local.has_core ? toset(compact([
     try(local.spec.core.models.hosted.auth.secretName, ""),
     try(local.spec.core.models.selfHosted.auth.secretName, ""),
@@ -214,6 +235,27 @@ data "aws_eks_cluster" "cell" {
       condition     = !local.has_enterprise_db || (floor(local.enterprise_assertion_key_ver) == local.enterprise_assertion_key_ver && local.enterprise_assertion_key_ver >= 1 && local.enterprise_assertion_key_ver <= 9007199254740991)
       error_message = "spec.core.adapters[].rds.assertionKeyVersion must be an integer in 1..9007199254740991."
     }
+    precondition {
+      condition = !local.has_rule_store_db || (
+        contains(keys(local.eingabe.namensraeume), "rule-store") &&
+        alltrue([for n in local.rule_store_db_secret_names :
+          contains(try(local.uebernahme["rule-store"], []), n) &&
+          !contains(keys(local.secrets), "rule-store/${n}") &&
+          !contains(keys(local.erzeugen), "rule-store/${n}")
+        ]) &&
+        !contains(keys(local.secrets), "rule-store/rule-store-seal-key") &&
+        !contains(keys(local.erzeugen), "rule-store/rule-store-seal-key") &&
+        !contains(try(local.uebernahme["rule-store"], []), "rule-store-seal-key") &&
+        !contains(keys(local.secrets), "rule-store/rule-store-t6-seal-key") &&
+        !contains(keys(local.erzeugen), "rule-store/rule-store-t6-seal-key") &&
+        !contains(try(local.uebernahme["rule-store"], []), "rule-store-t6-seal-key")
+      )
+      error_message = "With spec.core.ruleStore declared, namensraeume must include rule-store, uebernahme[rule-store] must include all 15 rule_store DB login secrets (absent from namensraeume/erzeugen), and rule-store-seal-key and rule-store-t6-seal-key must not be declared in namensraeume, uebernahme, or erzeugen (owned declaratively by this root)."
+    }
+    precondition {
+      condition     = !local.has_rule_store_db || (floor(local.rule_store_seal_key_ver) == local.rule_store_seal_key_ver && local.rule_store_seal_key_ver >= 1 && local.rule_store_seal_key_ver <= 9007199254740991)
+      error_message = "spec.core.ruleStore.sealKeyVersion must be an integer in 1..9007199254740991."
+    }
   }
 }
 
@@ -292,6 +334,15 @@ resource "aws_iam_policy" "leser" {
       Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
       Resource = [for n in ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"] : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/${local.enterprise_adapter_ns}/${n}-??????"]
     }] : [],
+    local.has_rule_store_db && each.key == "zentrale" ? [{
+      # When spec.core.ruleStore is declared, the Job datenbank-rollen in namespace zentrale bootstraps the unified
+      # rule_store database (Slice 1 + Track 6, bootstrap-rule-store.sql) using its RDS master access, so namespace
+      # rule-store never holds rds!db-*. Scoped strictly to the exact 15 DB login role secret entries (never rule-store/*).
+      Sid      = "ReadRuleStoreDbRoles"
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+      Resource = [for n in local.rule_store_db_secret_names : "arn:aws:secretsmanager:${local.spec.region}:${local.spec.account}:secret:fabrik/${local.spec.factory}/${local.installation}/rule-store/${n}-??????"]
+    }] : [],
     local.has_core && each.key == "core" ? [{
       # core/kern-views-key is encrypted under the installation's KMS key (ebs_key_arn); grant kms:Decrypt strictly
       # through Secrets Manager for this exact secret ARN so ESO in namespace core can read it (Issue #71).
@@ -358,6 +409,20 @@ resource "aws_iam_policy" "leser" {
         StringEquals = {
           "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"
           "kms:EncryptionContext:SecretARN" = [for k in sort(tolist(local.core_gateway_model_secrets)) : aws_secretsmanager_secret.core_gateway_model[k].arn]
+        }
+      }
+    }] : [],
+    local.has_rule_store_db && each.key == "rule-store" ? [{
+      # rule-store/{rule-store-seal-key,rule-store-t6-seal-key} are encrypted under the installation's KMS key
+      # (ebs_key_arn); grant kms:Decrypt strictly through Secrets Manager for those exact two secret ARNs (Issue #137).
+      Sid      = "DecryptRuleStoreSealKeys"
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt"]
+      Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"
+          "kms:EncryptionContext:SecretARN" = [aws_secretsmanager_secret.rule_store_seal_key[0].arn, aws_secretsmanager_secret.rule_store_t6_seal_key[0].arn]
         }
       }
   }] : []) })
@@ -527,6 +592,51 @@ resource "aws_secretsmanager_secret" "core_gateway_model" {
   kms_key_id              = data.terraform_remote_state.cell[0].outputs.ebs_key_arn
   recovery_window_in_days = var.endet ? 0 : 7
   tags                    = merge(local.tags, { "fabrik.example.org/namespace" = "core-gateway" })
+}
+
+# Rule-store Slice 1 and Track 6 context-sealing HMAC keys (Issue #137): two independent 64 lowercase hex keys
+# derived via sha256 over ephemeral 64-char CSPRNG passwords, written write-only under the installation's KMS key
+# (ebs_key_arn) so zero key material ever enters OpenTofu state or plan output. Bump spec.core.ruleStore.sealKeyVersion to rotate.
+resource "aws_secretsmanager_secret" "rule_store_seal_key" {
+  count                   = local.has_rule_store_db ? 1 : 0
+  name                    = local.rule_store_seal_key_name
+  description             = "Slice 1 context sealing key (64 lower-hex) for rule-store in ${local.installation} (Issue #137)."
+  kms_key_id              = data.terraform_remote_state.cell[0].outputs.ebs_key_arn
+  recovery_window_in_days = var.endet ? 0 : 7
+  tags                    = merge(local.tags, { "fabrik.example.org/namespace" = "rule-store" })
+}
+
+ephemeral "aws_secretsmanager_random_password" "rule_store_seal_key" {
+  count           = local.has_rule_store_db ? 1 : 0
+  password_length = 64
+}
+
+resource "aws_secretsmanager_secret_version" "rule_store_seal_key" {
+  count                    = local.has_rule_store_db ? 1 : 0
+  secret_id                = aws_secretsmanager_secret.rule_store_seal_key[0].id
+  secret_string_wo         = jsonencode({ key = sha256(ephemeral.aws_secretsmanager_random_password.rule_store_seal_key[0].random_password) })
+  secret_string_wo_version = local.rule_store_seal_key_ver
+}
+
+resource "aws_secretsmanager_secret" "rule_store_t6_seal_key" {
+  count                   = local.has_rule_store_db ? 1 : 0
+  name                    = local.rule_store_t6_seal_key_name
+  description             = "Track 6 context sealing key (64 lower-hex) for rule-store in ${local.installation} (Issue #137)."
+  kms_key_id              = data.terraform_remote_state.cell[0].outputs.ebs_key_arn
+  recovery_window_in_days = var.endet ? 0 : 7
+  tags                    = merge(local.tags, { "fabrik.example.org/namespace" = "rule-store" })
+}
+
+ephemeral "aws_secretsmanager_random_password" "rule_store_t6_seal_key" {
+  count           = local.has_rule_store_db ? 1 : 0
+  password_length = 64
+}
+
+resource "aws_secretsmanager_secret_version" "rule_store_t6_seal_key" {
+  count                    = local.has_rule_store_db ? 1 : 0
+  secret_id                = aws_secretsmanager_secret.rule_store_t6_seal_key[0].id
+  secret_string_wo         = jsonencode({ key = sha256(ephemeral.aws_secretsmanager_random_password.rule_store_t6_seal_key[0].random_password) })
+  secret_string_wo_version = local.rule_store_seal_key_ver
 }
 
 output "rollen" {

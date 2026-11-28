@@ -1,0 +1,590 @@
+{{- /* Namespace-local PgBouncer 1.26.0 poolers (SPEC 6.7, 6.11, Issue #137); waits via <<rueck:rdsHost>> until kernelReady. */ -}}
+{{- if and .Values.spec.core .Values.spec.core.pgbouncer }}
+{{- $pgb := .Values.spec.core.pgbouncer }}
+{{- $enabled := false }}
+{{- if hasKey $pgb "enabled" }}
+{{- if not (kindIs "bool" $pgb.enabled) }}
+{{- fail "spec.core.pgbouncer.enabled must be a boolean" }}
+{{- end }}
+{{- $enabled = $pgb.enabled }}
+{{- end }}
+{{- $journalSession := false }}
+{{- if hasKey $pgb "journalSessionPool" }}
+{{- if not (kindIs "bool" $pgb.journalSessionPool) }}
+{{- fail "spec.core.pgbouncer.journalSessionPool must be a boolean" }}
+{{- end }}
+{{- $journalSession = $pgb.journalSessionPool }}
+{{- end }}
+{{- if and $journalSession (not $enabled) }}
+{{- fail "spec.core.pgbouncer.journalSessionPool: true requires spec.core.pgbouncer.enabled: true" }}
+{{- end }}
+{{- if $enabled }}
+{{- $replicas := 2 }}
+{{- if hasKey $pgb "replicas" }}
+{{- if not (or (kindIs "int" $pgb.replicas) (kindIs "int64" $pgb.replicas) (kindIs "float64" $pgb.replicas)) }}
+{{- fail "spec.core.pgbouncer.replicas must be an integer in 1..4" }}
+{{- end }}
+{{- $replicas = int $pgb.replicas }}
+{{- if or (ne (float64 $replicas) (float64 $pgb.replicas)) (lt $replicas 1) (gt $replicas 4) }}
+{{- fail (printf "spec.core.pgbouncer.replicas (%d) must be in 1..4" $replicas) }}
+{{- end }}
+{{- end }}
+{{- $maxClientConn := int ($pgb.maxClientConn | default 500) }}
+{{- if or (lt $maxClientConn 100) (gt $maxClientConn 2000) }}
+{{- fail (printf "spec.core.pgbouncer.maxClientConn (%d) must be in 100..2000" $maxClientConn) }}
+{{- end }}
+{{- $defaultPoolSize := int ($pgb.defaultPoolSize | default 16) }}
+{{- if or (lt $defaultPoolSize 4) (gt $defaultPoolSize 128) }}
+{{- fail (printf "spec.core.pgbouncer.defaultPoolSize (%d) must be in 4..128" $defaultPoolSize) }}
+{{- end }}
+{{- $minPoolSize := 0 }}
+{{- if hasKey $pgb "minPoolSize" }}
+{{- $minPoolSize = int $pgb.minPoolSize }}
+{{- end }}
+{{- if or (lt $minPoolSize 0) (gt $minPoolSize 16) (gt $minPoolSize $defaultPoolSize) }}
+{{- fail (printf "spec.core.pgbouncer.minPoolSize (%d) must be in 0..16 and <= defaultPoolSize (%d)" $minPoolSize $defaultPoolSize) }}
+{{- end }}
+{{- $reservePoolSize := 4 }}
+{{- if hasKey $pgb "reservePoolSize" }}
+{{- $reservePoolSize = int $pgb.reservePoolSize }}
+{{- end }}
+{{- if or (lt $reservePoolSize 0) (gt $reservePoolSize 64) }}
+{{- fail (printf "spec.core.pgbouncer.reservePoolSize (%d) must be in 0..64" $reservePoolSize) }}
+{{- end }}
+{{- $maxDbConn := int ($pgb.maxDbConnections | default 32) }}
+{{- if or (lt $maxDbConn 8) (gt $maxDbConn 512) (lt $maxDbConn $defaultPoolSize) }}
+{{- fail (printf "spec.core.pgbouncer.maxDbConnections (%d) must be in 8..512 and >= defaultPoolSize (%d)" $maxDbConn $defaultPoolSize) }}
+{{- end }}
+{{- $maxUserConn := min $maxDbConn (add $defaultPoolSize $reservePoolSize) }}
+{{- $serverIdleTimeout := int ($pgb.serverIdleTimeout | default 300) }}
+{{- if or (lt $serverIdleTimeout 30) (gt $serverIdleTimeout 3600) }}
+{{- fail (printf "spec.core.pgbouncer.serverIdleTimeout (%d) must be in 30..3600" $serverIdleTimeout) }}
+{{- end }}
+{{- $queryWaitTimeout := int ($pgb.queryWaitTimeout | default 30) }}
+{{- if or (lt $queryWaitTimeout 5) (gt $queryWaitTimeout 300) }}
+{{- fail (printf "spec.core.pgbouncer.queryWaitTimeout (%d) must be in 5..300" $queryWaitTimeout) }}
+{{- end }}
+{{- $memLimMi := max 128 (add 64 (div (add $maxClientConn 9) 10)) }}
+{{- $memReqMi := div $memLimMi 2 }}
+{{- $rdsHost := .Values.rueck.rdsHost | default "<<rueck:rdsHost>>" }}
+{{- $rdsCa := .Values.rueck.rdsCa | default "<<rueck:rdsCa>>" }}
+{{- $pgbImage := printf "%s/spiegel/ghcr.io/cloudnative-pg/pgbouncer@sha256:5487ee7b54a5cf4a9ca3cef21654ac1c9f0b3964f8e6023e82744803cda4079d" .Values.installation.registry }}
+{{- $alpineImage := printf "%s/spiegel/mirror.gcr.io/library/alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6" .Values.installation.registry }}
+{{- $layerSupportsAdapterPgb := eq (dig "layerSupportsAdapterPgBouncer" false .Values.derived) true }}
+{{- $prefix := .Values.installation.labelPrefix }}
+{{- $pools := list }}
+{{- range $adapter := (.Values.spec.core.adapters | default list) }}
+{{- if and (eq ($adapter.kind | default "") "schema-pg-rds") (eq (dig "rds" "usePgBouncer" false $adapter) true) $layerSupportsAdapterPgb }}
+{{- $ns := printf "adapter-%s" $adapter.name }}
+{{- $pools = append $pools (dict
+      "name" "pgbouncer-enterprise"
+      "namespace" $ns
+      "mode" "transaction"
+      "targetDb" "enterprise"
+      "adapterName" $adapter.name
+      "clientSelector" (dict "app.kubernetes.io/name" "binding-adapter" "app.kubernetes.io/instance" $adapter.name)
+      "secrets" (list (dict "secret" "enterprise-api-db" "user" "enterprise_api"))
+    ) }}
+{{- end }}
+{{- end }}
+{{- if .Values.spec.core.ruleStore }}
+{{- $rsSecrets := list
+      (dict "secret" "rs-writer-db" "user" "rs_writer_login")
+      (dict "secret" "rs-reader-db" "user" "rs_reader_login")
+      (dict "secret" "rs-idp-sync-db" "user" "rs_idp_sync_login")
+      (dict "secret" "rs-declass-db" "user" "rs_declass_login")
+      (dict "secret" "t6-rs-writer-db" "user" "t6_rs_writer_login")
+      (dict "secret" "t6-rs-reader-db" "user" "t6_rs_reader_login")
+      (dict "secret" "t6-declass-db" "user" "t6_declass_login")
+      (dict "secret" "vertrag-writer-db" "user" "vertrag_writer_login")
+      (dict "secret" "vertrag-reader-db" "user" "vertrag_reader_login")
+      (dict "secret" "receipt-registrar-db" "user" "receipt_registrar_login")
+      (dict "secret" "cohort-publisher-db" "user" "cohort_publisher_login")
+      (dict "secret" "gate-batch-prover-db" "user" "gate_batch_prover_login")
+      (dict "secret" "audit-verifikator-db" "user" "audit_verifikator_login") }}
+{{- $pools = append $pools (dict
+      "name" "pgbouncer-rule-store"
+      "namespace" "rule-store"
+      "mode" "transaction"
+      "targetDb" "rule_store"
+      "adapterName" ""
+      "clientSelector" (dict "app.kubernetes.io/part-of" "rule-store")
+      "secrets" $rsSecrets
+    ) }}
+{{- end }}
+{{- if $journalSession }}
+{{- $pools = append $pools (dict
+      "name" "pgbouncer-journal"
+      "namespace" "core"
+      "mode" "session"
+      "targetDb" "kern"
+      "adapterName" ""
+      "clientSelector" (dict "app.kubernetes.io/name" "nexus-kernel" "app.kubernetes.io/component" "node")
+      "secrets" (list (dict "secret" "kern-node-db" "user" "kern_node"))
+    ) }}
+{{- end }}
+{{- /* Conservative RDS max_connections estimates (proposal: lower than nominal RAM/9531392 due to RDS DBInstanceClassMemory) + 40 headroom (proposal). */ -}}
+{{- $rdsMaxMap := dict
+      "db.t4g.micro" 80
+      "db.t4g.small" 190
+      "db.t4g.medium" 400
+      "db.m7g.large" 840
+      "db.m7g.xlarge" 1700
+      "db.m7g.2xlarge" 3450
+      "db.m7g.4xlarge" 5000 }}
+{{- $dbKlasse := dig "datenbank" "klasse" "" .Values.spec }}
+{{- if and (gt (len $pools) 0) (hasKey $rdsMaxMap $dbKlasse) }}
+{{- $rdsMax := int (index $rdsMaxMap $dbKlasse) }}
+{{- $totalNeeded := add (mul $replicas $maxDbConn (len $pools)) 40 }}
+{{- if gt $totalNeeded $rdsMax }}
+{{- fail (printf "PgBouncer backend cap (%d pools * %d replicas * %d maxDbConnections + 40 headroom = %d) exceeds %s max_connections (~%d)" (len $pools) $replicas $maxDbConn $totalNeeded $dbKlasse $rdsMax) }}
+{{- end }}
+{{- end }}
+{{- range $pool := $pools }}
+{{- if gt (mul $minPoolSize (len $pool.secrets)) $maxDbConn }}
+{{- fail (printf "PgBouncer %s minPoolSize (%d) * %d users exceeds maxDbConnections (%d)" $pool.name $minPoolSize (len $pool.secrets) $maxDbConn) }}
+{{- end }}
+{{- end }}
+{{- range $idx, $pool := $pools }}
+{{- $ns := $pool.namespace }}
+{{- $name := $pool.name }}
+{{- $isAdapter := ne $pool.adapterName "" }}
+{{- $rawDnsNames := list
+      $rdsHost
+      (printf "%s.%s.svc.cluster.local" $rdsHost $ns)
+      (printf "%s.svc.cluster.local" $rdsHost)
+      (printf "%s.cluster.local" $rdsHost) }}
+{{- $rdsDnsNames := list }}
+{{- range $cand := $rawDnsNames }}
+{{- if le (len $cand) 253 }}
+{{- $rdsDnsNames = append $rdsDnsNames $cand }}
+{{- end }}
+{{- end }}
+{{- $rdsDnsNames = uniq $rdsDnsNames }}
+{{- if gt $idx 0 }}
+---
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $ns | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    app.kubernetes.io/name: {{ $name | quote }}
+    app.kubernetes.io/component: pooler
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-pgbouncer
+automountServiceAccountToken: false
+---
+# Dedicated AWS-RDS-only public CA bundle for PgBouncer server_tls_ca_file (separated from client CA).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-rds-ca" $name | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/name: {{ $name | quote }}
+    app.kubernetes.io/component: pooler
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-pgbouncer
+data:
+  ca.pem: |
+{{ $rdsCa | trim | indent 4 }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ printf "%s-selfsigned" $name | quote }}
+  namespace: {{ $ns | quote }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ printf "%s-ca" $name | quote }}
+  namespace: {{ $ns | quote }}
+spec:
+  isCA: true
+  commonName: {{ printf "%s-%s-ca" $.Values.installation.name $name | quote }}
+  secretName: {{ printf "%s-ca" $name | quote }}
+  duration: 8760h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  issuerRef:
+    name: {{ printf "%s-selfsigned" $name | quote }}
+    kind: Issuer
+  nameConstraints:
+    critical: true
+    permitted:
+      dnsDomains:
+        - {{ printf "%s.svc.cluster.local" $ns | quote }}
+    excluded:
+      ipRanges: ["0.0.0.0/0", "::/0"]
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ printf "%s-ca" $name | quote }}
+  namespace: {{ $ns | quote }}
+spec:
+  ca:
+    secretName: {{ printf "%s-ca" $name | quote }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ printf "%s-tls" $name | quote }}
+  namespace: {{ $ns | quote }}
+spec:
+  secretName: {{ printf "%s-tls" $name | quote }}
+  duration: 2160h
+  renewBefore: 360h
+  dnsNames:
+    - {{ printf "%s.%s.svc.cluster.local" $name $ns | quote }}
+  usages:
+    - digital signature
+    - server auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: {{ printf "%s-ca" $name | quote }}
+    kind: Issuer
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/name: {{ $name | quote }}
+    app.kubernetes.io/component: pooler
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-pgbouncer
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ $name | quote }}
+    app.kubernetes.io/component: pooler
+  ports:
+    - name: postgres
+      port: 6432
+      targetPort: 6432
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/name: {{ $name | quote }}
+    app.kubernetes.io/component: pooler
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-pgbouncer
+spec:
+  replicas: {{ $replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name | quote }}
+      app.kubernetes.io/component: pooler
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name | quote }}
+        app.kubernetes.io/component: pooler
+        {{- if $isAdapter }}
+        app.kubernetes.io/instance: {{ $pool.adapterName | quote }}
+        {{ printf "%s/installation" $prefix | quote }}: {{ $.Values.installation.name | quote }}
+        {{ printf "%s/adapter" $prefix | quote }}: {{ $pool.adapterName | quote }}
+        {{ printf "%s/task" $prefix | quote }}: betrieb
+        {{- end }}
+        fabrik.example.org/agent: bootstrap
+        fabrik.example.org/factory: {{ $.Values.installation.factory }}
+        fabrik.example.org/installation: {{ $.Values.installation.name }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1137-pgbouncer
+    spec:
+      serviceAccountName: {{ $name | quote }}
+      {{- if $isAdapter }}
+      priorityClassName: workspace-binding-adapter
+      {{- end }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        {{ include "host.basis" $ }}
+      {{- if ge $replicas 2 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          minDomains: 2
+          matchLabelKeys:
+            - pod-template-hash
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ $name | quote }}
+              app.kubernetes.io/component: pooler
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 998
+        runAsGroup: 996
+        fsGroup: 996
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: render-config
+          image: {{ $alpineImage | quote }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              umask 077
+              : > /run/pgbouncer/userlist.txt
+              {{- range $s := $pool.secrets }}
+              pw=$(tr -d '\r\n' < /etc/pgbouncer/secrets/{{ $s.secret }}/password | sed 's/"/""/g')
+              printf '"%s" "%s"\n' {{ $s.user | quote }} "$pw" >> /run/pgbouncer/userlist.txt
+              {{- end }}
+              cat > /run/pgbouncer/pgbouncer.ini <<'EOF'
+              [databases]
+              {{ $pool.targetDb }} = host={{ $rdsHost }} port=5432 dbname={{ $pool.targetDb }}
+
+              [pgbouncer]
+              listen_addr = 0.0.0.0
+              listen_port = 6432
+              unix_socket_dir =
+              auth_type = scram-sha-256
+              auth_file = /run/pgbouncer/userlist.txt
+              admin_users =
+              stats_users =
+              pool_mode = {{ $pool.mode }}
+              max_client_conn = {{ $maxClientConn }}
+              default_pool_size = {{ $defaultPoolSize }}
+              min_pool_size = {{ $minPoolSize }}
+              reserve_pool_size = {{ $reservePoolSize }}
+              max_db_connections = {{ $maxDbConn }}
+              max_user_connections = {{ $maxUserConn }}
+              server_idle_timeout = {{ $serverIdleTimeout }}
+              query_wait_timeout = {{ $queryWaitTimeout }}
+              server_reset_query = DISCARD ALL
+              server_reset_query_always = {{ ternary 1 0 (eq $pool.mode "transaction") }}
+              max_prepared_statements = 0
+              ignore_startup_parameters = extra_float_digits
+              client_tls_sslmode = require
+              client_tls_protocols = tlsv1.3
+              client_tls_cert_file = /etc/pgbouncer/tls/tls.crt
+              client_tls_key_file = /etc/pgbouncer/tls/tls.key
+              server_tls_sslmode = verify-full
+              server_tls_protocols = tlsv1.3
+              server_tls_ca_file = /etc/pgbouncer/rds-ca/ca.pem
+              log_connections = 0
+              log_disconnections = 0
+              EOF
+              chmod 0600 /run/pgbouncer/userlist.txt /run/pgbouncer/pgbouncer.ini
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: runtime-config, mountPath: /run/pgbouncer}
+            {{- range $s := $pool.secrets }}
+            - {name: {{ printf "secret-%s" $s.secret | quote }}, mountPath: {{ printf "/etc/pgbouncer/secrets/%s" $s.secret | quote }}, readOnly: true}
+            {{- end }}
+      containers:
+        - name: pgbouncer
+          image: {{ $pgbImage | quote }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/bin/sh
+            - -eu
+            - -c
+            - |
+              /usr/bin/pgbouncer /run/pgbouncer/pgbouncer.ini &
+              pgb_pid=$!
+              trap 'kill -TERM "$pgb_pid" 2>/dev/null || true; wait "$pgb_pid"; exit $?' TERM INT
+              cert_hash() { sha256sum /etc/pgbouncer/tls/tls.crt /etc/pgbouncer/tls/tls.key 2>/dev/null | sha256sum; }
+              last=$(cert_hash)
+              while kill -0 "$pgb_pid" 2>/dev/null; do
+                sleep 30 &
+                wait $! || true
+                kill -0 "$pgb_pid" 2>/dev/null || break
+                now=$(cert_hash)
+                if [ "$now" != "$last" ]; then
+                  kill -HUP "$pgb_pid" 2>/dev/null || true
+                  last="$now"
+                fi
+              done
+              wait "$pgb_pid"
+          ports:
+            - name: postgres
+              containerPort: 6432
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: 6432
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 6432
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 50m, memory: {{ printf "%dMi" $memReqMi }}}
+            limits: {cpu: 500m, memory: {{ printf "%dMi" $memLimMi }}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: runtime-config, mountPath: /run/pgbouncer, readOnly: true}
+            - {name: rds-ca, mountPath: /etc/pgbouncer/rds-ca, readOnly: true}
+            - {name: server-tls, mountPath: /etc/pgbouncer/tls, readOnly: true}
+      volumes:
+        - name: runtime-config
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: rds-ca
+          configMap:
+            name: {{ printf "%s-rds-ca" $name | quote }}
+            defaultMode: 0444
+        - name: server-tls
+          secret:
+            secretName: {{ printf "%s-tls" $name | quote }}
+            defaultMode: 0440
+        {{- range $s := $pool.secrets }}
+        - name: {{ printf "secret-%s" $s.secret | quote }}
+          secret:
+            secretName: {{ $s.secret | quote }}
+            defaultMode: 0440
+        {{- end }}
+{{- if ge $replicas 2 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/name: {{ $name | quote }}
+    app.kubernetes.io/component: pooler
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-pgbouncer
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name | quote }}
+      app.kubernetes.io/component: pooler
+{{- end }}
+---
+# Strict namespace-local TCP 6432 ingress allow-list to PgBouncer from declared runtime workload pods only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "%s-ingress" $name | quote }}
+  namespace: {{ $ns | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    app.kubernetes.io/name: {{ $name | quote }}
+    app.kubernetes.io/component: pooler
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-pgbouncer
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name | quote }}
+      app.kubernetes.io/component: pooler
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+{{- toYaml $pool.clientSelector | nindent 14 }}
+      ports:
+        - port: 6432
+          protocol: TCP
+---
+# Upstream RDS PostgreSQL TCP 5432 egress + exact L7 DNS resolution of rdsHost for PgBouncer only.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ printf "%s-rds-egress" $name | quote }}
+  namespace: {{ $ns | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    app.kubernetes.io/name: {{ $name | quote }}
+    app.kubernetes.io/component: pooler
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-pgbouncer
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name | quote }}
+      app.kubernetes.io/component: pooler
+  egress:
+    - toCIDR:
+        - {{ $.Values.installation.vpcCidr | quote }}
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            "k8s:k8s-app": kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              {{- range $dnsName := $rdsDnsNames }}
+              - matchName: {{ $dnsName | quote }}
+              {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

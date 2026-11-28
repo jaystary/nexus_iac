@@ -57,6 +57,7 @@ locals {
   # cert-manager and gp3 come before Forgejo without Argo CD (infra/installationen/installation.schema.json).
   grundlage_vor_forgejo    = try(local.spec.grundlageVorForgejo, false)
   has_core                 = try(local.spec.core, null) != null
+  has_rule_store_db        = try(local.spec.core.ruleStore, null) != null
   core_adapters_list_valid = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
   enterprise_rds_adapters  = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
   has_enterprise_db        = length(local.enterprise_rds_adapters) > 0
@@ -122,6 +123,15 @@ locals {
       datenbank = {
         enterpriseRollenSQL     = file("${path.module}/../../datenbank/bootstrap-enterprise.sql")
         enterpriseSecretPraefix = "fabrik/${local.spec.factory}/${local.name}/adapter-${local.enterprise_rds_adapter.name}"
+      }
+    })] : [],
+    # When spec.core.ruleStore is declared, bootstrap unified logical database rule_store (Slice 1 + Track 6,
+    # btree_gist) and its strictly non-colliding roles inside zentrale's existing datenbank-rollen Job (Issue #137).
+    local.has_rule_store_db ? [yamlencode({
+      ruleStoreDbEnabled = true
+      datenbank = {
+        ruleStoreRollenSQL     = file("${path.module}/../../datenbank/bootstrap-rule-store.sql")
+        ruleStoreSecretPraefix = "fabrik/${local.spec.factory}/${local.name}/rule-store"
       }
     })] : [],
     # The Job reaches RDS in the installation's network (spec.netz.cidr); the API server by Cilium's entity.
@@ -210,6 +220,10 @@ data "aws_db_instance" "zentrale" {
     postcondition {
       condition     = !local.has_enterprise_db || try(tonumber(split(".", self.engine_version)[0]) >= 18, false)
       error_message = "The RDS instance engine_version must be PostgreSQL 18 or newer when spec.core.adapters declares kind: schema-pg-rds (including PITR spec.datenbank.endpunkt)."
+    }
+    postcondition {
+      condition     = !local.has_rule_store_db || try(tonumber(split(".", self.engine_version)[0]) >= 18, false)
+      error_message = "The RDS instance engine_version must be PostgreSQL 18 or newer when spec.core.ruleStore is declared (including PITR spec.datenbank.endpunkt)."
     }
   }
 }
@@ -486,6 +500,62 @@ resource "terraform_data" "enterprise_db_secrets" {
   }
 }
 
+# When spec.core.ruleStore is declared, datenbank-rollen's pre-install/pre-upgrade ExternalSecrets read the 15
+# rule_store login role credentials written asynchronously by Application/host's rule-store PushSecrets. Wait
+# metadata-only via describe-secret (never reading secret values) before Helm runs the hook. Zero resources when absent.
+resource "terraform_data" "rule_store_db_secrets" {
+  count = local.has_rule_store_db ? 1 : 0
+
+  triggers_replace = [
+    local.chart_sha256,
+    try(local.eingabe.rotation, 0),
+    sha256(jsonencode(local.zentrale_values)),
+    local.zentrale_release.timeout,
+    local.zentrale_release.max_history,
+    local.zentrale_release.replace,
+    local.zentrale_release.wait_for_jobs,
+  ]
+
+  input = {
+    account = local.spec.account
+    region  = local.spec.region
+    prefix  = "fabrik/${local.spec.factory}/${local.name}/rule-store"
+    secrets = [
+      "rule-store-migrator-db",
+      "rule-store-auditor-db",
+      "rs-writer-db",
+      "rs-reader-db",
+      "rs-idp-sync-db",
+      "rs-declass-db",
+      "t6-rs-writer-db",
+      "t6-rs-reader-db",
+      "t6-declass-db",
+      "vertrag-writer-db",
+      "vertrag-reader-db",
+      "receipt-registrar-db",
+      "cohort-publisher-db",
+      "gate-batch-prover-db",
+      "audit-verifikator-db",
+    ]
+  }
+
+  provisioner "local-exec" {
+    interpreter = ["/bin/sh", "-c"]
+    environment = {
+      AWS_PAGER                           = ""
+      AWS_CLI_AUTO_PROMPT                 = "off"
+      AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = "true"
+      WAIT_LABEL                          = "rule-store-db-secrets"
+      WAIT_NAMESPACE                      = "rule-store"
+      ACCOUNT                             = self.input.account
+      REGION                              = self.input.region
+      PREFIX                              = self.input.prefix
+      SECRETS                             = join(" ", self.input.secrets)
+    }
+    command = local.db_secrets_wait_script
+  }
+}
+
 resource "helm_release" "zentrale" {
   name      = "zentrale"
   namespace = "zentrale"
@@ -498,7 +568,7 @@ resource "helm_release" "zentrale" {
   replace          = local.zentrale_release.replace
   max_history      = local.zentrale_release.max_history
   timeout          = local.zentrale_release.timeout
-  depends_on       = [terraform_data.kern_db_secrets, terraform_data.enterprise_db_secrets]
+  depends_on       = [terraform_data.kern_db_secrets, terraform_data.enterprise_db_secrets, terraform_data.rule_store_db_secrets]
   lifecycle {
     precondition {
       condition     = !var.abbau

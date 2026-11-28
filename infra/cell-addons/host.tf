@@ -46,6 +46,7 @@ locals {
       wurzelEintraege = local.wurzel_eintraege
     },
     local.kernel_supports_clock_mode ? { kernelSupportsClockMode = true } : {},
+    local.layer_supports_adapter_pgbouncer ? { layerSupportsAdapterPgBouncer = true } : {},
   )
 }
 
@@ -143,12 +144,14 @@ locals {
   core_has_sim_clock_call = local.has_core && anytrue(try([
     for c in local.spec.core.operatorCalls : try(c.call == "sim-clock", false)
   ], []))
-  enterprise_rds_adapters      = [for a in try([for x in local.spec.core.adapters : x], []) : a if local.standalone && try(a.kind, null) == "schema-pg-rds"]
-  has_enterprise_db            = length(local.enterprise_rds_adapters) > 0
-  layer_supports_schema_pg_rds = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
-  enterprise_rds_adapter       = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
-  enterprise_rds_ready         = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.ready, false)
-  enterprise_adapter_repo      = "${local.ecr_pfad}spiegel/nexus-v2/schema-pg-adapter"
+  enterprise_rds_adapters          = [for a in try([for x in local.spec.core.adapters : x], []) : a if local.standalone && try(a.kind, null) == "schema-pg-rds"]
+  has_enterprise_db                = length(local.enterprise_rds_adapters) > 0
+  layer_supports_schema_pg_rds     = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
+  layer_supports_adapter_pgbouncer = contains(try(keys(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties), []), "usePgBouncer") || contains(try(keys(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties), []), "pgbouncer")
+  enterprise_rds_adapter           = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
+  enterprise_rds_ready             = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.ready, false)
+  enterprise_rds_use_pgbouncer     = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.usePgBouncer, false)
+  enterprise_adapter_repo          = "${local.ecr_pfad}spiegel/nexus-v2/schema-pg-adapter"
   enterprise_adapter_pin_valid = !local.has_enterprise_db ? true : (
     try(local.enterprise_rds_adapter.rds.image.tag, null) != null &&
     can(regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", local.enterprise_rds_adapter.rds.image.tag)) &&
@@ -156,6 +159,20 @@ locals {
     can(regex("^sha256:[0-9a-f]{64}$", local.enterprise_rds_adapter.rds.image.digest)) &&
     local.enterprise_rds_adapter.rds.image.digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000"
   )
+  has_rule_store_db = local.has_core && try(local.spec.core.ruleStore, null) != null
+  rule_store_ready  = local.has_rule_store_db && try(local.spec.core.ruleStore.ready, false)
+  rule_store_repo   = "${local.ecr_pfad}spiegel/nexus-normen/rule-store-ddl"
+  rule_store_pin_valid = !local.has_rule_store_db ? true : (
+    try(local.spec.core.ruleStore.image.tag, null) != null &&
+    can(regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", local.spec.core.ruleStore.image.tag)) &&
+    try(local.spec.core.ruleStore.image.digest, null) != null &&
+    can(regex("^sha256:[0-9a-f]{64}$", local.spec.core.ruleStore.image.digest)) &&
+    local.spec.core.ruleStore.image.digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  )
+  has_pgbouncer            = local.has_core && try(local.spec.core.pgbouncer.enabled, false)
+  has_enterprise_pgbouncer = local.has_pgbouncer && local.enterprise_rds_use_pgbouncer && local.layer_supports_adapter_pgbouncer
+  has_rule_store_pgbouncer = local.has_pgbouncer && local.has_rule_store_db
+  has_journal_pgbouncer    = local.has_pgbouncer && try(local.spec.core.pgbouncer.journalSessionPool, false)
   kernel_pin_valid = !local.has_core ? true : (
     can(regex("^[0-9a-f]{40}$", local.kernel_chart.commit)) &&
     can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", local.kernel_chart.version)) &&
@@ -172,6 +189,15 @@ locals {
     { for k, v in {
       observabilityCa = { namespace = "observability", name = "mimir-tls", feld = "ca" }
     } : k => v if local.has_core },
+    local.has_enterprise_pgbouncer ? {
+      pgbouncerEnterpriseCa = { namespace = "adapter-${local.enterprise_rds_adapter.name}", name = "pgbouncer-enterprise-tls", feld = "ca" }
+    } : {},
+    local.has_rule_store_pgbouncer ? {
+      pgbouncerRuleStoreCa = { namespace = "rule-store", name = "pgbouncer-rule-store-tls", feld = "ca" }
+    } : {},
+    local.has_journal_pgbouncer ? {
+      pgbouncerJournalCa = { namespace = "core", name = "pgbouncer-journal-tls", feld = "ca" }
+    } : {},
   )
 }
 
@@ -206,6 +232,12 @@ data "aws_ecr_image" "enterprise_adapter" {
   count           = local.enterprise_rds_ready && local.enterprise_adapter_pin_valid ? 1 : 0
   repository_name = local.enterprise_adapter_repo
   image_tag       = local.enterprise_rds_adapter.rds.image.tag
+}
+
+data "aws_ecr_image" "rule_store" {
+  count           = local.rule_store_ready && local.rule_store_pin_valid ? 1 : 0
+  repository_name = local.rule_store_repo
+  image_tag       = local.spec.core.ruleStore.image.tag
 }
 
 data "kubernetes_resources" "zertifikat" {
@@ -248,18 +280,23 @@ locals {
     zentraleCa                 = local.forgejo_ca
   } : {}
   rds_host = local.kernel_ready ? (try(local.spec.datenbank.endpunkt, null) != null ? data.aws_db_instance.zentrale[0].address : try(local.datenbank_out.database.address, null)) : null
-  rueck_core = local.has_core ? {
-    observabilityCa      = local.observability_ca
-    rdsCa                = file("${path.module}/../datenbank/rds-ca/${local.spec.region}-bundle.pem")
-    s3Ca                 = file("${path.module}/../datenbank/s3-ca/amazon-roots.pem")
-    rdsHost              = local.rds_host
-    kernBlobsBucket      = local.kernel_ready ? try(local.datenbank_out.kern_blobs.bucket, null) : null
-    kernBlobsEndpoint    = local.kernel_ready ? try(local.datenbank_out.kern_blobs.endpoint, null) : null
-    kernBlobsRegion      = local.kernel_ready ? try(local.datenbank_out.kern_blobs.region, null) : null
-    kernSignerRegion     = local.kernel_ready ? try(local.datenbank_out.kern_signer.region, null) : null
-    kernSignerServiceKey = local.kernel_ready ? try(local.datenbank_out.kern_signer.key_arn, null) : null
-    kernSignerPublicKey  = local.kernel_ready ? try(local.datenbank_out.kern_signer.public_key_hex, null) : null
-  } : {}
+  rueck_core = local.has_core ? merge(
+    {
+      observabilityCa      = local.observability_ca
+      rdsCa                = file("${path.module}/../datenbank/rds-ca/${local.spec.region}-bundle.pem")
+      s3Ca                 = file("${path.module}/../datenbank/s3-ca/amazon-roots.pem")
+      rdsHost              = local.rds_host
+      kernBlobsBucket      = local.kernel_ready ? try(local.datenbank_out.kern_blobs.bucket, null) : null
+      kernBlobsEndpoint    = local.kernel_ready ? try(local.datenbank_out.kern_blobs.endpoint, null) : null
+      kernBlobsRegion      = local.kernel_ready ? try(local.datenbank_out.kern_blobs.region, null) : null
+      kernSignerRegion     = local.kernel_ready ? try(local.datenbank_out.kern_signer.region, null) : null
+      kernSignerServiceKey = local.kernel_ready ? try(local.datenbank_out.kern_signer.key_arn, null) : null
+      kernSignerPublicKey  = local.kernel_ready ? try(local.datenbank_out.kern_signer.public_key_hex, null) : null
+    },
+    local.has_enterprise_pgbouncer ? { pgbouncerEnterpriseCa = try(local.ca["pgbouncerEnterpriseCa"], null) } : {},
+    local.has_rule_store_pgbouncer ? { pgbouncerRuleStoreCa = try(local.ca["pgbouncerRuleStoreCa"], null) } : {},
+    local.has_journal_pgbouncer ? { pgbouncerJournalCa = try(local.ca["pgbouncerJournalCa"], null) } : {},
+  ) : {}
   rueck = { for k, v in merge(local.rueck_base, local.rueck_core) : k => coalesce(v, "<<rueck:${k}>>") }
 
   # Argo CD's access to the registry without a static key: a 12 h token for the role of this namespace
@@ -518,6 +555,27 @@ resource "helm_release" "host" {
     precondition {
       condition     = !local.enterprise_rds_ready || (try(local.datenbank_out.enterprise_database.database == "enterprise", false) && try(local.datenbank_out.enterprise_database.adapter_name == local.enterprise_rds_adapter.name, false))
       error_message = "spec.core.adapters[].rds.ready is true, but infra/datenbank output enterprise_database is missing or targets a different adapter; apply infra/datenbank and infra/zentrale/wurzel first."
+    }
+    precondition {
+      condition     = !local.enterprise_rds_use_pgbouncer || local.layer_supports_adapter_pgbouncer
+      error_message = "spec.core.adapters[].rds.usePgBouncer: true is refused until the pinned workspace-layer A9 admission policy admits pgbouncer-enterprise in adapter-<name> (Issue #137)."
+    }
+    # Unlocking ruleStore.ready requires lifting this precondition, check.py, and derived.ruleStoreAuditRdsSafe together once an RDS-safe rule-store-ddl digest is pinned.
+    precondition {
+      condition     = !local.rule_store_ready
+      error_message = "spec.core.ruleStore.ready: true is refused until upstream nexus-normen catalog_check.py queries RDS-safe pg_catalog.pg_user_mappings instead of superuser-only pg_catalog.pg_user_mapping (Issue #137)."
+    }
+    precondition {
+      condition     = !local.rule_store_ready || local.kernel_ready
+      error_message = "spec.core.ruleStore.ready is true, but spec.core.kernelReady must also be true so RDS endpoint outputs are populated."
+    }
+    precondition {
+      condition     = !local.rule_store_ready || (local.rule_store_pin_valid && try(data.aws_ecr_image.rule_store[0].image_digest == local.spec.core.ruleStore.image.digest, false))
+      error_message = "spec.core.ruleStore.ready is true, but spec.core.ruleStore.image.digest does not match ECR under spiegel/nexus-normen/rule-store-ddl."
+    }
+    precondition {
+      condition     = !local.rule_store_ready || try(local.datenbank_out.rule_store_database.database == "rule_store", false)
+      error_message = "spec.core.ruleStore.ready is true, but infra/datenbank output rule_store_database is missing; apply infra/datenbank and infra/zentrale/wurzel first."
     }
     precondition {
       condition     = !local.kernel_ready || local.spec.typ != "prod"

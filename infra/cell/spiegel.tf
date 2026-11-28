@@ -20,7 +20,7 @@ locals {
     # Kernel OCI artifacts built from nexus_v2 until published to an upstream registry (SPEC 4.11, Issue #13).
     "spiegel/nexus-v2/charts/nexus-kernel",
     "spiegel/nexus-v2/kernel-node",
-  ], try(local.spec.core, null) != null ? ["spiegel/nexus-workspaces/charts/adapter", "spiegel/nexus-workspaces/charts/scheduler", "spiegel/nexus-v2/schema-pg-adapter"] : [], local.kosten_abbild))
+  ], try(local.spec.core, null) != null ? ["spiegel/nexus-workspaces/charts/adapter", "spiegel/nexus-workspaces/charts/scheduler", "spiegel/nexus-v2/schema-pg-adapter", "spiegel/nexus-normen/rule-store-ddl"] : [], local.kosten_abbild))
   # The base every image and chart reference starts with: the ECR host and the installation's pfad, without a trailing slash.
   registry = trimsuffix("${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com/${local.ecr_praefix}", "/")
 }
@@ -59,9 +59,9 @@ locals {
   spiegel_projekt  = "${local.name}-spiegel"
   spiegel_ecr      = "arn:aws:ecr:${local.spec.region}:${local.spec.account}:repository/${local.ecr_praefix}"
   # One ARN per repository of a line of images.txt: the installation's own artifacts under spiegel/ (nexus-workspaces,
-  # nexus-v2, nexus-iac) are not the build's to write.
+  # nexus-v2, nexus-iac, nexus-normen) are not the build's to write.
   spiegel_push    = [for r in sort(tolist(local.spiegel_repos)) : "${local.spiegel_ecr}${r}"]
-  spiegel_eigene  = [for r in ["nexus-workspaces", "nexus-v2", "nexus-iac"] : "${local.spiegel_ecr}spiegel/${r}/*"]
+  spiegel_eigene  = [for r in ["nexus-workspaces", "nexus-v2", "nexus-iac", "nexus-normen"] : "${local.spiegel_ecr}spiegel/${r}/*"]
   spiegel_ecr_tun = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage"]
   # The rest of the role's rights, in the form of the CodeBuild guide (Using identity-based policies for AWS CodeBuild,
   # "Allow CodeBuild access to AWS services required to create a VPC network interface", read 2026-11-26). CodeBuild checks

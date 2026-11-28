@@ -26,6 +26,9 @@ coreEnabled: false
 # (with btree_gist) and least-privilege roles enterprise_owner, enterprise_api, catalog_writer, and siegel_eigner
 # inside datenbank-rollen so RDS master credentials never leave namespace zentrale (SPEC 4.11, 6.7, Issue #119).
 enterpriseDbEnabled: false
+# true when spec.core.ruleStore is declared: bootstraps unified logical database rule_store (Slice 1 + Track 6,
+# with btree_gist) and strictly non-colliding disjoint roles inside datenbank-rollen (SPEC 4.11, 6.7, Issue #137).
+ruleStoreDbEnabled: false
 # true when spec.eintritt.appDomain is set: admits each Stream's application login proxy (apps-login) to Keycloak 8443.
 applicationsEnabled: false
 # true when spec.eintritt.mcp is set: admits the agentgateway controller (agentgateway-system) to Keycloak 8443 for remote JWKS fetch/rotation (SPEC 4.4, Issue #127).
@@ -46,6 +49,9 @@ datenbank:
   # Set when enterpriseDbEnabled is true: infra/datenbank/bootstrap-enterprise.sql and fabrik/<factory>/<installation>/adapter-<name>.
   enterpriseRollenSQL: ""
   enterpriseSecretPraefix: ""
+  # Set when ruleStoreDbEnabled is true: infra/datenbank/bootstrap-rule-store.sql and fabrik/<factory>/<installation>/rule-store.
+  ruleStoreRollenSQL: ""
+  ruleStoreSecretPraefix: ""
 # The Job forgejo-admin creates the standing site administrator bau-admin and its token Secret forgejo-bau-admin, each only if
 # missing. The root sets both fields from forgejoAdmin of its input and spec.netz.cidr of the manifest.
 forgejoAdmin:

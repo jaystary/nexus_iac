@@ -1,0 +1,680 @@
+{{- /* Standing rule_store DB ExternalSecrets (migrator + auditor + 13 runtime logins), NetworkPolicies, and 3 ordered Sync hook Jobs (SPEC 6.7, Issue #137). */ -}}
+{{- if and .Values.spec.core .Values.spec.core.ruleStore }}
+{{- $rs := .Values.spec.core.ruleStore }}
+{{- $dbVer := dig "datenbank" "version" "" .Values.spec }}
+{{- if or (not (regexMatch "^[0-9]+\\.[0-9]+$" $dbVer)) (lt (int (index (splitList "." $dbVer) 0)) 18) }}
+{{- fail (printf "spec.datenbank.version %q must be PostgreSQL 18 or newer when spec.core.ruleStore is declared" $dbVer) }}
+{{- end }}
+{{- $imgDigest := dig "image" "digest" "" $rs }}
+{{- if or (not (regexMatch "^sha256:[0-9a-f]{64}$" $imgDigest)) (eq $imgDigest "sha256:0000000000000000000000000000000000000000000000000000000000000000") }}
+{{- fail "spec.core.ruleStore.image.digest must be a non-zero sha256 digest" }}
+{{- end }}
+{{- $rsReady := false }}
+{{- if hasKey $rs "ready" }}
+{{- if not (kindIs "bool" $rs.ready) }}
+{{- fail "spec.core.ruleStore.ready must be a boolean" }}
+{{- end }}
+{{- $rsReady = $rs.ready }}
+{{- end }}
+{{- $kernelReady := false }}
+{{- if hasKey .Values.spec.core "kernelReady" }}
+{{- if not (kindIs "bool" .Values.spec.core.kernelReady) }}
+{{- fail "spec.core.kernelReady must be a boolean" }}
+{{- end }}
+{{- $kernelReady = .Values.spec.core.kernelReady }}
+{{- end }}
+{{- if and $rsReady (not $kernelReady) }}
+{{- fail "spec.core.ruleStore.ready requires spec.core.kernelReady: true" }}
+{{- end }}
+{{- $rsAuditRdsSafe := eq (dig "ruleStoreAuditRdsSafe" false .Values.derived) true }}
+{{- if and $rsReady (not $rsAuditRdsSafe) }}
+{{- fail "spec.core.ruleStore.ready: true is refused until upstream nexus-normen catalog_check.py queries RDS-safe pg_catalog.pg_user_mappings instead of superuser-only pg_catalog.pg_user_mapping (Issue #137)" }}
+{{- end }}
+{{- $partitions := 4 }}
+{{- if hasKey $rs "versionTimelineHashPartitions" }}
+{{- if not (or (kindIs "int" $rs.versionTimelineHashPartitions) (kindIs "int64" $rs.versionTimelineHashPartitions) (kindIs "float64" $rs.versionTimelineHashPartitions)) }}
+{{- fail "spec.core.ruleStore.versionTimelineHashPartitions must be an integer in 1..64" }}
+{{- end }}
+{{- $partitions = int $rs.versionTimelineHashPartitions }}
+{{- if or (ne (float64 $partitions) (float64 $rs.versionTimelineHashPartitions)) (lt $partitions 1) (gt $partitions 64) }}
+{{- fail "spec.core.ruleStore.versionTimelineHashPartitions must be an integer in 1..64" }}
+{{- end }}
+{{- end }}
+{{- $sealKeyVer := 1 }}
+{{- if hasKey $rs "sealKeyVersion" }}
+{{- if not (or (kindIs "int" $rs.sealKeyVersion) (kindIs "int64" $rs.sealKeyVersion) (kindIs "float64" $rs.sealKeyVersion)) }}
+{{- fail "spec.core.ruleStore.sealKeyVersion must be an integer in 1..9007199254740991" }}
+{{- end }}
+{{- $sealKeyVer = int64 $rs.sealKeyVersion }}
+{{- if or (ne (float64 $sealKeyVer) (float64 $rs.sealKeyVersion)) (lt $sealKeyVer 1) (gt $sealKeyVer 9007199254740991) }}
+{{- fail "spec.core.ruleStore.sealKeyVersion must be an integer in 1..9007199254740991" }}
+{{- end }}
+{{- end }}
+{{- $migDeadline := 150 }}
+{{- if hasKey $rs "migrationDeadlineSeconds" }}
+{{- if not (or (kindIs "int" $rs.migrationDeadlineSeconds) (kindIs "int64" $rs.migrationDeadlineSeconds) (kindIs "float64" $rs.migrationDeadlineSeconds)) }}
+{{- fail "spec.core.ruleStore.migrationDeadlineSeconds must be an integer in 30..240" }}
+{{- end }}
+{{- $migDeadline = int $rs.migrationDeadlineSeconds }}
+{{- if or (ne (float64 $migDeadline) (float64 $rs.migrationDeadlineSeconds)) (lt $migDeadline 30) (gt $migDeadline 240) }}
+{{- fail (printf "spec.core.ruleStore.migrationDeadlineSeconds (%d) must be in 30..240" $migDeadline) }}
+{{- end }}
+{{- end }}
+{{- $auditDeadline := 60 }}
+{{- if hasKey $rs "auditDeadlineSeconds" }}
+{{- if not (or (kindIs "int" $rs.auditDeadlineSeconds) (kindIs "int64" $rs.auditDeadlineSeconds) (kindIs "float64" $rs.auditDeadlineSeconds)) }}
+{{- fail "spec.core.ruleStore.auditDeadlineSeconds must be an integer in 30..240" }}
+{{- end }}
+{{- $auditDeadline = int $rs.auditDeadlineSeconds }}
+{{- if or (ne (float64 $auditDeadline) (float64 $rs.auditDeadlineSeconds)) (lt $auditDeadline 30) (gt $auditDeadline 240) }}
+{{- fail (printf "spec.core.ruleStore.auditDeadlineSeconds (%d) must be in 30..240" $auditDeadline) }}
+{{- end }}
+{{- end }}
+{{- if gt (add (mul $migDeadline 2) $auditDeadline) 540 }}
+{{- fail (printf "spec.core.ruleStore 2*migrationDeadlineSeconds (%d) + auditDeadlineSeconds (%d) exceeds 540s budget inside Argo CD 600s sync timeout" (mul $migDeadline 2) $auditDeadline) }}
+{{- end }}
+{{- /* Check combined Application/host Sync hook wave budget alongside any declared schema-pg-rds adapter. */ -}}
+{{- $entWave1 := 0 }}
+{{- $entWave2 := 0 }}
+{{- range $ad := (.Values.spec.core.adapters | default list) }}
+{{- if eq ($ad.kind | default "") "schema-pg-rds" }}
+{{- $ards := $ad.rds | default dict }}
+{{- $entWave1 = int ($ards.migrationDeadlineSeconds | default 240) }}
+{{- if not (empty ($ards.catalogConfigMap | default "")) }}
+{{- $entWave2 = int ($ards.catalogSyncDeadlineSeconds | default 240) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $combinedBudget := add (max $entWave1 $migDeadline) (max $entWave2 $migDeadline) $auditDeadline }}
+{{- if gt $combinedBudget 540 }}
+{{- fail (printf "combined enterprise + ruleStore Sync hook wave budget (%ds) exceeds 540s budget inside Argo CD 600s sync timeout" $combinedBudget) }}
+{{- end }}
+{{- $bundleRev := $rs.bundleRevision | default "" }}
+{{- $migRev := "pending" }}
+{{- if $rsReady }}
+{{- $migRev = printf "sha256:%s" (sha256sum (printf "img=%s|part=%d|rev=%s|skv=%d" $imgDigest $partitions $bundleRev $sealKeyVer)) }}
+{{- end }}
+{{- $rdsHost := .Values.rueck.rdsHost | default "<<rueck:rdsHost>>" }}
+{{- $pgbEnabled := eq (dig "pgbouncer" "enabled" false .Values.spec.core) true }}
+{{- $pgbRsCa := .Values.rueck.pgbouncerRuleStoreCa | default "" }}
+{{- $hasPgbRsCa := and (not (empty $pgbRsCa)) (not (contains "<<rueck:" $pgbRsCa)) }}
+{{- $pgbActive := and $pgbEnabled $hasPgbRsCa }}
+{{- $pgbHost := "pgbouncer-rule-store.rule-store.svc.cluster.local" }}
+{{- $ddlImage := printf "%s/spiegel/nexus-normen/rule-store-ddl@%s" .Values.installation.registry $imgDigest }}
+{{- $rawDnsNames := list
+      $rdsHost
+      (printf "%s.rule-store.svc.cluster.local" $rdsHost)
+      (printf "%s.svc.cluster.local" $rdsHost)
+      (printf "%s.cluster.local" $rdsHost) }}
+{{- $rdsDnsNames := list }}
+{{- range $cand := $rawDnsNames }}
+{{- if le (len $cand) 253 }}
+{{- $rdsDnsNames = append $rdsDnsNames $cand }}
+{{- end }}
+{{- end }}
+{{- $rdsDnsNames = uniq $rdsDnsNames }}
+{{- $roles := list
+      (dict "secret" "rule-store-migrator-db" "user" "rule_store_migrator" "directOnly" true)
+      (dict "secret" "rule-store-auditor-db" "user" "rule_store_auditor" "directOnly" true)
+      (dict "secret" "rs-writer-db" "user" "rs_writer_login" "directOnly" false)
+      (dict "secret" "rs-reader-db" "user" "rs_reader_login" "directOnly" false)
+      (dict "secret" "rs-idp-sync-db" "user" "rs_idp_sync_login" "directOnly" false)
+      (dict "secret" "rs-declass-db" "user" "rs_declass_login" "directOnly" false)
+      (dict "secret" "t6-rs-writer-db" "user" "t6_rs_writer_login" "directOnly" false)
+      (dict "secret" "t6-rs-reader-db" "user" "t6_rs_reader_login" "directOnly" false)
+      (dict "secret" "t6-declass-db" "user" "t6_declass_login" "directOnly" false)
+      (dict "secret" "vertrag-writer-db" "user" "vertrag_writer_login" "directOnly" false)
+      (dict "secret" "vertrag-reader-db" "user" "vertrag_reader_login" "directOnly" false)
+      (dict "secret" "receipt-registrar-db" "user" "receipt_registrar_login" "directOnly" false)
+      (dict "secret" "cohort-publisher-db" "user" "cohort_publisher_login" "directOnly" false)
+      (dict "secret" "gate-batch-prover-db" "user" "gate_batch_prover_login" "directOnly" false)
+      (dict "secret" "audit-verifikator-db" "user" "audit_verifikator_login" "directOnly" false) }}
+{{- range $role := $roles }}
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $role.secret }}
+  namespace: rule-store
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-rule-store
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: {{ $role.secret }}
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ $.Values.installation.factory }}
+          fabrik.example.org/installation: {{ $.Values.installation.name }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1137-rule-store
+      data:
+        username: {{ $role.user }}
+        password: '{{ `{{ .password }}` }}'
+        {{- if and $pgbActive (not $role.directOnly) }}
+        url: 'postgresql://{{ $role.user }}:{{ `{{ .password | urlquery | replace "+" "%20" }}` }}@{{ $pgbHost }}:6432/rule_store?sslmode=verify-full'
+        {{- else }}
+        url: 'postgresql://{{ $role.user }}:{{ `{{ .password | urlquery | replace "+" "%20" }}` }}@{{ $rdsHost }}:5432/rule_store?sslmode=verify-full'
+        {{- end }}
+  data:
+    - secretKey: password
+      remoteRef:
+        key: {{ printf "%s/rule-store/%s" $.Values.installation.secretPraefix $role.secret }}
+        property: password
+---
+{{- end }}
+# RDS PostgreSQL TCP 5432 egress + exact L7 DNS resolution of rdsHost for rule-store DDL and audit hook Jobs.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: rule-store-rds-egress
+  namespace: rule-store
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-rule-store
+spec:
+  endpointSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - rule-store-slice1-ddl
+          - rule-store-t6-ddl
+          - rule-store-catalog-audit
+  egress:
+    - toCIDR:
+        - {{ .Values.installation.vpcCidr | quote }}
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            "k8s:k8s-app": kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              {{- range $dnsName := $rdsDnsNames }}
+              - matchName: {{ $dnsName | quote }}
+              {{- end }}
+---
+# Zero-ingress NetworkPolicy for rule-store DDL and catalog audit Sync hook pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rule-store-hooks-ingress-deny
+  namespace: rule-store
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-rule-store
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - rule-store-slice1-ddl
+          - rule-store-t6-ddl
+          - rule-store-catalog-audit
+  policyTypes:
+    - Ingress
+  ingress: []
+{{- if $pgbEnabled }}
+---
+# When spec.core.pgbouncer.enabled is true, rule-store runtime workloads reach namespace-local pgbouncer-rule-store:6432.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: rule-store-pgbouncer-client-egress
+  namespace: rule-store
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-rule-store
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: rule-store
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": rule-store
+            "k8s:app.kubernetes.io/name": pgbouncer-rule-store
+            "k8s:app.kubernetes.io/component": pooler
+      toPorts:
+        - ports:
+            - port: "6432"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            "k8s:k8s-app": kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchName: {{ $pgbHost | quote }}
+              - matchName: pgbouncer-rule-store.rule-store.svc
+              - matchName: pgbouncer-rule-store.rule-store
+              - matchName: pgbouncer-rule-store
+{{- end }}
+{{- if $rsReady }}
+---
+# Wave "1": Slice 1 initial DDL Sync hook Job (all role names pinned explicitly; TLS 1.3 verify-full as rule_store_migrator).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rule-store-slice1-ddl
+  namespace: rule-store
+  labels:
+    app.kubernetes.io/name: rule-store-slice1-ddl
+    app.kubernetes.io/component: migrate
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-rule-store
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    fabrik.example.org/migration-revision: {{ $migRev | quote }}
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: {{ $migDeadline }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rule-store-slice1-ddl
+        app.kubernetes.io/component: migrate
+        fabrik.example.org/agent: bootstrap
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/installation: {{ .Values.installation.name }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1137-rule-store
+    spec:
+      serviceAccountName: rule-store-migrate
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        {{ include "host.basis" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: slice1-ddl
+          image: {{ $ddlImage | quote }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -c
+            - |
+              import os, sys
+              from urllib.parse import unquote, urlparse
+              from graph_store.ddl import SchemaConfig, apply_ddl
+              from graph_store.seal import PgWireConnection
+              u = urlparse(os.environ["RULE_STORE_PG"])
+              cfg = SchemaConfig(
+                  schema="rule_store",
+                  seal_schema="siegel",
+                  meta_schema="siegel_meta",
+                  owner_role="rule_store_owner",
+                  seal_owner_role="siegel_rs_eigner",
+                  writer_role="rule_store_writer",
+                  reader_role="rule_store_reader",
+                  membership_sync_role="idp_membership_sync",
+                  declass_registrar_role="declass_registrar",
+                  version_timeline_hash_partitions=int(os.environ["VERSION_TIMELINE_HASH_PARTITIONS"]),
+              )
+              with PgWireConnection(
+                  host=u.hostname, port=u.port or 5432,
+                  user=unquote(u.username or ""), password=unquote(u.password or ""),
+                  database=u.path.lstrip("/"),
+                  ssl_mode="verify-full", ssl_cafile=os.environ["PGSSLROOTCERT"],
+              ) as conn:
+                  _, rows = conn.execute(
+                      "SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname IN ('rule_store', 'siegel', 'siegel_meta')"
+                  )
+                  present = int(rows[0][0])
+                  if present == 0:
+                      n = apply_ddl(conn, cfg)
+                      print(f"rule-store-slice1-ddl: applied {n} statements")
+                  elif present == 3:
+                      print("rule-store-slice1-ddl: schemas already present; deferring full verification to wave-3 catalog audit")
+                  else:
+                      print(f"rule-store-slice1-ddl: partial schema state ({present}/3); refusing", file=sys.stderr)
+                      sys.exit(1)
+          env:
+            - name: RULE_STORE_PG
+              valueFrom:
+                secretKeyRef:
+                  name: rule-store-migrator-db
+                  key: url
+            - name: PGSSLROOTCERT
+              value: /etc/rule-store-db-ca/ca.pem
+            - name: VERSION_TIMELINE_HASH_PARTITIONS
+              value: {{ $partitions | quote }}
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: database-ca, mountPath: /etc/rule-store-db-ca, readOnly: true}
+      volumes:
+        - name: database-ca
+          configMap: {name: rule-store-rds-ca, defaultMode: 0444}
+---
+# Wave "2": Track 6 initial additive DDL Sync hook Job (all Track 6 schema and role names pinned explicitly).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rule-store-t6-ddl
+  namespace: rule-store
+  labels:
+    app.kubernetes.io/name: rule-store-t6-ddl
+    app.kubernetes.io/component: migrate
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-rule-store
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    fabrik.example.org/migration-revision: {{ $migRev | quote }}
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: {{ $migDeadline }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rule-store-t6-ddl
+        app.kubernetes.io/component: migrate
+        fabrik.example.org/agent: bootstrap
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/installation: {{ .Values.installation.name }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1137-rule-store
+    spec:
+      serviceAccountName: rule-store-migrate
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        {{ include "host.basis" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: t6-ddl
+          image: {{ $ddlImage | quote }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -c
+            - |
+              import os, sys
+              from urllib.parse import unquote, urlparse
+              from graph_store.seal import PgWireConnection
+              from graph_store.template_ddl import TemplateSchemaConfig, apply_template_ddl
+              u = urlparse(os.environ["RULE_STORE_PG"])
+              cfg = TemplateSchemaConfig(
+                  rule_store_schema="rule_store_t6",
+                  vertrag_schema="vertrag",
+                  seal_schema="siegel_t6",
+                  meta_schema="siegel_meta_t6",
+                  rule_store_owner_role="rule_store_t6_owner",
+                  rule_store_writer_role="rule_store_t6_writer",
+                  rule_store_reader_role="rule_store_t6_reader",
+                  seal_owner_role="siegel_t6_eigner",
+                  declass_registrar_role="declass_t6_registrar",
+                  enterprise_owner_role="vertrag_owner",
+                  enterprise_writer_role="vertrag_writer",
+                  enterprise_reader_role="vertrag_reader",
+                  receipt_registrar_role="receipt_registrar",
+                  cohort_publisher_role="cohort_publisher",
+                  gate_batch_prover_role="gate_batch_prover",
+                  audit_verifikator_role="audit_verifikator",
+              )
+              with PgWireConnection(
+                  host=u.hostname, port=u.port or 5432,
+                  user=unquote(u.username or ""), password=unquote(u.password or ""),
+                  database=u.path.lstrip("/"),
+                  ssl_mode="verify-full", ssl_cafile=os.environ["PGSSLROOTCERT"],
+              ) as conn:
+                  _, rows = conn.execute(
+                      "SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname IN ('rule_store_t6', 'vertrag', 'siegel_t6', 'siegel_meta_t6')"
+                  )
+                  present = int(rows[0][0])
+                  if present == 0:
+                      n = apply_template_ddl(conn, cfg)
+                      print(f"rule-store-t6-ddl: applied {n} statements")
+                  elif present == 4:
+                      print("rule-store-t6-ddl: schemas already present; deferring full verification to wave-3 catalog audit")
+                  else:
+                      print(f"rule-store-t6-ddl: partial schema state ({present}/4); refusing", file=sys.stderr)
+                      sys.exit(1)
+          env:
+            - name: RULE_STORE_PG
+              valueFrom:
+                secretKeyRef:
+                  name: rule-store-migrator-db
+                  key: url
+            - name: PGSSLROOTCERT
+              value: /etc/rule-store-db-ca/ca.pem
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: database-ca, mountPath: /etc/rule-store-db-ca, readOnly: true}
+      volumes:
+        - name: database-ca
+          configMap: {name: rule-store-rds-ca, defaultMode: 0444}
+---
+# Wave "3": Post-sync catalog tamper and disjointness audit Sync hook Job running as least-privilege rule_store_auditor.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rule-store-catalog-audit
+  namespace: rule-store
+  labels:
+    app.kubernetes.io/name: rule-store-catalog-audit
+    app.kubernetes.io/component: audit
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-rule-store
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "3"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    fabrik.example.org/migration-revision: {{ $migRev | quote }}
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: {{ $auditDeadline }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rule-store-catalog-audit
+        app.kubernetes.io/component: audit
+        fabrik.example.org/agent: bootstrap
+        fabrik.example.org/factory: {{ .Values.installation.factory }}
+        fabrik.example.org/installation: {{ .Values.installation.name }}
+        fabrik.example.org/stream: plattform
+        fabrik.example.org/task: t-1137-rule-store
+    spec:
+      serviceAccountName: rule-store-audit
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        {{ include "host.basis" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: catalog-audit
+          image: {{ $ddlImage | quote }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -c
+            - |
+              import os, sys
+              from urllib.parse import unquote, urlparse
+              from graph_store.ddl import SchemaConfig
+              from graph_store.seal import PgWireConnection
+              from graph_store.template_catalog_check import audit_combined_live_database
+              from graph_store.template_ddl import TemplateSchemaConfig
+              u = urlparse(os.environ["RULE_STORE_PG"])
+              s1 = SchemaConfig(
+                  schema="rule_store",
+                  seal_schema="siegel",
+                  meta_schema="siegel_meta",
+                  owner_role="rule_store_owner",
+                  seal_owner_role="siegel_rs_eigner",
+                  writer_role="rule_store_writer",
+                  reader_role="rule_store_reader",
+                  membership_sync_role="idp_membership_sync",
+                  declass_registrar_role="declass_registrar",
+                  version_timeline_hash_partitions=int(os.environ["VERSION_TIMELINE_HASH_PARTITIONS"]),
+              )
+              t6 = TemplateSchemaConfig(
+                  rule_store_schema="rule_store_t6",
+                  vertrag_schema="vertrag",
+                  seal_schema="siegel_t6",
+                  meta_schema="siegel_meta_t6",
+                  rule_store_owner_role="rule_store_t6_owner",
+                  rule_store_writer_role="rule_store_t6_writer",
+                  rule_store_reader_role="rule_store_t6_reader",
+                  seal_owner_role="siegel_t6_eigner",
+                  declass_registrar_role="declass_t6_registrar",
+                  enterprise_owner_role="vertrag_owner",
+                  enterprise_writer_role="vertrag_writer",
+                  enterprise_reader_role="vertrag_reader",
+                  receipt_registrar_role="receipt_registrar",
+                  cohort_publisher_role="cohort_publisher",
+                  gate_batch_prover_role="gate_batch_prover",
+                  audit_verifikator_role="audit_verifikator",
+              )
+              login_map = {
+                  "rs_writer_login": "rule_store_writer",
+                  "rs_reader_login": "rule_store_reader",
+                  "rs_idp_sync_login": "idp_membership_sync",
+                  "rs_declass_login": "declass_registrar",
+                  "t6_rs_writer_login": "rule_store_t6_writer",
+                  "t6_rs_reader_login": "rule_store_t6_reader",
+                  "t6_declass_login": "declass_t6_registrar",
+                  "vertrag_writer_login": "vertrag_writer",
+                  "vertrag_reader_login": "vertrag_reader",
+                  "receipt_registrar_login": "receipt_registrar",
+                  "cohort_publisher_login": "cohort_publisher",
+                  "gate_batch_prover_login": "gate_batch_prover",
+                  "audit_verifikator_login": "audit_verifikator",
+              }
+              with PgWireConnection(
+                  host=u.hostname, port=u.port or 5432,
+                  user=unquote(u.username or ""), password=unquote(u.password or ""),
+                  database=u.path.lstrip("/"),
+                  ssl_mode="verify-full", ssl_cafile=os.environ["PGSSLROOTCERT"],
+              ) as conn:
+                  # RDS master username matches infra/datenbank/main.tf (fabrik_admin); zero postgres role on RDS.
+                  report = audit_combined_live_database(
+                      conn,
+                      slice1_config=s1,
+                      template_config=t6,
+                      login_role_map=login_map,
+                      declared_admins=("rdsadmin", "rdsrepladmin", "fabrik_admin", "rule_store_migrator"),
+                      check_log_parameter_max_length=True,
+                  )
+              if not report.ok:
+                  for finding in report.findings:
+                      print(f"FAIL [{finding.code}] {finding.at}: {finding.detail}", file=sys.stderr)
+                  sys.exit(1)
+              print(f"rule-store-catalog-audit: OK ({report.catalog_hash})")
+          env:
+            - name: RULE_STORE_PG
+              valueFrom:
+                secretKeyRef:
+                  name: rule-store-auditor-db
+                  key: url
+            - name: PGSSLROOTCERT
+              value: /etc/rule-store-db-ca/ca.pem
+            - name: VERSION_TIMELINE_HASH_PARTITIONS
+              value: {{ $partitions | quote }}
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: database-ca, mountPath: /etc/rule-store-db-ca, readOnly: true}
+      volumes:
+        - name: database-ca
+          configMap: {name: rule-store-rds-ca, defaultMode: 0444}
+{{- end }}
+{{- end }}

@@ -5,6 +5,10 @@
      parameters because kernel-node enforces TLS verify-full strictly via secrets.databaseCa (/etc/nexus/database/ca.pem). */ -}}
 {{- if .Values.spec.core }}
 {{- $rdsHost := .Values.rueck.rdsHost | default "<<rueck:rdsHost>>" }}
+{{- $pgbJournal := and (eq (dig "pgbouncer" "enabled" false .Values.spec.core) true) (eq (dig "pgbouncer" "journalSessionPool" false .Values.spec.core) true) }}
+{{- $pgbJournalCa := .Values.rueck.pgbouncerJournalCa | default "" }}
+{{- $hasPgbJournalCa := and (not (empty $pgbJournalCa)) (not (contains "<<rueck:" $pgbJournalCa)) }}
+{{- $pgbJournalActive := and $pgbJournal $hasPgbJournalCa }}
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
@@ -72,7 +76,11 @@ spec:
       data:
         username: kern_node
         password: '{{ `{{ .password }}` }}'
+        {{- if $pgbJournalActive }}
+        url: 'postgresql://kern_node:{{ `{{ .password }}` }}@pgbouncer-journal.core.svc.cluster.local:6432/kern'
+        {{- else }}
         url: 'postgresql://kern_node:{{ `{{ .password }}` }}@{{ $rdsHost }}:5432/kern'
+        {{- end }}
   data:
     - secretKey: password
       remoteRef:

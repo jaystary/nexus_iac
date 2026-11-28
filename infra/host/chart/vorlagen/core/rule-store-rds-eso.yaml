@@ -1,0 +1,353 @@
+{{- /* Namespace, default-deny NetworkPolicy, ESO credentials (15 logins + 2 KMS seal keys), VAP guard, and RDS CA for rule_store (SPEC 6.7, Issue #137). */ -}}
+{{- if and .Values.spec.core .Values.spec.core.ruleStore }}
+{{- $rs := .Values.spec.core.ruleStore }}
+{{- $dbVer := dig "datenbank" "version" "" .Values.spec }}
+{{- if or (not (regexMatch "^[0-9]+\\.[0-9]+$" $dbVer)) (lt (int (index (splitList "." $dbVer) 0)) 18) }}
+{{- fail (printf "spec.datenbank.version %q must be PostgreSQL 18 or newer when spec.core.ruleStore is declared" $dbVer) }}
+{{- end }}
+{{- $imgDigest := dig "image" "digest" "" $rs }}
+{{- if or (not (regexMatch "^sha256:[0-9a-f]{64}$" $imgDigest)) (eq $imgDigest "sha256:0000000000000000000000000000000000000000000000000000000000000000") }}
+{{- fail "spec.core.ruleStore.image.digest must be a non-zero sha256 digest" }}
+{{- end }}
+{{- $rsReady := false }}
+{{- if hasKey $rs "ready" }}
+{{- if not (kindIs "bool" $rs.ready) }}
+{{- fail "spec.core.ruleStore.ready must be a boolean" }}
+{{- end }}
+{{- $rsReady = $rs.ready }}
+{{- end }}
+{{- $kernelReady := false }}
+{{- if hasKey .Values.spec.core "kernelReady" }}
+{{- if not (kindIs "bool" .Values.spec.core.kernelReady) }}
+{{- fail "spec.core.kernelReady must be a boolean" }}
+{{- end }}
+{{- $kernelReady = .Values.spec.core.kernelReady }}
+{{- end }}
+{{- if and $rsReady (not $kernelReady) }}
+{{- fail "spec.core.ruleStore.ready requires spec.core.kernelReady: true" }}
+{{- end }}
+{{- $rsAuditRdsSafe := eq (dig "ruleStoreAuditRdsSafe" false .Values.derived) true }}
+{{- if and $rsReady (not $rsAuditRdsSafe) }}
+{{- fail "spec.core.ruleStore.ready: true is refused until upstream nexus-normen catalog_check.py queries RDS-safe pg_catalog.pg_user_mappings instead of superuser-only pg_catalog.pg_user_mapping (Issue #137)" }}
+{{- end }}
+{{- $partitions := 4 }}
+{{- if hasKey $rs "versionTimelineHashPartitions" }}
+{{- if not (or (kindIs "int" $rs.versionTimelineHashPartitions) (kindIs "int64" $rs.versionTimelineHashPartitions) (kindIs "float64" $rs.versionTimelineHashPartitions)) }}
+{{- fail "spec.core.ruleStore.versionTimelineHashPartitions must be an integer in 1..64" }}
+{{- end }}
+{{- $partitions = int $rs.versionTimelineHashPartitions }}
+{{- if or (ne (float64 $partitions) (float64 $rs.versionTimelineHashPartitions)) (lt $partitions 1) (gt $partitions 64) }}
+{{- fail "spec.core.ruleStore.versionTimelineHashPartitions must be an integer in 1..64" }}
+{{- end }}
+{{- end }}
+{{- $sealKeyVer := 1 }}
+{{- if hasKey $rs "sealKeyVersion" }}
+{{- if not (or (kindIs "int" $rs.sealKeyVersion) (kindIs "int64" $rs.sealKeyVersion) (kindIs "float64" $rs.sealKeyVersion)) }}
+{{- fail "spec.core.ruleStore.sealKeyVersion must be an integer in 1..9007199254740991" }}
+{{- end }}
+{{- $sealKeyVer = int64 $rs.sealKeyVersion }}
+{{- if or (ne (float64 $sealKeyVer) (float64 $rs.sealKeyVersion)) (lt $sealKeyVer 1) (gt $sealKeyVer 9007199254740991) }}
+{{- fail "spec.core.ruleStore.sealKeyVersion must be an integer in 1..9007199254740991" }}
+{{- end }}
+{{- end }}
+{{- $esoRoleName := printf "%s-eso-rule-store" .Values.installation.name }}
+{{- if gt (len $esoRoleName) 64 }}
+{{- fail (printf "ESO IAM role name %q exceeds AWS's 64-character limit" $esoRoleName) }}
+{{- end }}
+{{- $rdsCa := .Values.rueck.rdsCa | default "<<rueck:rdsCa>>" }}
+{{- $pgbCa := .Values.rueck.pgbouncerRuleStoreCa | default "" }}
+{{- $hasPgbCa := and (not (empty $pgbCa)) (not (contains "<<rueck:" $pgbCa)) }}
+{{- $bundleRev := $rs.bundleRevision | default "" }}
+{{- $migRev := "pending" }}
+{{- if $rsReady }}
+{{- $migRev = printf "sha256:%s" (sha256sum (printf "img=%s|part=%d|rev=%s|skv=%d" $imgDigest $partitions $bundleRev $sealKeyVer)) }}
+{{- end }}
+{{- $roles := list
+      (dict "secret" "rule-store-migrator-db" "user" "rule_store_migrator")
+      (dict "secret" "rule-store-auditor-db" "user" "rule_store_auditor")
+      (dict "secret" "rs-writer-db" "user" "rs_writer_login")
+      (dict "secret" "rs-reader-db" "user" "rs_reader_login")
+      (dict "secret" "rs-idp-sync-db" "user" "rs_idp_sync_login")
+      (dict "secret" "rs-declass-db" "user" "rs_declass_login")
+      (dict "secret" "t6-rs-writer-db" "user" "t6_rs_writer_login")
+      (dict "secret" "t6-rs-reader-db" "user" "t6_rs_reader_login")
+      (dict "secret" "t6-declass-db" "user" "t6_declass_login")
+      (dict "secret" "vertrag-writer-db" "user" "vertrag_writer_login")
+      (dict "secret" "vertrag-reader-db" "user" "vertrag_reader_login")
+      (dict "secret" "receipt-registrar-db" "user" "receipt_registrar_login")
+      (dict "secret" "cohort-publisher-db" "user" "cohort_publisher_login")
+      (dict "secret" "gate-batch-prover-db" "user" "gate_batch_prover_login")
+      (dict "secret" "audit-verifikator-db" "user" "audit_verifikator_login") }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rule-store
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v{{ .Values.spec.kubernetes.minor }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rule-store-default-deny
+  namespace: rule-store
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# Admission guard confining rule-store-migrator-db to rule-store-migrate and rule-store-auditor-db to rule-store-audit.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: rule-store-migrator-secret-guard
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-rule-store
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: rule-store
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+  variables:
+    - name: sa
+      expression: "has(object.spec.serviceAccountName) ? object.spec.serviceAccountName : ''"
+    - name: allContainers
+      expression: "(has(object.spec.containers) ? object.spec.containers : []) + (has(object.spec.initContainers) ? object.spec.initContainers : []) + (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : [])"
+    - name: volumes
+      expression: "has(object.spec.volumes) ? object.spec.volumes : []"
+    - name: usesMigratorSecret
+      expression: >-
+        variables.allContainers.exists(c,
+          (has(c.env) && c.env.exists(e, has(e.valueFrom) && has(e.valueFrom.secretKeyRef) && e.valueFrom.secretKeyRef.name == 'rule-store-migrator-db')) ||
+          (has(c.envFrom) && c.envFrom.exists(ef, has(ef.secretRef) && ef.secretRef.name == 'rule-store-migrator-db'))
+        ) || variables.volumes.exists(v,
+          (has(v.secret) && v.secret.secretName == 'rule-store-migrator-db') ||
+          (has(v.projected) && has(v.projected.sources) && v.projected.sources.exists(s, has(s.secret) && s.secret.name == 'rule-store-migrator-db'))
+        )
+    - name: usesAuditorSecret
+      expression: >-
+        variables.allContainers.exists(c,
+          (has(c.env) && c.env.exists(e, has(e.valueFrom) && has(e.valueFrom.secretKeyRef) && e.valueFrom.secretKeyRef.name == 'rule-store-auditor-db')) ||
+          (has(c.envFrom) && c.envFrom.exists(ef, has(ef.secretRef) && ef.secretRef.name == 'rule-store-auditor-db'))
+        ) || variables.volumes.exists(v,
+          (has(v.secret) && v.secret.secretName == 'rule-store-auditor-db') ||
+          (has(v.projected) && has(v.projected.sources) && v.projected.sources.exists(s, has(s.secret) && s.secret.name == 'rule-store-auditor-db'))
+        )
+  validations:
+    - expression: "!variables.usesMigratorSecret || variables.sa == 'rule-store-migrate'"
+      message: "Secret rule-store-migrator-db may only be used by ServiceAccount rule-store-migrate."
+      reason: Forbidden
+    - expression: "!variables.usesAuditorSecret || variables.sa == 'rule-store-audit'"
+      message: "Secret rule-store-auditor-db may only be used by ServiceAccount rule-store-audit."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: rule-store-migrator-secret-guard
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-rule-store
+spec:
+  policyName: rule-store-migrator-secret-guard
+  validationActions: [Deny]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-secrets
+  namespace: rule-store
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.installation.konto }}:role/{{ $esoRoleName }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rule-store-migrate
+  namespace: rule-store
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-rule-store
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rule-store-audit
+  namespace: rule-store
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-rule-store
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: external-secrets-token
+  namespace: rule-store
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [external-secrets]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: external-secrets-token
+  namespace: rule-store
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: external-secrets-token
+subjects:
+  - kind: ServiceAccount
+    name: external-secrets
+    namespace: external-secrets
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: secrets-manager
+  namespace: rule-store
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+{{- if include "eintrag.speicherLoescht" (list . "rule-store" "rule-store-migrator-db" "rule-store-auditor-db" "rs-writer-db" "rs-reader-db" "rs-idp-sync-db" "rs-declass-db" "t6-rs-writer-db" "t6-rs-reader-db" "t6-declass-db" "vertrag-writer-db" "vertrag-reader-db" "receipt-registrar-db" "cohort-publisher-db" "gate-batch-prover-db" "audit-verifikator-db") }}
+      secretsManager: {forceDeleteWithoutRecovery: true}
+{{- end }}
+      region: {{ .Values.installation.region }}
+      auth:
+        jwt:
+          serviceAccountRef:
+            name: external-secrets
+{{- range $role := $roles }}
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata:
+  name: {{ $role.secret }}
+  namespace: rule-store
+spec:
+  length: 43
+  symbols: 0
+  noUpper: false
+  allowRepeat: true
+---
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata:
+  name: {{ $role.secret }}
+  namespace: rule-store
+spec:
+  refreshInterval: 1h
+  updatePolicy: IfNotExists
+  deletionPolicy: {{ include "eintrag.loeschen" (list $ "rule-store" $role.secret) }}
+  secretStoreRefs:
+    - kind: SecretStore
+      name: secrets-manager
+  selector:
+    generatorRef:
+      apiVersion: generators.external-secrets.io/v1alpha1
+      kind: Password
+      name: {{ $role.secret }}
+  template:
+    engineVersion: v2
+    data:
+      username: {{ $role.user }}
+      password: '{{ `{{ .password }}` }}'
+  dataTo:
+    - storeRef:
+        name: secrets-manager
+        kind: SecretStore
+      remoteKey: {{ printf "%s/rule-store/%s" $.Values.installation.secretPraefix $role.secret }}
+      conversionStrategy: None
+{{- end }}
+{{- range $seal := list "rule-store-seal-key" "rule-store-t6-seal-key" }}
+---
+# Write-only KMS-encrypted transaction seal key (64 lower-hex) pre-staged for future Slice 1 / Track 6 services.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $seal }}
+  namespace: rule-store
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ $.Values.installation.factory }}
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-rule-store
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: {{ $seal }}
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ $.Values.installation.factory }}
+          fabrik.example.org/installation: {{ $.Values.installation.name }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1137-rule-store
+      data:
+        key: '{{ `{{ .key }}` }}'
+  data:
+    - secretKey: key
+      remoteRef:
+        key: {{ printf "%s/rule-store/%s" $.Values.installation.secretPraefix $seal }}
+        property: key
+{{- end }}
+---
+# Public RDS-only CA bundle (ca.pem) and separate PgBouncer CA (pgbouncer-ca.pem) with tracked migration-revision.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rule-store-rds-ca
+  namespace: rule-store
+  annotations:
+    fabrik.example.org/migration-revision: {{ $migRev | quote }}
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1137-rule-store
+data:
+  ca.pem: |
+{{ $rdsCa | trim | indent 4 }}
+{{- if $hasPgbCa }}
+  pgbouncer-ca.pem: |
+{{ $pgbCa | trim | indent 4 }}
+{{- end }}
+{{- end }}

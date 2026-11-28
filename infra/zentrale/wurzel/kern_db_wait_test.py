@@ -127,6 +127,7 @@ class KernDbWaitGuardTest(unittest.TestCase):
         cls.main_text = MAIN_TF.read_text(encoding="utf-8")
         cls.wait_block = extract_block(cls.main_text, r'^resource\s+"terraform_data"\s+"kern_db_secrets"\s*\{', "terraform_data.kern_db_secrets")
         cls.ent_wait_block = extract_block(cls.main_text, r'^resource\s+"terraform_data"\s+"enterprise_db_secrets"\s*\{', "terraform_data.enterprise_db_secrets")
+        cls.rs_wait_block = extract_block(cls.main_text, r'^resource\s+"terraform_data"\s+"rule_store_db_secrets"\s*\{', "terraform_data.rule_store_db_secrets")
         cls.db_data_block = extract_block(cls.main_text, r'^data\s+"aws_db_instance"\s+"zentrale"\s*\{', "data.aws_db_instance.zentrale")
         cls.helm_block = extract_block(cls.main_text, r'^resource\s+"helm_release"\s+"zentrale"\s*\{', "helm_release.zentrale")
         cls.script = extract_shared_wait_script(cls.main_text)
@@ -142,7 +143,11 @@ class KernDbWaitGuardTest(unittest.TestCase):
         self.assertIn('doc.get("Name")', self.script)
         self.assertIn('name != secret_id', self.script)
         self.assertIn('doc.get("DeletedDate")', self.script)
-        for label, block in (("kern_db_secrets", self.wait_block), ("enterprise_db_secrets", self.ent_wait_block)):
+        for label, block in (
+            ("kern_db_secrets", self.wait_block),
+            ("enterprise_db_secrets", self.ent_wait_block),
+            ("rule_store_db_secrets", self.rs_wait_block),
+        ):
             code = strip_comments(block)
             self.assertIn('AWS_PAGER                           = ""', code, label)
             self.assertIn('AWS_CLI_AUTO_PROMPT                 = "off"', code, label)
@@ -164,6 +169,13 @@ class KernDbWaitGuardTest(unittest.TestCase):
                 r"local\.has_enterprise_db\s*\?\s*1\s*:\s*0",
                 'prefix  = "fabrik/${local.spec.factory}/${local.name}/adapter-${local.enterprise_rds_adapter.name}"',
                 'secrets = ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"]',
+            ),
+            (
+                "rule_store_db_secrets",
+                self.rs_wait_block,
+                r"local\.has_rule_store_db\s*\?\s*1\s*:\s*0",
+                'prefix  = "fabrik/${local.spec.factory}/${local.name}/rule-store"',
+                '"rule-store-migrator-db"',
             ),
         ):
             code = strip_comments(block)
@@ -187,14 +199,35 @@ class KernDbWaitGuardTest(unittest.TestCase):
             self.assertIn('interpreter = ["/bin/sh", "-c"]', code, label)
 
         self.assertNotIn("siegel_eigner", strip_comments(self.ent_wait_block))
+        rs_code = strip_comments(self.rs_wait_block)
+        for rs_secret in (
+            "rule-store-migrator-db",
+            "rule-store-auditor-db",
+            "rs-writer-db",
+            "rs-reader-db",
+            "rs-idp-sync-db",
+            "rs-declass-db",
+            "t6-rs-writer-db",
+            "t6-rs-reader-db",
+            "t6-declass-db",
+            "vertrag-writer-db",
+            "vertrag-reader-db",
+            "receipt-registrar-db",
+            "cohort-publisher-db",
+            "gate-batch-prover-db",
+            "audit-verifikator-db",
+        ):
+            self.assertIn(f'"{rs_secret}"', rs_code, f"rule_store_db_secrets missing {rs_secret}")
         db_code = strip_comments(self.db_data_block)
         self.assertIn("!local.has_enterprise_db || try(tonumber(split(\".\", self.engine_version)[0]) >= 18, false)", db_code)
+        self.assertIn("!local.has_rule_store_db || try(tonumber(split(\".\", self.engine_version)[0]) >= 18, false)", db_code)
 
         helm_code = strip_comments(self.helm_block)
         for field in ("wait_for_jobs", "replace", "max_history", "timeout"):
             self.assertRegex(helm_code, rf"(?m)^\s*{field}\s*=\s*local\.zentrale_release\.{field}\s*$")
         self.assertRegex(helm_code, r"depends_on\s*=\s*\[[^\]]*terraform_data\.kern_db_secrets[^\]]*\]")
         self.assertRegex(helm_code, r"depends_on\s*=\s*\[[^\]]*terraform_data\.enterprise_db_secrets[^\]]*\]")
+        self.assertRegex(helm_code, r"depends_on\s*=\s*\[[^\]]*terraform_data\.rule_store_db_secrets[^\]]*\]")
 
     def test_wait_script_posix_syntax_and_shared_behavior(self):
         syntax = subprocess.run(["/bin/sh", "-n"], input=self.script, text=True, capture_output=True)

@@ -791,7 +791,8 @@
                       "sealKeyVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
                       "assertionKeyVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
                       "migrationDeadlineSeconds": {"type": "integer", "minimum": 30, "maximum": 540},
-                      "catalogSyncDeadlineSeconds": {"type": "integer", "minimum": 30, "maximum": 540}
+                      "catalogSyncDeadlineSeconds": {"type": "integer", "minimum": 30, "maximum": 540},
+                      "usePgBouncer": {"type": "boolean"}
                     }
                   }
                 }
@@ -951,6 +952,66 @@
                   }
                 }
               }
+            },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "requests": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "cpu": {"type": "string", "pattern": "^([1-9][0-9]*m|[1-9][0-9]*(\\.[0-9]{1,3})?)$"},
+                    "memory": {"type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi)$"}
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "cpu": {"type": "string", "pattern": "^([1-9][0-9]*m|[1-9][0-9]*(\\.[0-9]{1,3})?)$"},
+                    "memory": {"type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi)$"}
+                  }
+                }
+              }
+            },
+            "pgbouncer": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "replicas": {"type": "integer", "minimum": 1, "maximum": 4},
+                "maxClientConn": {"type": "integer", "minimum": 100, "maximum": 2000},
+                "defaultPoolSize": {"type": "integer", "minimum": 4, "maximum": 128},
+                "minPoolSize": {"type": "integer", "minimum": 0, "maximum": 16},
+                "reservePoolSize": {"type": "integer", "minimum": 0, "maximum": 64},
+                "maxDbConnections": {"type": "integer", "minimum": 8, "maximum": 512},
+                "serverIdleTimeout": {"type": "integer", "minimum": 30, "maximum": 3600},
+                "queryWaitTimeout": {"type": "integer", "minimum": 5, "maximum": 300},
+                "journalSessionPool": {"type": "boolean"}
+              }
+            },
+            "ruleStore": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["image"],
+              "properties": {
+                "ready": {"type": "boolean"},
+                "image": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["tag", "digest"],
+                  "properties": {
+                    "tag": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"},
+                    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}}
+                  }
+                },
+                "versionTimelineHashPartitions": {"type": "integer", "minimum": 1, "maximum": 64},
+                "sealKeyVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                "bundleRevision": {"type": "string", "pattern": "^[A-Za-z0-9._:/-]{1,128}$"},
+                "migrationDeadlineSeconds": {"type": "integer", "minimum": 30, "maximum": 240},
+                "auditDeadlineSeconds": {"type": "integer", "minimum": 30, "maximum": 240}
+              }
             }
           },
           "allOf": [
@@ -1089,6 +1150,14 @@
         "kernelSupportsClockMode": {
           "description": "Optional flag computed by infra/cell-addons/host.tf when the pinned nexus-kernel values.schema.json defines installation.typ and installation.clockMode; pins both fields in Layer-2 Application/kernel valuesObject unconditionally.",
           "type": "boolean"
+        },
+        "layerSupportsAdapterPgBouncer": {
+          "description": "Optional flag computed by infra/cell-addons/host.tf when the pinned workspace-layer A9 admission policy admits pgbouncer-enterprise in adapter-<name>.",
+          "type": "boolean"
+        },
+        "ruleStoreAuditRdsSafe": {
+          "description": "Reserved capability flag (absent/false until upstream nexus-normen catalog_check.py queries RDS-safe pg_catalog.pg_user_mappings).",
+          "type": "boolean"
         }
       }
     },
@@ -1157,6 +1226,18 @@
         },
         "kernSignerPublicKey": {
           "description": "Raw 32-byte Ed25519 public key in 64 lowercase hex chars decoded from aws_kms_public_key.kern_signer (optional; populated when spec.core.kernelReady is true).",
+          "type": "string"
+        },
+        "pgbouncerEnterpriseCa": {
+          "description": "Public CA certificate of adapter-<name>/pgbouncer-enterprise-tls from CertificateRequest status (optional; populated when spec.core.pgbouncer.enabled and kind: schema-pg-rds are declared).",
+          "type": "string"
+        },
+        "pgbouncerRuleStoreCa": {
+          "description": "Public CA certificate of rule-store/pgbouncer-rule-store-tls from CertificateRequest status (optional; populated when spec.core.pgbouncer.enabled and spec.core.ruleStore are declared).",
+          "type": "string"
+        },
+        "pgbouncerJournalCa": {
+          "description": "Public CA certificate of core/pgbouncer-journal-tls from CertificateRequest status (optional; populated when spec.core.pgbouncer.enabled and journalSessionPool are true).",
           "type": "string"
         }
       }

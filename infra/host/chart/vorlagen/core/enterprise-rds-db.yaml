@@ -93,7 +93,26 @@
 {{- if $rdsReady }}
 {{- $migRev = printf "sha256:%s" (sha256sum (printf "img=%s|scm=%s|sf=%s|ccm=%s|cf=%s|rev=%s|skv=%d" $imgDigest $schemaCm $schemaFile $catalogCm $catalogFile $bundleRev $sealKeyVer)) }}
 {{- end }}
+{{- $usePgBouncer := false }}
+{{- if hasKey $rds "usePgBouncer" }}
+{{- if not (kindIs "bool" $rds.usePgBouncer) }}
+{{- fail (printf "spec.core.adapters[%s].rds.usePgBouncer must be a boolean" $adapter.name) }}
+{{- end }}
+{{- $usePgBouncer = $rds.usePgBouncer }}
+{{- end }}
+{{- $pgbEnabled := eq (dig "pgbouncer" "enabled" false .Values.spec.core) true }}
+{{- $layerSupportsAdapterPgb := eq (dig "layerSupportsAdapterPgBouncer" false .Values.derived) true }}
+{{- if and $usePgBouncer (not $pgbEnabled) }}
+{{- fail (printf "spec.core.adapters[%s].rds.usePgBouncer: true requires spec.core.pgbouncer.enabled: true" $adapter.name) }}
+{{- end }}
+{{- if and $usePgBouncer (not $layerSupportsAdapterPgb) }}
+{{- fail (printf "spec.core.adapters[%s].rds.usePgBouncer: true is refused until the pinned workspace-layer A9 admission policy admits pgbouncer-enterprise in adapter-%s (Issue #137)" $adapter.name $adapter.name) }}
+{{- end }}
+{{- $pgbEntCa := .Values.rueck.pgbouncerEnterpriseCa | default "" }}
+{{- $hasPgbEntCa := and (not (empty $pgbEntCa)) (not (contains "<<rueck:" $pgbEntCa)) }}
+{{- $usePgBouncerActive := and $usePgBouncer $layerSupportsAdapterPgb $hasPgbEntCa }}
 {{- $ns := printf "adapter-%s" $adapter.name }}
+{{- $pgbHost := printf "pgbouncer-enterprise.%s.svc.cluster.local" $ns }}
 {{- $prefix := .Values.installation.labelPrefix }}
 {{- $rdsHost := .Values.rueck.rdsHost | default "<<rueck:rdsHost>>" }}
 {{- $migDeadline := 240 }}
@@ -176,7 +195,11 @@ spec:
       data:
         username: {{ $role.user }}
         password: '{{ `{{ .password }}` }}'
+        {{- if and $usePgBouncerActive (eq $role.secret "enterprise-api-db") }}
+        url: 'postgresql://{{ $role.user }}:{{ `{{ .password | urlquery | replace "+" "%20" }}` }}@{{ $pgbHost }}:6432/enterprise?sslmode=verify-full'
+        {{- else }}
         url: 'postgresql://{{ $role.user }}:{{ `{{ .password | urlquery | replace "+" "%20" }}` }}@{{ $rdsHost }}:5432/enterprise?sslmode=verify-full'
+        {{- end }}
   data:
     - secretKey: password
       remoteRef:
@@ -210,7 +233,9 @@ spec:
       - key: app.kubernetes.io/name
         operator: In
         values:
+          {{- if not $usePgBouncerActive }}
           - binding-adapter
+          {{- end }}
           - schema-migrate
           - catalog-sync
   egress:
@@ -235,6 +260,57 @@ spec:
               {{- range $dnsName := $rdsDnsNames }}
               - matchName: {{ $dnsName | quote }}
               {{- end }}
+{{- if $usePgBouncer }}
+---
+# When rds.usePgBouncer is true, binding-adapter routes enterprise_api traffic strictly to the namespace-local
+# pgbouncer-enterprise transaction pool on TCP 6432 (and never directly to RDS TCP 5432; Issue #137).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: enterprise-pgbouncer-client-egress
+  namespace: {{ $ns | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1126-enterprise-db
+    {{ printf "%s/adapter" $prefix | quote }}: {{ $adapter.name | quote }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: binding-adapter
+      app.kubernetes.io/instance: {{ $adapter.name | quote }}
+      {{ printf "%s/adapter" $prefix | quote }}: {{ $adapter.name | quote }}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": {{ $ns | quote }}
+            "k8s:app.kubernetes.io/name": pgbouncer-enterprise
+            "k8s:app.kubernetes.io/component": pooler
+      toPorts:
+        - ports:
+            - port: "6432"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            "k8s:k8s-app": kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchName: {{ $pgbHost | quote }}
+              - matchName: {{ printf "pgbouncer-enterprise.%s.svc" $ns | quote }}
+              - matchName: {{ printf "pgbouncer-enterprise.%s" $ns | quote }}
+              - matchName: pgbouncer-enterprise
+{{- end }}
 ---
 # Zero-ingress NetworkPolicy for schema-migrate and catalog-sync hook pods (wave -3, matching migrate.yaml:12-31).
 apiVersion: networking.k8s.io/v1
