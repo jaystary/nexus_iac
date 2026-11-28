@@ -954,6 +954,27 @@ metadata:
   namespace: core
 ---
 # Source: host-chart/templates/host.yaml
+---
+apiVersion: v1
+data:
+  digest: sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4
+  key-list.json: '{"keys":[{"from":"1970-01-01T00:00:00Z","id":"node-1","kinds":["gate","checkpoint","report"],"public":"22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add","scheme":"ed25519"}]}'
+kind: ConfigMap
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  labels:
+    app.kubernetes.io/component: trust-keys
+    app.kubernetes.io/name: nexus-kernel
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: werk
+    fabrik.example.org/installation: nordwind
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+  name: nexus-kernel-trust-keys
+  namespace: core
+---
+# Source: host-chart/templates/host.yaml
 apiVersion: v1
 data:
   dropin-clh-runtime-rs.toml: |
@@ -70641,6 +70662,48 @@ kind: ValidatingAdmissionPolicy
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
+  labels:
+    app.kubernetes.io/component: trust-keys
+    app.kubernetes.io/name: nexus-kernel
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: werk
+    fabrik.example.org/installation: nordwind
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+  name: nexus-kernel-trust-keys-owner
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: request.name == 'nexus-kernel-trust-keys'
+    name: trust-keys-configmap
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: core
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - CREATE
+      - UPDATE
+      - DELETE
+      resources:
+      - configmaps
+  validations:
+  - expression: |-
+      request.userInfo.username == 'system:serviceaccount:argocd:argocd-application-controller' && (request.operation == 'DELETE'
+        ? (has(oldObject.metadata.annotations) && 'argocd.argoproj.io/tracking-id' in oldObject.metadata.annotations && oldObject.metadata.annotations['argocd.argoproj.io/tracking-id'] == 'host:/ConfigMap:core/nexus-kernel-trust-keys')
+        : (has(object.metadata.annotations) && 'argocd.argoproj.io/tracking-id' in object.metadata.annotations && object.metadata.annotations['argocd.argoproj.io/tracking-id'] == 'host:/ConfigMap:core/nexus-kernel-trust-keys'))
+    message: ConfigMap core/nexus-kernel-trust-keys belongs exclusively to Application/host
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
     gateway.networking.k8s.io/bundle-version: v1.7.0
     gateway.networking.k8s.io/channel: standard
   name: safe-upgrades.gateway.networking.k8s.io
@@ -70756,6 +70819,26 @@ metadata:
   name: cert-manager-internal-issuers
 spec:
   policyName: cert-manager-internal-issuers
+  validationActions:
+  - Deny
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  labels:
+    app.kubernetes.io/component: trust-keys
+    app.kubernetes.io/name: nexus-kernel
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: werk
+    fabrik.example.org/installation: nordwind
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+  name: nexus-kernel-trust-keys-owner
+spec:
+  policyName: nexus-kernel-trust-keys-owner
   validationActions:
   - Deny
 ---

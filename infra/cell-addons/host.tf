@@ -520,6 +520,10 @@ resource "helm_release" "host" {
       error_message = "spec.core.adapters[].rds.ready is true, but infra/datenbank output enterprise_database is missing or targets a different adapter; apply infra/datenbank and infra/zentrale/wurzel first."
     }
     precondition {
+      condition     = !local.kernel_ready || local.spec.typ != "prod"
+      error_message = "spec.typ: prod with spec.core.kernelReady: true is refused until the kernel pin sends x-amz-checksum-sha256 on S3 PutObject for Object Lock DefaultRetention (Issue #136)."
+    }
+    precondition {
       condition     = !local.kernel_ready || (try(local.datenbank_out.kern_blobs.bucket, null) != null && local.rds_host != null)
       error_message = "spec.core.kernelReady is true, but infra/datenbank outputs (kern_blobs, database.address) are missing; apply infra/datenbank first."
     }

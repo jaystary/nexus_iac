@@ -61,6 +61,50 @@ X86_METAL_FAMILIES = frozenset({
 })
 _JV = None
 
+# Synthetic / test key identifier pattern and denylisted RFC 8032 / trivial-seed / committed synthetic Ed25519 keys (Issue #136).
+SYNTHETIC_KEY_ID_RE = re.compile(
+    r"(?:(?:^|[-:/._])(?:test|testing|tst|dev|demo|mock|fake|synthetic|dummy|sandbox|fixture)s?[0-9]*(?:$|[-:/._])|"
+    r"dev[-_]?key|local[-_]?dev)",
+    re.IGNORECASE,
+)
+CORE_BANNED_PUBLIC_KEY_FINGERPRINTS = frozenset({
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    # Well-known trivial seeds (0x00*32, 0x01*32, 0xff*32)
+    "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29",
+    "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "69b86c57a37e5888c4b11525008b18a331f0a69d0b1a9cf3a159f47b7d53a1d2",
+    # RFC 8032 section 7.1 published Ed25519 test vector public keys
+    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+    "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+    "278117fc144c72340f67d0f2316e8386ceffbf2b2428c9c51fef7c597f1d426e",
+    "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+    # Additional committed test/stage3 fixture public keys (never exempt)
+    "f372a6b2eb59ed0aa67b247394c25fbf9fd54ea5f3710ae09e1d4d444755a46c",
+    "f430e5b52b193f69bc770315ea686e94a5fcc7237c70c296443cc8f1d8d5fbaf",
+})
+STAGING_SYNTHETIC_RULE_RELEASE_PUBS = frozenset({
+    # Committed synthetic rule-release fixture keys (exempt strictly on non-prod with allowStagingSyntheticKeys: true)
+    "2e87aa80b909a247f2603207bf543b622694ba75e91ecb6028e3fd78807ee85b",
+    "3e7d5a46937aebc08e274c6b30b27c801adca647fcc3fb77ee909c7533cff351",
+    "985693de8dcbf05fd3f8cf4fcbf0cdda93869158fa6e3cdf32453ecf4c173e6a",
+    "6fe307ea165bb2f7a2a004d3cbfdc25aec868a1005843ed1d16033ff3d7cd80e",
+    "b1e8c83a6f2061b3700daa6074cf43ad79c8f28bb10a77ef91e22d37d632ca42",
+    "a3028711be24ee0d044229d9cbb68b6c70bcb3c98e414ca83aca9299bf7eb697",
+    "28993ae229fb0347ef9bd73c1959ae5a5646cd42be0f8ba4993f0c719cb7c458",
+    "634102b32ef31cc389bb0a5c95abd3309dd7f64f0347facac2e90c75b940f95f",
+    "01a67117201bc53441de4db50040af50fd7f6ccac4a30b81f3630d24482e7ff6",
+    "46c84e96867d8da8bf720f16cfa1de3ca319250e7bae894415b41f8bb994940c",
+    "0eddbda121b5cb7e77dc9708e204b7cf98ff15d2a19ad27bc2271a75ccc67a80",
+    "7436a0df1d9be970154d03df4ed9527e58f7787db0c13868936c5a050415278f",
+    "97d689c9306ab3a1d6db795227e7cdaf4a21b9e1b1b74c3635bdd0635e377ac4",
+    "b34e225a0e931a4543edc4dd36c8a7a36a62199f1825a703652af8b4546d0a34",
+    "5686dbc525fa3ff5d7d89710fb438f2d6d54ad367207bfcc7f9f708800681da0",
+    "0431959508cc22af66431884fb2b8c9a5f4098f3e703c89e1849ca84caf133dd",
+    "0a3f5895f554d6b6b781ad1944c56811fa19de1d2becbd3afd82a45eceb305d2",
+})
+BANNED_PUBLIC_KEY_FINGERPRINTS = CORE_BANNED_PUBLIC_KEY_FINGERPRINTS | STAGING_SYNTHETIC_RULE_RELEASE_PUBS
+
 
 class YamlError(Exception):
     pass
@@ -1040,12 +1084,30 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     if u_name in seen_uk:
                         out.append(f"{name}: spec.core.usageKinds names must be distinct ({u_name!r} used by {seen_uk[u_name]} and {kind_key})")
                     seen_uk[u_name] = kind_key
+        inst_typ = spec.get("typ")
+        allow_staging_raw = core.get("allowStagingSyntheticKeys", False)
+        allow_staging_synthetic = False
+        if "allowStagingSyntheticKeys" in core and not isinstance(core["allowStagingSyntheticKeys"], bool):
+            out.append(f"{name}: spec.core.allowStagingSyntheticKeys must be a boolean")
+        elif allow_staging_raw is True:
+            if inst_typ == "prod":
+                out.append(f"{name}: spec.core.allowStagingSyntheticKeys: true is forbidden when spec.typ is 'prod' (Issue #136)")
+            elif inst_typ not in ("bau", "exp"):
+                out.append(f"{name}: spec.core.allowStagingSyntheticKeys: true requires spec.typ in ('bau', 'exp')")
+            else:
+                allow_staging_synthetic = True
         signer = core.get("signer")
         signer_kms = isinstance(signer, dict) and signer.get("kms") is True
         signer_endpoint = isinstance(signer, dict) and isinstance(signer.get("endpoint"), str)
+        if isinstance(signer, dict) and isinstance(signer.get("key"), str):
+            s_kid = signer["key"]
+            if not s_kid.lower().startswith("example") and SYNTHETIC_KEY_ID_RE.search(s_kid):
+                out.append(f"{name}: spec.core.signer.key {s_kid!r} must not use a synthetic/test key identifier")
         key_list_doc = dig(core, "keyList", "list")
         key_list_digest = dig(core, "keyList", "digest")
         keys_by_id = {}
+        seen_publics = {}
+        rule_release_entries = []
         if isinstance(key_list_doc, dict) and isinstance(key_list_doc.get("keys"), list):
             if isinstance(key_list_digest, str):
                 canonical = json.dumps(key_list_doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -1055,12 +1117,48 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
             for idx, k in enumerate(key_list_doc["keys"]):
                 if not isinstance(k, dict):
                     continue
+                if "synthetic" in k and k["synthetic"] not in (False, None):
+                    out.append(f"{name}: spec.core.keyList.list.keys[{idx}] must not set synthetic={k['synthetic']!r}")
+                if "revokedAfter" in k:
+                    out.append(
+                        f"{name}: spec.core.keyList.list.keys[{idx}].revokedAfter is refused until the pinned "
+                        "nexus-kernel and workspace-controller key-list shapes accept it (Issue #136 / NC-0b)"
+                    )
+                kinds_val = k.get("kinds")
+                if isinstance(kinds_val, list) and "witness" in kinds_val:
+                    out.append(
+                        f"{name}: spec.core.keyList.list.keys[{idx}] kind 'witness' is refused until the pinned "
+                        "nexus-kernel and workspace-controller key-list shapes accept it (Issue #136 / NC-0b)"
+                    )
+                is_pure_rule_release = isinstance(kinds_val, list) and kinds_val == ["rule-release"]
+                staging_exempt_entry = allow_staging_synthetic and is_pure_rule_release
                 kid = k.get("id")
+                is_dup_id = False
                 if isinstance(kid, str):
+                    if not staging_exempt_entry and not kid.lower().startswith("example") and SYNTHETIC_KEY_ID_RE.search(kid):
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].id {kid!r} must not use a synthetic/test key identifier")
                     if kid in keys_by_id:
                         out.append(f"{name}: spec.core.keyList.list.keys[{idx}].id {kid!r} is duplicated")
+                        is_dup_id = True
                     else:
                         keys_by_id[kid] = k
+                pub = k.get("public")
+                if isinstance(pub, str):
+                    pub_low = pub.lower()
+                    banned_pubs = CORE_BANNED_PUBLIC_KEY_FINGERPRINTS if staging_exempt_entry else BANNED_PUBLIC_KEY_FINGERPRINTS
+                    if pub_low in banned_pubs and pub_low != "0" * 64:
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].public uses a denylisted synthetic/RFC 8032 test key")
+                    elif not is_dup_id and re.fullmatch(r"[0-9a-f]{64}", pub_low):
+                        if pub_low in seen_publics:
+                            out.append(f"{name}: spec.core.keyList.list.keys[{idx}].public duplicates public key of {seen_publics[pub_low]!r}")
+                        else:
+                            seen_publics[pub_low] = kid or f"keys[{idx}]"
+                owner_team = k.get("ownerTeam")
+                if owner_team is not None:
+                    if not isinstance(owner_team, str) or not owner_team.strip() or owner_team != owner_team.strip():
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].ownerTeam must be a non-empty trimmed string")
+                    elif SYNTHETIC_KEY_ID_RE.search(owner_team):
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].ownerTeam {owner_team!r} must not use a synthetic/test team identifier")
                 t_from = None
                 if isinstance(k.get("from"), str):
                     try:
@@ -1075,6 +1173,31 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                         out.append(f"{name}: spec.core.keyList.list.keys[{idx}].until ({k['until']}) is not a valid calendar RFC 3339 timestamp")
                 if t_from is not None and t_until is not None and t_until <= t_from:
                     out.append(f"{name}: spec.core.keyList.list.keys[{idx}].until ({k['until']}) must be after from ({k['from']})")
+                if isinstance(kinds_val, list) and "rule-release" in kinds_val:
+                    if len(kinds_val) > 1:
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}] mixes 'rule-release' with other kinds ({kinds_val!r})")
+                    rule_release_entries.append((idx, kid or f"keys[{idx}]", owner_team, t_from, t_until))
+            if len(rule_release_entries) >= 2 and not allow_staging_synthetic:
+                rr_teams = {}
+                for idx, kid, owner_team, t_from, eff_end in rule_release_entries:
+                    if not isinstance(owner_team, str) or not owner_team.strip():
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].ownerTeam is required on rule-release key {kid!r} when >= 2 rule-release keys are declared")
+                        continue
+                    norm_team = owner_team.strip().lower()
+                    for prev_kid, prev_from, prev_end in rr_teams.get(norm_team, []):
+                        overlaps = True
+                        if prev_from is not None and eff_end is not None and eff_end <= prev_from:
+                            overlaps = False
+                        if t_from is not None and prev_end is not None and prev_end <= t_from:
+                            overlaps = False
+                        if overlaps:
+                            out.append(
+                                f"{name}: spec.core.keyList.list.keys[{idx}] ({kid!r}) shares ownerTeam {owner_team!r} "
+                                f"with overlapping rule-release key {prev_kid!r} (distinct ownerTeam custody required)"
+                            )
+                    rr_teams.setdefault(norm_team, []).append((kid, t_from, eff_end))
+                if rr_teams and len(rr_teams) < 2:
+                    out.append(f"{name}: spec.core.keyList.list.keys rule-release quorum >= 2 requires at least 2 distinct ownerTeam values")
         if signer_kms:
             s_kinds = signer.get("kinds", ["gate", "checkpoint", "report"])
             missing_kinds = [k for k in ("gate", "checkpoint", "report") if not isinstance(s_kinds, list) or k not in s_kinds]
@@ -1083,6 +1206,10 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     f"{name}: spec.core.signer.kinds must include 'gate', 'checkpoint', and 'report' "
                     f"(missing: {', '.join(missing_kinds)})"
                 )
+            if isinstance(s_kinds, list):
+                for forbidden_k in ("rule-release", "witness"):
+                    if forbidden_k in s_kinds:
+                        out.append(f"{name}: spec.core.signer.kinds must not include {forbidden_k!r}")
             s_from_raw = signer.get("from", "1970-01-01T00:00:00Z")
             t_from = None
             if isinstance(s_from_raw, str):
@@ -1120,9 +1247,22 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                             f"{name}: spec.core.signer.key {s_key!r} must include kinds 'gate', 'checkpoint', and 'report' "
                             f"in spec.core.keyList.list.keys (missing: {', '.join(missing_kinds)})"
                         )
+                    if isinstance(s_kinds, list) and "witness" in s_kinds:
+                        out.append(
+                            f"{name}: spec.core.signer.key {s_key!r} must not hold kind 'witness' in spec.core.keyList.list.keys"
+                        )
         publish = core.get("publish")
         out += [f"{name}: {f}" for f in kernel_contract_integrity_findings()]
-        inst_typ = spec.get("typ")
+        blob_retention = core.get("blobRetention", inst_typ == "prod")
+        if "blobRetention" in core and not isinstance(core["blobRetention"], bool):
+            out.append(f"{name}: spec.core.blobRetention must be a boolean")
+        elif blob_retention is False and inst_typ == "prod":
+            out.append(f"{name}: spec.core.blobRetention: false is forbidden when spec.typ is 'prod' (Issue #136)")
+        if inst_typ == "prod" and core.get("kernelReady") is True:
+            out.append(
+                f"{name}: spec.typ: prod with spec.core.kernelReady: true is refused until the pinned "
+                "nexus-kernel sends x-amz-checksum-sha256 for S3 Object Lock default retention (Issue #136 / NC-0b)"
+            )
         sim_mode = core.get("simMode", False)
         if "simMode" in core and not isinstance(core["simMode"], bool):
             out.append(f"{name}: spec.core.simMode must be a boolean")
