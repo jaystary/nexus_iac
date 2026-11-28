@@ -106,7 +106,9 @@ locals {
   ], []) : []
   has_schedulers_slot                    = local.has_core && (length(local.core_schedulers) > 0 || try(local.spec.core.schedulerChart, null) != null)
   has_active_schedulers                  = length([for s in local.core_schedulers : s if s.lifecycle != "disabled"]) > 0
+  has_scheduler_project_or_read          = local.has_core && anytrue([for s in try([for x in local.spec.core.schedulers : x], []) : contains(try(keys(s), []), "projectCapabilities") || contains(try(keys(s), []), "readBindings")])
   layer_supports_core_schedulers         = try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json")).properties.installation.properties.core.properties.schedulers, null) != null && try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json")).properties.installation.properties.core.properties.schedulerRuntime, null) != null
+  layer_supports_scheduler_project_caps  = try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreScheduler.properties.projectCapabilities, null) != null && try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreScheduler.properties.readBindings, null) != null
   kernel_schema_pin_valid                = try(filesha256(local.kernel_schema_file) == local.kernel_pin_doc.files["values.schema.json"], false)
   kernel_contract_schema                 = jsondecode(file(local.kernel_schema_file))
   kernel_supports_installation_authority = try(local.kernel_contract_schema.properties.installationAuthority, null) != null
@@ -117,6 +119,8 @@ locals {
   kernel_schema_clock_mode_is_object     = local.kernel_schema_has_clock_mode_key && can(keys(local.kernel_inst_props["clockMode"]))
   kernel_clock_mode_schema_consistent    = (local.kernel_schema_has_typ_key == local.kernel_schema_has_clock_mode_key) && (!local.kernel_schema_has_typ_key || (local.kernel_schema_typ_is_object && local.kernel_schema_clock_mode_is_object))
   kernel_supports_clock_mode             = local.kernel_schema_pin_valid && local.kernel_clock_mode_schema_consistent && local.kernel_schema_typ_is_object && local.kernel_schema_clock_mode_is_object
+  # 0.2.13+ proxy for S3 PutObject x-amz-checksum-sha256 (landed together with trustKeys in d3129b5); split if upstream ever separates them.
+  kernel_supports_trust_keys = local.kernel_schema_pin_valid && try(can(keys(local.kernel_contract_schema.properties.trustKeys.properties.configMap)), false)
   core_sim_mode_valid = (
     try(local.spec.core, null) == null ||
     !contains(try(keys(local.spec.core), []), "simMode") ||
@@ -509,6 +513,10 @@ resource "helm_release" "host" {
       error_message = "spec.core.schedulers / spec.core.schedulerChart is refused until infra/installation/schema/installation.schema.json defines installation.core.schedulers and installation.core.schedulerRuntime."
     }
     precondition {
+      condition     = !local.has_scheduler_project_or_read || local.layer_supports_scheduler_project_caps
+      error_message = "spec.core.schedulers[].{readBindings,projectCapabilities} is refused until infra/installation/schema/installation.schema.json defines $defs.coreScheduler.properties.{readBindings,projectCapabilities}."
+    }
+    precondition {
       condition     = !local.has_active_schedulers || local.kernel_supports_installation_authority
       error_message = "active spec.core.schedulers is refused until infra/host/chart/ci/kernel-contract/values.schema.json defines top-level installationAuthority."
     }
@@ -560,11 +568,6 @@ resource "helm_release" "host" {
       condition     = !local.enterprise_rds_use_pgbouncer || local.layer_supports_adapter_pgbouncer
       error_message = "spec.core.adapters[].rds.usePgBouncer: true is refused until the pinned workspace-layer A9 admission policy admits pgbouncer-enterprise in adapter-<name> (Issue #137)."
     }
-    # Unlocking ruleStore.ready requires lifting this precondition, check.py, and derived.ruleStoreAuditRdsSafe together once an RDS-safe rule-store-ddl digest is pinned.
-    precondition {
-      condition     = !local.rule_store_ready
-      error_message = "spec.core.ruleStore.ready: true is refused until upstream nexus-normen catalog_check.py queries RDS-safe pg_catalog.pg_user_mappings instead of superuser-only pg_catalog.pg_user_mapping (Issue #137)."
-    }
     precondition {
       condition     = !local.rule_store_ready || local.kernel_ready
       error_message = "spec.core.ruleStore.ready is true, but spec.core.kernelReady must also be true so RDS endpoint outputs are populated."
@@ -578,7 +581,7 @@ resource "helm_release" "host" {
       error_message = "spec.core.ruleStore.ready is true, but infra/datenbank output rule_store_database is missing; apply infra/datenbank and infra/zentrale/wurzel first."
     }
     precondition {
-      condition     = !local.kernel_ready || local.spec.typ != "prod"
+      condition     = !local.kernel_ready || local.spec.typ != "prod" || local.kernel_supports_trust_keys
       error_message = "spec.typ: prod with spec.core.kernelReady: true is refused until the kernel pin sends x-amz-checksum-sha256 on S3 PutObject for Object Lock DefaultRetention (Issue #136)."
     }
     precondition {

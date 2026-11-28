@@ -13,13 +13,16 @@ terraform {
 }
 
 locals {
-  images_txt_file                 = var.images_txt_path != null ? var.images_txt_path : "${path.module}/../spiegel/images.txt"
-  schema_file                     = var.schema_path != null ? var.schema_path : "${path.module}/schema/installation.schema.json"
-  layer_schema                    = jsondecode(file(local.schema_file))
-  layer_gateway_props             = try(local.layer_schema["$defs"].coreGatewayEndpoint.properties, {})
-  layer_supports_internal_gateway = try(local.layer_gateway_props.internalGatewayName, null) != null
-  layer_adapter_declared_props    = try(local.layer_schema["$defs"].coreAdapterDeclared.properties, {})
-  layer_supports_adapter_kind     = try(local.layer_adapter_declared_props.kind, null) != null
+  images_txt_file                        = var.images_txt_path != null ? var.images_txt_path : "${path.module}/../spiegel/images.txt"
+  schema_file                            = var.schema_path != null ? var.schema_path : "${path.module}/schema/installation.schema.json"
+  layer_schema                           = jsondecode(file(local.schema_file))
+  layer_gateway_props                    = try(local.layer_schema["$defs"].coreGatewayEndpoint.properties, {})
+  layer_supports_internal_gateway        = try(local.layer_gateway_props.internalGatewayName, null) != null
+  layer_adapter_declared_props           = try(local.layer_schema["$defs"].coreAdapterDeclared.properties, {})
+  layer_supports_adapter_kind            = try(local.layer_adapter_declared_props.kind, null) != null
+  layer_scheduler_props                  = try(local.layer_schema["$defs"].coreScheduler.properties, {})
+  layer_supports_scheduler_read_bindings = try(local.layer_scheduler_props.readBindings, null) != null
+  layer_supports_scheduler_project_caps  = try(local.layer_scheduler_props.projectCapabilities, null) != null
 
   mirror_lines = [
     for raw in split("\n", file(local.images_txt_file)) : trimspace(raw)
@@ -230,6 +233,8 @@ locals {
             adapters          = [for sa in s.adapters : { name = sa.name, port = sa.port }]
           },
           s.lifecycle != null ? { lifecycle = s.lifecycle } : {},
+          local.layer_supports_scheduler_read_bindings && s.readBindings != null ? { readBindings = s.readBindings } : {},
+          local.layer_supports_scheduler_project_caps && s.projectCapabilities != null ? { projectCapabilities = s.projectCapabilities } : {},
         )
       ]
     }

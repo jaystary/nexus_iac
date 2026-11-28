@@ -115,6 +115,13 @@ spec:
 ---
 {{- end }}
 {{- end }}
+{{- $_ := include "eintritt.checkListenerBudget" . }}
+{{- $mcp := (.Values.spec.eintritt | default dict).mcp }}
+{{- $broker := ($mcp | default dict).intakeBroker }}
+{{- $brokerSpiffeId := include "eintritt.intakeBrokerSpiffeId" . }}
+{{- /* Mirrors templates/host.yaml's pass-1 hold on <<rueck: / <<eingabe:: keeps apps-<stream> listeners and
+       entry-apps-headers conditional rules aligned with vorlagen/agentgateway/mcp.yaml (which carries <<rueck:zentraleCa>>). */ -}}
+{{- $hasZentraleCa := not (contains "<<rueck:" ((.Values.rueck | default dict).zentraleCa | default "<<rueck:zentraleCa>>")) }}
 # The entry: one Gateway that passes TLS through by server name to each Stream's API server, and optionally terminates TLS
 # for the self-service Stream connect page (spec.workspaces.connect). No load balancer: the parameters make its Service a
 # ClusterIP (the controller's default is LoadBalancer), reached through kubectl port-forward.
@@ -132,6 +139,15 @@ spec:
   service:
     spec:
       type: ClusterIP
+{{- if $brokerSpiffeId }}
+  spiffe:
+    enabled: true
+    source:
+      csi:
+        driver: csi.spiffe.io
+      mountPath: /var/run/spire/sockets
+      socketName: spire-agent.sock
+{{- end }}
   deployment:
     spec:
       replicas: 2
@@ -167,6 +183,26 @@ spec:
   podDisruptionBudget:
     spec:
       maxUnavailable: 1
+{{- if $brokerSpiffeId }}
+---
+# SPIFFE workload identity for Gateway/entry proxy pods when originating SPIFFE TLS to the Non-Stream Intake Broker (C9).
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: entry-gateway
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  spiffeIDTemplate: {{ printf "spiffe://%s/entry/gateway" (required "installation.trustDomain is required with spec.eintritt.mcp.intakeBroker.spiffePath" .Values.installation.trustDomain) | quote }}
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: agentgateway-system
+  podSelector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: entry
+{{- end }}
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -264,6 +300,34 @@ spec:
             kind: HTTPRoute
         namespaces:
           from: Same
+{{- if and $broker $hasZentraleCa }}
+    # Exact-hostname First-Party Werkbank listener for Stream {{ $s.name }} when intakeBroker is enabled (SPEC 4.4):
+    # admits stream-{{ $s.name }}'s Argo-CD-owned HTTPRoute/apps-login (vcluster syncer and workspace-controller hold
+    # zero gateway.networking.k8s.io RBAC in stream-*) alongside agentgateway-system's HTTPRoute/entry-apps-uploads-{{ $s.name }}.
+    - name: {{ printf "apps-%s" $s.name | quote }}
+      protocol: HTTPS
+      port: 443
+      hostname: {{ printf "%s.%s" $s.name $appDomain | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: entry-apps-tls
+      allowedRoutes:
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - agentgateway-system
+                  - {{ printf "stream-%s" $s.name | quote }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- range $h := $headers }}
@@ -283,6 +347,54 @@ spec:
   traffic:
     phase: PreRouting
     transformation:
+      {{- if and (eq $h.section "apps") $broker $hasZentraleCa }}
+      conditional:
+        - condition: "request.path.matches('(?i)(^/uploads/|//|(^|/)([.]|%2e){1,2}(/|$))')"
+          policy:
+            request:
+              set:
+                - name: x-forwarded-for
+                  value: "string(source.address)"
+                - name: x-forwarded-host
+                  value: {{ $h.host | quote }}
+                - name: x-forwarded-proto
+                  value: '"https"'
+              remove:
+                - forwarded
+                - x-forwarded-uri
+                - x-forwarded-port
+                - x-real-ip
+                - x-forwarded-user
+                - x-forwarded-groups
+                - x-forwarded-email
+                - x-forwarded-preferred-username
+                - x-forwarded-client-cert
+                - x-forwarded-access-token
+                - authorization
+                - proxy-authorization
+                - cookie
+                - upgrade
+        - policy:
+            request:
+              set:
+                - name: x-forwarded-for
+                  value: "string(source.address)"
+                - name: x-forwarded-host
+                  value: {{ $h.host | quote }}
+                - name: x-forwarded-proto
+                  value: '"https"'
+              remove:
+                - forwarded
+                - x-forwarded-uri
+                - x-forwarded-port
+                - x-real-ip
+                - x-forwarded-user
+                - x-forwarded-groups
+                - x-forwarded-email
+                - x-forwarded-preferred-username
+                - x-forwarded-client-cert
+                - x-forwarded-access-token
+      {{- else }}
       request:
         set:
           - name: x-forwarded-for
@@ -301,5 +413,7 @@ spec:
           - x-forwarded-email
           - x-forwarded-preferred-username
           - x-forwarded-client-cert
+          - x-forwarded-access-token
+      {{- end }}
 {{- end }}
 {{- end }}

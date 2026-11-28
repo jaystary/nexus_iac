@@ -26,10 +26,6 @@
 {{- if and $rsReady (not $kernelReady) }}
 {{- fail "spec.core.ruleStore.ready requires spec.core.kernelReady: true" }}
 {{- end }}
-{{- $rsAuditRdsSafe := eq (dig "ruleStoreAuditRdsSafe" false .Values.derived) true }}
-{{- if and $rsReady (not $rsAuditRdsSafe) }}
-{{- fail "spec.core.ruleStore.ready: true is refused until upstream nexus-normen catalog_check.py queries RDS-safe pg_catalog.pg_user_mappings instead of superuser-only pg_catalog.pg_user_mapping (Issue #137)" }}
-{{- end }}
 {{- $partitions := 4 }}
 {{- if hasKey $rs "versionTimelineHashPartitions" }}
 {{- if not (or (kindIs "int" $rs.versionTimelineHashPartitions) (kindIs "int64" $rs.versionTimelineHashPartitions) (kindIs "float64" $rs.versionTimelineHashPartitions)) }}

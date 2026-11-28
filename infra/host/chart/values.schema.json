@@ -176,7 +176,8 @@
                       "additionalProperties": {"type": "string", "maxLength": 63, "pattern": "^([A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?)?$"}
                     },
                     "maxRequestBytes": {"type": "integer", "minimum": 1, "maximum": 10485760},
-                    "manageNamespace": {"type": "boolean"}
+                    "manageNamespace": {"type": "boolean"},
+                    "spiffePath": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$"}
                   }
                 }
               }
@@ -581,9 +582,10 @@
                           "id": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._:/-]*[A-Za-z0-9])?$", "maxLength": 128, "not": {"pattern": "(?i)^example|//|/\\.|\\./|::"}},
                           "scheme": {"const": "ed25519"},
                           "public": {"type": "string", "pattern": "^[0-9a-f]{64}$", "not": {"const": "0000000000000000000000000000000000000000000000000000000000000000"}},
-                          "kinds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement", "rule-release"]}},
+                          "kinds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement", "rule-release", "witness"]}},
                           "from": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                           "until": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
+                          "revokedAfter": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                           "ownerTeam": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$", "not": {"pattern": "(?i)^example|(?:^|[-:/._])(?:test|testing|tst|dev|demo|mock|fake|synthetic|dummy|sandbox|fixture)s?[0-9]*(?:$|[-:/._])|dev[-_]?key|local[-_]?dev"}}
                         }
                       }
@@ -825,9 +827,21 @@
                     "uniqueItems": true,
                     "items": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}
                   },
+                  "readBindings": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "uniqueItems": true,
+                    "items": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}
+                  },
                   "startCapabilities": {
                     "type": "array",
                     "minItems": 1,
+                    "maxItems": 16,
+                    "uniqueItems": true,
+                    "items": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}
+                  },
+                  "projectCapabilities": {
+                    "type": "array",
                     "maxItems": 16,
                     "uniqueItems": true,
                     "items": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}
@@ -1153,10 +1167,6 @@
         },
         "layerSupportsAdapterPgBouncer": {
           "description": "Optional flag computed by infra/cell-addons/host.tf when the pinned workspace-layer A9 admission policy admits pgbouncer-enterprise in adapter-<name>.",
-          "type": "boolean"
-        },
-        "ruleStoreAuditRdsSafe": {
-          "description": "Reserved capability flag (absent/false until upstream nexus-normen catalog_check.py queries RDS-safe pg_catalog.pg_user_mappings).",
           "type": "boolean"
         }
       }

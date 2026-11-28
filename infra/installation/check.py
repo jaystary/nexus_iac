@@ -359,11 +359,11 @@ class InstallationRootTests(unittest.TestCase):
                 "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
             },
             "kernelChart": {
-                "commit": "125cc96f59bee5de85b8e44efd4a72818e8a12da",
-                "version": "0.2.7",
+                "commit": "97f577fdbbb17818870edf75aaeac2918cd1a103",
+                "version": "0.2.14",
                 "digest": "sha256:" + "a" * 64,
             },
-            "kernelImage": {"tag": "0.2.7-125cc96", "digest": "sha256:b7bee7847522cb66599a1244c811ed952c0f8f4849961d1051a7d1d8ce7d79d5"},
+            "kernelImage": {"tag": "0.2.14-97f577f", "digest": "sha256:625f19b7acfaeb669b653057e9901db0eb4e0fe382e5c597468d60f2344745fe"},
             "signer": {"kms": True, "key": "node-1"},
         }
         return self._render_manifest_inputs(manifest)
@@ -538,11 +538,11 @@ class InstallationRootTests(unittest.TestCase):
                 "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
             },
             "kernelChart": {
-                "commit": "125cc96f59bee5de85b8e44efd4a72818e8a12da",
-                "version": "0.2.7",
+                "commit": "97f577fdbbb17818870edf75aaeac2918cd1a103",
+                "version": "0.2.14",
                 "digest": "sha256:" + "a" * 64,
             },
-            "kernelImage": {"tag": "0.2.7-125cc96", "digest": "sha256:b7bee7847522cb66599a1244c811ed952c0f8f4849961d1051a7d1d8ce7d79d5"},
+            "kernelImage": {"tag": "0.2.14-97f577f", "digest": "sha256:625f19b7acfaeb669b653057e9901db0eb4e0fe382e5c597468d60f2344745fe"},
             "signer": {"kms": True, "key": "node-1"},
             "adapterChart": {"version": "0.1.0", "digest": "sha256:" + "d" * 64},
             "adapters": [
@@ -730,11 +730,11 @@ class InstallationRootTests(unittest.TestCase):
                 "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
             },
             "kernelChart": {
-                "commit": "125cc96f59bee5de85b8e44efd4a72818e8a12da",
-                "version": "0.2.7",
+                "commit": "97f577fdbbb17818870edf75aaeac2918cd1a103",
+                "version": "0.2.14",
                 "digest": "sha256:" + "a" * 64,
             },
-            "kernelImage": {"tag": "0.2.7-125cc96", "digest": "sha256:b7bee7847522cb66599a1244c811ed952c0f8f4849961d1051a7d1d8ce7d79d5"},
+            "kernelImage": {"tag": "0.2.14-97f577f", "digest": "sha256:625f19b7acfaeb669b653057e9901db0eb4e0fe382e5c597468d60f2344745fe"},
             "signer": {"kms": True, "key": "node-1"},
             "adapterChart": {"version": f"0.1.0-{pin7}", "digest": "sha256:" + "d" * 64},
             "adapters": [{"name": "enterprise-store", "port": 8443}],
@@ -813,6 +813,41 @@ class InstallationRootTests(unittest.TestCase):
             self.assertNotIn(f"{inst['labelPrefix']}/pool", rt["nodeSelector"])
             self.assertEqual(inst["core"]["schedulers"], manifest["spec"]["core"]["schedulers"])
 
+            # Verify readBindings + projectCapabilities forwarding gated on $defs.coreScheduler.properties:
+            # omitted cleanly when schema lacks them, emitted & schema-validated once defined.
+            proj_manifest = copy.deepcopy(manifest)
+            proj_manifest["spec"]["core"]["schedulers"][0]["readBindings"] = ["read-a"]
+            proj_manifest["spec"]["core"]["schedulers"][0]["projectCapabilities"] = ["proj-a", "proj-b"]
+            proj_inputs = self._render_manifest_inputs(proj_manifest)
+
+            pre_proj_schema_doc = copy.deepcopy(json.loads(SCHEMA_FILE.read_text(encoding="utf-8")))
+            sched_props = pre_proj_schema_doc.get("$defs", {}).get("coreScheduler", {}).get("properties", {})
+            sched_props.pop("readBindings", None)
+            sched_props.pop("projectCapabilities", None)
+            pre_proj_schema = tmp_path / "installation-pre-proj-caps.schema.json"
+            pre_proj_schema.write_text(json.dumps(pre_proj_schema_doc), encoding="utf-8")
+            rc_pp, rendered_pp, err_pp = render_with_tofu(self.tofu, dict(proj_inputs, schema_path=str(pre_proj_schema)))
+            self.assertEqual(rc_pp, 0, err_pp)
+            jv_pp_rc, jv_pp_out = jv_validate(self.jv, pre_proj_schema, rendered_pp)
+            self.assertEqual(jv_pp_rc, 0, jv_pp_out)
+            pp_sched = yaml.safe_load(rendered_pp)["installation"]["core"]["schedulers"][0]
+            self.assertNotIn("readBindings", pp_sched)
+            self.assertNotIn("projectCapabilities", pp_sched)
+
+            post_proj_schema_doc = copy.deepcopy(json.loads(SCHEMA_FILE.read_text(encoding="utf-8")))
+            post_sched_props = post_proj_schema_doc["$defs"]["coreScheduler"]["properties"]
+            post_sched_props["readBindings"] = {"type": "array", "maxItems": 16, "uniqueItems": True, "items": {"$ref": "#/$defs/dnsLabel"}}
+            post_sched_props["projectCapabilities"] = {"type": "array", "maxItems": 16, "uniqueItems": True, "items": {"$ref": "#/$defs/dnsLabel"}}
+            post_proj_schema = tmp_path / "installation-post-proj-caps.schema.json"
+            post_proj_schema.write_text(json.dumps(post_proj_schema_doc), encoding="utf-8")
+            rc_po, rendered_po, err_po = render_with_tofu(self.tofu, dict(proj_inputs, schema_path=str(post_proj_schema)))
+            self.assertEqual(rc_po, 0, err_po)
+            jv_po_rc, jv_po_out = jv_validate(self.jv, post_proj_schema, rendered_po)
+            self.assertEqual(jv_po_rc, 0, jv_po_out)
+            po_sched = yaml.safe_load(rendered_po)["installation"]["core"]["schedulers"][0]
+            self.assertEqual(po_sched["readBindings"], ["read-a"])
+            self.assertEqual(po_sched["projectCapabilities"], ["proj-a", "proj-b"])
+
             # SF2: unreadable or corrupt schema_path must fail loudly (never silently swallow JSON decode errors).
             bad_schema = tmp_path / "corrupt.schema.json"
             bad_schema.write_text("{not-json", encoding="utf-8")
@@ -832,7 +867,11 @@ class InstallationRootTests(unittest.TestCase):
             ("invalid-lifecycle", lambda inp: inp["core"]["schedulers"][0].update(lifecycle="paused"), "core.schedulers"),
             ("too-many-schedulers", lambda inp: inp["core"].update(schedulers=[{"name": f"sched-{i:02d}", "lifecycle": "active", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "enterprise-store", "port": 8443}]} for i in range(33)]), "core.schedulers"),
             ("too-many-bindings", lambda inp: inp["core"]["schedulers"][0].update(bindings=[f"b-{i}" for i in range(17)]), "core.schedulers"),
+            ("too-many-read-bindings", lambda inp: inp["core"]["schedulers"][0].update(readBindings=[f"rb-{i}" for i in range(17)]), "core.schedulers"),
+            ("dup-read-bindings", lambda inp: inp["core"]["schedulers"][0].update(readBindings=["rb-1", "rb-1"]), "core.schedulers"),
             ("too-many-start-caps", lambda inp: inp["core"]["schedulers"][0].update(startCapabilities=[f"c-{i}" for i in range(17)]), "core.schedulers"),
+            ("too-many-project-caps", lambda inp: inp["core"]["schedulers"][0].update(projectCapabilities=[f"p-{i}" for i in range(17)]), "core.schedulers"),
+            ("dup-project-caps", lambda inp: inp["core"]["schedulers"][0].update(projectCapabilities=["p-1", "p-1"]), "core.schedulers"),
             ("too-many-data-classes", lambda inp: inp["workspaces"].update(dataClasses=["open"] + [f"cls-{i}" for i in range(32)]), "workspaces.dataClasses"),
         ):
             bad_inputs = copy.deepcopy(inputs)

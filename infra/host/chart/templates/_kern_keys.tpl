@@ -1,11 +1,11 @@
-{{- /* Single canonical Cell key-list JSON builder shared by vorlagen/core/application.yaml (declarations.keys),
-     vorlagen/core/trust-keys.yaml (ConfigMap/core/nexus-kernel-trust-keys, decoupled from enterprise.generated.yaml),
+{{- /* Single canonical Cell key-list JSON builder shared by vorlagen/core/trust-keys.yaml
+     (ConfigMap/core/nexus-kernel-trust-keys, decoupled from enterprise.generated.yaml and mounted via trustKeys.configMap)
      and vorlagen/workspaces/kernel-key-list.yaml (ConfigMap/nexus-cell-key-list for workspace-controller).
      Enforces defense-in-depth key hygiene across both KMS and static keyList modes (refusing example*,
      synthetic/test key IDs, synthetic: true markers, denylisted RFC 8032 / trivial-seed / committed synthetic public
-     keys, duplicate public keys, mixed rule-release kinds, and non-disjoint rule-release ownerTeam custody).
-     Verifies spec.core.keyList.digest against the raw input list, strips custody-only ownerTeam metadata from the
-     emitted wire JSON (refusing revokedAfter and witness until consumer support lands), and returns canonical JSON. */ -}}
+     keys, duplicate public keys, mixed rule-release/witness kinds, invalid revokedAfter < from, and non-disjoint
+     rule-release ownerTeam custody). Verifies spec.core.keyList.digest against the raw input list, strips custody-only
+     ownerTeam metadata from the emitted wire JSON (preserving revokedAfter and witness), and returns canonical JSON. */ -}}
 {{- define "kern.keyListJson" -}}
 {{- $core := .Values.spec.core -}}
 {{- $signer := $core.signer | default dict -}}
@@ -116,10 +116,24 @@
         {{- fail (printf "spec.core.keyList.list.keys entry %q must not set synthetic key marker" $k.id) -}}
       {{- end -}}
       {{- if hasKey $k "revokedAfter" -}}
-        {{- fail (printf "spec.core.keyList.list.keys entry %q revokedAfter is refused until the pinned nexus-kernel and workspace-controller key-list shapes accept it (Issue #136 / NC-0b)" $k.id) -}}
+        {{- if or (not (kindIs "string" $k.revokedAfter)) (not (regexMatch "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$" $k.revokedAfter)) -}}
+          {{- fail (printf "spec.core.keyList.list.keys entry %q revokedAfter %v must be a strict UTC RFC 3339 timestamp with Z" $k.id $k.revokedAfter) -}}
+        {{- end -}}
+        {{- $kFromDt := toDate "2006-01-02T15:04:05.999999999Z07:00" $k.from -}}
+        {{- $kRevDt := toDate "2006-01-02T15:04:05.999999999Z07:00" $k.revokedAfter -}}
+        {{- $kFromBad := and $kFromDt.IsZero (not (regexMatch "^0001-01-01T00:00:00(\\.0+)?Z$" $k.from)) -}}
+        {{- $kRevBad := and $kRevDt.IsZero (not (regexMatch "^0001-01-01T00:00:00(\\.0+)?Z$" $k.revokedAfter)) -}}
+        {{- if or $kFromBad $kRevBad -}}
+          {{- fail (printf "spec.core.keyList.list.keys entry %q has unparseable from or revokedAfter timestamp" $k.id) -}}
+        {{- end -}}
+        {{- if lt $kRevDt.UnixMilli $kFromDt.UnixMilli -}}
+          {{- fail (printf "spec.core.keyList.list.keys entry %q revokedAfter (%s) must be at or after from (%s)" $k.id $k.revokedAfter $k.from) -}}
+        {{- end -}}
       {{- end -}}
       {{- if has "witness" $k.kinds -}}
-        {{- fail (printf "spec.core.keyList.list.keys entry %q kind 'witness' is refused until the pinned nexus-kernel and workspace-controller key-list shapes accept it (Issue #136 / NC-0b)" $k.id) -}}
+        {{- if gt (len $k.kinds) 1 -}}
+          {{- fail (printf "spec.core.keyList.list.keys entry %q must not mix witness with other kinds" $k.id) -}}
+        {{- end -}}
       {{- end -}}
       {{- $isPureRR := and (eq (len $k.kinds) 1) (has "rule-release" $k.kinds) -}}
       {{- $stagingExempt := and $allowStaging $isPureRR -}}
@@ -170,19 +184,29 @@
       {{- end -}}
       {{- $normTeam := lower $team -}}
       {{- $fromDt := toDate "2006-01-02T15:04:05.999999999Z07:00" $rk.from -}}
-      {{- if $fromDt.IsZero -}}
+      {{- if and $fromDt.IsZero (not (regexMatch "^0001-01-01T00:00:00(\\.0+)?Z$" $rk.from)) -}}
         {{- fail (printf "spec.core.keyList.list.keys rule-release key %q has unparseable from timestamp %q" $rk.id $rk.from) -}}
       {{- end -}}
-      {{- $rFrom := $fromDt.Unix -}}
+      {{- $rFrom := $fromDt.UnixMilli -}}
       {{- $rEnd := 0 -}}
       {{- $rHasEnd := false -}}
       {{- if $rk.until -}}
         {{- $untilDt := toDate "2006-01-02T15:04:05.999999999Z07:00" $rk.until -}}
-        {{- if $untilDt.IsZero -}}
+        {{- if and $untilDt.IsZero (not (regexMatch "^0001-01-01T00:00:00(\\.0+)?Z$" $rk.until)) -}}
           {{- fail (printf "spec.core.keyList.list.keys rule-release key %q has unparseable until timestamp %q" $rk.id $rk.until) -}}
         {{- end -}}
-        {{- $rEnd = $untilDt.Unix -}}
+        {{- $rEnd = $untilDt.UnixMilli -}}
         {{- $rHasEnd = true -}}
+      {{- end -}}
+      {{- if $rk.revokedAfter -}}
+        {{- $revDt := toDate "2006-01-02T15:04:05.999999999Z07:00" $rk.revokedAfter -}}
+        {{- if and $revDt.IsZero (not (regexMatch "^0001-01-01T00:00:00(\\.0+)?Z$" $rk.revokedAfter)) -}}
+          {{- fail (printf "spec.core.keyList.list.keys rule-release key %q has unparseable revokedAfter timestamp %q" $rk.id $rk.revokedAfter) -}}
+        {{- end -}}
+        {{- if or (not $rHasEnd) (lt $revDt.UnixMilli $rEnd) -}}
+          {{- $rEnd = $revDt.UnixMilli -}}
+          {{- $rHasEnd = true -}}
+        {{- end -}}
       {{- end -}}
       {{- range $prev := (index $rrTeams $normTeam | default list) -}}
         {{- $overlaps := true -}}

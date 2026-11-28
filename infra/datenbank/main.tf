@@ -42,10 +42,14 @@ locals {
   has_core             = try(local.spec.core, null) != null
   has_rule_store_db    = try(local.spec.core.ruleStore, null) != null
   kern_blobs_retention = try(local.spec.core.blobRetention, local.spec.typ == "prod")
-  kern_namespace       = "core"
-  kern_service_account = "nexus-kernel-node"
-  kern_blobs_role_name = "${var.installation}-kern-blobs"
-  kern_blobs_role_arn  = "arn:aws:iam::${local.spec.account}:role/${local.kern_blobs_role_name}"
+  kernel_pin_doc       = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json"))
+  kernel_schema_file   = "${path.module}/../host/chart/ci/kernel-contract/values.schema.json"
+  # 0.2.13+ proxy for S3 PutObject x-amz-checksum-sha256 (landed together with trustKeys in d3129b5); split if upstream ever separates them.
+  kernel_supports_trust_keys = try(filesha256(local.kernel_schema_file) == local.kernel_pin_doc.files["values.schema.json"], false) && try(can(keys(jsondecode(file(local.kernel_schema_file)).properties.trustKeys.properties.configMap)), false)
+  kern_namespace             = "core"
+  kern_service_account       = "nexus-kernel-node"
+  kern_blobs_role_name       = "${var.installation}-kern-blobs"
+  kern_blobs_role_arn        = "arn:aws:iam::${local.spec.account}:role/${local.kern_blobs_role_name}"
   # Fourth logical database enterprise on the installation's RDS instance when a spec.core.adapters entry declares
   # kind: schema-pg-rds (SPEC 4.11, 6.7, Issue #119); bootstrapped by zentrale's datenbank-rollen Job.
   core_adapters_list_valid = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
@@ -119,7 +123,7 @@ data "aws_vpc" "cell" {
       error_message = "spec.core.blobRetention: false is forbidden on spec.typ: prod installations; production cells must enforce S3 Object Lock default retention."
     }
     precondition {
-      condition     = !local.has_core || local.spec.typ != "prod" || !try(local.spec.core.kernelReady, false)
+      condition     = !local.has_core || local.spec.typ != "prod" || !try(local.spec.core.kernelReady, false) || local.kernel_supports_trust_keys
       error_message = "spec.typ: prod with spec.core.kernelReady: true is refused until the pinned nexus-kernel sends x-amz-checksum-sha256 for S3 Object Lock default retention (Issue #136 / NC-0b)."
     }
   }

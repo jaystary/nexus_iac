@@ -751,6 +751,14 @@ def layer_schema_supports_core_schedulers(schema_path=None):
     return isinstance(dig(core_props, "schedulers"), dict) and isinstance(dig(core_props, "schedulerRuntime"), dict)
 
 
+def layer_schema_supports_scheduler_project_capabilities(schema_path=None):
+    """True once the pinned layer schema defines coreScheduler.properties.{readBindings,projectCapabilities}."""
+    path = LAYER_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    sched_props = dig(schema, "$defs", "coreScheduler", "properties")
+    return isinstance(dig(sched_props, "readBindings"), dict) and isinstance(dig(sched_props, "projectCapabilities"), dict)
+
+
 def kernel_schema_supports_installation_authority(schema_path=None):
     """True once the pinned nexus-kernel values.schema.json defines top-level installationAuthority."""
     path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
@@ -795,6 +803,18 @@ def kernel_schema_supports_clock_mode(schema_path=None, pin_path=None):
     schema = json.loads(path.read_text(encoding="utf-8"))
     inst_props = dig(schema, "properties", "installation", "properties")
     return isinstance(dig(inst_props, "typ"), dict) and isinstance(dig(inst_props, "clockMode"), dict)
+
+
+def kernel_schema_supports_trust_keys(schema_path=None, pin_path=None):
+    """True once the verified pinned nexus-kernel values.schema.json defines trustKeys (nexus-kernel >= 0.2.13, NC-0b).
+    Also serves as the 0.2.13+ proxy for S3 PutObject x-amz-checksum-sha256 (landed together in d3129b5); split into a
+    dedicated contract marker if upstream ever separates trustKeys from S3 Object Lock checksums."""
+    if kernel_contract_integrity_findings(schema_path=schema_path, pin_path=pin_path):
+        return False
+    path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    tk = dig(schema, "properties", "trustKeys")
+    return isinstance(tk, dict) and isinstance(dig(tk, "properties", "configMap"), dict)
 
 
 def kernel_pin_commit():
@@ -985,6 +1005,15 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
             if isinstance(app_domain, str) and len(f"{mcp_label}.{app_domain}") > 253:
                 out.append(f"{name}: spec.eintritt.mcp.streams[{idx_s}] hostname {mcp_label}.{app_domain} exceeds 253 characters")
         broker = mcp.get("intakeBroker")
+        base_listeners = 1 + (1 if dig(spec, "workspaces", "connect") else 0) + (1 if app_domain else 0)
+        per_stream_listeners = 2 if isinstance(broker, dict) else 1
+        total_listeners = base_listeners + per_stream_listeners * len(mcp_stream_entries)
+        if total_listeners > 64:
+            max_streams = (64 - base_listeners) // per_stream_listeners
+            out.append(
+                f"{name}: Gateway/entry would render {total_listeners} listeners (exceeds Gateway API maxItems 64); "
+                f"spec.eintritt.mcp.streams allows at most {max_streams} stream(s) with this configuration"
+            )
         if isinstance(broker, dict):
             b_ns = broker.get("namespace")
             reserved_ns = {
@@ -1010,6 +1039,29 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                             out.append(f"{name}: spec.eintritt.mcp.intakeBroker.podSelector key {k!r} exceeds Kubernetes label name limit (<=63)")
                     else:
                         out.append(f"{name}: spec.eintritt.mcp.intakeBroker.podSelector key {k!r} must contain at most one '/'")
+            b_spiffe = broker.get("spiffePath")
+            if isinstance(b_spiffe, str):
+                segs = b_spiffe.split("/")
+                lower_first = segs[0].lower() if segs else ""
+                core_spec = spec.get("core") if isinstance(spec.get("core"), dict) else {}
+                kernel_path = str(core_spec.get("kernelPath") or "core/kernel").lower()
+                ctrl_path = str(core_spec.get("controllerPath") or "core/workspace-controller").lower()
+                reserved_exact = {"entry/gateway", "core/gateway", "core/gateway-internal", kernel_path, ctrl_path}
+                trust_domain = spec.get("trustDomain")
+                if any(s in ("", ".", "..") for s in segs):
+                    out.append(f"{name}: spec.eintritt.mcp.intakeBroker.spiffePath ({b_spiffe!r}) must not contain empty or dot segments")
+                elif lower_first in ("stream", "adapter", "scheduler"):
+                    out.append(f"{name}: spec.eintritt.mcp.intakeBroker.spiffePath ({b_spiffe!r}) must not target reserved {lower_first}/ SPIFFE path (C9)")
+                elif b_spiffe.lower() in reserved_exact:
+                    out.append(f"{name}: spec.eintritt.mcp.intakeBroker.spiffePath ({b_spiffe!r}) must not target reserved platform SPIFFE path {b_spiffe.lower()!r}")
+                elif not isinstance(trust_domain, str) or not trust_domain:
+                    out.append(f"{name}: spec.eintritt.mcp.intakeBroker.spiffePath requires spec.trustDomain")
+                elif len(f"spiffe://{trust_domain}/{b_spiffe}") > 256:
+                    uri = f"spiffe://{trust_domain}/{b_spiffe}"
+                    out.append(
+                        f"{name}: spec.eintritt.mcp.intakeBroker.spiffePath renders SPIFFE URI {uri!r} of length {len(uri)} "
+                        "(exceeds AgentgatewayPolicy verifySubjectAltNames maxLength 256)"
+                    )
     ws = spec.get("workspaces")
     if isinstance(ws, dict):
         # git-token is reserved for the controller's Git API token Secret in controller.namespace (SPEC 4.8, U24 Option B).
@@ -1188,17 +1240,9 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     continue
                 if "synthetic" in k and k["synthetic"] not in (False, None):
                     out.append(f"{name}: spec.core.keyList.list.keys[{idx}] must not set synthetic={k['synthetic']!r}")
-                if "revokedAfter" in k:
-                    out.append(
-                        f"{name}: spec.core.keyList.list.keys[{idx}].revokedAfter is refused until the pinned "
-                        "nexus-kernel and workspace-controller key-list shapes accept it (Issue #136 / NC-0b)"
-                    )
                 kinds_val = k.get("kinds")
-                if isinstance(kinds_val, list) and "witness" in kinds_val:
-                    out.append(
-                        f"{name}: spec.core.keyList.list.keys[{idx}] kind 'witness' is refused until the pinned "
-                        "nexus-kernel and workspace-controller key-list shapes accept it (Issue #136 / NC-0b)"
-                    )
+                if isinstance(kinds_val, list) and "witness" in kinds_val and len(kinds_val) > 1:
+                    out.append(f"{name}: spec.core.keyList.list.keys[{idx}] mixes 'witness' with other kinds ({kinds_val!r})")
                 is_pure_rule_release = isinstance(kinds_val, list) and kinds_val == ["rule-release"]
                 staging_exempt_entry = allow_staging_synthetic and is_pure_rule_release
                 kid = k.get("id")
@@ -1242,10 +1286,24 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                         out.append(f"{name}: spec.core.keyList.list.keys[{idx}].until ({k['until']}) is not a valid calendar RFC 3339 timestamp")
                 if t_from is not None and t_until is not None and t_until <= t_from:
                     out.append(f"{name}: spec.core.keyList.list.keys[{idx}].until ({k['until']}) must be after from ({k['from']})")
+                t_revoked = None
+                if "revokedAfter" in k:
+                    if not isinstance(k.get("revokedAfter"), str):
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].revokedAfter must be a strict UTC RFC 3339 string with Z")
+                    else:
+                        try:
+                            t_revoked = _parse_rfc3339_z(k["revokedAfter"])
+                        except ValueError:
+                            out.append(f"{name}: spec.core.keyList.list.keys[{idx}].revokedAfter ({k['revokedAfter']}) is not a valid calendar RFC 3339 timestamp")
+                if t_from is not None and t_revoked is not None and t_revoked < t_from:
+                    out.append(f"{name}: spec.core.keyList.list.keys[{idx}].revokedAfter ({k['revokedAfter']}) must be at or after from ({k['from']})")
+                eff_end = t_until
+                if t_revoked is not None and (eff_end is None or t_revoked < eff_end):
+                    eff_end = t_revoked
                 if isinstance(kinds_val, list) and "rule-release" in kinds_val:
                     if len(kinds_val) > 1:
                         out.append(f"{name}: spec.core.keyList.list.keys[{idx}] mixes 'rule-release' with other kinds ({kinds_val!r})")
-                    rule_release_entries.append((idx, kid or f"keys[{idx}]", owner_team, t_from, t_until))
+                    rule_release_entries.append((idx, kid or f"keys[{idx}]", owner_team, t_from, eff_end))
             if len(rule_release_entries) >= 2 and not allow_staging_synthetic:
                 rr_teams = {}
                 for idx, kid, owner_team, t_from, eff_end in rule_release_entries:
@@ -1327,7 +1385,7 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
             out.append(f"{name}: spec.core.blobRetention must be a boolean")
         elif blob_retention is False and inst_typ == "prod":
             out.append(f"{name}: spec.core.blobRetention: false is forbidden when spec.typ is 'prod' (Issue #136)")
-        if inst_typ == "prod" and core.get("kernelReady") is True:
+        if inst_typ == "prod" and core.get("kernelReady") is True and not kernel_schema_supports_trust_keys():
             out.append(
                 f"{name}: spec.typ: prod with spec.core.kernelReady: true is refused until the pinned "
                 "nexus-kernel sends x-amz-checksum-sha256 for S3 Object Lock default retention (Issue #136 / NC-0b)"
@@ -1743,6 +1801,16 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                     f"(infra/host/chart/ci/kernel-contract/values.schema.json, chart {k_ver} @ {k_commit[:7]}) "
                     "defines top-level installationAuthority"
                 )
+            has_sched_proj_or_read = any(
+                isinstance(e, dict) and ("projectCapabilities" in e or "readBindings" in e)
+                for e in schedulers
+            )
+            if has_sched_proj_or_read and not layer_schema_supports_scheduler_project_capabilities():
+                out.append(
+                    f"{name}: spec.core.schedulers[].{{readBindings,projectCapabilities}} is refused until the pinned layer schema "
+                    f"(infra/installation/schema/installation.schema.json, commit {pin_commit}) defines "
+                    "$defs.coreScheduler.properties.{readBindings,projectCapabilities}"
+                )
         if has_schedulers_slot and isinstance(gate, dict) and isinstance(gate.get("rules"), dict):
             cls_map = gate["rules"].get("classes")
             for cls_key, min_cls in W3_SCHEDULER_GATE_CLASS_FLOORS:
@@ -1831,10 +1899,6 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
             if rule_store.get("ready") is True:
                 if core.get("kernelReady") is not True:
                     out.append(f"{name}: spec.core.ruleStore.ready: true requires spec.core.kernelReady: true")
-                out.append(
-                    f"{name}: spec.core.ruleStore.ready: true is refused until upstream nexus-normen catalog_check.py "
-                    "queries RDS-safe pg_catalog.pg_user_mappings instead of superuser-only pg_catalog.pg_user_mapping (Issue #137)"
-                )
             rs_mig = rule_store.get("migrationDeadlineSeconds", 150)
             rs_aud = rule_store.get("auditDeadlineSeconds", 60)
             if isinstance(rs_mig, int) and isinstance(rs_aud, int):

@@ -298,12 +298,11 @@ resource "keycloak_realm" "realm" {
   security_defenses {
     brute_force_detection {}
   }
-  # The controller holds manage-clients and no manage-realm; Keycloak 26.8.2 lets such an administrator write only the mapper
-  # types this attribute lists (ProtocolMappersResource.requireManageProtocolMappers, Constants
-  # ALLOWED_PROTOCOL_MAPPER_TYPES_FOR_CLIENT_ADMINISTRATORS): the three of its stream-<name>-login client. The provider sends
-  # and reads back only the keys named here.
+  # The controller holds manage-clients only; this realm attribute restricts client administrators to the four mapper
+  # types used by stream-<name>-{login,apps,kernel,mcp*} clients (ProtocolMappersResource.requireManageProtocolMappers,
+  # adding oidc-usermodel-client-role-mapper). The provider sends and reads back only the attribute keys named here.
   attributes = {
-    allowedProtocolMapperTypesForClientAdministrators = "oidc-audience-mapper,oidc-group-membership-mapper,oidc-hardcoded-claim-mapper"
+    allowedProtocolMapperTypesForClientAdministrators = "oidc-audience-mapper,oidc-group-membership-mapper,oidc-hardcoded-claim-mapper,oidc-usermodel-client-role-mapper"
   }
   lifecycle {
     # The Keycloak version that created the realm sets these; the provider would send its own empty defaults instead.

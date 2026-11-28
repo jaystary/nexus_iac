@@ -155,7 +155,17 @@
         "name": {"type": "string"},
         "repositories": {"type": "array", "items": {"type": "string", "pattern": "^[^/\\s]+/[^/\\s]+$"}},
         "declarations": {"$comment": "Feature: N13i. The repository of the authority declarations, one of repositories.", "type": "string"},
-        "roots": {"$ref": "#/definitions/name"}
+        "roots": {"$ref": "#/definitions/name"},
+        "oidc": {
+          "$comment": "Feature: N51d. Optional OAuth 2.0 client_credentials + RFC 7523 §2.2 (federated-jwt) OIDC Bearer auth for the forge; mutually exclusive with secrets.forgeToken and requires a dedicated serviceAccount.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "clientId": {"type": "string"},
+            "scope": {"type": "string"},
+            "tokenEndpoint": {"type": "string", "pattern": "^$|^https://[^\\s@?#/]+/[^\\s@?#]+$"}
+          }
+        }
       }
     },
     "streams": {
@@ -195,6 +205,7 @@
         "obligations": {"type": "object"},
         "principles": {"type": "object"},
         "questions": {"type": "object"},
+        "rule_admissions": {"type": "array"},
         "rule_sets": {"type": "array"},
         "rule_signatures": {"type": "array"},
         "tables": {"type": "object"},
@@ -219,7 +230,7 @@
     "imagePullPolicy": {"enum": ["IfNotPresent", "Never"]},
     "installationCalls": {"$comment": "Feature: N13i. The installation's own rights, checked where the input is rendered.", "type": "array", "items": {"type": "object"}},
     "installationAuthority": {
-      "$comment": "Feature: N21b. Optional Layer-2 installation start rows merged beside declarations.authority without opening declarations.authority to arbitrary spiffe:// subjects.",
+      "$comment": "Feature: N21b. Optional Layer-2 installation start and stock-view rows merged beside declarations.authority without opening declarations.authority to arbitrary spiffe:// subjects.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -233,6 +244,19 @@
               "subject": {"type": "string", "minLength": 1},
               "capability": {"type": "string", "minLength": 1},
               "role": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        "stockView": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["subject", "objectType", "capability"],
+            "properties": {
+              "subject": {"type": "string", "minLength": 1},
+              "objectType": {"type": "string", "minLength": 1},
+              "capability": {"type": "string", "minLength": 1}
             }
           }
         }
@@ -412,6 +436,15 @@
         }
       }
     },
+    "trustKeys": {
+      "$comment": "Feature: N62a (#279, MED-10). Optional ConfigMap holding decoupled key-list.json (and digest when trustKeys.digest is omitted) mounted read-only at /var/run/nexus/trust-keys. Mutually exclusive with declarations.keys; ConfigMap RBAC/GitOps ownership is the trust boundary when digest_file is used, and changes take effect on pod restart.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "configMap": {"$ref": "#/definitions/name"},
+        "digest": {"type": "string", "pattern": "^$|^sha256:[0-9a-f]{64}$"}
+      }
+    },
     "callers": {"type": "array", "items": {"$ref": "#/definitions/peer"}},
     "egress": {
       "type": "object",
@@ -485,10 +518,59 @@
       },
       "declarations": {
         "$comment": "Feature: N13i. publish: the controller's right of publish needs it.",
-        "required": ["keys", "publish"],
-        "properties": {"keys": {"required": ["digest", "list"]}}
+        "required": ["publish"],
+        "properties": {
+          "keys": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["digest", "list"],
+            "properties": {
+              "digest": {"type": "string"},
+              "list": {"type": "object"}
+            }
+          }
+        }
       }
-    }
+    },
+    "oneOf": [
+      {
+        "required": ["trustKeys"],
+        "properties": {
+          "trustKeys": {
+            "required": ["configMap"],
+            "properties": {"configMap": {"minLength": 1}}
+          },
+          "declarations": {
+            "not": {"required": ["keys"]}
+          }
+        }
+      },
+      {
+        "required": ["declarations"],
+        "properties": {
+          "trustKeys": {
+            "properties": {
+              "configMap": {"const": ""},
+              "digest": {"const": ""}
+            }
+          },
+          "declarations": {
+            "required": ["keys"],
+            "properties": {
+              "keys": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["digest", "list"],
+                "properties": {
+                  "digest": {"type": "string"},
+                  "list": {"type": "object"}
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
   },
   "oneOf": [
     {"properties": {"secrets": {"properties": {"svid": {"minLength": 1}}}, "spire": {"properties": {"helper": {"const": ""}}}}},

@@ -72,9 +72,14 @@ def _render_with_overlay(overlay: dict, host_values_override: dict | None = None
         return render_helm(mf.name, hf.name)
 
 
+_REMOVE = object()
+
+
 def _deep_merge(dst: dict, src: dict) -> None:
     for k, v in src.items():
-        if isinstance(v, dict) and isinstance(dst.get(k), dict):
+        if v is _REMOVE:
+            dst.pop(k, None)
+        elif isinstance(v, dict) and isinstance(dst.get(k), dict):
             _deep_merge(dst[k], v)
         else:
             dst[k] = v
@@ -197,9 +202,22 @@ def _assert_crd_cel_invariants(doc: dict) -> None:
                     secs = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3) or 0)
                     if secs < 300:
                         raise AssertionError(f"{name}: jwks cacheDuration {cd!r} < 5m CRD CEL minimum")
+    if has_be:
+        be = spec["backend"]
+        if "tls" in be:
+            tls = be["tls"]
+            if tls.get("certificateSource") == "SPIFFE" and any(k in tls for k in ("mtlsCertificateRef", "caCertificateRefs", "insecureSkipVerify")):
+                raise AssertionError(f"{name}: backend.tls.certificateSource=SPIFFE cannot be combined with mtlsCertificateRef/caCertificateRefs/insecureSkipVerify")
+            if "insecureSkipVerify" in tls and "verifySubjectAltNames" in tls:
+                raise AssertionError(f"{name}: backend.tls.insecureSkipVerify cannot be combined with verifySubjectAltNames")
 
 
-def _sample_mcp_overlay(entry_port: int | None = 8443, include_broker: bool = True, streams: list[dict] | None = None) -> dict:
+def _sample_mcp_overlay(
+    entry_port: int | None = 8443,
+    include_broker: bool = True,
+    streams: list[dict] | None = None,
+    spiffe_path: str | None = None,
+) -> dict:
     mcp: dict = {
         "jwksCacheDuration": "5m",
         "streams": streams if streams is not None else [{"name": "alpha", "namespace": "mcp", "service": "app-mcp", "port": 8081}],
@@ -207,13 +225,16 @@ def _sample_mcp_overlay(entry_port: int | None = 8443, include_broker: bool = Tr
     if entry_port is not None:
         mcp["entryPort"] = entry_port
     if include_broker:
-        mcp["intakeBroker"] = {
+        broker: dict = {
             "namespace": "intake-broker",
             "service": "intake-broker",
             "port": 8082,
             "podSelector": {"app.kubernetes.io/name": "intake-broker"},
             "maxRequestBytes": 10485760,
         }
+        if spiffe_path is not None:
+            broker["spiffePath"] = spiffe_path
+        mcp["intakeBroker"] = broker
     return {
         "spec": {
             "eintritt": {
@@ -306,16 +327,22 @@ class McpEntryOfflineGuards(unittest.TestCase):
             "ReferenceGrant": ("gateway.networking.k8s.io", "referencegrants"),
             "AgentgatewayPolicy": ("agentgateway.dev", "agentgatewaypolicies"),
             "NetworkPolicy": ("networking.k8s.io", "networkpolicies"),
+            "ClusterSPIFFEID": ("spire.spiffe.io", "clusterspiffeids"),
         }
         pruned_keys = [
             ("HTTPRoute", "agentgateway-system", "entry-mcp-alpha"),
+            ("HTTPRoute", "agentgateway-system", "entry-apps-uploads-alpha"),
             ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log"),
             ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-headers"),
             ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-fail-closed"),
             ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-prm-root"),
             ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-prm-mcp"),
             ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-auth"),
+            ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-uploads-api"),
             ("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-uploads"),
+            ("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-headers"),
+            ("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-fail-closed"),
+            ("AgentgatewayPolicy", "agentgateway-system", "entry-apps-uploads-alpha-policy"),
             ("NetworkPolicy", "intake-broker", "allow-entry-to-intake-broker"),
             ("ReferenceGrant", "intake-broker", "allow-entry-mcp-uploads"),
         ]
@@ -333,10 +360,28 @@ class McpEntryOfflineGuards(unittest.TestCase):
             opts = (idx[kept_key].get("metadata", {}).get("annotations") or {}).get("argocd.argoproj.io/sync-options", "")
             self.assertNotIn("Prune=true", {o.strip() for o in opts.split(",")}, f"unexpected Prune=true on {kept_key}")
 
-        # HTTPRoute rule `mcp` is strictly Exact /mcp (closing /mcp/<subpath> PRM 404 & client-registration edge cases).
+        # HTTPRoute rules: Exact /mcp, Exact POST /v1/cli/risk1/beginnen, POST/GET /v1/uploads/, and POST /uploads/.
         hr = idx[("HTTPRoute", "agentgateway-system", "entry-mcp-alpha")]
-        mcp_rule = next(r for r in hr["spec"]["rules"] if r["name"] == "mcp")
-        self.assertEqual(mcp_rule["matches"], [{"path": {"type": "Exact", "value": "/mcp"}}])
+        rules_by_name = {r["name"]: r for r in hr["spec"]["rules"]}
+        self.assertEqual(rules_by_name["mcp"]["matches"], [{"path": {"type": "Exact", "value": "/mcp"}}])
+        self.assertEqual(rules_by_name["cli-risk1"]["matches"], [{"path": {"type": "Exact", "value": "/v1/cli/risk1/beginnen"}, "method": "POST"}])
+        self.assertEqual(rules_by_name["cli-risk1"]["backendRefs"], rules_by_name["mcp"]["backendRefs"])
+        self.assertEqual(
+            rules_by_name["uploads-api"]["matches"],
+            [
+                {"path": {"type": "PathPrefix", "value": "/v1/uploads/"}, "method": "POST"},
+                {"path": {"type": "PathPrefix", "value": "/v1/uploads/"}, "method": "GET"},
+            ],
+        )
+        self.assertEqual(rules_by_name["uploads-api"]["backendRefs"], rules_by_name["uploads"]["backendRefs"])
+
+        # Same-origin First-Party Werkbank HTTPRoute routes ONLY POST /uploads/ (never /v1/uploads/, keeping apps-login intact).
+        apps_hr = idx[("HTTPRoute", "agentgateway-system", "entry-apps-uploads-alpha")]
+        self.assertEqual(apps_hr["spec"]["hostnames"], [f"alpha.{APP_DOMAIN}"])
+        self.assertEqual(apps_hr["spec"]["parentRefs"], [{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "entry", "sectionName": "apps-alpha"}])
+        self.assertEqual(len(apps_hr["spec"]["rules"]), 1)
+        self.assertEqual(apps_hr["spec"]["rules"][0]["name"], "uploads")
+        self.assertEqual(apps_hr["spec"]["rules"][0]["matches"], [{"path": {"type": "PathPrefix", "value": "/uploads/"}, "method": "POST"}])
 
         # Private CA ConfigMap + AgentgatewayBackend in agentgateway-system.
         cm = idx[("ConfigMap", "agentgateway-system", "entry-identity-ca")]
@@ -346,7 +391,7 @@ class McpEntryOfflineGuards(unittest.TestCase):
         self.assertEqual(be["spec"]["policies"]["tls"]["sni"], "keycloak.zentrale.svc.cluster.local")
         self.assertEqual(be["spec"]["policies"]["tls"]["caCertificateRefs"], [{"kind": "ConfigMap", "name": "entry-identity-ca", "key": "ca.crt"}])
 
-        # Exact-hostname listener isolates <stream>-mcp.<appDomain> strictly to agentgateway-system (Same).
+        # Exact-hostname listeners: mcp-alpha (Same only) and apps-alpha (agentgateway-system + stream-alpha only).
         gw = idx[("Gateway", "agentgateway-system", "entry")]
         listeners = {item["name"]: item for item in gw["spec"]["listeners"]}
         self.assertIn("mcp-alpha", listeners)
@@ -357,12 +402,30 @@ class McpEntryOfflineGuards(unittest.TestCase):
             "kinds": [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute"}],
             "namespaces": {"from": "Same"},
         })
+        self.assertIn("apps-alpha", listeners)
+        apps_l = listeners["apps-alpha"]
+        self.assertEqual((apps_l["protocol"], apps_l["port"], apps_l["hostname"]), ("HTTPS", 443, f"alpha.{APP_DOMAIN}"))
+        self.assertEqual(apps_l["allowedRoutes"], {
+            "kinds": [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute"}],
+            "namespaces": {
+                "from": "Selector",
+                "selector": {
+                    "matchExpressions": [{
+                        "key": "kubernetes.io/metadata.name",
+                        "operator": "In",
+                        "values": ["agentgateway-system", "stream-alpha"],
+                    }]
+                },
+            },
+        })
 
-        # Auth policy: Strict single-provider JWT + remote JWKS backendRef + explicit backend.auth.passthrough (NO preserveToken).
+        # Auth policy: Strict single-provider JWT + remote JWKS backendRef + explicit backend.auth.passthrough (NO preserveToken),
+        # targeting BOTH /mcp and CLI Risk-1 POST /v1/cli/risk1/beginnen on app-mcp; separate policy on uploads-api.
         auth = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-auth")]
-        self.assertEqual(auth["spec"]["targetRefs"], [{
-            "group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "entry-mcp-alpha", "sectionName": "mcp",
-        }])
+        self.assertEqual(auth["spec"]["targetRefs"], [
+            {"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "entry-mcp-alpha", "sectionName": "mcp"},
+            {"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "entry-mcp-alpha", "sectionName": "cli-risk1"},
+        ])
         jwt_cfg = auth["spec"]["traffic"]["jwtAuthentication"]
         self.assertEqual(jwt_cfg["mode"], "Strict")
         self.assertNotIn("preserveToken", jwt_cfg)
@@ -378,9 +441,138 @@ class McpEntryOfflineGuards(unittest.TestCase):
         })
         self.assertEqual(auth["spec"]["backend"], {"auth": {"passthrough": {}}})
 
-        # Fail-closed Gateway-level authorization guard + listener-level FailClosed buffer + Upgrade rejection.
+        up_api = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-uploads-api")]
+        self.assertEqual(up_api["spec"]["targetRefs"], [{
+            "group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "entry-mcp-alpha", "sectionName": "uploads-api",
+        }])
+        self.assertEqual(up_api["spec"]["traffic"]["jwtAuthentication"], jwt_cfg)
+        self.assertEqual(up_api["spec"]["backend"], {"auth": {"passthrough": {}}})
+
+        upload_cond = "request.path.matches('(?i)(^/uploads/|//|(^|/)([.]|%2e){1,2}(/|$))')"
+        # Verify the upload-prefix / non-canonical regex matches /uploads/, /UPLOADS/, //uploads/, /x/../uploads/
+        # while NEVER false-matching nested app paths like /media/uploads/a.png or /v1/uploads/tickets.
+        cond_re = re.compile(r"(?i)(^/uploads/|//|(^|/)([.]|%2e){1,2}(/|$))")
+        for blocked_p in ("/uploads/t1", "/UPLOADS/t1", "//uploads/t1", "/x/../uploads/t1", "/v1/uploads/../uploads/t1", "/uploads/%2e%2e"):
+            self.assertIsNotNone(cond_re.search(blocked_p), blocked_p)
+        for allowed_p in ("/media/uploads/a.png", "/api/uploads/list", "/static/uploads/x.css", "/v1/uploads/tickets", "/.well-known/oauth-protected-resource"):
+            self.assertIsNone(cond_re.search(allowed_p), allowed_p)
+        # Same-origin Werkbank listener headers + exact fail-closed /uploads/ guard (Override on authz only) + default-inheritance
+        # 10 MiB listener buffer + wildcard apps guard + route-level policy.
+        apps_hdr = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-headers")]
+        apps_conds = apps_hdr["spec"]["traffic"]["transformation"]["conditional"]
+        self.assertEqual(len(apps_conds), 2)
+        self.assertEqual(apps_conds[0]["condition"], upload_cond)
+        self.assertTrue({"authorization", "proxy-authorization", "cookie", "upgrade", "x-forwarded-access-token"} <= set(apps_conds[0]["policy"]["request"]["remove"]))
+        self.assertNotIn("cookie", set(apps_conds[1]["policy"]["request"]["remove"]))
+        self.assertNotIn("upgrade", set(apps_conds[1]["policy"]["request"]["remove"]))
+        self.assertIn("x-forwarded-access-token", set(apps_conds[1]["policy"]["request"]["remove"]))
+        apps_fc = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-fail-closed")]
+        self.assertEqual(apps_fc["spec"]["strategy"], {"inheritance": "Override"})
+        self.assertNotIn("buffer", apps_fc["spec"]["traffic"])
+        self.assertEqual(
+            apps_fc["spec"]["traffic"]["authorization"]["policy"]["matchExpressions"],
+            ["!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') && (!request.path.matches('(?i)^/uploads/') || (request.method == 'POST' && !('upgrade' in request.headers) && request.path.matches('^/uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')))"],
+        )
+        apps_buf = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer")]
+        self.assertNotIn("strategy", apps_buf["spec"])
+        self.assertEqual(apps_buf["spec"]["targetRefs"], [{
+            "group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "entry", "sectionName": "apps-alpha",
+        }])
+        self.assertEqual(apps_buf["spec"]["traffic"]["buffer"]["request"], {"maxBytes": 10485760, "failureMode": "FailClosed"})
+
+        # Small maxRequestBytes (e.g. 4096) caps route-level POST /uploads/* only; both listener fallback buffers remain
+        # default-inheritance (no Override) at 10 MiB so /mcp, /v1/cli/risk1/beginnen, /v1/uploads/*, and apps-login stay uncapped below 10 MiB.
+        small_ov = _sample_mcp_overlay(entry_port=8443, include_broker=True)
+        small_ov["spec"]["eintritt"]["mcp"]["intakeBroker"]["maxRequestBytes"] = 4096
+        small_idx = by_id(_render_with_overlay(small_ov))
+        for buf_name in ("entry-mcp-alpha-buffer", "entry-apps-alpha-buffer"):
+            pol = small_idx[("AgentgatewayPolicy", "agentgateway-system", buf_name)]
+            self.assertNotIn("strategy", pol["spec"])
+            self.assertEqual(pol["spec"]["traffic"]["buffer"]["request"], {"maxBytes": 10485760, "failureMode": "FailClosed"})
+        for fc_name in ("entry-mcp-alpha-fail-closed", "entry-apps-alpha-fail-closed"):
+            self.assertNotIn("buffer", small_idx[("AgentgatewayPolicy", "agentgateway-system", fc_name)]["spec"]["traffic"])
+        for route_up in ("entry-mcp-alpha-uploads", "entry-apps-uploads-alpha-policy"):
+            self.assertEqual(
+                small_idx[("AgentgatewayPolicy", "agentgateway-system", route_up)]["spec"]["traffic"]["buffer"]["request"],
+                {"maxBytes": 4096, "failureMode": "FailClosed"},
+            )
+
+        # Belt-and-suspenders wildcard apps listener guard: denies non-canonical //, dot segments, and /uploads/ prefix (case-insensitively).
+        wild_fc = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-wildcard-fail-closed")]
+        self.assertEqual(wild_fc["spec"]["targetRefs"], [{
+            "group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "entry", "sectionName": "apps",
+        }])
+        self.assertEqual(wild_fc["spec"]["strategy"], {"inheritance": "Override"})
+        self.assertEqual(
+            wild_fc["spec"]["traffic"]["authorization"]["policy"]["matchExpressions"],
+            ["!request.path.matches('(?i)(^/uploads/|//|(^|/)([.]|%2e){1,2}(/|$))')"],
+        )
+        wild_hdr = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-headers")]
+        wild_conds = wild_hdr["spec"]["traffic"]["transformation"]["conditional"]
+        self.assertEqual(len(wild_conds), 2)
+        self.assertEqual(wild_conds[0]["condition"], upload_cond)
+        self.assertTrue({"authorization", "proxy-authorization", "cookie", "upgrade", "x-forwarded-access-token"} <= set(wild_conds[0]["policy"]["request"]["remove"]))
+        self.assertNotIn("cookie", set(wild_conds[1]["policy"]["request"]["remove"]))
+        self.assertIn("x-forwarded-access-token", set(wild_conds[1]["policy"]["request"]["remove"]))
+
+        # Gateway API 64-listener limit: 30 streams with connect + intakeBroker renders 63 listeners and passes Gateway CRD validation;
+        # 31 streams without connect renders 64 listeners and passes Gateway CRD validation.
+        for stream_count, with_connect, want_listeners in ((30, True, 63), (31, False, 64)):
+            with self.subTest(listener_budget_streams=stream_count, with_connect=with_connect):
+                names = [f"s{i}" for i in range(stream_count)]
+                ov_lim = _sample_mcp_overlay(
+                    entry_port=8443,
+                    include_broker=True,
+                    streams=[{"name": nm, "namespace": "mcp"} for nm in names],
+                )
+                ov_lim["spec"]["identity"] = {"streams": names}
+                if with_connect:
+                    ov_lim["spec"]["workspaces"] = {"connect": {"clientId": "workspace-connect"}}
+                else:
+                    ov_lim["spec"]["workspaces"] = {"connect": _REMOVE}
+                lim_docs = _render_with_overlay(ov_lim)
+                lim_gw = by_id(lim_docs)[("Gateway", "agentgateway-system", "entry")]
+                self.assertEqual(len(lim_gw["spec"]["listeners"]), want_listeners)
+                with tempfile.TemporaryDirectory() as tmp:
+                    sp = pathlib.Path(tmp) / "gw-schema.json"
+                    dp = pathlib.Path(tmp) / "gw-doc.json"
+                    sp.write_text(json.dumps(_strip_crd_extensions(schemas[("gateway.networking.k8s.io/v1", "Gateway")])), encoding="utf-8")
+                    dp.write_text(json.dumps(lim_gw), encoding="utf-8")
+                    res = subprocess.run([jv, str(sp), str(dp)], capture_output=True, text=True, check=False)
+                    self.assertEqual(res.returncode, 0, f"Gateway with {want_listeners} listeners failed CRD: {res.stdout}{res.stderr}")
+
+        # Optional SPIFFE TLS origination (intakeBroker.spiffePath): enables SPIRE CSI on entry, ClusterSPIFFEID/entry-gateway,
+        # and backend.tls.certificateSource=SPIFFE + verifySubjectAltNames on all three intake-broker route policies, passing CRD + CEL.
+        self.assertNotIn(("ClusterSPIFFEID", None, "entry-gateway"), idx)
+        self.assertNotIn("spiffe", idx[("AgentgatewayParameters", "agentgateway-system", "entry")]["spec"])
+        spiffe_docs = _render_with_overlay(_sample_mcp_overlay(entry_port=8443, include_broker=True, spiffe_path="ns/intake-broker/sa/intake-broker"))
+        spiffe_idx = by_id(spiffe_docs)
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, d in enumerate(spiffe_docs):
+                key = (d["apiVersion"], d["kind"])
+                if key not in schemas:
+                    continue
+                schema_path = pathlib.Path(tmp) / f"sp-schema-{i}.json"
+                doc_path = pathlib.Path(tmp) / f"sp-doc-{i}.json"
+                schema_path.write_text(json.dumps(_strip_crd_extensions(schemas[key])), encoding="utf-8")
+                doc_path.write_text(json.dumps(d), encoding="utf-8")
+                res = subprocess.run([jv, str(schema_path), str(doc_path)], capture_output=True, text=True, check=False)
+                self.assertEqual(res.returncode, 0, f"spiffe {d['kind']}/{d['metadata']['name']} failed CRD schema: {res.stdout}{res.stderr}")
+                _assert_crd_cel_invariants(d)
+        self.assertTrue(spiffe_idx[("AgentgatewayParameters", "agentgateway-system", "entry")]["spec"]["spiffe"]["enabled"])
+        csid = spiffe_idx[("ClusterSPIFFEID", None, "entry-gateway")]
+        self.assertEqual(csid["spec"]["spiffeIDTemplate"], "spiffe://nordwind.example.org/entry/gateway")
+        self.assertIn("Prune=true", (csid.get("metadata", {}).get("annotations") or {}).get("argocd.argoproj.io/sync-options", ""))
+        self.assertIn(kind_to_gr["ClusterSPIFFEID"], deletable)
+        want_tls = {"certificateSource": "SPIFFE", "verifySubjectAltNames": ["spiffe://nordwind.example.org/ns/intake-broker/sa/intake-broker"]}
+        for pol_name in ("entry-mcp-alpha-uploads-api", "entry-mcp-alpha-uploads", "entry-apps-uploads-alpha-policy"):
+            self.assertEqual(spiffe_idx[("AgentgatewayPolicy", "agentgateway-system", pol_name)]["spec"]["backend"]["tls"], want_tls)
+        self.assertNotIn("tls", spiffe_idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-auth")]["spec"]["backend"])
+
+        # Fail-closed Gateway-level authorization guard (Override on authorization only) + default-inheritance 10 MiB listener buffer.
         fc = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-fail-closed")]
         self.assertEqual(fc["spec"]["strategy"], {"inheritance": "Override"})
+        self.assertNotIn("buffer", fc["spec"]["traffic"])
         self.assertEqual(fc["spec"]["targetRefs"], [{
             "group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "entry", "sectionName": "mcp-alpha",
         }])
@@ -388,10 +580,16 @@ class McpEntryOfflineGuards(unittest.TestCase):
         self.assertIn("has(jwt.sub) && has(jwt.iss)", expr)
         self.assertIn("!('upgrade' in request.headers)", expr)
         self.assertIn("^/uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$", expr)
-        self.assertEqual(fc["spec"]["traffic"]["buffer"]["request"], {"maxBytes": 10485760, "failureMode": "FailClosed"})
+        self.assertIn("!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))')", expr)
+        mcp_buf = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-buffer")]
+        self.assertNotIn("strategy", mcp_buf["spec"])
+        self.assertEqual(mcp_buf["spec"]["targetRefs"], [{
+            "group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "entry", "sectionName": "mcp-alpha",
+        }])
+        self.assertEqual(mcp_buf["spec"]["traffic"]["buffer"]["request"], {"maxBytes": 10485760, "failureMode": "FailClosed"})
 
         # Gateway-wide stdout access-log policy (no sectionName: covers apps + mcp-* even on HTTP/2 coalescing)
-        # redacts raw /uploads/<ticket> and query strings.
+        # redacts raw /uploads/<ticket> (including non-canonical //, dot-traversal, and case variants) and query strings.
         self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-access-log"), idx)
         alog = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log")]
         self.assertEqual(alog["spec"]["targetRefs"], [{
@@ -401,13 +599,14 @@ class McpEntryOfflineGuards(unittest.TestCase):
         self.assertTrue({"http.path", "url.path", "url.full"} <= set(alog_attrs["remove"]))
         self.assertEqual(alog_attrs["add"][0]["name"], "http.path_redacted")
         self.assertIn("/uploads/<redacted>", alog_attrs["add"][0]["expression"])
+        self.assertIn("<noncanonical>", alog_attrs["add"][0]["expression"])
 
         # PreRouting headers (with broker): conditional strips credentials and raw Upgrade on /uploads/ at listener level;
         # set and remove remain strictly disjoint in both branches (<= 16 remove items per CRD).
         hdr = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-headers")]
         conds = hdr["spec"]["traffic"]["transformation"]["conditional"]
         self.assertEqual(len(conds), 2)
-        self.assertEqual(conds[0]["condition"], "request.path.startsWith('/uploads/')")
+        self.assertEqual(conds[0]["condition"], upload_cond)
         self.assertNotIn("condition", conds[1])
         up_req = conds[0]["policy"]["request"]
         self.assertTrue({"authorization", "proxy-authorization", "cookie", "upgrade", "x-forwarded-access-token"} <= set(up_req["remove"]))
@@ -418,6 +617,8 @@ class McpEntryOfflineGuards(unittest.TestCase):
         removed = set(def_req["remove"])
         self.assertEqual(set(set_map) & removed, set())
         self.assertIn("x-forwarded-access-token", removed)
+        self.assertIn("cookie", removed)
+        self.assertIn("upgrade", removed)
         self.assertNotIn("authorization", removed)
         self.assertEqual(set_map["x-forwarded-host"], f'"alpha-mcp.{APP_DOMAIN}:8443"')
 
@@ -470,6 +671,10 @@ class McpEntryOfflineGuards(unittest.TestCase):
                 self.assertEqual(auth_pol["spec"]["traffic"]["jwtAuthentication"]["mcp"]["resourceMetadata"]["resource"], f"https://{want_host_port}/mcp")
                 set_map = {item["name"]: item["value"] for item in hdr_pol["spec"]["traffic"]["transformation"]["request"]["set"]}
                 self.assertEqual(set_map["x-forwarded-host"], f'"{want_host_port}"')
+                self.assertIn("cookie", set(hdr_pol["spec"]["traffic"]["transformation"]["request"]["remove"]))
+                fc_no_broker = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-alpha-fail-closed")]
+                self.assertIn("!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))')", fc_no_broker["spec"]["traffic"]["authorization"]["policy"]["matchExpressions"][0])
+                self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-wildcard-fail-closed"), idx)
 
     def test_egress_and_receiving_ingress_network_policy_parity(self):
         host_docs = _render_with_overlay(_sample_mcp_overlay(entry_port=8443, include_broker=True))
@@ -556,6 +761,9 @@ class McpEntryOfflineGuards(unittest.TestCase):
         self.assertNotIn(("ConfigMap", "agentgateway-system", "entry-identity-ca"), idx)
         self.assertNotIn(("AgentgatewayBackend", "agentgateway-system", "entry-identity-jwks"), idx)
         self.assertFalse(any(k[2].startswith("entry-mcp-") for k in idx))
+        self.assertFalse(any(k[2].startswith("entry-apps-uploads-") for k in idx))
+        gw_listeners = {item["name"] for item in idx[("Gateway", "agentgateway-system", "entry")]["spec"]["listeners"]}
+        self.assertNotIn("apps-alpha", gw_listeners)
 
     def test_template_guards_refuse_invalid_mcp_configurations(self):
         long_prefix = ".".join(["a" * 50, "b" * 50, "c" * 50, "d" * 50, "e" * 51])
@@ -692,6 +900,55 @@ class McpEntryOfflineGuards(unittest.TestCase):
                 },
                 "prefix (<=253)",
             ),
+            ("spiffe-path-stream", _sample_mcp_overlay(spiffe_path="stream/alpha"), "reserved stream/ SPIFFE path"),
+            ("spiffe-path-stream-upper", _sample_mcp_overlay(spiffe_path="STREAM/alpha"), "reserved stream/ SPIFFE path"),
+            ("spiffe-path-adapter", _sample_mcp_overlay(spiffe_path="adapter/bestand"), "reserved adapter/ SPIFFE path"),
+            ("spiffe-path-scheduler", _sample_mcp_overlay(spiffe_path="scheduler/ticker"), "reserved scheduler/ SPIFFE path"),
+            ("spiffe-path-entry-gw", _sample_mcp_overlay(spiffe_path="entry/gateway"), "reserved platform SPIFFE path"),
+            ("spiffe-path-entry-gw-upper", _sample_mcp_overlay(spiffe_path="ENTRY/gateway"), "reserved platform SPIFFE path"),
+            ("spiffe-path-core-gw", _sample_mcp_overlay(spiffe_path="core/gateway"), "reserved platform SPIFFE path"),
+            ("spiffe-path-core-gw-int", _sample_mcp_overlay(spiffe_path="core/gateway-internal"), "reserved platform SPIFFE path"),
+            ("spiffe-path-kernel", _sample_mcp_overlay(spiffe_path="core/kernel"), "reserved platform SPIFFE path"),
+            ("spiffe-path-ctrl", _sample_mcp_overlay(spiffe_path="core/workspace-controller"), "reserved platform SPIFFE path"),
+            ("spiffe-path-dotdot", _sample_mcp_overlay(spiffe_path="ns/../intake"), "empty or dot segments"),
+            (
+                "spiffe-uri-over-256",
+                {
+                    "spec": {
+                        "trustDomain": "a" * 60 + "." + "b" * 20,
+                        "eintritt": _sample_mcp_overlay(spiffe_path="ns/" + "p" * 180)["spec"]["eintritt"],
+                    }
+                },
+                "verifySubjectAltNames maxLength 256",
+            ),
+            (
+                "listener-budget-exceeded-with-connect",
+                {
+                    "spec": {
+                        "identity": {"streams": [f"s{i}" for i in range(31)]},
+                        "workspaces": {"connect": {"clientId": "workspace-connect"}},
+                        "eintritt": _sample_mcp_overlay(
+                            include_broker=True,
+                            streams=[{"name": f"s{i}", "namespace": "mcp"} for i in range(31)],
+                        )["spec"]["eintritt"],
+                    }
+                },
+                "exceeds Gateway API maxItems 64",
+            ),
+            (
+                "listener-budget-exceeded-no-connect",
+                {
+                    "spec": {
+                        "identity": {"streams": [f"s{i}" for i in range(32)]},
+                        "workspaces": {"connect": _REMOVE},
+                        "eintritt": _sample_mcp_overlay(
+                            include_broker=True,
+                            streams=[{"name": f"s{i}", "namespace": "mcp"} for i in range(32)],
+                        )["spec"]["eintritt"],
+                    }
+                },
+                "exceeds Gateway API maxItems 64",
+            ),
         )
         for label, overlay, expected in bad_cases:
             with self.subTest(label=label):
@@ -756,7 +1013,7 @@ def _translate_rendered_listener_prerouting(docs: list[dict], stream: str) -> di
     hdr_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"entry-mcp-{stream}-headers")]
     xf = hdr_pol["spec"]["traffic"]["transformation"]
     if "conditional" in xf:
-        up_hdr_req = next(e["policy"]["request"] for e in xf["conditional"] if e.get("condition") == "request.path.startsWith('/uploads/')")
+        up_hdr_req = next(e["policy"]["request"] for e in xf["conditional"] if "condition" in e)
         def_hdr_req = next(e["policy"]["request"] for e in xf["conditional"] if "condition" not in e)
         common_remove = [h for h in def_hdr_req["remove"] if h in set(up_hdr_req["remove"])]
         base_set = {item["name"]: item["value"] for item in def_hdr_req["set"]}
@@ -772,6 +1029,27 @@ def _translate_rendered_listener_prerouting(docs: list[dict], stream: str) -> di
             }
         }
     }
+
+
+def _merge_listener_and_route_buffer(listener_fc: dict, listener_buf_pol: dict | None, route_pol: dict | None) -> dict | None:
+    """Model agentgateway v1.7.0 RequestPolicy::merge_with_inheritance (crates/agentgateway/src/store/policy.rs:295-307):
+    an Override policy declaring buffer locks out route-level buffer (retained as a regression model so putting buffer
+    back on an Override policy fails tests); a Default-inheritance listener buffer lets route-level buffer override it."""
+    def _to_standalone(buf_req: dict) -> dict:
+        mode = buf_req["failureMode"]
+        return {"request": {"maxBytes": int(buf_req["maxBytes"]), "failureMode": mode[0].lower() + mode[1:]}}
+
+    fc_traffic = listener_fc["spec"]["traffic"]
+    fc_is_override = (listener_fc["spec"].get("strategy") or {}).get("inheritance") == "Override"
+    if fc_is_override and "buffer" in fc_traffic:
+        return _to_standalone(fc_traffic["buffer"]["request"])
+    if route_pol is not None and "buffer" in route_pol["spec"]["traffic"]:
+        return _to_standalone(route_pol["spec"]["traffic"]["buffer"]["request"])
+    if listener_buf_pol is not None and "buffer" in listener_buf_pol["spec"]["traffic"]:
+        return _to_standalone(listener_buf_pol["spec"]["traffic"]["buffer"]["request"])
+    if "buffer" in fc_traffic:
+        return _to_standalone(fc_traffic["buffer"]["request"])
+    return None
 
 
 def _translate_rendered_mcp_to_proxy_routes(
@@ -790,13 +1068,14 @@ def _translate_rendered_mcp_to_proxy_routes(
     host = hr["spec"]["hostnames"][0]
     hdr_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-headers")]
     fc_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-fail-closed")]
+    buf_pol = idx.get(("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-buffer"))
     prm_root_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-prm-root")]
     prm_mcp_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-prm-mcp")]
     auth_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-auth")]
 
     xf = hdr_pol["spec"]["traffic"]["transformation"]
     if "conditional" in xf:
-        up_hdr_req = next(e["policy"]["request"] for e in xf["conditional"] if e.get("condition") == "request.path.startsWith('/uploads/')")
+        up_hdr_req = next(e["policy"]["request"] for e in xf["conditional"] if "condition" in e)
         def_hdr_req = next(e["policy"]["request"] for e in xf["conditional"] if "condition" not in e)
         upload_only_remove = [h for h in up_hdr_req["remove"] if h not in set(def_hdr_req["remove"])]
     else:
@@ -804,16 +1083,7 @@ def _translate_rendered_mcp_to_proxy_routes(
 
     fc_traffic = fc_pol["spec"]["traffic"]
     fc_rules = list(fc_traffic["authorization"]["policy"]["matchExpressions"])
-    fc_buf_policy = None
-    if "buffer" in fc_traffic:
-        buf_req = fc_traffic["buffer"]["request"]
-        mode = buf_req["failureMode"]
-        fc_buf_policy = {
-            "request": {
-                "maxBytes": int(buf_req["maxBytes"]),
-                "failureMode": mode[0].lower() + mode[1:],
-            }
-        }
+    fc_buf_policy = _merge_listener_and_route_buffer(fc_pol, buf_pol, None)
 
     def _direct_response_policy(pol: dict) -> dict:
         dr = pol["spec"]["traffic"]["directResponse"]
@@ -833,6 +1103,12 @@ def _translate_rendered_mcp_to_proxy_routes(
     mcp_rule = next(r for r in hr["spec"]["rules"] if r["name"] == "mcp")
     mcp_match_path = mcp_rule["matches"][0]["path"]
     mcp_standalone_path = {"exact": mcp_match_path["value"]} if mcp_match_path["type"] == "Exact" else {"pathPrefix": mcp_match_path["value"]}
+    cli_rule = next(r for r in hr["spec"]["rules"] if r["name"] == "cli-risk1")
+    cli_match = cli_rule["matches"][0]
+    cli_standalone_match = {
+        "path": {"exact": cli_match["path"]["value"]} if cli_match["path"]["type"] == "Exact" else {"pathPrefix": cli_match["path"]["value"]},
+        "method": cli_match["method"],
+    }
 
     mcp_policies: dict = {
         "mcpAuthentication": {
@@ -873,14 +1149,47 @@ def _translate_rendered_mcp_to_proxy_routes(
             "policies": mcp_policies,
             "backends": [{"host": mcp_backend}],
         },
+        {
+            "name": f"{route_name}-cli-risk1",
+            "hostnames": [host],
+            "matches": [cli_standalone_match],
+            "policies": copy.deepcopy(mcp_policies),
+            "backends": [{"host": mcp_backend}],
+        },
     ]
 
     if broker_backend is not None:
+        up_api_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-uploads-api")]
+        up_api_rule = next(r for r in hr["spec"]["rules"] if r["name"] == "uploads-api")
+        up_api_matches = [
+            {"path": {"pathPrefix": m["path"]["value"]}, "method": m["method"]}
+            for m in up_api_rule["matches"]
+        ]
+        up_api_prov = up_api_pol["spec"]["traffic"]["jwtAuthentication"]["providers"][0]
+        up_api_meta = copy.deepcopy(up_api_pol["spec"]["traffic"]["jwtAuthentication"]["mcp"]["resourceMetadata"])
+        up_api_meta["authorization_servers"] = [issuer_override]
+        up_api_policies: dict = {
+            "mcpAuthentication": {
+                "issuer": issuer_override,
+                "audiences": list(up_api_prov["audiences"]),
+                "jwks": jwks_spec,
+                "resourceMetadata": up_api_meta,
+            },
+            "authorization": {"rules": fc_rules},
+            "backendAuth": copy.deepcopy(up_api_pol["spec"]["backend"]["auth"]),
+        }
+        if fc_buf_policy is not None:
+            up_api_policies["buffer"] = fc_buf_policy
+        routes.append({
+            "name": f"{route_name}-uploads-api",
+            "hostnames": [host],
+            "matches": up_api_matches,
+            "policies": up_api_policies,
+            "backends": [{"host": broker_backend}],
+        })
         up_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"{route_name}-uploads")]
         up_traffic = up_pol["spec"]["traffic"]
-        buf_req = up_traffic["buffer"]["request"]
-        mode = buf_req["failureMode"]
-        standalone_mode = mode[0].lower() + mode[1:]
+        merged_up_buf = _merge_listener_and_route_buffer(fc_pol, buf_pol, up_pol)
         routes.append({
             "name": f"{route_name}-uploads",
             "hostnames": [host],
@@ -888,23 +1197,21 @@ def _translate_rendered_mcp_to_proxy_routes(
             "policies": {
                 "authorization": {"rules": fc_rules},
                 "requestHeaderModifier": {"remove": sorted(set(upload_only_remove) | set(up_traffic["headerModifiers"]["request"]["remove"]))},
-                "buffer": {
-                    "request": {
-                        "maxBytes": int(buf_req["maxBytes"]),
-                        "failureMode": standalone_mode,
-                    }
-                },
+                "buffer": merged_up_buf,
             },
             "backends": [{"host": broker_backend}],
         })
 
     if include_broken_missing_policy:
-        # Negative test: route to app-mcp with missing/rejected route-level JWT policy,
+        # Negative test: routes with missing/rejected route-level JWT policy,
         # guarded ONLY by the Gateway-level fail-closed authorization policy.
+        missing_matches = [{"path": mcp_standalone_path}, cli_standalone_match]
+        if broker_backend is not None:
+            missing_matches.extend(up_api_matches)
         routes.append({
             "name": f"{route_name}-missing-policy",
             "hostnames": [f"broken-mcp.{APP_DOMAIN}"],
-            "matches": [{"path": mcp_standalone_path}],
+            "matches": missing_matches,
             "policies": {
                 "authorization": {"rules": fc_rules},
             },
@@ -944,6 +1251,111 @@ def _translate_rendered_mcp_to_proxy_routes(
     return routes
 
 
+def _translate_rendered_apps_to_proxy_routes(
+    docs: list[dict],
+    stream: str,
+    apps_login_backend: str,
+    broker_backend: str,
+) -> tuple[dict, list[dict]]:
+    """Translate rendered same-origin First-Party Werkbank apps-<stream> listener policies + HTTPRoute/entry-apps-uploads-<stream>
+    alongside stream-<stream>/HTTPRoute/apps-login (/oauth2/ + root app path / matching layer-contract/templates/applications.yaml)
+    into standalone agentgateway v1.7.0 listener policies & routes. Note: standalone agentgateway JSON lacks CRD conditional
+    PreRouting, so /uploads/-only removals (including upgrade) attach at route level here whereas Kubernetes xDS runs them in PreRouting."""
+    idx = by_id(docs)
+    apps_hr = idx[("HTTPRoute", "agentgateway-system", f"entry-apps-uploads-{stream}")]
+    host = apps_hr["spec"]["hostnames"][0]
+    hdr_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"entry-apps-{stream}-headers")]
+    fc_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"entry-apps-{stream}-fail-closed")]
+    buf_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"entry-apps-{stream}-buffer")]
+    up_pol = idx[("AgentgatewayPolicy", "agentgateway-system", f"entry-apps-uploads-{stream}-policy")]
+
+    conds = hdr_pol["spec"]["traffic"]["transformation"]["conditional"]
+    up_hdr_req = next(e["policy"]["request"] for e in conds if "condition" in e)
+    def_hdr_req = next(e["policy"]["request"] for e in conds if "condition" not in e)
+    common_remove = [h for h in def_hdr_req["remove"] if h in set(up_hdr_req["remove"])]
+    upload_only_remove = [h for h in up_hdr_req["remove"] if h not in set(def_hdr_req["remove"])]
+    base_set = {item["name"]: item["value"] for item in def_hdr_req["set"]}
+    listener_policies = {
+        "transformations": {
+            "request": {
+                "set": base_set,
+                "remove": common_remove,
+            }
+        }
+    }
+
+    fc_rules = list(fc_pol["spec"]["traffic"]["authorization"]["policy"]["matchExpressions"])
+    fc_buf_policy = _merge_listener_and_route_buffer(fc_pol, buf_pol, None)
+    merged_up_buf = _merge_listener_and_route_buffer(fc_pol, buf_pol, up_pol)
+    up_traffic = up_pol["spec"]["traffic"]
+    routes = [
+        {
+            "name": f"entry-apps-uploads-{stream}",
+            "hostnames": [host],
+            "matches": [{"path": {"pathPrefix": "/uploads/"}, "method": "POST"}],
+            "policies": {
+                "authorization": {"rules": fc_rules},
+                "requestHeaderModifier": {"remove": sorted(set(upload_only_remove) | set(up_traffic["headerModifiers"]["request"]["remove"]))},
+                "buffer": merged_up_buf,
+            },
+            "backends": [{"host": broker_backend}],
+        },
+        {
+            "name": f"stream-{stream}-apps-login",
+            "hostnames": [host],
+            "matches": [{"path": {"pathPrefix": "/oauth2/"}}, {"path": {"pathPrefix": "/"}}],
+            "policies": {
+                "authorization": {"rules": fc_rules},
+                "buffer": fc_buf_policy,
+            },
+            "backends": [{"host": apps_login_backend}],
+        },
+    ]
+    return listener_policies, routes
+
+
+def _translate_rendered_wildcard_apps_to_proxy(
+    docs: list[dict],
+    apps_login_backend: str,
+) -> tuple[dict, list[dict]]:
+    """Translate rendered wildcard apps (*.<appDomain>) listener policies (entry-apps-headers + entry-apps-wildcard-fail-closed)
+    for single-port TLS HTTP/2 connection-coalescing and non-MCP Stream /uploads/ guard verification."""
+    idx = by_id(docs)
+    hdr_pol = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-headers")]
+    wild_fc = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-wildcard-fail-closed")]
+    conds = hdr_pol["spec"]["traffic"]["transformation"]["conditional"]
+    def_hdr_req = next(e["policy"]["request"] for e in conds if "condition" not in e)
+    up_hdr_req = next(e["policy"]["request"] for e in conds if "condition" in e)
+    common_remove = [h for h in def_hdr_req["remove"] if h in set(up_hdr_req["remove"])]
+    base_set = {item["name"]: item["value"] for item in def_hdr_req["set"]}
+    listener_policies = {
+        "transformations": {
+            "request": {
+                "set": base_set,
+                "remove": common_remove,
+            }
+        }
+    }
+    wild_rules = list(wild_fc["spec"]["traffic"]["authorization"]["policy"]["matchExpressions"])
+    routes = [
+        {
+            "name": "stream-alpha-on-wildcard-apps",
+            "hostnames": [f"alpha.{APP_DOMAIN}"],
+            "matches": [{"path": {"pathPrefix": "/oauth2/"}}, {"path": {"pathPrefix": "/"}}],
+            "policies": {"authorization": {"rules": wild_rules}},
+            "backends": [{"host": apps_login_backend}],
+        },
+        {
+            "name": "stream-beta-on-wildcard-apps",
+            "hostnames": [f"beta.{APP_DOMAIN}"],
+            "matches": [{"path": {"pathPrefix": "/oauth2/"}}, {"path": {"pathPrefix": "/"}}],
+            "policies": {"authorization": {"rules": wild_rules}},
+            "backends": [{"host": apps_login_backend}],
+        },
+    ]
+    return listener_policies, routes
+
+
 @unittest.skipUnless(os.environ.get("MCP_ENTRY_LIVE_E2E") == "1", "set MCP_ENTRY_LIVE_E2E=1 to run live agentgateway v1.7.0 E2E")
 class McpEntryLiveAgentgatewayE2E(unittest.TestCase):
     def test_live_agentgateway_v170_end_to_end(self):
@@ -951,7 +1363,10 @@ class McpEntryLiveAgentgatewayE2E(unittest.TestCase):
         jwks_port = _free_port()
         mcp_port = _free_port()
         broker_port = _free_port()
+        apps_login_port = _free_port()
         agw_port = _free_port()
+        agw_apps_port = _free_port()
+        agw_tls_port = _free_port()
         agw_port_443 = _free_port()
 
         tmp = pathlib.Path(tempfile.mkdtemp(prefix="niac-mcp-e2e-"))
@@ -980,12 +1395,23 @@ class McpEntryLiveAgentgatewayE2E(unittest.TestCase):
                 "-days", "1", "-extfile", str(tmp / "ext.cnf"),
             ], check=True, stderr=subprocess.DEVNULL)
             os.chmod(tmp / "ca.crt", 0o644)
+            # Ephemeral wildcard TLS certificate for *.apps.nordwind.example matching Secret/entry-apps-tls
+            # so the single-port HTTPS multi-listener bind exercises live HTTP/2 & HTTP/1.1 connection coalescing (421).
+            subprocess.run([
+                "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                "-keyout", str(tmp / "apps-wild.key"), "-out", str(tmp / "apps-wild.crt"),
+                "-days", "1", "-subj", f"/CN=*.{APP_DOMAIN}",
+                "-addext", f"subjectAltName=DNS:*.{APP_DOMAIN}",
+            ], check=True, stderr=subprocess.DEVNULL)
+            os.chmod(tmp / "apps-wild.crt", 0o644)
+            os.chmod(tmp / "apps-wild.key", 0o644)
 
             k1_pem, k1_jwk = _make_rsa_key(tmp, "k1")
             k2_pem, k2_jwk = _make_rsa_key(tmp, "k2")
             jwks_state = {"keys": [k1_jwk], "fetches": 0}
             mcp_hits: list[dict] = []
             broker_hits: list[dict] = []
+            apps_login_hits: list[dict] = []
 
             class JWKSHandler(BaseHTTPRequestHandler):
                 protocol_version = "HTTP/1.1"
@@ -1027,6 +1453,7 @@ class McpEntryLiveAgentgatewayE2E(unittest.TestCase):
 
                 do_GET = _handle
                 do_POST = _handle
+                do_DELETE = _handle
 
                 def log_message(self, *args):
                     pass
@@ -1037,13 +1464,17 @@ class McpEntryLiveAgentgatewayE2E(unittest.TestCase):
             class BrokerEcho(EchoHandler):
                 sink = broker_hits
 
+            class AppsLoginEcho(EchoHandler):
+                sink = apps_login_hits
+
             jwks_srv = HTTPServer(("127.0.0.1", jwks_port), JWKSHandler)
             ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ssl_ctx.load_cert_chain(str(tmp / "srv.crt"), str(tmp / "srv.key"))
             jwks_srv.socket = ssl_ctx.wrap_socket(jwks_srv.socket, server_side=True)
             mcp_srv = HTTPServer(("127.0.0.1", mcp_port), McpEcho)
             broker_srv = HTTPServer(("127.0.0.1", broker_port), BrokerEcho)
-            for srv in (jwks_srv, mcp_srv, broker_srv):
+            apps_login_srv = HTTPServer(("127.0.0.1", apps_login_port), AppsLoginEcho)
+            for srv in (jwks_srv, mcp_srv, broker_srv, apps_login_srv):
                 threading.Thread(target=srv.serve_forever, daemon=True).start()
 
             issuer = f"https://localhost:{jwks_port}/realms/nordwind"
@@ -1090,20 +1521,72 @@ class McpEntryLiveAgentgatewayE2E(unittest.TestCase):
             cfg_8443_path = tmp / "cfg-8443.json"
 
             def _write_8443_cfg(keys_list: list[dict]) -> None:
+                mcp_listener_pol = _translate_rendered_listener_prerouting(docs_8443, "alpha")
+                mcp_routes = _translate_rendered_mcp_to_proxy_routes(
+                    docs_8443, "alpha", issuer, json.dumps({"keys": keys_list}),
+                    f"127.0.0.1:{mcp_port}", f"127.0.0.1:{broker_port}",
+                )
+                apps_listener_pol, apps_routes = _translate_rendered_apps_to_proxy_routes(
+                    docs_8443, "alpha", f"127.0.0.1:{apps_login_port}", f"127.0.0.1:{broker_port}",
+                )
+                wild_listener_pol, wild_routes = _translate_rendered_wildcard_apps_to_proxy(
+                    docs_8443, f"127.0.0.1:{apps_login_port}",
+                )
+                wild_tls = {"cert": "/cfg/apps-wild.crt", "key": "/cfg/apps-wild.key"}
                 cfg = {
                     "config": ephemeral_mgmt,
                     "frontendPolicies": _translate_rendered_access_log(docs_8443),
-                    "binds": [{
-                        "port": agw_port,
-                        "listeners": [{
-                            "protocol": "HTTP",
-                            "policies": _translate_rendered_listener_prerouting(docs_8443, "alpha"),
-                            "routes": _translate_rendered_mcp_to_proxy_routes(
-                                docs_8443, "alpha", issuer, json.dumps({"keys": keys_list}),
-                                f"127.0.0.1:{mcp_port}", f"127.0.0.1:{broker_port}",
-                            ),
-                        }],
-                    }],
+                    "binds": [
+                        {
+                            "port": agw_port,
+                            "listeners": [{
+                                "name": "mcp-alpha",
+                                "protocol": "HTTP",
+                                "policies": mcp_listener_pol,
+                                "routes": mcp_routes,
+                            }],
+                        },
+                        {
+                            "port": agw_apps_port,
+                            "listeners": [{
+                                "name": "apps-alpha",
+                                "protocol": "HTTP",
+                                "policies": apps_listener_pol,
+                                "routes": apps_routes,
+                            }],
+                        },
+                        {
+                            # Single shared HTTPS port carrying wildcard apps + exact apps-alpha + exact mcp-alpha behind
+                            # one wildcard cert (*.apps.nordwind.example), proving live HTTP/2 & HTTP/1.1 421 Misdirected Request.
+                            "port": agw_tls_port,
+                            "listeners": [
+                                {
+                                    "name": "apps",
+                                    "protocol": "HTTPS",
+                                    "hostname": f"*.{APP_DOMAIN}",
+                                    "tls": wild_tls,
+                                    "policies": wild_listener_pol,
+                                    "routes": wild_routes,
+                                },
+                                {
+                                    "name": "apps-alpha-tls",
+                                    "protocol": "HTTPS",
+                                    "hostname": f"alpha.{APP_DOMAIN}",
+                                    "tls": wild_tls,
+                                    "policies": apps_listener_pol,
+                                    "routes": apps_routes,
+                                },
+                                {
+                                    "name": "mcp-alpha-tls",
+                                    "protocol": "HTTPS",
+                                    "hostname": f"alpha-mcp.{APP_DOMAIN}",
+                                    "tls": wild_tls,
+                                    "policies": mcp_listener_pol,
+                                    "routes": mcp_routes,
+                                },
+                            ],
+                        },
+                    ],
                 }
                 cfg_8443_path.write_text(json.dumps(cfg), encoding="utf-8")
                 os.chmod(cfg_8443_path, 0o644)
@@ -1136,7 +1619,7 @@ class McpEntryLiveAgentgatewayE2E(unittest.TestCase):
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             )
 
-            for port, proc in ((agw_port, proc_8443), (agw_port_443, proc_443)):
+            for port, proc in ((agw_port, proc_8443), (agw_apps_port, proc_8443), (agw_tls_port, proc_8443), (agw_port_443, proc_443)):
                 for _ in range(50):
                     try:
                         with socket.create_connection(("127.0.0.1", port), timeout=0.2):
@@ -1219,15 +1702,17 @@ class McpEntryLiveAgentgatewayE2E(unittest.TestCase):
             self.assertEqual(st_with_tok, 403)
             self.assertEqual(len(mcp_hits), 0, f"unauthenticated/unattached requests reached app-mcp: {mcp_hits}")
 
-            # 8. Valid token -> 200, intact Authorization: Bearer forwarded to app-mcp, spoofed headers stripped, canonical host set!
+            # 8. Valid token -> 200, intact Authorization: Bearer forwarded to app-mcp, spoofed headers & ambient Cookie stripped, canonical host set!
             st, _, body = _req(agw_port, host_8443, "/mcp", headers={
                 "Authorization": f"Bearer {tok_valid_k1}",
+                "Cookie": "__Host-ws_app=browser-sess",
                 "X-Forwarded-User": "spoofed-admin",
                 "X-Forwarded-Access-Token": "spoofed-tok",
             })
             self.assertEqual(st, 200)
             echo = json.loads(body)
             self.assertEqual(echo["headers"].get("authorization"), f"Bearer {tok_valid_k1}")
+            self.assertNotIn("cookie", echo["headers"])
             self.assertNotIn("x-forwarded-user", echo["headers"])
             self.assertNotIn("x-forwarded-access-token", echo["headers"])
             self.assertEqual(echo["headers"].get("x-forwarded-host"), host_8443)
@@ -1368,10 +1853,215 @@ class McpEntryLiveAgentgatewayE2E(unittest.TestCase):
             self.assertEqual(st_fb_big, 413)
             self.assertEqual(len(broker_hits), hits_after_fb_small)
 
-            # 15. Stop proxy and inspect stdout access logs: MUST contain redacted upload path and ZERO raw tickets or query strings!
+            # 14b. CLI Risk-1 route (POST /v1/cli/risk1/beginnen) + MCP/CLI /v1/uploads/* API routes on <stream>-mcp.<appDomain>.
+            self.assertEqual(_req(agw_port, host_8443, "/v1/cli/risk1/beginnen", method="POST", body=b"{}")[0], 401)
+            self.assertEqual(_req(agw_port, host_8443, "/v1/cli/risk1/beginnen", method="GET")[0], 404)
+            self.assertEqual(_req(agw_port, host_8443, "/v1/cli/risk1/beginnen/extra", method="POST", body=b"{}")[0], 404)
+            self.assertEqual(_req(agw_port, f"broken-mcp.{APP_DOMAIN}:8443", "/v1/cli/risk1/beginnen", method="POST", headers={"Authorization": f"Bearer {tok_k2}"}, body=b"{}")[0], 403)
+            st_cli, _, body_cli = _req(
+                agw_port, host_8443, "/v1/cli/risk1/beginnen", method="POST",
+                headers={"Authorization": f"Bearer {tok_k2}", "X-Forwarded-User": "spoofed"},
+                body=b'{"capability":"cap-1"}',
+            )
+            self.assertEqual(st_cli, 200)
+            cli_echo = json.loads(body_cli)
+            self.assertEqual(cli_echo["path"], "/v1/cli/risk1/beginnen")
+            self.assertEqual(cli_echo["headers"].get("authorization"), f"Bearer {tok_k2}")
+            self.assertNotIn("x-forwarded-user", cli_echo["headers"])
+
+            self.assertEqual(_req(agw_port, host_8443, "/v1/uploads/tickets", method="POST", body=b"{}")[0], 401)
+            self.assertEqual(_req(agw_port, host_8443, "/v1/uploads/up-1", method="DELETE", headers={"Authorization": f"Bearer {tok_k2}"})[0], 404)
+            self.assertEqual(_req(agw_port, f"broken-mcp.{APP_DOMAIN}:8443", "/v1/uploads/tickets", method="POST", headers={"Authorization": f"Bearer {tok_k2}"}, body=b"{}")[0], 403)
+            st_tkt, _, body_tkt = _req(
+                agw_port, host_8443, "/v1/uploads/tickets", method="POST",
+                headers={
+                    "Authorization": f"Bearer {tok_k2}",
+                    "Cookie": "__Host-ws_app=browser-sess",
+                    "X-Forwarded-Access-Token": "spoofed",
+                },
+                body=b'{"name":"a.pdf"}',
+            )
+            self.assertEqual(st_tkt, 200)
+            tkt_echo = json.loads(body_tkt)
+            self.assertEqual(tkt_echo["path"], "/v1/uploads/tickets")
+            self.assertEqual(tkt_echo["headers"].get("authorization"), f"Bearer {tok_k2}")
+            self.assertNotIn("cookie", tkt_echo["headers"])
+            self.assertNotIn("x-forwarded-access-token", tkt_echo["headers"])
+            st_stat, _, body_stat = _req(
+                agw_port, host_8443, "/v1/uploads/up-1/status", method="GET",
+                headers={"Authorization": f"Bearer {tok_k2}"},
+            )
+            self.assertEqual(st_stat, 200)
+            self.assertEqual(json.loads(body_stat)["path"], "/v1/uploads/up-1/status")
+
+            # 14c. Same-origin First-Party Werkbank listener apps-alpha (alpha.<appDomain>:8443):
+            #      - GET /oauth2/*, GET /ws (including WebSocket Upgrade), and POST /v1/uploads/tickets keep Cookie and route to apps-login.
+            #      - POST /uploads/<ticket> routes directly to intake-broker stripping Cookie/Authorization/Proxy-Authorization.
+            #      - GET /uploads/*, nested, dot, percent-encoded dot (%2e%2e), and Upgrade on /uploads/* fail closed 403 (ZERO hits on apps-login or intake-broker!).
+            #      - Oversized > 10 MiB POST /uploads/* fails closed 413 (ZERO hits on intake-broker!).
+            apps_host = f"alpha.{APP_DOMAIN}:8443"
+            st_wb, _, body_wb = _req(
+                agw_apps_port, apps_host, "/v1/uploads/tickets", method="POST",
+                headers={
+                    "Cookie": "__Host-ws_app=browser-sess",
+                    "X-Forwarded-User": "spoofed-admin",
+                    "X-Forwarded-Access-Token": "spoofed-tok",
+                },
+                body=b'{"name":"a.pdf"}',
+            )
+            self.assertEqual(st_wb, 200)
+            wb_echo = json.loads(body_wb)
+            self.assertEqual(wb_echo["headers"].get("cookie"), "__Host-ws_app=browser-sess")
+            self.assertNotIn("x-forwarded-user", wb_echo["headers"])
+            self.assertNotIn("x-forwarded-access-token", wb_echo["headers"])
+            self.assertEqual(len(apps_login_hits), 1)
+
+            # Verify Upgrade: websocket header is preserved on non-/uploads/ requests forwarded to apps-login
+            # (not stripped as on /uploads/; the HTTP echo stub returns 200 rather than performing a 101 protocol switch).
+            conn_ws = http.client.HTTPConnection("127.0.0.1", agw_apps_port, timeout=5)
+            try:
+                conn_ws.putrequest("GET", "/ws", skip_host=True)
+                conn_ws.putheader("Host", apps_host)
+                conn_ws.putheader("Upgrade", "websocket")
+                conn_ws.putheader("Connection", "Upgrade")
+                conn_ws.putheader("Cookie", "__Host-ws_app=browser-sess")
+                conn_ws.endheaders()
+                resp_ws = conn_ws.getresponse()
+                ws_echo = json.loads(resp_ws.read().decode())
+                self.assertEqual(resp_ws.status, 200)
+                self.assertEqual(ws_echo["headers"].get("upgrade"), "websocket")
+                self.assertEqual(ws_echo["headers"].get("cookie"), "__Host-ws_app=browser-sess")
+            finally:
+                conn_ws.close()
+
+            # Nested app path containing /uploads/ as a non-leading segment (e.g. /media/uploads/a.png) MUST pass through
+            # to apps-login with Cookie intact (not blocked by the ^/uploads/ prefix guard!).
+            st_media, _, body_media = _req(
+                agw_apps_port, apps_host, "/media/uploads/a.png", method="GET",
+                headers={"Cookie": "__Host-ws_app=browser-sess"},
+            )
+            self.assertEqual(st_media, 200)
+            media_echo = json.loads(body_media)
+            self.assertEqual(media_echo["path"], "/media/uploads/a.png")
+            self.assertEqual(media_echo["headers"].get("cookie"), "__Host-ws_app=browser-sess")
+
+            hits_apps_before = len(apps_login_hits)
+            st_wb_up, _, body_wb_up = _req(
+                agw_apps_port, apps_host, "/uploads/tkt-werkbank-secret?tok=wb-999", method="POST",
+                headers={
+                    "Cookie": "__Host-ws_app=browser-sess",
+                    "Authorization": f"Bearer {tok_k2}",
+                    "Proxy-Authorization": "Basic dXNlcjpwYXNz",
+                },
+                body=b"%PDF-1.7 werkbank",
+            )
+            self.assertEqual(st_wb_up, 200)
+            wb_up_echo = json.loads(body_wb_up)
+            self.assertNotIn("cookie", wb_up_echo["headers"])
+            self.assertNotIn("authorization", wb_up_echo["headers"])
+            self.assertNotIn("proxy-authorization", wb_up_echo["headers"])
+            self.assertEqual(len(apps_login_hits), hits_apps_before)
+
+            hits_broker_before_wb_neg = len(broker_hits)
+            self.assertEqual(_req(agw_apps_port, apps_host, "/uploads/tkt-werkbank-get", method="GET")[0], 403)
+            self.assertEqual(_req(agw_apps_port, apps_host, "/uploads/nested/path", method="POST", body=b"x")[0], 403)
+            self.assertEqual(_req(agw_apps_port, apps_host, "/uploads/.hidden", method="POST", body=b"x")[0], 403)
+            self.assertEqual(_req(agw_apps_port, apps_host, "/uploads/%2e%2e", method="POST", body=b"x")[0], 403)
+            self.assertEqual(_req(agw_port, host_8443, "/uploads/%2e%2e", method="POST", body=b"x")[0], 403)
+            # Non-canonical / case-variant / traversal upload paths MUST fail closed with exact status codes (zero apps-login
+            # or intake-broker hits, and redacted to /uploads/<redacted> in stdout access logs).
+            for raw_smug, want_mcp_st in (
+                ("/x/../uploads/tkt-trav-secret", 404),
+                ("//uploads/tkt-dblslash-secret", 404),
+                ("/UPLOADS/tkt-upper-secret", 404),
+                ("/v1/uploads/../uploads/tkt-v1trav-secret", 403),
+            ):
+                st_smug_wb, _, _ = _req(agw_apps_port, apps_host, raw_smug, method="POST", body=b"x")
+                self.assertEqual(st_smug_wb, 403, f"expected 403 on apps-alpha for {raw_smug}, got {st_smug_wb}")
+                st_smug_mcp, _, _ = _req(agw_port, host_8443, raw_smug, method="POST", headers={"Authorization": f"Bearer {tok_k2}"}, body=b"x")
+                self.assertEqual(st_smug_mcp, want_mcp_st, f"expected {want_mcp_st} on mcp-alpha for {raw_smug}, got {st_smug_mcp}")
+            # Explicit Upgrade on /uploads/ rejected with 403 on apps-alpha (zero leak to apps-login or intake-broker).
+            conn_wbu = http.client.HTTPConnection("127.0.0.1", agw_apps_port, timeout=5)
+            try:
+                conn_wbu.putrequest("POST", "/uploads/tkt-wb-upgrade", skip_host=True)
+                conn_wbu.putheader("Host", apps_host)
+                conn_wbu.putheader("Upgrade", "websocket")
+                conn_wbu.putheader("Connection", "Upgrade")
+                conn_wbu.putheader("Content-Length", "5")
+                conn_wbu.endheaders()
+                conn_wbu.send(b"small")
+                resp_wbu = conn_wbu.getresponse()
+                resp_wbu.read()
+                self.assertEqual(resp_wbu.status, 403)
+            finally:
+                conn_wbu.close()
+            st_wb_big, _, _ = _req(agw_apps_port, apps_host, "/uploads/tkt-werkbank-big", method="POST", body=b"E" * (10 * 1024 * 1024 + 1))
+            self.assertEqual(st_wb_big, 413)
+            self.assertEqual(len(apps_login_hits), hits_apps_before, "rejected/smuggled Werkbank /uploads/ leaked into apps-login!")
+            self.assertEqual(len(broker_hits), hits_broker_before_wb_neg, "rejected/smuggled Werkbank /uploads/ reached intake-broker!")
+
+            # 14d. Single-port HTTPS multi-listener HTTP/2 & HTTP/1.1 connection-coalescing proof (apps + apps-alpha + mcp-alpha
+            #      sharing one *.apps.nordwind.example wildcard certificate):
+            #      - Matching SNI + Host routes cleanly (200) to the right listener.
+            #      - Cross-listener SNI != Host returns 421 Misdirected Request in ALL four directions on BOTH HTTP/2 and HTTP/1.1,
+            #        with ZERO requests reaching apps-login or intake-broker!
+            #      - Wildcard apps listener denies /uploads/* (403) even for a non-MCP Stream (beta.<appDomain>).
+            def _curl_tls(
+                http_flag: str,
+                sni: str,
+                req_host: str,
+                method: str,
+                path: str,
+                body: str | None = None,
+                extra_headers: list[str] | None = None,
+            ) -> tuple[int, str]:
+                cmd = [
+                    "curl", "-sS", "-k", http_flag, "-w", "\n%{http_code}", "-X", method,
+                    "--connect-to", f"{sni}:{agw_tls_port}:127.0.0.1:{agw_tls_port}",
+                    "-H", f"Host: {req_host}",
+                ]
+                for h in (extra_headers or []):
+                    cmd += ["-H", h]
+                if body is not None:
+                    cmd += ["--data-binary", body]
+                cmd.append(f"https://{sni}:{agw_tls_port}{path}")
+                res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+                lines = res.stdout.rsplit("\n", 1)
+                return int(lines[-1].strip()), lines[0]
+
+            for hflag in ("--http2", "--http1.1"):
+                st_ok_a, body_ok_a = _curl_tls(hflag, f"alpha.{APP_DOMAIN}", f"alpha.{APP_DOMAIN}", "POST", "/uploads/tkt-tls-ok", "ok")
+                self.assertEqual(st_ok_a, 200, (hflag, body_ok_a))
+                st_ok_b, body_ok_b = _curl_tls(hflag, f"beta.{APP_DOMAIN}", f"beta.{APP_DOMAIN}", "GET", "/")
+                self.assertEqual(st_ok_b, 200, (hflag, body_ok_b))
+                # Nested /media/uploads/a.png on wildcard apps listener (beta) reaches apps-login with Cookie intact!
+                st_med_b, body_med_b = _curl_tls(
+                    hflag, f"beta.{APP_DOMAIN}", f"beta.{APP_DOMAIN}", "GET", "/media/uploads/a.png",
+                    extra_headers=["Cookie: __Host-ws_app=browser-sess"],
+                )
+                self.assertEqual(st_med_b, 200, (hflag, body_med_b))
+                self.assertEqual(json.loads(body_med_b)["headers"].get("cookie"), "__Host-ws_app=browser-sess")
+
+            hits_apps_coal = len(apps_login_hits)
+            hits_broker_coal = len(broker_hits)
+            for hflag, tag in (("--http2", "h2"), ("--http1.1", "h11")):
+                # beta (wildcard apps) SNI coalescing alpha POST /uploads/ -> MUST 421 (NEVER apps-login OAuth redirect!).
+                self.assertEqual(_curl_tls(hflag, f"beta.{APP_DOMAIN}", f"alpha.{APP_DOMAIN}", "POST", f"/uploads/tkt-{tag}-coal-secret", "x")[0], 421, hflag)
+                # alpha (exact apps-alpha) SNI coalescing beta GET / -> MUST 421 (NEVER 404 breaking sibling Streams!).
+                self.assertEqual(_curl_tls(hflag, f"alpha.{APP_DOMAIN}", f"beta.{APP_DOMAIN}", "GET", "/")[0], 421, hflag)
+                # alpha-mcp SNI <-> alpha Host in both directions -> MUST 421!
+                self.assertEqual(_curl_tls(hflag, f"alpha-mcp.{APP_DOMAIN}", f"alpha.{APP_DOMAIN}", "POST", f"/uploads/tkt-{tag}-mcp-coal-secret", "x")[0], 421, hflag)
+                self.assertEqual(_curl_tls(hflag, f"alpha.{APP_DOMAIN}", f"alpha-mcp.{APP_DOMAIN}", "POST", f"/uploads/tkt-{tag}-rev-coal-secret", "x")[0], 421, hflag)
+                # Wildcard apps listener belt-and-suspenders guard denies /uploads/* on non-MCP Stream beta (403, ZERO apps-login hits!).
+                self.assertEqual(_curl_tls(hflag, f"beta.{APP_DOMAIN}", f"beta.{APP_DOMAIN}", "POST", f"/uploads/tkt-{tag}-beta-wild-secret", "x")[0], 403, hflag)
+            self.assertEqual(len(apps_login_hits), hits_apps_coal, "coalesced or wildcard /uploads/ leaked into apps-login!")
+            self.assertEqual(len(broker_hits), hits_broker_coal, "coalesced /uploads/ reached intake-broker!")
+
+            # 15. Stop proxy and inspect stdout access logs: MUST contain redacted upload and non-canonical markers and ZERO raw tickets or query strings!
             subprocess.run(["docker", "stop", "-t", "2", cname_8443], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             agw_logs = proc_8443.stdout.read() if proc_8443.stdout is not None else ""
             self.assertIn("/uploads/<redacted>", agw_logs, f"expected redacted upload path in access logs:\n{agw_logs}")
+            self.assertIn("<noncanonical>", agw_logs, f"expected noncanonical redaction marker in access logs:\n{agw_logs}")
             for secret_marker in (
                 "tkt-0123456789",
                 "query-secret-999",
@@ -1383,6 +2073,24 @@ class McpEntryLiveAgentgatewayE2E(unittest.TestCase):
                 "tkt-chunked-secret",
                 "tkt-fallback-secret",
                 "tkt-fallback-big",
+                "tkt-werkbank-secret",
+                "wb-999",
+                "tkt-werkbank-get",
+                "tkt-werkbank-big",
+                "tkt-wb-upgrade",
+                "tkt-trav-secret",
+                "tkt-dblslash-secret",
+                "tkt-upper-secret",
+                "tkt-v1trav-secret",
+                "tkt-tls-ok",
+                "tkt-h2-coal-secret",
+                "tkt-h11-coal-secret",
+                "tkt-h2-mcp-coal-secret",
+                "tkt-h11-mcp-coal-secret",
+                "tkt-h2-rev-coal-secret",
+                "tkt-h11-rev-coal-secret",
+                "tkt-h2-beta-wild-secret",
+                "tkt-h11-beta-wild-secret",
             ):
                 self.assertNotIn(secret_marker, agw_logs, f"raw upload ticket/query {secret_marker!r} leaked in access logs!")
         finally:
