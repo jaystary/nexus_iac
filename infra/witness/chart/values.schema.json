@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Off-host witness-replay-verifier chart values",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "typ",
+    "witnessName",
+    "witnessClusterName",
+    "witnessAccountId",
+    "witnessedInstallation",
+    "witnessedAccountId",
+    "origin",
+    "checkpointFormat",
+    "cadenceMinutes",
+    "dailyAnchorSchedule",
+    "keyAlgorithm",
+    "image",
+    "witnessed",
+    "archive",
+    "kms"
+  ],
+  "properties": {
+    "typ": { "type": "string", "enum": ["bau", "exp", "prod"] },
+    "witnessName": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$" },
+    "witnessClusterName": { "type": "string", "minLength": 2, "maxLength": 63, "pattern": "^[a-z][a-z0-9-]{0,61}[a-z0-9]$" },
+    "witnessAccountId": { "type": "string", "pattern": "^[0-9]{12}$" },
+    "witnessedInstallation": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,19}[a-z0-9]$" },
+    "witnessedAccountId": { "type": "string", "pattern": "^[0-9]{12}$" },
+    "allowSameAccountNonProd": { "type": "boolean" },
+    "awsAuthMode": { "type": "string", "enum": ["irsa", "podIdentity"] },
+    "origin": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^\\S+$" },
+    "checkpointFormat": { "type": "string", "const": "c2sp-3line-no-extensions" },
+    "cadenceMinutes": { "type": "integer", "minimum": 1, "maximum": 5 },
+    "dailyAnchorSchedule": { "type": "string", "pattern": "^[0-9*/,-]+( [0-9*/,-]+){4}$" },
+    "dailyAnchorTargetUrl": {
+      "type": "string",
+      "anyOf": [
+        { "const": "" },
+        { "pattern": "^https://[a-z0-9.-]+(?::[0-9]{1,5})?(?:/[^\\s]*)?$" }
+      ]
+    },
+    "keyAlgorithm": { "type": "string", "enum": ["dual", "ml-dsa-44", "ed25519"] },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "tag", "digest"],
+      "properties": {
+        "repository": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9._/-]+$" },
+        "tag": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", "not": { "const": "latest" } },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "not": { "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+        }
+      }
+    },
+    "witnessed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blobsBucketArn", "blobsRegion", "signerPublicKeysHex"],
+      "properties": {
+        "blobsBucketArn": { "type": "string", "pattern": "^arn:aws:s3:::[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" },
+        "blobsRegion": { "type": "string", "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$" },
+        "signerPublicKeysHex": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "not": { "const": "0000000000000000000000000000000000000000000000000000000000000000" }
+          }
+        }
+      }
+    },
+    "archive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bucket", "region"],
+      "properties": {
+        "bucket": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" },
+        "region": { "type": "string", "pattern": "^[a-z]{2}(-[a-z]+)+-[0-9]+$" }
+      }
+    },
+    "kms": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mlDsa44KeyArn": {
+          "type": "string",
+          "anyOf": [
+            { "const": "" },
+            { "pattern": "^arn:aws:kms:[a-z]{2}(?:-[a-z]+)+-[0-9]+:[0-9]{12}:key/[0-9a-f-]{36}$" }
+          ]
+        },
+        "ed25519KeyArn": {
+          "type": "string",
+          "anyOf": [
+            { "const": "" },
+            { "pattern": "^arn:aws:kms:[a-z]{2}(?:-[a-z]+)+-[0-9]+:[0-9]{12}:key/[0-9a-f-]{36}$" }
+          ]
+        }
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" },
+        "annotations": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpu": { "type": "string" },
+            "memory": { "type": "string" }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpu": { "type": "string" },
+            "memory": { "type": "string" }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "typ": { "const": "prod" } }, "required": ["typ"] },
+      "then": { "properties": { "allowSameAccountNonProd": { "const": false } } }
+    }
+  ]
+}

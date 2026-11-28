@@ -21,6 +21,11 @@ import subprocess
 import sys
 import tempfile
 
+try:
+    import yaml as _pyyaml
+except ImportError:
+    _pyyaml = None
+
 HERE = pathlib.Path(__file__).resolve().parent
 SCHEMA = HERE / "installation.schema.json"
 NAMEN = HERE / "namen.json"
@@ -532,6 +537,11 @@ W3_SCHEDULER_GATE_CLASS_FLOORS = (
 
 RESERVED_MODEL_NAMESPACES = RESERVED_HOST_NAMESPACES | {"kosten"}
 MODEL_API_FORMATS = frozenset({"Completions", "Responses", "Messages", "SystemOne"})
+# OD-NS-09 normative data-class lattices: canonical 5-class German enterprise lattice vs. standalone non-enterprise English fixture.
+ENTERPRISE_DATA_CLASSES = ("public", "normal", "vertraulich", "streng-vertraulich", "besonders")
+STANDALONE_ENGLISH_DATA_CLASSES = ("public", "normal", "confidential")
+LEGACY_TRANSITION_DATA_CLASSES = ("public", "normal", "confidential", "vertraulich", "streng-vertraulich", "besonders")
+GERMAN_DATA_CLASSES = frozenset({"vertraulich", "streng-vertraulich", "besonders"})
 
 
 def _validate_operator_call(
@@ -844,7 +854,7 @@ WORKSPACES_PFLICHT = [("workspaces", "modelTokensPerDay"), ("workspaces", "capac
                       ("workspaces", "hostedModelClearance"), ("workspaces", "snapshots"), ("workspaces", "runtimesAllowed")]
 
 
-def manifest_findings_of(doc, name, konto=None, zentrale=False):
+def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_dataclass_lattice=False):
     """Rules of one manifest the schema cannot express alone; konto is its parsed account file, if there is one; zentrale: the
     installation has infra/zentrale/eingabe/<name>; spec.identity or spec.git counts as a Zentrale as well."""
     out, spec = [], doc.get("spec", {})
@@ -1071,6 +1081,46 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
         clearance, classes = ws.get("hostedModelClearance"), ws.get("dataClasses")
         if isinstance(clearance, str) and isinstance(classes, list) and clearance not in classes:
             out.append(f"{name}: spec.workspaces.hostedModelClearance {clearance!r} must be one of spec.workspaces.dataClasses")
+        if isinstance(classes, list):
+            german_present = [c for c in classes if isinstance(c, str) and c in GERMAN_DATA_CLASSES]
+            if "confidential" in classes and german_present:
+                # Named non-prod transition state for standing cells pending owner Go on the OD-NS-09 3-phase migration:
+                # accepted only for the exact legacy 6-class list on typ != prod with hostedModelClearance == "normal"
+                # unless --strict-dataclass-lattice is enforced; prod and every other mix fail closed immediately.
+                is_legacy_transition = (
+                    not strict_dataclass_lattice
+                    and spec.get("typ") != "prod"
+                    and tuple(classes) == LEGACY_TRANSITION_DATA_CLASSES
+                    and clearance == "normal"
+                )
+                if not is_legacy_transition:
+                    out.append(
+                        f"{name}: spec.workspaces.dataClasses mixes English 'confidential' with German enterprise classes "
+                        f"({', '.join(german_present)}); retire 'confidential' via the OD-NS-09 ordinal-safe migration onto "
+                        f"{list(ENTERPRISE_DATA_CLASSES)}"
+                    )
+            elif german_present:
+                enterprise_positions = [
+                    (ENTERPRISE_DATA_CLASSES.index(c), c)
+                    for c in classes
+                    if isinstance(c, str) and c in ENTERPRISE_DATA_CLASSES
+                ]
+                if [pos for pos, _ in enterprise_positions] != sorted(pos for pos, _ in enterprise_positions):
+                    out.append(
+                        f"{name}: spec.workspaces.dataClasses German enterprise classes must preserve ascending "
+                        f"OD-NS-09 ordinal order {list(ENTERPRISE_DATA_CLASSES)} (got {[c for _, c in enterprise_positions]})"
+                    )
+            elif "confidential" in classes:
+                english_positions = [
+                    (STANDALONE_ENGLISH_DATA_CLASSES.index(c), c)
+                    for c in classes
+                    if isinstance(c, str) and c in STANDALONE_ENGLISH_DATA_CLASSES
+                ]
+                if [pos for pos, _ in english_positions] != sorted(pos for pos, _ in english_positions):
+                    out.append(
+                        f"{name}: spec.workspaces.dataClasses English classes must preserve ascending "
+                        f"ordinal order {list(STANDALONE_ENGLISH_DATA_CLASSES)} (got {[c for _, c in english_positions]})"
+                    )
         runtimes = ws.get("runtimesAllowed")
         if isinstance(runtimes, list) and SANDBOXED_RUNTIME not in runtimes:
             out.append(
@@ -1946,6 +1996,28 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
                         f"{name}: combined enterprise + ruleStore Sync hook wave budget ({combined_wave}s) "
                         "exceeds 540s budget inside Argo CD's 600s sync timeout"
                     )
+        witness = core.get("witness")
+        if isinstance(witness, dict):
+            w_acct = witness.get("accountId")
+            w_arn = witness.get("verifierRoleArn")
+            w_allow_same = witness.get("allowSameAccountNonProd", False)
+            if "allowSameAccountNonProd" in witness and not isinstance(witness["allowSameAccountNonProd"], bool):
+                out.append(f"{name}: spec.core.witness.allowSameAccountNonProd must be a boolean")
+            elif w_allow_same is True and inst_typ == "prod":
+                out.append(f"{name}: spec.core.witness.allowSameAccountNonProd: true is forbidden when spec.typ is 'prod' (D17)")
+            if isinstance(w_acct, str) and isinstance(w_arn, str):
+                m_arn = re.fullmatch(r"arn:aws:iam::([0-9]{12}):role/[A-Za-z0-9+=,.@/_-]{1,512}", w_arn)
+                if m_arn and m_arn.group(1) != w_acct:
+                    out.append(
+                        f"{name}: spec.core.witness.verifierRoleArn account ({m_arn.group(1)}) "
+                        f"must match spec.core.witness.accountId ({w_acct})"
+                    )
+            if isinstance(w_acct, str) and isinstance(spec.get("account"), str) and w_acct == spec.get("account"):
+                if not (inst_typ != "prod" and w_allow_same is True):
+                    out.append(
+                        f"{name}: spec.core.witness.accountId ({w_acct}) must be disjoint from spec.account "
+                        "(D17 requires independent off-host witness account custody)"
+                    )
     kosten = spec.get("kosten")
     if isinstance(kosten, dict):
         target_ccy = kosten.get("waehrung", "USD")
@@ -2026,7 +2098,7 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False):
     return out
 
 
-def manifest_findings(paths, schema):
+def manifest_findings(paths, schema, *, strict_dataclass_lattice=False):
     out, ports, owners, users, prefixes, trusts = [], {}, {}, [], {}, {}
     for path in paths:
         try:
@@ -2049,7 +2121,10 @@ def manifest_findings(paths, schema):
                        "throw-away is decided at birth (spec 11)")
         if name != path.stem:
             out.append(f"{path.name}: metadata.name {name!r} must equal the file name")
-        out += manifest_findings_of(doc, path.name, konto, (path.parent.parent / "zentrale" / "eingabe" / path.name).is_file())
+        out += manifest_findings_of(
+            doc, path.name, konto, (path.parent.parent / "zentrale" / "eingabe" / path.name).is_file(),
+            strict_dataclass_lattice=strict_dataclass_lattice,
+        )
         connect = dig(doc, "spec", "workspaces", "connect")
         ctrl_ns = dig(doc, "spec", "workspaces", "controller", "namespace")
         es_file = path.parent.parent / "external-secrets" / "eingabe" / path.name
@@ -2196,6 +2271,147 @@ def manifest_findings(paths, schema):
     return out
 
 
+def _find_value_or_key_refs(obj, target, path="$"):
+    """Return JSONPath-like paths where any mapping key or scalar string value equals target."""
+    hits = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str) and k == target:
+                hits.append(f"{path}.<key:{k}>")
+            hits.extend(_find_value_or_key_refs(v, target, f"{path}.{k}"))
+    elif isinstance(obj, list):
+        for idx, v in enumerate(obj):
+            hits.extend(_find_value_or_key_refs(v, target, f"{path}[{idx}]"))
+    elif isinstance(obj, str) and obj == target:
+        hits.append(path)
+    return hits
+
+
+def audit_data_class_migration(manifest_doc, declaration_dir=None, stream_docs=None, enterprise_docs=None):
+    """Verify OD-NS-09 ordinal safety for retiring 'confidential' onto the canonical 5-class German enterprise lattice.
+
+    When declaration_dir is provided, fails closed if the directory is empty/missing or lacks streams/, and scans EVERY
+    **/*.yaml and **/*.yml file outside .git/ and top-level installation.yaml (covering streams/**, enterprise/**,
+    kernel/enterprise.generated.yaml, adapters/**, and schedulers/**) for both mapping keys and scalar values equal to
+    'confidential'.
+    """
+    ws_raw = dig(manifest_doc, "spec", "workspaces")
+    if not isinstance(ws_raw, dict):
+        return {
+            "safe": False,
+            "current_classes": [],
+            "target_classes": [],
+            "clearance": None,
+            "clearance_index_before": None,
+            "clearance_index_after": None,
+            "ordinal_shifts": {},
+            "scanned_files": [],
+            "blocking_findings": ["manifest spec.workspaces must be a YAML mapping"],
+        }
+    raw_classes = ws_raw.get("dataClasses")
+    if not isinstance(raw_classes, list) or not all(isinstance(c, str) for c in raw_classes):
+        return {
+            "safe": False,
+            "current_classes": [],
+            "target_classes": [],
+            "clearance": ws_raw.get("hostedModelClearance"),
+            "clearance_index_before": None,
+            "clearance_index_after": None,
+            "ordinal_shifts": {},
+            "scanned_files": [],
+            "blocking_findings": ["manifest spec.workspaces.dataClasses must be a list of strings"],
+        }
+    current = list(raw_classes)
+    clearance = ws_raw.get("hostedModelClearance")
+    blocking = []
+
+    if "confidential" not in current:
+        target = list(current)
+    else:
+        target = [c for c in current if c != "confidential"]
+        german_present = [c for c in target if c in GERMAN_DATA_CLASSES]
+        if not german_present:
+            blocking.append("manifest uses standalone English dataClasses without German enterprise classes; no mixed-lattice migration applies")
+        elif target != list(ENTERPRISE_DATA_CLASSES):
+            blocking.append(f"post-removal dataClasses {target} does not match canonical enterprise lattice {list(ENTERPRISE_DATA_CLASSES)}")
+
+    if clearance == "confidential":
+        blocking.append("spec.workspaces.hostedModelClearance is 'confidential'; lower clearance before retiring 'confidential'")
+    elif isinstance(clearance, str) and clearance not in target:
+        blocking.append(f"spec.workspaces.hostedModelClearance {clearance!r} is absent from target dataClasses {target}")
+
+    before_idx = current.index(clearance) if isinstance(clearance, str) and clearance in current else None
+    after_idx = target.index(clearance) if isinstance(clearance, str) and clearance in target else None
+    if before_idx is not None and after_idx is not None and before_idx != after_idx:
+        blocking.append(
+            f"W10 ordinal shift detected on hostedModelClearance {clearance!r}: index {before_idx} -> {after_idx} "
+            "(confidential sits below or at hostedModelClearance)"
+        )
+
+    decls = ws_raw.get("declassifications")
+    if isinstance(decls, list):
+        for idx, dec in enumerate(decls):
+            if isinstance(dec, dict) and dec.get("outputDataClass") == "confidential":
+                blocking.append(f"spec.workspaces.declassifications[{idx}].outputDataClass still references 'confidential'")
+
+    scanned_docs = {}
+    for k, v in (stream_docs or {}).items():
+        scanned_docs[k] = v
+    for k, v in (enterprise_docs or {}).items():
+        scanned_docs[k] = v
+    if declaration_dir is not None:
+        raw_dir = str(declaration_dir).strip()
+        if not raw_dir:
+            blocking.append("declaration_dir must be a non-empty path (unset $DECL_REPO is refused fail-closed)")
+        else:
+            decl_root = pathlib.Path(raw_dir)
+            if not decl_root.is_dir():
+                blocking.append(f"declaration_dir {raw_dir!r} does not exist or is not a directory")
+            elif not (decl_root / "streams").is_dir():
+                blocking.append(f"declaration_dir {raw_dir!r} lacks required streams/ directory")
+            else:
+                yaml_files = sorted(
+                    p for p in decl_root.rglob("*")
+                    if p.is_file()
+                    and p.suffix.lower() in (".yaml", ".yml")
+                    and ".git" not in p.relative_to(decl_root).parts
+                    and p.relative_to(decl_root).as_posix() != "installation.yaml"
+                )
+                for p in yaml_files:
+                    rel = p.relative_to(decl_root).as_posix()
+                    try:
+                        raw_text = p.read_text(encoding="utf-8")
+                        if _pyyaml is not None:
+                            docs = list(_pyyaml.safe_load_all(raw_text))
+                        else:
+                            chunks = [c for c in re.split(r"(?m)^---\s*$", raw_text) if c.strip()]
+                            docs = [parse_yaml(c) for c in chunks]
+                    except Exception as err:
+                        if isinstance(err, (OSError, YamlError)) or (_pyyaml is not None and isinstance(err, _pyyaml.YAMLError)):
+                            blocking.append(f"declaration file {rel} failed to parse: {err}")
+                            continue
+                        raise
+                    scanned_docs[rel] = docs[0] if len(docs) == 1 else docs
+
+    for doc_name, doc_obj in sorted(scanned_docs.items()):
+        for hit in _find_value_or_key_refs(doc_obj, "confidential"):
+            blocking.append(f"declaration {doc_name} ({hit}) still references 'confidential'")
+
+    shifts = {c: (current.index(c), target.index(c)) for c in target if c in current}
+
+    return {
+        "safe": len(blocking) == 0,
+        "current_classes": current,
+        "target_classes": target,
+        "clearance": clearance,
+        "clearance_index_before": before_idx,
+        "clearance_index_after": after_idx,
+        "ordinal_shifts": shifts,
+        "scanned_files": sorted(scanned_docs),
+        "blocking_findings": blocking,
+    }
+
+
 def main(argv):
     if argv[:1] == ["--ende"]:
         if len(argv) not in (2, 3):
@@ -2208,9 +2424,26 @@ def main(argv):
             print(f"no teardown: {error}", file=sys.stderr)
             return 2
         return 0
+    if argv[:1] == ["--audit-dataclass-migration"]:
+        if len(argv) != 3:
+            print("usage: check.py --audit-dataclass-migration MANIFEST.yaml DECLARATION_DIR", file=sys.stderr)
+            return 2
+        try:
+            doc = parse_yaml(pathlib.Path(argv[1]).read_text(encoding="utf-8"))
+            report = audit_data_class_migration(doc, declaration_dir=argv[2])
+        except (OSError, YamlError, ValueError, AttributeError) as error:
+            print(f"audit failed: {error}", file=sys.stderr)
+            return 2
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0 if report["safe"] else 1
+    strict_lattice = False
+    args = list(argv)
+    if "--strict-dataclass-lattice" in args:
+        strict_lattice = True
+        args = [a for a in args if a != "--strict-dataclass-lattice"]
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
-    paths = [pathlib.Path(a) for a in argv] or sorted(HERE.glob("*.yaml"))
-    findings = schema_findings(schema) + manifest_findings(paths, schema)
+    paths = [pathlib.Path(a) for a in args] or sorted(HERE.glob("*.yaml"))
+    findings = schema_findings(schema) + manifest_findings(paths, schema, strict_dataclass_lattice=strict_lattice)
     for line in findings:
         print(line, file=sys.stderr)
     print(f"installationen: {len(paths)} manifest(s), {len(findings)} finding(s)")

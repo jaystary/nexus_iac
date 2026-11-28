@@ -2397,6 +2397,34 @@
                 "migrationDeadlineSeconds": {"description": "activeDeadlineSeconds for each of the Slice 1 DDL and Track 6 DDL Sync hook Jobs (default 150, bounds 30..240; combined with enterprise waves must stay <= 540 inside Argo CD's 600s sync timeout).", "type": "integer", "minimum": 30, "maximum": 240, "default": 150, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                 "auditDeadlineSeconds": {"description": "activeDeadlineSeconds for the post-sync audit_combined_live_database() Sync hook Job (default 60, bounds 30..240; combined with enterprise waves must stay <= 540).", "type": "integer", "minimum": 30, "maximum": 240, "default": 60, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
               }
+            },
+            "witness": {
+              "description": "Optional witnessed-side opt-in coordinates for an off-host deterministic kernel-core replaying verifier and ML-DSA-44-ready C2SP witness (OD-NS-05, D17, docs/SPEC.md 6.11). Absent renders zero cross-account S3 or KMS grants. When declared, grants verifierRoleArn strictly read-only s3:ListBucket/s3:GetObject on kern_blobs (infra/datenbank) and kms:Decrypt via S3 on ebs_key_arn (infra/cell) while never placing any witness workload on this host cluster. Witness schedule, checkpoint format, and key algorithm live solely in the off-host infra/witness/eingabe/<witness>.yaml manifest.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["accountId", "verifierRoleArn"],
+              "x-optional": true,
+              "x-wirkung": {"kosten": "none on this cell; S3 GET and KMS Decrypt calls are negligible; off-host witness compute/storage lives in the witness account", "riskClass": 3, "aenderbar": "jederzeit"},
+              "properties": {
+                "accountId": {
+                  "description": "12-digit AWS account ID of the independent off-host witness (must differ from spec.account on spec.typ: prod per D17).",
+                  "type": "string",
+                  "pattern": "^[0-9]{12}$",
+                  "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                },
+                "verifierRoleArn": {
+                  "description": "IAM role ARN of the off-host replay verifier granted read-only S3/KMS access to kern_blobs (account segment must equal accountId; never granted PutObject, DeleteObject, or kms:Sign on witnessed keys).",
+                  "type": "string",
+                  "pattern": "^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@/_-]{1,512}$",
+                  "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                },
+                "allowSameAccountNonProd": {
+                  "description": "Explicit non-prod-only escape hatch allowing bau/exp dry-runs with witness.accountId == spec.account (strictly forbidden when spec.typ is prod per D17).",
+                  "type": "boolean",
+                  "default": false,
+                  "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                }
+              }
             }
           },
           "allOf": [
@@ -2482,6 +2510,11 @@
                   "simMode": {"const": false},
                   "allowStagingSyntheticKeys": {"const": false},
                   "blobRetention": {"const": true},
+                  "witness": {
+                    "properties": {
+                      "allowSameAccountNonProd": {"const": false}
+                    }
+                  },
                   "operatorCalls": {
                     "items": {
                       "properties": {

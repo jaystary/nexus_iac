@@ -1,0 +1,49 @@
+# Default values for the off-host witness-replay-verifier chart (D17, OD-NS-05).
+# Install ONLY on an independent witness cluster outside the witnessed kernel's host cluster
+# (witnessClusterName != witnessedInstallation is a name-level check; operators must target an independent kubeconfig).
+typ: prod
+witnessName: ""
+witnessClusterName: ""
+witnessAccountId: ""
+witnessedInstallation: ""
+witnessedAccountId: ""
+allowSameAccountNonProd: false
+# AWS IAM credential delivery on the witness cluster: irsa (HTTPS 443 only) or podIdentity (also permits TCP 80 to 169.254.170.23/32).
+awsAuthMode: irsa
+
+origin: ""
+checkpointFormat: c2sp-3line-no-extensions
+cadenceMinutes: 5
+dailyAnchorSchedule: "5 0 * * *"
+dailyAnchorTargetUrl: ""
+keyAlgorithm: dual
+
+image:
+  repository: ""
+  tag: ""
+  digest: ""
+
+witnessed:
+  blobsBucketArn: ""
+  blobsRegion: eu-central-1
+  signerPublicKeysHex: []
+
+archive:
+  bucket: ""
+  region: eu-central-1
+
+kms:
+  mlDsa44KeyArn: ""
+  ed25519KeyArn: ""
+
+serviceAccount:
+  name: witness-replay-verifier
+  annotations: {}
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi

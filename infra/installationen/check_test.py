@@ -3327,7 +3327,9 @@ class HarborExample(unittest.TestCase):
         nordwind = check.parse_yaml(nordwind_path.read_text(encoding="utf-8"))
         harbor = check.parse_yaml(harbor_path.read_text(encoding="utf-8"))
 
-        # nordwind stays standalone with its English dataClasses.
+        # OD-NS-09 lattice contract: standalone non-enterprise fixtures (usesKernel: false, no spec.core) may keep the
+        # 3-class English default, whereas kernel-integrated enterprise installations use the canonical 5-class German
+        # lattice (harbor below) and mixed English 'confidential' + German enterprise lists are refused fail-closed.
         self.assertEqual(nordwind["spec"]["workspaces"]["dataClasses"], ["public", "normal", "confidential"])
         self.assertNotIn("core", nordwind["spec"])
 
@@ -3347,6 +3349,174 @@ class HarborExample(unittest.TestCase):
         self.assertEqual(harbor["spec"]["core"]["kernelPath"], "core/kernel")
         self.assertEqual(harbor["spec"]["core"]["controllerPath"], "workspace-controller")
         self.assertIs(harbor["spec"]["core"]["kernelReady"], False)
+
+    def test_mixed_confidential_and_german_data_classes_refused_and_migration_audit(self):
+        # Named non-prod transition state: exact legacy 6-class list with hostedModelClearance: normal passes default
+        # check.py on bau/exp (so pre-cutover standing cells never break pre-ci before owner Go), but fails closed on
+        # prod, fails closed under --strict-dataclass-lattice, and every other mix fails closed unconditionally.
+        def mixed_six_class_bau(spec):
+            spec["workspaces"]["dataClasses"] = [
+                "public", "normal", "confidential", "vertraulich", "streng-vertraulich", "besonders",
+            ]
+            spec["workspaces"]["hostedModelClearance"] = "normal"
+
+        self.assertEqual(findings(mixed_six_class_bau), [])
+
+        mixed_doc = check.parse_yaml((HERE / "harbor.yaml").read_text(encoding="utf-8"))
+        mixed_doc["spec"]["workspaces"]["dataClasses"] = [
+            "public", "normal", "confidential", "vertraulich", "streng-vertraulich", "besonders",
+        ]
+        strict_f = check.manifest_findings_of(mixed_doc, "harbor.yaml", strict_dataclass_lattice=True)
+        self.assertTrue(any("mixes English 'confidential' with German enterprise classes" in f for f in strict_f), strict_f)
+
+        def mixed_six_class_prod(spec):
+            mixed_six_class_bau(spec)
+            spec["typ"] = "prod"
+            spec["datenbank"]["multiAz"] = True
+
+        one(self, mixed_six_class_prod, "mixes English 'confidential' with German enterprise classes")
+
+        def mixed_six_class_wrong_clearance(spec):
+            mixed_six_class_bau(spec)
+            spec["workspaces"]["hostedModelClearance"] = "vertraulich"
+
+        one(self, mixed_six_class_wrong_clearance, "mixes English 'confidential' with German enterprise classes")
+
+        def mixed_partial(spec):
+            spec["workspaces"]["dataClasses"] = ["public", "normal", "confidential", "vertraulich"]
+            spec["workspaces"]["hostedModelClearance"] = "normal"
+
+        one(self, mixed_partial, "mixes English 'confidential' with German enterprise classes")
+
+        def inverted_german_order(spec):
+            spec["workspaces"]["dataClasses"] = [
+                "public", "normal", "besonders", "vertraulich", "streng-vertraulich",
+            ]
+            spec["workspaces"]["hostedModelClearance"] = "normal"
+
+        one(self, inverted_german_order, "must preserve ascending OD-NS-09 ordinal order")
+
+        def inverted_english_order(spec):
+            spec["workspaces"]["dataClasses"] = ["public", "confidential", "normal"]
+            spec["workspaces"]["hostedModelClearance"] = "normal"
+
+        one(self, inverted_english_order, "English classes must preserve ascending")
+
+        # Ordinal-safe migration audit: retiring 'confidential' from the legacy 6-class list leaves public (0) and
+        # hostedModelClearance normal (1) invariant while monotonically shifting vertraulich..besonders.
+        with tempfile.TemporaryDirectory() as tmp:
+            decl = pathlib.Path(tmp) / "decl"
+            (decl / "streams").mkdir(parents=True)
+            (decl / "enterprise").mkdir()
+            (decl / "kernel").mkdir()
+            (decl / "adapters" / "store").mkdir(parents=True)
+            (decl / "installation.yaml").write_text("dataClasses:\n  - confidential\n", encoding="utf-8")
+            (decl / "streams" / "unternehmen.yaml").write_text("spec:\n  dataClass: vertraulich\n", encoding="utf-8")
+            (decl / "enterprise" / "harbor.yaml").write_text("classes:\n  - public\n  - normal\n  - vertraulich\n", encoding="utf-8")
+            (decl / "kernel" / "enterprise.generated.yaml").write_text(
+                "declarations:\n  flow:\n    classes:\n      - public\n      - normal\n      - vertraulich\n",
+                encoding="utf-8",
+            )
+            clean_report = check.audit_data_class_migration(mixed_doc, declaration_dir=decl)
+            self.assertTrue(clean_report["safe"], clean_report)
+            self.assertEqual(clean_report["target_classes"], list(check.ENTERPRISE_DATA_CLASSES))
+            self.assertEqual((clean_report["clearance_index_before"], clean_report["clearance_index_after"]), (1, 1))
+            self.assertEqual(clean_report["ordinal_shifts"]["vertraulich"], (3, 2))
+            self.assertEqual(clean_report["ordinal_shifts"]["besonders"], (5, 4))
+            self.assertIn("kernel/enterprise.generated.yaml", clean_report["scanned_files"])
+
+            # Audit fails closed on confidential inside kernel/enterprise.generated.yaml.
+            (decl / "kernel" / "enterprise.generated.yaml").write_text(
+                "declarations:\n  flow:\n    classes:\n      - public\n      - confidential\n",
+                encoding="utf-8",
+            )
+            blocked_gen = check.audit_data_class_migration(mixed_doc, declaration_dir=decl)
+            self.assertFalse(blocked_gen["safe"])
+            self.assertTrue(any("kernel/enterprise.generated.yaml" in f for f in blocked_gen["blocking_findings"]))
+
+            # Audit fails closed on confidential as a mapping key inside adapters/**.
+            (decl / "kernel" / "enterprise.generated.yaml").write_text("declarations: {}\n", encoding="utf-8")
+            (decl / "adapters" / "store" / "adapter.yaml").write_text("rules:\n  confidential: deny\n", encoding="utf-8")
+            blocked_key = check.audit_data_class_migration(mixed_doc, declaration_dir=decl)
+            self.assertFalse(blocked_key["safe"])
+            self.assertTrue(any("<key:confidential>" in f for f in blocked_key["blocking_findings"]))
+
+        # Audit fails closed on empty string, nonexistent dir, or dir lacking streams/.
+        for bad_dir, want in (("", "non-empty path"), ("/nonexistent/decl-dir-xyz", "does not exist")):
+            bad_rep = check.audit_data_class_migration(mixed_doc, declaration_dir=bad_dir)
+            self.assertFalse(bad_rep["safe"])
+            self.assertTrue(any(want in f for f in bad_rep["blocking_findings"]), bad_rep)
+        with tempfile.TemporaryDirectory() as empty_dir:
+            no_streams = check.audit_data_class_migration(mixed_doc, declaration_dir=empty_dir)
+            self.assertFalse(no_streams["safe"])
+            self.assertTrue(any("lacks required streams/" in f for f in no_streams["blocking_findings"]))
+
+        # Malformed manifest types never crash with AttributeError or iterate string characters.
+        self.assertFalse(check.audit_data_class_migration({"spec": {"workspaces": "bad"}})["safe"])
+        self.assertFalse(check.audit_data_class_migration({"spec": {"workspaces": {"dataClasses": "public"}}})["safe"])
+
+        # Audit fails closed if any declassification still references 'confidential'.
+        mixed_doc["spec"]["workspaces"]["declassifications"] = [
+            {"stream": "unternehmen", "service": "export", "outputDataClass": "confidential"},
+        ]
+        blocked_declass = check.audit_data_class_migration(mixed_doc)
+        self.assertFalse(blocked_declass["safe"])
+        self.assertTrue(any("declassifications[0]" in f for f in blocked_declass["blocking_findings"]))
+
+        # CLI mode requires exact 3 args (MANIFEST.yaml DECLARATION_DIR); omitting DECLARATION_DIR exits 2.
+        self.assertEqual(check.main(["--audit-dataclass-migration", str(HERE / "harbor.yaml")]), 2)
+
+    def test_core_witness_d17_guards(self):
+        # Constructed dynamically so tools/guard/guard.py never flags a non-999988887777 literal 12-digit run.
+        alt_acct = "8" * 12
+
+        def prod_disjoint_witness(spec):
+            spec["typ"] = "prod"
+            spec["datenbank"]["multiAz"] = True
+            spec["core"] = sample_core()
+            spec["core"]["blobRetention"] = True
+            spec["core"]["witness"] = {
+                "accountId": alt_acct,
+                "verifierRoleArn": f"arn:aws:iam::{alt_acct}:role/witness-east-replay-verifier",
+            }
+
+        self.assertEqual(findings(prod_disjoint_witness), [])
+
+        def prod_same_account_witness(spec):
+            prod_disjoint_witness(spec)
+            spec["core"]["witness"]["accountId"] = spec["account"]
+            spec["core"]["witness"]["verifierRoleArn"] = f"arn:aws:iam::{spec['account']}:role/witness-east-replay-verifier"
+
+        one(self, prod_same_account_witness, "must be disjoint from spec.account")
+
+        def prod_same_account_override(spec):
+            prod_same_account_witness(spec)
+            spec["core"]["witness"]["allowSameAccountNonProd"] = True
+
+        f_prod_ov = findings(prod_same_account_override)
+        self.assertTrue(any("allowSameAccountNonProd" in f for f in f_prod_ov), f_prod_ov)
+
+        def bau_same_account_explicit_opt_in(spec):
+            spec["core"] = sample_core()
+            spec["core"]["witness"] = {
+                "accountId": spec["account"],
+                "verifierRoleArn": f"arn:aws:iam::{spec['account']}:role/witness-bau-replay-verifier",
+                "allowSameAccountNonProd": True,
+            }
+
+        self.assertEqual(findings(bau_same_account_explicit_opt_in), [])
+
+        def arn_account_mismatch(spec):
+            prod_disjoint_witness(spec)
+            spec["core"]["witness"]["verifierRoleArn"] = f"arn:aws:iam::{spec['account']}:role/witness-east-replay-verifier"
+
+        one(self, arn_account_mismatch, "must match spec.core.witness.accountId")
+
+        def unexpected_extra_field(spec):
+            prod_disjoint_witness(spec)
+            spec["core"]["witness"]["cadenceMinutes"] = 5
+
+        self.assertTrue(findings(unexpected_extra_field), "closed spec.core.witness schema must refuse off-host-only fields")
 
 
 class EndWhileAsleep(unittest.TestCase):

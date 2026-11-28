@@ -1,0 +1,59 @@
+{{- include "witness.validate" . -}}
+{{- $maxRuntime := min 240 (sub (mul (int .Values.cadenceMinutes) 60) 30) -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Values.witnessName }}-replay-verifier
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "witness.labels" . | nindent 4 }}
+    app.kubernetes.io/component: replay-and-cosign
+spec:
+  schedule: {{ printf "*/%d * * * *" (int .Values.cadenceMinutes) | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: {{ add $maxRuntime 30 }}
+      template:
+        metadata:
+          labels:
+            {{- include "witness.labels" . | nindent 12 }}
+            app.kubernetes.io/component: replay-and-cosign
+        spec:
+          serviceAccountName: {{ .Values.serviceAccount.name }}
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: replay-verifier
+              image: {{ include "witness.imageRef" . | quote }}
+              imagePullPolicy: IfNotPresent
+              args:
+                - --mode=replay-and-cosign
+                - --checkpoint-format=c2sp-3line-no-extensions
+                - --no-checkpoint-extensions
+                - --max-runtime-seconds={{ $maxRuntime }}
+              env:
+                {{- include "witness.env" . | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+              resources:
+                {{- toYaml .Values.resources | nindent 16 }}
+          volumes:
+            - name: tmp
+              emptyDir: {}

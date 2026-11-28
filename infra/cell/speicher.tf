@@ -10,8 +10,12 @@ locals {
     "fabrik.example.org/factory"      = local.spec.factory
     "fabrik.example.org/typ"          = local.spec.typ
   })
-  ec2_resource_prefix = "arn:aws:ec2:${local.spec.region}:${local.spec.account}"
-  ec2_snapshots       = "arn:aws:ec2:${local.spec.region}::snapshot/*"
+  ec2_resource_prefix         = "arn:aws:ec2:${local.spec.region}:${local.spec.account}"
+  ec2_snapshots               = "arn:aws:ec2:${local.spec.region}::snapshot/*"
+  witness_verifier_role_arn   = try(local.spec.core.witness.verifierRoleArn, null)
+  witness_account_id          = try(local.spec.core.witness.accountId, null)
+  witness_allow_same_account  = try(local.spec.core.witness.allowSameAccountNonProd, false)
+  witness_arn_matches_account = local.witness_verifier_role_arn == null ? true : can(regex("^arn:aws:iam::${local.witness_account_id}:role/", local.witness_verifier_role_arn))
 }
 
 resource "aws_kms_key" "ebs" {
@@ -66,6 +70,42 @@ data "aws_iam_policy_document" "ebs_key" {
       test     = "Bool"
       variable = "kms:GrantIsForAWSResource"
       values   = ["true"]
+    }
+  }
+  # Opt-in read-only S3 decrypt grant for an off-host replay verifier (OD-NS-05, D17, docs/SPEC.md 6.11).
+  # Absent when spec.core.witness is omitted (zero drift on standing cells); never grants Encrypt, GenerateDataKey, or CreateGrant.
+  dynamic "statement" {
+    for_each = local.witness_verifier_role_arn != null ? [1] : []
+    content {
+      sid       = "AllowOffHostWitnessReadBlobsViaS3"
+      actions   = ["kms:Decrypt"]
+      resources = ["*"]
+      principals {
+        type        = "AWS"
+        identifiers = [local.witness_verifier_role_arn]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "kms:ViaService"
+        values   = ["s3.${local.spec.region}.amazonaws.com"]
+      }
+      # Bucket keys are enabled on kern_blobs (infra/datenbank/main.tf), so S3 passes the bucket ARN as aws:s3:arn.
+      condition {
+        test     = "StringEquals"
+        variable = "kms:EncryptionContext:aws:s3:arn"
+        values   = ["arn:aws:s3:::${local.name}-${local.spec.account}-kern-blobs"]
+      }
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = local.witness_verifier_role_arn == null || (local.witness_account_id != null && local.witness_arn_matches_account)
+      error_message = "spec.core.witness.verifierRoleArn must belong to spec.core.witness.accountId."
+    }
+    precondition {
+      condition     = local.witness_verifier_role_arn == null || local.witness_account_id != local.spec.account || (local.spec.typ != "prod" && local.witness_allow_same_account)
+      error_message = "D17: spec.core.witness.accountId must be disjoint from spec.account (allowSameAccountNonProd is non-prod only)."
     }
   }
 }

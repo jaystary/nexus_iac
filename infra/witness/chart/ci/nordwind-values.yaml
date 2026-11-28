@@ -1,0 +1,35 @@
+# Non-prod example values for offline helm lint/template in make pre-ci (uses placeholder account 999988887777;
+# production deployments MUST use a disjoint witnessAccountId != witnessedAccountId with allowSameAccountNonProd: false).
+typ: bau
+witnessName: witness-north
+witnessClusterName: witness-offhost-cluster
+witnessAccountId: "999988887777"
+witnessedInstallation: nordwind
+witnessedAccountId: "999988887777"
+allowSameAccountNonProd: true
+
+origin: nordwind.example.org/kernel/log
+checkpointFormat: c2sp-3line-no-extensions
+cadenceMinutes: 5
+dailyAnchorSchedule: "5 0 * * *"
+dailyAnchorTargetUrl: ""
+keyAlgorithm: dual
+
+image:
+  repository: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/witness-north/spiegel/nexus-v2/replay-verifier
+  tag: 0.1.0-abc1234
+  digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+
+witnessed:
+  blobsBucketArn: arn:aws:s3:::nordwind-999988887777-kern-blobs
+  blobsRegion: eu-central-1
+  signerPublicKeysHex:
+    - 22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add
+
+archive:
+  bucket: witness-north-999988887777-witness-archive
+  region: eu-central-1
+
+kms:
+  mlDsa44KeyArn: arn:aws:kms:eu-central-1:999988887777:key/11111111-2222-3333-4444-a1b2c3d4e5f6
+  ed25519KeyArn: arn:aws:kms:eu-central-1:999988887777:key/22222222-3333-4444-5555-b2c3d4e5f6a7

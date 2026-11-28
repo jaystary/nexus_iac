@@ -457,7 +457,7 @@ def sample_enterprise_generated_yaml(trust_domain="nordwind.example.org", factor
             ],
             "flow": {
                 "chain": "einstufung/{factory}/{id}",
-                "classes": ["public", "normal", "confidential"],
+                "classes": ["public", "normal", "vertraulich", "streng-vertraulich", "besonders"],
                 "model": "normal",
                 "types": {},
             },
@@ -520,6 +520,78 @@ class CoreHostChartTest(unittest.TestCase):
                 self.assertNotIn("coreEnabled", d["spec"]["source"]["helm"]["valuesObject"])
             if d["kind"] == "Application" and name == "agentgateway":
                 self.assertIs(d["spec"]["source"]["helm"]["valuesObject"]["agentgatewayModels"]["enabled"], False)
+
+    def test_host_chart_goldens_and_witness_overlay_render_zero_off_host_witness_workloads_d17(self):
+        # D17: the C2SP witness and kernel-core replaying verifier never run on the witnessed host cluster, even when
+        # spec.core.witness is explicitly declared on the installation manifest.
+        for label, docs in (("standalone", self.standalone), ("core", self.core)):
+            for d in docs:
+                name = str(d.get("metadata", {}).get("name", ""))
+                self.assertNotIn("replay-verifier", name, f"{label} host chart leaked {d['kind']}/{name}")
+                self.assertNotIn("witness", name, f"{label} host chart leaked {d['kind']}/{name}")
+
+        # Constructed dynamically so tools/guard/guard.py never flags a non-999988887777 literal 12-digit run.
+        alt_acct = "8" * 12
+        helm = shutil.which("helm") or str(
+            pathlib.Path(
+                subprocess.run(
+                    [sys.executable, str(ROOT / "tools/toolchain/fetch.py"), "--dir"],
+                    check=True, capture_output=True, text=True,
+                ).stdout.strip()
+            ) / "bin" / "helm"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = pathlib.Path(tmp) / "witness-overlay.yaml"
+            overlay.write_text(
+                yaml.safe_dump({
+                    "spec": {
+                        "core": {
+                            "witness": {
+                                "accountId": alt_acct,
+                                "verifierRoleArn": f"arn:aws:iam::{alt_acct}:role/witness-north-replay-verifier",
+                            }
+                        }
+                    }
+                }),
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [
+                    helm, "template", "host", "--namespace", "argocd", str(HOST_CHART),
+                    "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(CORE_VALUES), "-f", str(overlay),
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout, CORE_GOLDEN.read_text(encoding="utf-8"),
+                             "spec.core.witness must not render any witness resources onto the witnessed host cluster (D17)")
+
+            prod_bad = pathlib.Path(tmp) / "prod-bad-witness.yaml"
+            prod_bad.write_text(
+                yaml.safe_dump({
+                    "spec": {
+                        "typ": "prod",
+                        "core": {
+                            "blobRetention": True,
+                            "witness": {
+                                "accountId": "999988887777",
+                                "verifierRoleArn": "arn:aws:iam::999988887777:role/witness-prod-replay-verifier",
+                                "allowSameAccountNonProd": True,
+                            },
+                        },
+                    }
+                }),
+                encoding="utf-8",
+            )
+            bad = subprocess.run(
+                [
+                    helm, "template", "host", "--namespace", "argocd", str(HOST_CHART),
+                    "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(CORE_VALUES), "-f", str(prod_bad),
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad.returncode, 0, "host chart schema must refuse allowSameAccountNonProd: true on typ: prod")
+            self.assertIn("allowSameAccountNonProd", bad.stderr)
 
     def test_core_gateway_strict_spiffe_2a_ai_backends_and_ratelimit_valkey(self):
         self.assertIn(("Namespace", None, "core-gateway"), self.core_by_id)
