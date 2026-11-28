@@ -16,7 +16,9 @@ locals {
     # Workspace-layer OCI artifacts built from nexus-workspaces until published to an upstream registry (SPEC 4.9).
     "spiegel/nexus-workspaces/charts/installation",
     "spiegel/nexus-workspaces/charts/boundary",
+    "spiegel/nexus-workspaces/charts/terminal-workbench",
     "spiegel/nexus-workspaces/workspace-controller",
+    "spiegel/nexus-workspaces/terminal-workbench",
     # Kernel OCI artifacts built from nexus_v2 until published to an upstream registry (SPEC 4.11, Issue #13).
     "spiegel/nexus-v2/charts/nexus-kernel",
     "spiegel/nexus-v2/kernel-node",

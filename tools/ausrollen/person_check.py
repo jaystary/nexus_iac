@@ -26,6 +26,7 @@ import re
 import secrets
 import socket
 import ssl
+import struct
 import sys
 import time
 import urllib.parse
@@ -36,9 +37,24 @@ BODY_LIMIT = 4 * 1024 * 1024
 # Browser Accept header: oauth2-proxy answers JSON-only callers with 401 instead of a login redirect.
 BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 
+# RFC 6455 WebSocket constants and terminal session contract.
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+WS_OP_CONT = 0x0
+WS_OP_TEXT = 0x1
+WS_OP_BINARY = 0x2
+WS_OP_CLOSE = 0x8
+WS_OP_PING = 0x9
+WS_OP_PONG = 0xA
+WS_MAX_FRAME_BYTES = 1024 * 1024
+TERMINAL_SESSION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
+
 
 class Fail(Exception):
     pass
+
+
+class WSClosed(Fail):
+    """Raised when an RFC 6455 WebSocket closes cleanly or unexpectedly."""
 
 
 class Refused(Fail):
@@ -174,6 +190,98 @@ def app_browser_hits(responses):
         for label in ("jwt", "private-key"):
             if re.search(SECRET_PATTERNS[label], body):
                 hits.append(f"{label} in the body from {show(url)}")
+    return hits
+
+
+def ws_accept_key(sec_key):
+    """RFC 6455 Sec-WebSocket-Accept value for a client Sec-WebSocket-Key."""
+    return base64.b64encode(hashlib.sha1((sec_key.strip() + WS_GUID).encode("ascii")).digest()).decode("ascii")
+
+
+def ws_mask(data, mask_key):
+    """Apply an RFC 6455 4-byte XOR masking key."""
+    return bytes(b ^ mask_key[i & 3] for i, b in enumerate(data))
+
+
+def ws_encode_frame(opcode, payload, masked=True, mask_key=None):
+    """Encode one RFC 6455 WebSocket frame (client frames are always masked)."""
+    if opcode >= 0x8 and len(payload) > 125:
+        raise Fail("WebSocket control frame payload exceeds 125 bytes")
+    if len(payload) > WS_MAX_FRAME_BYTES:
+        raise Fail("WebSocket frame payload exceeds 1 MiB limit")
+    out = bytearray([0x80 | (opcode & 0x0F)])
+    n = len(payload)
+    mbit = 0x80 if masked else 0x00
+    if n < 126:
+        out.append(mbit | n)
+    elif n < 65536:
+        out.append(mbit | 126)
+        out.extend(struct.pack("!H", n))
+    else:
+        out.append(mbit | 127)
+        out.extend(struct.pack("!Q", n))
+    if masked:
+        key = mask_key if mask_key is not None else os.urandom(4)
+        if len(key) != 4:
+            raise Fail("WebSocket mask key must be 4 bytes")
+        out.extend(key)
+        out.extend(ws_mask(payload, key))
+    else:
+        out.extend(payload)
+    return bytes(out)
+
+
+def ws_parse_status_line(line):
+    """Extract numeric HTTP status code from an HTTP/1.x status line."""
+    parts = line.split(" ", 2)
+    if len(parts) < 2 or not parts[0].startswith("HTTP/") or not parts[1].isdigit():
+        raise Fail(f"malformed HTTP response status line {line!r}")
+    return int(parts[1])
+
+
+def validate_terminal_path(path):
+    """True when path starts and ends with /, holds at least one URL-safe segment, and is not under /oauth2/."""
+    return bool(path and re.fullmatch(r"/([A-Za-z0-9_~-][A-Za-z0-9._~-]*/)+", path) and not path.startswith("/oauth2/"))
+
+
+def terminal_session_facts(data, expected_sid=None, previous_slot_id=None, require_reset=False):
+    """Validate terminal session JSON from POST /api/sessions or POST /api/sessions/<id>/reset."""
+    if not isinstance(data, dict):
+        raise Fail("expected a JSON object from the terminal broker")
+    sid = data.get("session_id")
+    slot = data.get("slot_id")
+    if not isinstance(sid, str) or not TERMINAL_SESSION_ID_RE.fullmatch(sid):
+        raise Fail(f"expected valid terminal session_id, came {sid!r}")
+    if expected_sid is not None and sid != expected_sid:
+        raise Fail(f"expected session_id {expected_sid}, came {sid}")
+    if not isinstance(slot, str) or not slot.strip():
+        raise Fail(f"expected non-empty slot_id for session {sid}, came {slot!r}")
+    reset_count = data.get("reset_count", 0)
+    if require_reset:
+        if not isinstance(reset_count, int) or reset_count < 1:
+            raise Fail(f"expected reset_count >= 1 after throwaway reset, came {reset_count!r}")
+        if previous_slot_id and slot == previous_slot_id:
+            raise Fail(f"expected a fresh slot_id after throwaway reset, still got {slot}")
+        prev_reported = data.get("previous_slot_id")
+        if prev_reported is not None and previous_slot_id and prev_reported != previous_slot_id:
+            raise Fail(f"expected previous_slot_id {previous_slot_id}, came {prev_reported}")
+    return sid, slot, reset_count
+
+
+def terminal_browser_hits(responses, json_urls=()):
+    """Check terminal responses for leaked cookies, tokens, keys, or credential headers."""
+    hits = app_browser_hits(responses)
+    json_set = set(json_urls)
+    forbidden_hdrs = {"authorization", "x-forwarded-access-token", "x-nexus-attach-token"}
+    for url, hdrs, body in responses:
+        for name, _ in (hdrs.items() if hasattr(hdrs, "items") else []):
+            if name.lower() in forbidden_hdrs:
+                hits.append(f"forbidden header {name} from {show(url)}")
+        if url in json_set:
+            sh, _ = secret_hits(body)
+            for k, count in sh.items():
+                if count:
+                    hits.append(f"{k}({count}) in JSON from {show(url)}")
     return hits
 
 
@@ -411,11 +519,133 @@ class PinnedHTTPS(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
+class WSClient:
+    """Minimal blocking RFC 6455 WebSocket client over a TLS socket (standard library only)."""
+
+    def __init__(self, sock, initial_buffer=b"", timeout=20.0):
+        self._sock = sock
+        self._buf = bytearray(initial_buffer)
+        self._timeout = timeout
+        self.closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+    def _read_exact(self, n, deadline):
+        while len(self._buf) < n:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise Fail("WebSocket timed out waiting for server data")
+            self._sock.settimeout(rem)
+            try:
+                chunk = self._sock.recv(max(4096, n - len(self._buf)))
+            except socket.timeout:
+                raise Fail("WebSocket timed out waiting for server data")
+            except OSError as e:
+                self.closed = True
+                raise WSClosed(f"WebSocket read failed: {type(e).__name__}: {e}")
+            if not chunk:
+                self.closed = True
+                raise WSClosed("WebSocket closed unexpectedly (EOF)")
+            self._buf.extend(chunk)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    def send_text(self, text):
+        self._sock.settimeout(self._timeout)
+        self._sock.sendall(ws_encode_frame(WS_OP_TEXT, text.encode("utf-8"), masked=True))
+
+    def send_binary(self, data):
+        self._sock.settimeout(self._timeout)
+        self._sock.sendall(ws_encode_frame(WS_OP_BINARY, data, masked=True))
+
+    def send_pong(self, payload=b""):
+        self._sock.settimeout(self._timeout)
+        self._sock.sendall(ws_encode_frame(WS_OP_PONG, payload[:125], masked=True))
+
+    def close(self, code=1000, reason=""):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self._sock.settimeout(min(self._timeout, 2.0))
+            body = struct.pack("!H", code) + reason.encode("utf-8")[:120]
+            self._sock.sendall(ws_encode_frame(WS_OP_CLOSE, body, masked=True))
+        except OSError:
+            pass
+        finally:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+
+    def _read_frame(self, deadline):
+        hdr = self._read_exact(2, deadline)
+        b0, b1 = hdr[0], hdr[1]
+        fin = bool(b0 & 0x80)
+        if b0 & 0x70:
+            raise Fail("WebSocket server frame set reserved RSV bits")
+        opcode = b0 & 0x0F
+        if b1 & 0x80:
+            raise Fail("RFC 6455 forbids masked server-to-client WebSocket frames")
+        length = b1 & 0x7F
+        if length == 126:
+            (length,) = struct.unpack("!H", self._read_exact(2, deadline))
+        elif length == 127:
+            (length,) = struct.unpack("!Q", self._read_exact(8, deadline))
+        if opcode >= 0x8 and (not fin or length > 125):
+            raise Fail("invalid WebSocket control frame from server")
+        if length > WS_MAX_FRAME_BYTES:
+            raise Fail("WebSocket frame exceeds 1 MiB limit")
+        payload = self._read_exact(length, deadline) if length else b""
+        return fin, opcode, payload
+
+    def recv(self, timeout=None):
+        """Receive the next complete TEXT or BINARY message, auto-handling PING/PONG/CLOSE."""
+        deadline = time.monotonic() + (self._timeout if timeout is None else timeout)
+        frag_op, chunks, total = None, [], 0
+        while True:
+            fin, opcode, payload = self._read_frame(deadline)
+            if opcode == WS_OP_PING:
+                self.send_pong(payload)
+                continue
+            if opcode == WS_OP_PONG:
+                continue
+            if opcode == WS_OP_CLOSE:
+                code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else 1000
+                reason = payload[2:].decode("utf-8", "replace") if len(payload) > 2 else ""
+                self.close(code)
+                raise WSClosed(f"WebSocket closed by server ({code}): {reason}")
+            if opcode in (WS_OP_TEXT, WS_OP_BINARY):
+                if frag_op is not None:
+                    raise Fail("interleaved WebSocket data frame during fragmented message")
+                if fin:
+                    return opcode, payload
+                frag_op, chunks, total = opcode, [payload], len(payload)
+                continue
+            if opcode == WS_OP_CONT:
+                if frag_op is None:
+                    raise Fail("unexpected WebSocket continuation frame")
+                total += len(payload)
+                if total > WS_MAX_FRAME_BYTES:
+                    raise Fail("fragmented WebSocket message exceeds 1 MiB limit")
+                chunks.append(payload)
+                if fin:
+                    return frag_op, b"".join(chunks)
+                continue
+            raise Fail(f"unsupported WebSocket opcode 0x{opcode:x}")
+
+
 class Net:
     def __init__(self, routes, ctx, timeout):
         self.routes, self.ctx, self.timeout = routes, ctx, timeout
 
-    def call(self, url, method="GET", form=None, jar=None, bearer=None, ctx=None, accept=BROWSER_ACCEPT, json_body=None, raw=None):
+    def call(self, url, method="GET", form=None, jar=None, bearer=None, ctx=None, accept=BROWSER_ACCEPT, json_body=None, raw=None, extra_headers=None):
         """One request, redirects not followed: (status, headers, body text). raw = (content type, bytes)."""
         p = urllib.parse.urlsplit(url)
         if p.scheme != "https":
@@ -423,6 +653,11 @@ class Net:
         host, port = p.hostname.lower(), p.port or 443
         conn = PinnedHTTPS(p.hostname, port, self.routes.get(host, (host, port)), context=ctx or self.ctx, timeout=self.timeout)
         headers = {"Accept": accept, "User-Agent": "person-check/1"}
+        if extra_headers:
+            for k, v in extra_headers.items():
+                if "\r" in k or "\n" in k or "\r" in v or "\n" in v:
+                    raise Fail("invalid CR/LF in request header")
+                headers[k] = v
         req = urllib.request.Request(url, method=method)
         if jar is not None:
             jar.add_cookie_header(req)
@@ -450,6 +685,91 @@ class Net:
         if jar is not None:
             jar.extract_cookies(resp, req)
         return resp.status, resp.headers, raw_bytes.decode("utf-8", "replace")
+
+    def ws_open(self, url, jar=None, extra_headers=None, ctx=None):
+        """Open a TLS RFC 6455 WebSocket over a pinned route: (status, HTTPMessage, WSClient or None)."""
+        p = urllib.parse.urlsplit(url)
+        if p.scheme not in ("https", "wss"):
+            raise Fail(f"refusing WebSocket to {show(url)}: not https/wss")
+        host, port = p.hostname.lower(), p.port or 443
+        addr = self.routes.get(host, (host, port))
+        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+        expected_accept = ws_accept_key(ws_key)
+        host_header = p.hostname if port == 443 else f"{p.hostname}:{port}"
+        headers = {
+            "Host": host_header,
+            "Upgrade": "websocket",
+            "Connection": "Upgrade",
+            "Sec-WebSocket-Key": ws_key,
+            "Sec-WebSocket-Version": "13",
+            "User-Agent": "person-check/1",
+        }
+        if extra_headers:
+            for k, v in extra_headers.items():
+                if "\r" in k or "\n" in k or "\r" in v or "\n" in v:
+                    raise Fail("invalid CR/LF in WebSocket request header")
+                headers[k] = v
+        if jar is not None:
+            cookie_url = f"https://{host_header}{p.path or '/'}"
+            req = urllib.request.Request(cookie_url, method="GET")
+            jar.add_cookie_header(req)
+            if req.unredirected_hdrs.get("Cookie"):
+                headers["Cookie"] = req.unredirected_hdrs["Cookie"]
+        target = (p.path or "/") + (f"?{p.query}" if p.query else "")
+        raw_req = ("\r\n".join([f"GET {target} HTTP/1.1"] + [f"{k}: {v}" for k, v in headers.items()]) + "\r\n\r\n").encode("utf-8")
+        sock = None
+        try:
+            raw_sock = socket.create_connection(addr, self.timeout)
+            sock = (ctx or self.ctx).wrap_socket(raw_sock, server_hostname=p.hostname)
+            sock.settimeout(self.timeout)
+            sock.sendall(raw_req)
+            deadline = time.monotonic() + self.timeout
+            buf = bytearray()
+            while b"\r\n\r\n" not in buf:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise Fail(f"WS {show(url)}: timed out during handshake")
+                sock.settimeout(rem)
+                chunk = sock.recv(4096)
+                if not chunk:
+                    raise Fail(f"WS {show(url)}: connection closed during handshake")
+                buf.extend(chunk)
+                if len(buf) > 32768:
+                    raise Fail(f"WS {show(url)}: handshake response headers exceed 32 KiB")
+            sep = buf.index(b"\r\n\r\n")
+            head = bytes(buf[:sep]).decode("iso-8859-1").split("\r\n")
+            leftover = bytes(buf[sep + 4:])
+            status = ws_parse_status_line(head[0])
+            resp_hdrs = http.client.HTTPMessage()
+            for line in head[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    resp_hdrs[k.strip()] = v.strip()
+            if status != 101:
+                sock.close()
+                return status, resp_hdrs, None
+            if (resp_hdrs.get("Upgrade") or "").strip().lower() != "websocket":
+                raise Fail(f"WS {show(url)}: 101 missing Upgrade: websocket")
+            conn_tokens = {t.strip().lower() for t in (resp_hdrs.get("Connection") or "").split(",")}
+            if "upgrade" not in conn_tokens:
+                raise Fail(f"WS {show(url)}: 101 missing Connection: Upgrade")
+            if (resp_hdrs.get("Sec-WebSocket-Accept") or "").strip() != expected_accept:
+                raise Fail(f"WS {show(url)}: invalid Sec-WebSocket-Accept")
+            return 101, resp_hdrs, WSClient(sock, initial_buffer=leftover, timeout=self.timeout)
+        except Fail:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            raise
+        except OSError as e:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            raise Fail(f"WS {show(url)}: {type(e).__name__}: {e}")
 
 
 # --- the walk ----------------------------------------------------------------------------------------------------
@@ -749,13 +1069,18 @@ class Walk:
             if member and a.diagnose:
                 steps.append(("diagnose", member_diagnose))
             if a.app_domain:
-                steps += self.app_steps(jar, user, password, member)
+                if a.terminal_only:
+                    print(f"SKIP {who}/app-steps: --terminal-only set", flush=True)
+                else:
+                    steps += self.app_steps(jar, user, password, member)
             else:
                 print(f"SKIP {who}/app-steps: --app-domain not set", flush=True)
         for name, fn in steps:
             if self.step(who, name, fn) is None:
                 print(f"FAIL {who}/rest: not run, {name} failed", flush=True)
                 return
+        if member and a.terminal_path:
+            self.run_terminal_probe(jar, user, password)
 
     def lead_steps(self, jar, user, password, st):
         """Read-only FGAP v2 check for a Stream lead through Keycloak's built-in security-admin-console client."""
@@ -962,6 +1287,290 @@ class Walk:
         return [("app-start", app_start), ("app-login", app_login), ("app-callback", app_callback),
                 ("app-request", app_request), ("app-no-token", app_no_token)]
 
+    def run_terminal_probe(self, jar, user, password):
+        """Opt-in end-to-end terminal workbench check behind apps-login with guaranteed session cleanup."""
+        a = self.a
+        host = f"{a.stream}.{a.app_domain}"
+        port = "" if a.entry_port == 443 else f":{a.entry_port}"
+        app_origin = f"https://{host}{port}"
+        base = a.terminal_path.rstrip("/")
+        term_url = f"{app_origin}{a.terminal_path}"
+        callback = f"{app_origin}/oauth2/callback"
+        client = f"stream-{a.stream}-apps"
+        st = {"seen": [], "json_urls": set(), "session_id": None, "slot_id": None}
+
+        def tcall(url, method="GET", **kw):
+            status, hdrs, body = self.net.call(url, method, **kw)
+            st["seen"].append((url, hdrs, body))
+            if kw.get("accept") == "application/json":
+                st["json_urls"].add(url)
+            return status, hdrs, body
+
+        def has_app_session(cjar):
+            return any(c.name.startswith("__Host-ws_app") and not c.name.endswith("_csrf") for c in cjar)
+
+        def oidc_login_apps(cjar, login_user, login_pw):
+            s0, h0, _ = tcall(term_url, jar=cjar)
+            auth_url, q = expect_redirect(s0, h0.get("Location"), term_url, f"{self.issuer}/protocol/openid-connect/auth")
+            if (q.get("client_id") != client or q.get("redirect_uri") != callback
+                    or q.get("code_challenge_method") != "S256" or not q.get("state") or not q.get("nonce")):
+                raise Fail(f"expected client_id={client} redirect_uri={callback} PKCE S256, state and nonce for {show(term_url)}")
+            if not any(c.name.startswith("__Host-ws_app") for c in cjar):
+                raise Fail("expected a __Host-ws_app* CSRF cookie from apps-login, none came")
+            cb_url, cb_q, _ = self.sign_in(auth_url, cjar, login_user, login_pw, callback)
+            if cb_q.get("state") != q["state"] or not cb_q.get("code"):
+                raise Fail("expected apps-login callback with matching state and code")
+            s_cb, h_cb, _ = tcall(cb_url, jar=cjar)
+            return s_cb, h_cb, has_app_session(cjar)
+
+        def ws_pty_roundtrip(session_id, expected_slot_id=None):
+            ws_url = f"{app_origin}{base}/ws/sessions/{session_id}"
+            status, hdrs, ws = self.net.ws_open(ws_url, jar=jar, extra_headers={"Origin": app_origin})
+            if status != 101 or ws is None:
+                raise Fail(f"expected 101 WebSocket upgrade for {show(ws_url)}, came HTTP {status}")
+            st["seen"].append((ws_url, hdrs, ""))
+            t0 = time.monotonic()
+            deadline = t0 + a.timeout
+            ready_slot = None
+            with ws:
+                while ready_slot is None:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        raise Fail(f"timed out waiting for terminal ready frame on {show(ws_url)}")
+                    op, payload = ws.recv(timeout=rem)
+                    if op != WS_OP_TEXT:
+                        continue
+                    try:
+                        msg = json.loads(payload.decode("utf-8", "replace"))
+                    except ValueError:
+                        continue
+                    if isinstance(msg, dict) and msg.get("type") == "ready":
+                        if msg.get("session_id") != session_id:
+                            raise Fail(f"ready frame session_id {msg.get('session_id')!r} != {session_id!r}")
+                        ready_slot = msg.get("slot_id")
+                        if expected_slot_id and ready_slot != expected_slot_id:
+                            raise Fail(f"ready frame slot_id {ready_slot!r} != expected {expected_slot_id!r}")
+                tok = secrets.token_hex(6)
+                want_marker = f"PC_{tok}"
+                # Split marker across printf arguments so raw PTY local echo cannot satisfy the check.
+                ws.send_binary(f"printf '%s%s\\n' PC_ {tok}\n".encode("utf-8"))
+                chunks = []
+                while True:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        raise Fail(f"timed out waiting for live PTY echo marker on session {session_id}")
+                    op, payload = ws.recv(timeout=rem)
+                    if op in (WS_OP_BINARY, WS_OP_TEXT):
+                        chunks.append(payload.decode("utf-8", "replace"))
+                        if want_marker in "".join(chunks):
+                            break
+                ws.close(1000, "probe complete")
+            return ready_slot, int((time.monotonic() - t0) * 1000)
+
+        def terminal_unauth():
+            s0, h0, _ = tcall(term_url, jar=http.cookiejar.CookieJar())
+            url, _ = expect_redirect(s0, h0.get("Location"), term_url, f"{self.issuer}/protocol/openid-connect/auth")
+            spoof_roles = a.app_roles or ["admin", "developer"]
+            spoof = {
+                "X-Forwarded-Uri": f"{base}/ws/attach/tui-abcdef012345",
+                "X-Original-URL": f"{base}/ws/attach/tui-abcdef012345",
+                "X-Forwarded-User": "spoofed-terminal-admin",
+                "X-Forwarded-Preferred-Username": "spoofed-terminal-admin",
+                "X-Forwarded-Groups": ",".join(f"/{a.factory or 'spoof'}/{a.stream}/{r}" for r in spoof_roles),
+            }
+            s_ui, h_ui, _ = tcall(term_url, jar=http.cookiejar.CookieJar(), extra_headers=spoof)
+            if s_ui == 200 or s_ui not in (302, 303, 401, 403):
+                raise Fail(f"spoofed headers on {show(term_url)} did not fail closed: HTTP {s_ui}")
+            if s_ui in (302, 303):
+                expect_redirect(s_ui, h_ui.get("Location"), term_url, f"{self.issuer}/protocol/openid-connect/auth")
+            api_url = f"{app_origin}{base}/api/sessions"
+            s_api, h_api, _ = tcall(api_url, accept="application/json", jar=http.cookiejar.CookieJar(), extra_headers=spoof)
+            if s_api == 200 or s_api not in (302, 303, 401, 403):
+                raise Fail(f"spoofed headers on {show(api_url)} did not fail closed: HTTP {s_api}")
+            if s_api in (302, 303):
+                expect_redirect(s_api, h_api.get("Location"), api_url, f"{self.issuer}/protocol/openid-connect/auth")
+            return (f"unauth GET {a.terminal_path} 302 to {show(url)}; spoofed X-Forwarded-Uri/User refused (ui={s_ui}, api={s_api})",)
+
+        def terminal_auth():
+            s_cb, h_cb, ok_sess = oidc_login_apps(jar, user, password)
+            if s_cb not in (301, 302, 303, 307, 308) or not ok_sess:
+                raise Fail(f"expected apps-login session cookie __Host-ws_app on {show(term_url)}, came HTTP {s_cb} session={'yes' if ok_sess else 'no'}")
+            loc = urllib.parse.urljoin(callback, h_cb.get("Location") or "")
+            if origin(loc) != origin(term_url):
+                raise Fail(f"expected apps-login callback redirect to {app_origin}, came {show(loc)}")
+            return (f"callback {s_cb} with session cookie __Host-ws_app for {a.terminal_path}",)
+
+        def terminal_ui():
+            status, hdrs, body = tcall(term_url, jar=jar)
+            if status != 200:
+                raise Fail(f"expected 200 for authenticated GET {show(term_url)}, came HTTP {status}")
+            return (f"200 {len(body)} bytes cache-control={hdrs.get('Cache-Control')!r}",)
+
+        def terminal_session():
+            sess_url = f"{app_origin}{base}/api/sessions"
+            s_no_orig, _, _ = tcall(sess_url, "POST", jar=jar, accept="application/json", json_body={"title": "csrf-missing"})
+            if s_no_orig != 403:
+                raise Fail(f"expected 403 for POST {show(sess_url)} without Origin/X-Requested-With, came HTTP {s_no_orig}")
+            s_bad_orig, _, _ = tcall(sess_url, "POST", jar=jar, accept="application/json", json_body={"title": "csrf-evil"},
+                                     extra_headers={"Origin": "https://evil.example.invalid"})
+            if s_bad_orig != 403:
+                raise Fail(f"expected 403 for POST {show(sess_url)} with mismatched Origin, came HTTP {s_bad_orig}")
+            status, hdrs, body = tcall(
+                sess_url, "POST", jar=jar, accept="application/json", json_body={"title": "person-check"},
+                extra_headers={"Origin": app_origin, "X-Requested-With": "nexus-terminal-workbench"},
+            )
+            if status != 201:
+                raise Fail(f"expected 201 from POST {show(sess_url)}, came HTTP {status} ({answer(hdrs, body)})")
+            try:
+                data = json.loads(body)
+            except ValueError:
+                raise Fail(f"expected JSON from POST {show(sess_url)}, came something else")
+            if isinstance(data, dict) and isinstance(data.get("session_id"), str) and TERMINAL_SESSION_ID_RE.fullmatch(data["session_id"]):
+                # Record session_id before validating remaining fields so finally: cleanup still runs on malformed responses.
+                st["session_id"] = data["session_id"]
+            sid, slot, _ = terminal_session_facts(data)
+            st["session_id"], st["slot_id"] = sid, slot
+            return (f"CSRF guards 403/403; POST {base}/api/sessions 201 session={sid} slot={slot}",)
+
+        def terminal_ws_origin():
+            ws_url = f"{app_origin}{base}/ws/sessions/{st['session_id']}"
+            s_miss, _, ws_miss = self.net.ws_open(ws_url, jar=jar)
+            if ws_miss is not None:
+                ws_miss.close()
+                raise Fail(f"expected 403 for WebSocket without Origin on {show(ws_url)}, upgrade succeeded (101)")
+            if s_miss != 403:
+                raise Fail(f"expected 403 for WebSocket without Origin on {show(ws_url)}, came HTTP {s_miss}")
+            s_bad, _, ws_bad = self.net.ws_open(ws_url, jar=jar, extra_headers={"Origin": "https://evil.example.invalid"})
+            if ws_bad is not None:
+                ws_bad.close()
+                raise Fail(f"expected 403 for WebSocket with mismatched Origin on {show(ws_url)}, upgrade succeeded (101)")
+            if s_bad != 403:
+                raise Fail(f"expected 403 for WebSocket with mismatched Origin on {show(ws_url)}, came HTTP {s_bad}")
+            return (f"WS {base}/ws/sessions/{st['session_id']} missing-Origin 403, mismatched-Origin 403",)
+
+        def terminal_ws_pty():
+            slot, ms = ws_pty_roundtrip(st["session_id"], expected_slot_id=st["slot_id"])
+            return (f"101 WebSocket ready slot={slot}; live PTY echo roundtrip verified in {ms}ms",)
+
+        def terminal_isolation():
+            sid = st["session_id"]
+            sess_url = f"{app_origin}{base}/api/sessions/{sid}"
+            reset_url = f"{sess_url}/reset"
+            ws_url = f"{app_origin}{base}/ws/sessions/{sid}"
+            same_orig = {"Origin": app_origin, "X-Requested-With": "nexus-terminal-workbench"}
+
+            def check_other(label, other_user, other_pw_env, require_broker_session):
+                other_pw = os.environ.get(other_pw_env or "", "")
+                if not other_pw:
+                    raise Fail(f"expected {label} password in ${other_pw_env}, the variable is empty or unset")
+                other_jar = http.cookiejar.CookieJar()
+                s_cb, _, has_sess = oidc_login_apps(other_jar, other_user, other_pw)
+                if require_broker_session and not has_sess:
+                    raise Fail(f"expected {label} to hold __Host-ws_app session cookie for peer isolation check, came HTTP {s_cb}")
+                if not has_sess and s_cb != 403:
+                    raise Fail(f"expected {label} apps-login callback 403 without session, came HTTP {s_cb}")
+                allowed = (403, 404) if has_sess else (302, 303, 401, 403)
+                s_get, h_get, _ = tcall(sess_url, "GET", jar=other_jar, accept="application/json")
+                if s_get not in allowed:
+                    raise Fail(f"expected {label} GET {show(sess_url)} in {allowed}, came HTTP {s_get}")
+                if s_get in (302, 303):
+                    expect_redirect(s_get, h_get.get("Location"), sess_url, f"{self.issuer}/protocol/openid-connect/auth")
+                s_rst, h_rst, _ = tcall(reset_url, "POST", jar=other_jar, accept="application/json", extra_headers=same_orig)
+                if s_rst not in allowed:
+                    raise Fail(f"expected {label} POST {show(reset_url)} in {allowed}, came HTTP {s_rst}")
+                if s_rst in (302, 303):
+                    expect_redirect(s_rst, h_rst.get("Location"), reset_url, f"{self.issuer}/protocol/openid-connect/auth")
+                s_del, h_del, _ = tcall(sess_url, "DELETE", jar=other_jar, accept="application/json", extra_headers=same_orig)
+                if s_del not in allowed:
+                    raise Fail(f"expected {label} DELETE {show(sess_url)} in {allowed}, came HTTP {s_del}")
+                if s_del in (302, 303):
+                    expect_redirect(s_del, h_del.get("Location"), sess_url, f"{self.issuer}/protocol/openid-connect/auth")
+                s_ws, h_ws, ws_other = self.net.ws_open(ws_url, jar=other_jar, extra_headers={"Origin": app_origin})
+                if ws_other is not None:
+                    ws_other.close()
+                    raise Fail(f"expected {label} WebSocket {show(ws_url)} refused, upgrade succeeded (101)")
+                if s_ws not in allowed:
+                    raise Fail(f"expected {label} WebSocket {show(ws_url)} in {allowed}, came HTTP {s_ws}")
+                if s_ws in (302, 303):
+                    expect_redirect(s_ws, h_ws.get("Location"), ws_url, f"{self.issuer}/protocol/openid-connect/auth")
+                where = "broker" if has_sess else "apps-login"
+                return f"{label} refused at {where} (GET={s_get} reset={s_rst} DELETE={s_del} WS={s_ws})"
+
+            parts = [check_other("outsider", a.outsider, a.outsider_password_env, require_broker_session=False)]
+            if a.terminal_peer:
+                parts.append(check_other("peer", a.terminal_peer, a.terminal_peer_password_env, require_broker_session=True))
+            return ("; ".join(parts),)
+
+        def terminal_reset():
+            sid, prev_slot = st["session_id"], st["slot_id"]
+            reset_url = f"{app_origin}{base}/api/sessions/{sid}/reset"
+            status, hdrs, body = tcall(
+                reset_url, "POST", jar=jar, accept="application/json",
+                extra_headers={"Origin": app_origin, "X-Requested-With": "nexus-terminal-workbench"},
+            )
+            if status != 200:
+                raise Fail(f"expected 200 from POST {show(reset_url)}, came HTTP {status} ({answer(hdrs, body)})")
+            try:
+                data = json.loads(body)
+            except ValueError:
+                raise Fail(f"expected JSON from POST {show(reset_url)}, came something else")
+            _, new_slot, count = terminal_session_facts(data, expected_sid=sid, previous_slot_id=prev_slot, require_reset=True)
+            st["slot_id"] = new_slot
+            slot_seen, ms = ws_pty_roundtrip(sid, expected_slot_id=new_slot)
+            return (f"reset 200 slot {prev_slot} -> {slot_seen} (reset_count={count}); post-reset PTY echo verified in {ms}ms",)
+
+        def terminal_cleanup():
+            sid = st["session_id"]
+            sess_url = f"{app_origin}{base}/api/sessions/{sid}"
+            status, hdrs, body = tcall(
+                sess_url, "DELETE", jar=jar, accept="application/json",
+                extra_headers={"Origin": app_origin, "X-Requested-With": "nexus-terminal-workbench"},
+            )
+            if status != 200:
+                raise Fail(f"expected 200 from DELETE {show(sess_url)}, came HTTP {status} ({answer(hdrs, body)})")
+            try:
+                deleted = json.loads(body).get("deleted")
+            except (ValueError, AttributeError):
+                deleted = None
+            if deleted is not True:
+                raise Fail(f"expected deleted=true from DELETE {show(sess_url)}, came {deleted!r}")
+            s_after, _, _ = tcall(sess_url, "GET", jar=jar, accept="application/json")
+            if s_after != 404:
+                raise Fail(f"expected 404 after DELETE {show(sess_url)}, came HTTP {s_after}")
+            return (f"DELETE {base}/api/sessions/{sid} 200 (deleted=true); follow-up GET 404 (no leaked session)",)
+
+        def terminal_no_secret():
+            hits = terminal_browser_hits(st["seen"], st["json_urls"])
+            if hits:
+                raise Fail(f"expected zero leaked tokens, keys, or unexpected cookies in terminal responses, came {', '.join(hits)}")
+            return (f"searched {len(st['seen'])} terminal responses ({len(st['json_urls'])} JSON endpoints) for tokens, keys, headers and cookies: 0 hits",)
+
+        pre_steps = [("terminal-unauth", terminal_unauth)]
+        if not has_app_session(jar):
+            pre_steps.append(("terminal-auth", terminal_auth))
+        pre_steps += [("terminal-ui", terminal_ui)]
+        for name, fn in pre_steps:
+            if self.step("member", name, fn) is None:
+                print(f"FAIL member/terminal-rest: not run, {name} failed", flush=True)
+                return
+
+        try:
+            for name, fn in (
+                ("terminal-session", terminal_session),
+                ("terminal-ws-origin", terminal_ws_origin),
+                ("terminal-ws-pty", terminal_ws_pty),
+                ("terminal-isolation", terminal_isolation),
+                ("terminal-reset", terminal_reset),
+            ):
+                if self.step("member", name, fn) is None:
+                    print(f"FAIL member/terminal-rest: not run, {name} failed", flush=True)
+                    return
+        finally:
+            if st["session_id"]:
+                self.step("member", "terminal-cleanup", terminal_cleanup)
+
+        self.step("member", "terminal-no-secret", terminal_no_secret)
+
     def console_login(self, jar, user, password):
         """Log in to Keycloak's security-admin-console client with PKCE S256 and fragment response mode."""
         a = self.a
@@ -1017,6 +1626,10 @@ def parse_args(argv):
     p.add_argument("--app-domain", default=e("PERSON_CHECK_APP_DOMAIN"), help="spec.eintritt.appDomain: adds the application steps")
     p.add_argument("--app-path", default=e("PERSON_CHECK_APP_PATH", "/"), help="the application's declared path (default /)")
     p.add_argument("--app-roles", default=e("PERSON_CHECK_APP_ROLES", "admin"), help="the Stream's applicationRoles, comma-separated (default admin)")
+    p.add_argument("--terminal-path", default=e("PERSON_CHECK_TERMINAL_PATH"), help="optional Stream terminal workbench path behind apps-login, e.g. /terminal/ (requires --app-domain; default off)")
+    p.add_argument("--terminal-only", action="store_true", default=bool(e("PERSON_CHECK_TERMINAL_ONLY")), help="skip the echo --app-path check when the Stream declares only stream.terminal (requires --terminal-path)")
+    p.add_argument("--terminal-peer", default=e("PERSON_CHECK_TERMINAL_PEER"), help="optional second authenticated Stream user for broker per-owner 404 isolation check (requires --terminal-path)")
+    p.add_argument("--terminal-peer-password-env", default=e("PERSON_CHECK_TERMINAL_PEER_PASSWORD_ENV", "PERSON_CHECK_TERMINAL_PEER_PASSWORD"))
     p.add_argument("--apply", default=e("PERSON_CHECK_APPLY"), help="a manifest the member applies to its Stream (server-side apply) before the application steps")
     p.add_argument("--apply-wait", type=int, default=int(e("PERSON_CHECK_APPLY_WAIT", "180")), help="seconds to wait for its Deployments (default 180)")
     p.add_argument("--diagnose", action="store_true", default=bool(e("PERSON_CHECK_DIAGNOSE")), help="print admin API facts for the lead and the member")
@@ -1032,6 +1645,15 @@ def parse_args(argv):
     a.app_roles = [r for r in (a.app_roles or "").split(",") if r]
     if a.app_domain and not re.fullmatch(r"/([A-Za-z0-9_~-][A-Za-z0-9._~-]*/)*", a.app_path):
         p.error("--app-path must start and end with / and hold only URL-safe segments")
+    if a.terminal_only and not a.terminal_path:
+        p.error("--terminal-only requires --terminal-path")
+    if a.terminal_peer and not a.terminal_path:
+        p.error("--terminal-peer requires --terminal-path")
+    if a.terminal_path:
+        if not a.app_domain:
+            p.error("--terminal-path requires --app-domain")
+        if not validate_terminal_path(a.terminal_path):
+            p.error("--terminal-path must start and end with /, hold at least one URL-safe segment, and not start with /oauth2/")
     if a.stream_ca:
         with open(a.stream_ca, encoding="utf-8") as fh:
             a.stream_ca_pem = fh.read()
@@ -1289,6 +1911,36 @@ users:
     pw = pod_waits(pods)
     check("echo-1/echo ImagePullBackOff" in pw and "<acct>" in pw and acct not in pw and "echo-2 PodScheduled=False Unschedulable" in pw, "pod reasons")
     check(pod_waits({"items": []}) == "0 pods, none reports a waiting container", "no pods")
+
+    # RFC 6455 WebSocket & terminal workbench probe helpers
+    # RFC 6455 section 1.3 test vector
+    check(ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "RFC 6455 Sec-WebSocket-Accept vector")
+    mk = b"\x37\xfa\x21\x3d"
+    check(ws_mask(ws_mask(b"Hello PTY!", mk), mk) == b"Hello PTY!", "RFC 6455 XOR mask roundtrip")
+    frame = ws_encode_frame(WS_OP_TEXT, b"Hello", masked=True, mask_key=mk)
+    check(frame == b"\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58", "RFC 6455 section 5.7 masked text frame vector")
+    frame_126 = ws_encode_frame(WS_OP_BINARY, b"A" * 200, masked=False)
+    check(frame_126[:4] == b"\x82\x7e\x00\xc8" and len(frame_126) == 204, "RFC 6455 16-bit extended length frame")
+    raises(lambda: ws_encode_frame(WS_OP_PING, b"x" * 126, masked=True), "oversized control frame refused")
+    check(ws_parse_status_line("HTTP/1.1 101 Switching Protocols") == 101, "WS status line parse")
+    raises(lambda: ws_parse_status_line("GARBAGE"), "malformed status line refused")
+    check(validate_terminal_path("/terminal/") and validate_terminal_path("/tools/term-1/"), "valid terminal paths accepted")
+    check(not any(validate_terminal_path(x) for x in ("", "/", "/terminal", "terminal/", "/oauth2/", "/oauth2/term/", "/a//b/")), "invalid terminal paths refused")
+    check(terminal_session_facts({"session_id": "tui-a1b2c3d4e5f6", "slot_id": "slot-1"}) == ("tui-a1b2c3d4e5f6", "slot-1", 0), "session create facts")
+    check(terminal_session_facts({"session_id": "tui-a1b2c3d4e5f6", "slot_id": "slot-2", "previous_slot_id": "slot-1", "reset_count": 1},
+                                 expected_sid="tui-a1b2c3d4e5f6", previous_slot_id="slot-1", require_reset=True) == ("tui-a1b2c3d4e5f6", "slot-2", 1), "session reset facts")
+    raises(lambda: terminal_session_facts({"session_id": "tui-a1b2c3d4e5f6", "slot_id": "slot-1", "reset_count": 1},
+                                          expected_sid="tui-a1b2c3d4e5f6", previous_slot_id="slot-1", require_reset=True), "reset without slot replacement refused")
+    raises(lambda: terminal_session_facts({"session_id": "../bad", "slot_id": "slot-1"}), "invalid session_id refused")
+    th_ok = http.client.HTTPMessage()
+    th_ok["Set-Cookie"] = "__Host-ws_app=opaque; Path=/; Secure; HttpOnly"
+    check(terminal_browser_hits([("https://alpha.apps.example/terminal/", th_ok, "<code>Authorization: Bearer</code>"),
+                                 ("https://alpha.apps.example/terminal/api/sessions", http.client.HTTPMessage(), '{"session_id":"tui-1234"}')],
+                                {"https://alpha.apps.example/terminal/api/sessions"}) == [], "terminal UI prose allowed while clean JSON passes")
+    th_bad = http.client.HTTPMessage()
+    th_bad["X-Nexus-Attach-Token"] = "nat1.abc.def"
+    check(len(terminal_browser_hits([("https://alpha.apps.example/terminal/api/sessions", th_bad, '{"access_token":"x"}')],
+                                    {"https://alpha.apps.example/terminal/api/sessions"})) == 2, "leaked attach header and JSON token caught")
 
     print(f"ok selftest: {n} checks")
     return 0

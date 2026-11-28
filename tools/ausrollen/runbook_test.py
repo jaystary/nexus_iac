@@ -101,17 +101,33 @@ class RunbookTest(unittest.TestCase):
         self.assertIn("LAYER_COMMIT=$(jq -r .commit infra/installation/schema/PIN.json)", block)
         self.assertIn("C7=$(printf '%s' \"$LAYER_COMMIT\" | cut -c1-7)", block)
         self.assertIn('CTRL_TAG="$INST_VER"', block)
-        for chart, var in (("installation", "INST_VER"), ("boundary", "BND_VER"), ("adapter", "ADP_VER"), ("scheduler", "SCH_VER")):
+        self.assertIn('TW_TAG="$TW_VER"', block)
+        for chart, var in (
+            ("installation", "INST_VER"),
+            ("boundary", "BND_VER"),
+            ("adapter", "ADP_VER"),
+            ("scheduler", "SCH_VER"),
+            ("terminal-workbench", "TW_VER"),
+        ):
             with self.subTest(chart=chart):
                 self.assertRegex(block, rf'{var}="\$\(awk [^\n]*charts/{chart}/Chart\.yaml"\)-\$C7"')
                 self.assertIn(f'helm package "$LAYER_DIR/charts/{chart}" --version "${var}"', block)
                 self.assertIn(f'"$WORK/charts/{chart}-${var}.tgz"', block)
-        self.assertEqual(block.count("helm package "), 4)
-        # Optional adapter/scheduler ECR repository checks must distinguish RepositoryNotFoundException from real AWS errors before pushing,
-        # and reruns at the same layer pin must skip already-present immutable tags via ImageNotFoundException.
-        self.assertEqual(block.count("RepositoryNotFoundException"), 2)
+        self.assertEqual(block.count("helm package "), 5)
+        # Optional adapter/scheduler/terminal-workbench ECR repository checks must distinguish
+        # RepositoryNotFoundException from real AWS errors before pushing, and reruns at the same layer pin
+        # must skip already-present immutable tags via ImageNotFoundException.
+        self.assertIn("RepositoryNotFoundException", block)
         self.assertLess(block.index("RepositoryNotFoundException"), block.index("crane push "))
+        for repo_var in ("ADAPTER_REPO", "SCHEDULER_REPO", "TW_IMG_REPO", "TW_CHART_REPO"):
+            self.assertIn(f'ecr_repo_present "${repo_var}"', block)
         self.assertIn("ImageNotFoundException", block)
+        # Multi-arch terminal-workbench build and post-push index verification (linux/amd64 + linux/arm64).
+        self.assertIn("--platform linux/amd64,linux/arm64 --provenance=false --sbom=false", block)
+        self.assertIn('"$LAYER_DIR/tools/terminal-workbench/Containerfile"', block)
+        self.assertIn('crane manifest "$TW_IMG_REF@$TW_IMG_DIGEST"', block)
+        self.assertIn('[ "$TW_PLATFORMS" = "linux/amd64,linux/arm64" ]', block)
+        self.assertIn("terminalWorkbenchChart: %s@%s\\nterminalWorkbench.image: %s@%s (%s)\\n", block)
 
 
 if __name__ == "__main__":
