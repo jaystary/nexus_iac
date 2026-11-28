@@ -1005,7 +1005,7 @@
                   "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                 },
                 "streams": {
-                  "description": "Declared Streams exposed at https://<stream>-mcp.<appDomain>[:<port>] behind Gateway/entry with strict JWT validation, per-path RFC 9728 discovery, fail-closed policy guard, and selected-backend Bearer passthrough to app-mcp.",
+                  "description": "Declared Streams exposed at https://<stream>-mcp.<appDomain>[:<port>] behind Gateway/entry with strict JWT validation, per-path RFC 9728 discovery, fail-closed policy guard, and selected-backend Bearer passthrough to app-mcp. Subject to Gateway API's 64-listener maximum on Gateway/entry: at most 32 streams without intakeBroker, 31 with intakeBroker and no connect listener, or 30 with both connect and intakeBroker.",
                   "type": "array",
                   "minItems": 1,
                   "maxItems": 32,
@@ -1072,7 +1072,7 @@
                       "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                     },
                     "maxRequestBytes": {
-                      "description": "Fail-closed maximum upload body size enforced by agentgateway on POST /uploads/{ticket} (default 10485760 = 10 MiB; ceiling 10 MiB).",
+                      "description": "Fail-closed maximum upload body size enforced by agentgateway on POST /uploads/{ticket} (default 10485760 = 10 MiB; ceiling 10 MiB). On both mcp-<stream> and apps-<stream> listeners, a separate default-inheritance 10 MiB FailClosed listener buffer acts as a fallback if a route policy is missing while route-level POST /uploads/* policies enforce maxRequestBytes without capping /mcp, /v1/cli/risk1/beginnen, /v1/uploads/*, or Werkbank apps-login traffic below 10 MiB.",
                       "type": "integer",
                       "minimum": 1,
                       "maximum": 10485760,
@@ -1084,6 +1084,15 @@
                       "type": "boolean",
                       "default": true,
                       "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "mit-neuaufbau"}
+                    },
+                    "spiffePath": {
+                      "description": "Optional non-Stream relative SPIFFE path of the intake broker workload under spec.trustDomain (e.g. ns/intake-broker/sa/intake-broker; forbids stream/*, adapter/*, scheduler/*, reserved platform paths entry/gateway, core/gateway, core/gateway-internal, kernelPath, controllerPath, dot segments, and full SPIFFE URIs > 256 chars per C9 and AgentgatewayPolicy CRD maxLength). When set, Gateway/entry enables SPIRE CSI (ClusterSPIFFEID/entry-gateway) and originates SPIFFE-authenticated TLS verifying spiffe://<trustDomain>/<spiffePath> on all intake-broker backend hops; coordinate enabling/disabling atomically with the intake broker's TLS listener.",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200,
+                      "pattern": "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                     }
                   }
                 }
@@ -1569,7 +1578,7 @@
               "x-wirkung": {"kosten": "0.40 USD/month for one Secrets Manager secret plus KMS Decrypt calls", "riskClass": 2, "aenderbar": "jederzeit"}
             },
             "blobRetention": {
-              "description": "Enable S3 Object Lock default retention on the kernel blob bucket (COMPLIANCE 365 days on spec.typ: prod, GOVERNANCE 1 day on non-prod; Issue #136). Defaults to false on non-prod while the pinned pre-NC-0b nexus-kernel does not yet send x-amz-checksum-sha256 on S3 PutObject (ObjectLockEnabled and s3:if-none-match = '*' bucket/IAM policies stay active regardless). Setting false is refused on spec.typ: prod, and spec.typ: prod with kernelReady: true is refused until the NC-0b kernel pin sends x-amz-checksum-sha256.",
+              "description": "Enable S3 Object Lock default retention on the kernel blob bucket (COMPLIANCE 365 days on spec.typ: prod, GOVERNANCE 1 day on non-prod; Issue #136). Defaults to false on non-prod (opt-in true supported on pinned nexus-kernel >= 0.2.13 sending x-amz-checksum-sha256 on S3 PutObject; ObjectLockEnabled and s3:if-none-match = '*' bucket/IAM policies stay active regardless). Mandatory true on spec.typ: prod (setting false is refused).",
               "type": "boolean",
               "default": false,
               "x-optional": true,
@@ -1615,10 +1624,11 @@
                             "type": "array",
                             "minItems": 1,
                             "uniqueItems": true,
-                            "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement", "rule-release"]}
+                            "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement", "rule-release", "witness"]}
                           },
                           "from": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                           "until": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
+                          "revokedAfter": {"description": "Optional KRL revocation cutoff in strict UTC RFC 3339 format (>= from): signatures attested strictly before revokedAfter remain valid for historical replay; signatures at or after revokedAfter are refused.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                           "ownerTeam": {"description": "Optional owning custody team identifier (required and strictly disjoint across overlapping rule-release keys whenever >= 2 rule-release keys are declared; stripped from wire JSON emitted to kernel-keys).", "type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$", "not": {"pattern": "(?i)^example|(?:^|[-:/._])(?:test|testing|tst|dev|demo|mock|fake|synthetic|dummy|sandbox|fixture)s?[0-9]*(?:$|[-:/._])|dev[-_]?key|local[-_]?dev"}}
                         }
                       },
@@ -2016,7 +2026,7 @@
               }
             },
             "schedulers": {
-              "description": "Optional list of dedicated non-stream host schedulers declared for this installation (docs/SPEC.md 4.11, Issue #120, nexus-workspaces SPEC.md §8.6). Single source of truth fanning out into: (1) Application/kernel callers[] ingress on TCP 8443 for active scheduler-<name> pods only, Layer-2 installationCalls (call: inbound) per active binding, and Layer-2 installationAuthority.start[] per active startCapability (immediately revoked when lifecycle is disabled); and (2) installation.core.schedulerRuntime + installation.core.schedulers in infra/installation. Refused fail-closed by infra/installationen/check.py and infra/cell-addons/host.tf until the pinned layer schema admits core.schedulers/schedulerRuntime and the pinned nexus-kernel schema admits installationAuthority.",
+              "description": "Optional list of dedicated non-stream host schedulers declared for this installation (docs/SPEC.md 4.11, Issue #120, nexus-workspaces SPEC.md §8.6). Single source of truth fanning out into: (1) Application/kernel callers[] ingress on TCP 8443 for active scheduler-<name> pods only, Layer-2 installationCalls (call: inbound per active binding, call: project per active projectCapability), and Layer-2 installationAuthority.start[] per active startCapability (immediately revoked when lifecycle is disabled); and (2) installation.core.schedulerRuntime + installation.core.schedulers (including optional readBindings and projectCapabilities) in infra/installation. Refused fail-closed by infra/installationen/check.py and infra/cell-addons/host.tf until the pinned layer schema admits core.schedulers/schedulerRuntime (and readBindings/projectCapabilities when declared) and the pinned nexus-kernel schema admits installationAuthority.",
               "type": "array",
               "default": [],
               "maxItems": 32,
@@ -2051,9 +2061,33 @@
                       "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
                     }
                   },
+                  "readBindings": {
+                    "description": "Optional unique list of up to 16 read-only binding names projected into /etc/scheduler/config.json (nexus-workspaces SPEC.md §8.6). Read authority is enforced by the declared adapters[] (binding.json + mTLS SPIFFE allowlist) rather than kernel installationCalls; may be disjoint from or overlap bindings.",
+                    "type": "array",
+                    "maxItems": 16,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 63,
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+                    }
+                  },
                   "startCapabilities": {
                     "type": "array",
                     "minItems": 1,
+                    "maxItems": 16,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 63,
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+                    }
+                  },
+                  "projectCapabilities": {
+                    "description": "Optional unique list of up to 16 kernel capabilities authorized for least-privilege Layer-2 installationCalls call=project and projected into /etc/scheduler/config.json (nexus-workspaces SPEC.md §8.6).",
+                    "type": "array",
                     "maxItems": 16,
                     "uniqueItems": true,
                     "items": {
@@ -2272,7 +2306,7 @@
               "x-optional": true,
               "x-wirkung": {"kosten": "15 PushSecret DB role entries + 2 KMS seal-key Secrets (~6.80 USD/month) sharing the installation RDS instance, plus ordered DDL/audit Sync hook Jobs", "riskClass": 3, "aenderbar": "mit-neuaufbau"},
               "properties": {
-                "ready": {"description": "Gates rendering of the ordered Slice 1 DDL, Track 6 DDL, and post-sync audit_combined_live_database() Argo CD Sync hook Jobs (requires spec.core.kernelReady: true; refused fail-closed until upstream nexus-normen catalog_check.py queries RDS-safe pg_catalog.pg_user_mappings).", "type": "boolean", "default": false, "x-wirkung": {"kosten": "starts ordered rule_store DDL and catalog audit Sync hook Jobs on system-ondemand", "riskClass": 3, "aenderbar": "jederzeit"}},
+                "ready": {"description": "Gates rendering of the ordered Slice 1 DDL, Track 6 DDL, and post-sync audit_combined_live_database() Argo CD Sync hook Jobs (requires spec.core.kernelReady: true and an RDS-safe nexus-normen rule-store-ddl image querying pg_catalog.pg_user_mappings).", "type": "boolean", "default": false, "x-wirkung": {"kosten": "starts ordered rule_store DDL and catalog audit Sync hook Jobs on system-ondemand", "riskClass": 3, "aenderbar": "jederzeit"}},
                 "image": {
                   "description": "Digest-pinned OCI image carrying graph_store Slice 1 + Track 6 DDL and catalog audit modules under spiegel/nexus-normen/rule-store-ddl (digest verified against ECR in infra/cell-addons/host.tf when ready is true).",
                   "type": "object",

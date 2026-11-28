@@ -103,11 +103,13 @@ inputs = {
     schedulerChart = try(local.spec.core.schedulerChart, null)
     schedulers = [
       for s in try([for x in local.spec.core.schedulers : x], []) : {
-        name              = s.name
-        lifecycle         = try(s.lifecycle, null)
-        bindings          = s.bindings
-        startCapabilities = s.startCapabilities
-        adapters          = [for sa in s.adapters : { name = sa.name, port = sa.port }]
+        name                = s.name
+        lifecycle           = try(s.lifecycle, null)
+        bindings            = s.bindings
+        readBindings        = try(s.readBindings, null)
+        startCapabilities   = s.startCapabilities
+        projectCapabilities = try(s.projectCapabilities, null)
+        adapters            = [for sa in s.adapters : { name = sa.name, port = sa.port }]
       }
     ]
   } : null

@@ -255,6 +255,74 @@ class ApplicationPathContract(unittest.TestCase):
         self.assertEqual(len(dead), 1, dead)
         self.assertIn("-> zentrale/keycloak:8443", dead[0])
 
+    def test_stage2_mcp_receiving_contract_and_isolated_confirmation_origin(self):
+        """Pinned aeb9beb0 boundary chart renders isolated-confirmation-origin label, allow-app-mcp-ingress,
+        and ReferenceGrant/allow-entry-mcp-backend matching Gateway/entry HTTPRoute/entry-mcp-probe with zero dead hops."""
+        with tempfile.TemporaryDirectory() as tmp:
+            _, mcp_layer = layer_render(tmp, {
+                **STREAM,
+                "isolatedConfirmationOrigin": True,
+                "mcp": {"namespace": "mcp", "service": "mcp", "port": 8081},
+            })
+        l_idx = by_id(mcp_layer)
+        ns_labels = l_idx[("Namespace", None, "stream-probe")]["metadata"]["labels"]
+        self.assertEqual(ns_labels.get("ws.nordwind.example.org/isolated-confirmation-origin"), "true")
+        self.assertEqual(ns_labels.get("ws.nordwind.example.org/mcp"), "true")
+        self.assertNotIn(
+            "ws.nordwind.example.org/isolated-confirmation-origin",
+            by_id(self.layer)[("Namespace", None, "stream-probe")]["metadata"]["labels"],
+        )
+
+        rg = l_idx[("ReferenceGrant", "stream-probe", "allow-entry-mcp-backend")]
+        self.assertEqual(rg["spec"]["from"], [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "namespace": "agentgateway-system"}])
+        self.assertEqual(rg["spec"]["to"], [{"group": "", "kind": "Service", "name": "app-mcp"}])
+
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
+            yaml.safe_dump({
+                "spec": {
+                    "identity": {"streams": ["probe"]},
+                    "eintritt": {
+                        "appDomain": APP_DOMAIN,
+                        "mcp": {"streams": [{"name": "probe", "namespace": "mcp", "service": "app-mcp", "port": 8081}]},
+                    },
+                }
+            }, f)
+            f.flush()
+            host = render_helm(MANIFEST, HOST_VALUES, f.name)
+        z_vals = yaml.safe_load((ROOT / "infra/zentrale/ci/nordwind-values.yaml").read_text(encoding="utf-8"))
+        z_vals["applicationsEnabled"] = True
+        z_vals["mcpEnabled"] = True
+        zentrale = helm_template(ROOT / "infra/zentrale", "zentrale", z_vals)
+        for d in zentrale:
+            d["metadata"].setdefault("namespace", "zentrale")
+        docs = host + zentrale + mcp_layer
+
+        h_idx = by_id(host)
+        mcp_hr = h_idx[("HTTPRoute", "agentgateway-system", "entry-mcp-probe")]
+        mcp_rule = next(r for r in mcp_hr["spec"]["rules"] if r["name"] == "mcp")
+        self.assertEqual(mcp_rule["backendRefs"][0]["name"], rg["spec"]["to"][0]["name"])
+        self.assertEqual(mcp_rule["backendRefs"][0]["namespace"], "stream-probe")
+
+        namespaces = {n: {"kubernetes.io/metadata.name": n} for n in ("zentrale", "agentgateway-system", "kube-system", "argocd", "ws-ctrl")}
+        namespaces["stream-probe"] = {**ns_labels, "kubernetes.io/metadata.name": "stream-probe"}
+        keycloak = [d for d in docs if d["kind"] in ("Deployment", "StatefulSet") and d["metadata"]["namespace"] == "zentrale"
+                    and d["spec"]["template"]["metadata"]["labels"].get("app.kubernetes.io/name") == "keycloak"]
+        pods = {
+            ("stream-probe", "apps-login"): l_idx[("Deployment", "stream-probe", "apps-login")]["spec"]["template"]["metadata"]["labels"],
+            ("stream-probe", "app-mcp"): {"vcluster.loft.sh/managed-by": "vc-probe", "vcluster.loft.sh/namespace": "mcp"},
+            ("zentrale", "keycloak"): keycloak[0]["spec"]["template"]["metadata"]["labels"],
+            ("agentgateway-system", "entry"): {"gateway.networking.k8s.io/gateway-name": "entry"},
+            ("agentgateway-system", "agentgateway"): {"app.kubernetes.io/name": "agentgateway"},
+        }
+        checked, dead = dead_hops(docs, namespaces, pods, [
+            ("stream-probe", "apps-login"),
+            ("agentgateway-system", "entry"),
+            ("agentgateway-system", "agentgateway"),
+        ])
+        self.assertEqual(dead, [])
+        self.assertIn((("agentgateway-system", "entry"), ("stream-probe", "app-mcp"), 8081), checked)
+        self.assertIn((("agentgateway-system", "agentgateway"), ("zentrale", "keycloak"), 8443), checked)
+
 
 class TerminalWorkbenchContract(unittest.TestCase):
     """Cross-repo contract checks for stream.terminal behind apps-login (SPEC 4.4, Issue #139)."""

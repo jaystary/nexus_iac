@@ -260,6 +260,12 @@ class WorkspacesKeys(unittest.TestCase):
         # Live pinned aeb9beb0 layer-contract renders both receiving-side MCP objects (allow-app-mcp-ingress + allow-entry-mcp-backend).
         self.assertTrue(check.layer_contract_supports_mcp_ingress())
         self.assertEqual(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp))), [])
+        with mock.patch.object(check, "layer_contract_supports_mcp_ingress", return_value=False):
+            one(
+                self,
+                lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp)),
+                "allow-app-mcp-ingress and allow-entry-mcp-backend",
+            )
 
         # Fail-closed layer-contract pin gate: verify pre-MCP, partial-marker, and tampered-SHA fixtures are all refused.
         with tempfile.TemporaryDirectory() as tmp:
@@ -345,6 +351,58 @@ class WorkspacesKeys(unittest.TestCase):
             self.assertEqual(len(long_prefix), 255)
             bad_prefix["intakeBroker"]["podSelector"] = {f"{long_prefix}/x": "y"}
             one(self, lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=bad_prefix), "prefix (<=253)")
+
+            # Optional intakeBroker.spiffePath (C9 non-Stream SPIFFE TLS origination): valid path passes;
+            # reserved prefixes/platform paths, dot segments, and > 256-char full SPIFFE URIs fail closed.
+            with_spiffe = copy.deepcopy(valid_mcp)
+            with_spiffe["intakeBroker"]["spiffePath"] = "ns/intake-broker/sa/intake-broker"
+            self.assertEqual(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=with_spiffe)), [])
+            for bad_sp, want_msg in (
+                ("stream/unternehmen", "must not target reserved stream/ SPIFFE path"),
+                ("STREAM/unternehmen", "must not target reserved stream/ SPIFFE path"),
+                ("adapter/bestand", "must not target reserved adapter/ SPIFFE path"),
+                ("scheduler/ticker", "must not target reserved scheduler/ SPIFFE path"),
+                ("entry/gateway", "must not target reserved platform SPIFFE path"),
+                ("ENTRY/gateway", "must not target reserved platform SPIFFE path"),
+                ("core/gateway", "must not target reserved platform SPIFFE path"),
+                ("core/gateway-internal", "must not target reserved platform SPIFFE path"),
+                ("core/kernel", "must not target reserved platform SPIFFE path"),
+                ("core/workspace-controller", "must not target reserved platform SPIFFE path"),
+                ("ns/../intake-broker", "must not contain empty or dot segments"),
+                (".", "must not contain empty or dot segments"),
+            ):
+                with self.subTest(bad_spiffe_path=bad_sp):
+                    bad_s = copy.deepcopy(valid_mcp)
+                    bad_s["intakeBroker"]["spiffePath"] = bad_sp
+                    one(self, lambda spec, m=bad_s: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=m), want_msg)
+
+            # Full SPIFFE URI length > 256 chars (verifySubjectAltNames CRD maxLength) fails closed.
+            long_td = "a" * 60 + "." + "b" * 20
+            overlong_sp = copy.deepcopy(valid_mcp)
+            overlong_sp["intakeBroker"]["spiffePath"] = "ns/" + "p" * 180
+            one(
+                self,
+                lambda spec: (spec.update(trustDomain=long_td), spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=overlong_sp)),
+                "verifySubjectAltNames maxLength 256",
+            )
+
+            # Gateway API 64-listener budget on Gateway/entry: 30 streams ok with connect+intakeBroker (63 <= 64),
+            # 31 refused (65 > 64); 31 streams ok without connect+intakeBroker (64 <= 64), 32 refused (66 > 64).
+            def set_n_mcp_streams(spec, n, with_connect):
+                names = [f"s{i}" for i in range(n)]
+                spec["identity"]["streams"] = names
+                if with_connect:
+                    spec["workspaces"]["connect"] = {"clientId": "workspace-connect"}
+                else:
+                    spec["workspaces"].pop("connect", None)
+                m = copy.deepcopy(valid_mcp)
+                m["streams"] = [{"name": nm, "namespace": "mcp"} for nm in names]
+                spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=m)
+
+            self.assertEqual(findings(lambda spec: set_n_mcp_streams(spec, 30, True)), [])
+            one(self, lambda spec: set_n_mcp_streams(spec, 31, True), "exceeds Gateway API maxItems 64")
+            self.assertEqual(findings(lambda spec: set_n_mcp_streams(spec, 31, False)), [])
+            one(self, lambda spec: set_n_mcp_streams(spec, 32, False), "exceeds Gateway API maxItems 64")
 
     def test_workspaces_keys_are_required_when_spec_git_is_set(self):
         for keys in check.WORKSPACES_PFLICHT:
@@ -787,30 +845,206 @@ class CoreKeys(unittest.TestCase):
             redigest(spec["core"])
         self.assertEqual(findings(valid_disjoint_rule_release_and_sequential_rotation), [])
 
-        # Issue #136: revokedAfter and witness kind stay refused across schema + check.py
-        # until the NC-0b pin PR updates both nexus-kernel and workspace-controller key-list parsers.
-        def revoked_after_refused_until_nc0b(spec):
+        # Issue #136 / NC-0b: revokedAfter KRL and dedicated witness kind are admitted on pinned 0.2.14 + aeb9beb0,
+        # while invalid revokedAfter (< from, null, bad calendar) and mixed witness kinds fail closed.
+        def valid_revoked_after_witness_and_revoked_rotation(spec):
             spec["core"] = sample_core()
             spec["core"]["keyList"]["list"]["keys"][0]["from"] = "2026-01-01T00:00:00Z"
             spec["core"]["keyList"]["list"]["keys"][0]["revokedAfter"] = "2026-06-01T00:00:00Z"
+            spec["core"]["keyList"]["list"]["keys"].extend([
+                {
+                    "id": "key:witness/epoch-tsa-1",
+                    "scheme": "ed25519",
+                    "public": "6" * 64,
+                    "kinds": ["witness"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "revokedAfter": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "id": "key:release-author/legal-revoked-1",
+                    "scheme": "ed25519",
+                    "public": "7" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "revokedAfter": "2026-03-01T00:00:00Z",
+                    "ownerTeam": "legal-board",
+                },
+                {
+                    "id": "key:release-author/legal-rotated-2",
+                    "scheme": "ed25519",
+                    "public": "8" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-03-01T00:00:00Z",
+                    "ownerTeam": "legal-board",
+                },
+                {
+                    "id": "key:release-author/ops-1",
+                    "scheme": "ed25519",
+                    "public": "9" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "ownerTeam": "ops-council",
+                },
+                # Sub-millisecond truncation parity (matches kernel-core instant & _kern_keys.tpl UnixMilli).
+                {
+                    "id": "key:witness/subms-parity",
+                    "scheme": "ed25519",
+                    "public": "a" * 64,
+                    "kinds": ["witness"],
+                    "from": "2026-06-01T00:00:00.0015Z",
+                    "revokedAfter": "2026-06-01T00:00:00.0012Z",
+                },
+                # Effective end is min(until, revokedAfter): until < revokedAfter ends the window at until.
+                {
+                    "id": "key:release-author/until-before-rev-1",
+                    "scheme": "ed25519",
+                    "public": "b" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "until": "2026-04-01T00:00:00Z",
+                    "revokedAfter": "2026-05-01T00:00:00Z",
+                    "ownerTeam": "audit-panel",
+                },
+                {
+                    "id": "key:release-author/until-before-rev-2",
+                    "scheme": "ed25519",
+                    "public": "c" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-04-01T00:00:00Z",
+                    "ownerTeam": "audit-panel",
+                },
+            ])
             redigest(spec["core"])
-        found = findings(revoked_after_refused_until_nc0b)
-        self.assertTrue(any("additional properties 'revokedAfter'" in f for f in found), found)
-        self.assertTrue(any("revokedAfter is refused until" in f for f in found), found)
+        self.assertEqual(findings(valid_revoked_after_witness_and_revoked_rotation), [])
 
-        def witness_kind_refused_until_nc0b(spec):
+        def overlap_before_revoked_after(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"].extend([
+                {
+                    "id": "key:release-author/legal-rev-1",
+                    "scheme": "ed25519",
+                    "public": "7" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "revokedAfter": "2026-03-01T00:00:00Z",
+                    "ownerTeam": "legal-board",
+                },
+                {
+                    "id": "key:release-author/legal-early-2",
+                    "scheme": "ed25519",
+                    "public": "8" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-02-15T00:00:00Z",
+                    "ownerTeam": "legal-board",
+                },
+                {
+                    "id": "key:release-author/ops-1",
+                    "scheme": "ed25519",
+                    "public": "9" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "ownerTeam": "ops-council",
+                },
+            ])
+            redigest(spec["core"])
+        one(self, overlap_before_revoked_after, "shares ownerTeam")
+
+        def subsecond_overlap_800ms(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"].extend([
+                {
+                    "id": "key:release-author/legal-ms-1",
+                    "scheme": "ed25519",
+                    "public": "7" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "until": "2026-06-01T00:00:00.900Z",
+                    "ownerTeam": "legal-board",
+                },
+                {
+                    "id": "key:release-author/legal-ms-2",
+                    "scheme": "ed25519",
+                    "public": "8" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-06-01T00:00:00.100Z",
+                    "ownerTeam": "legal-board",
+                },
+                {
+                    "id": "key:release-author/ops-1",
+                    "scheme": "ed25519",
+                    "public": "9" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "ownerTeam": "ops-council",
+                },
+            ])
+            redigest(spec["core"])
+        one(self, subsecond_overlap_800ms, "shares ownerTeam")
+
+        def overlap_before_until_when_until_lt_revoked(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"].extend([
+                {
+                    "id": "key:release-author/audit-1",
+                    "scheme": "ed25519",
+                    "public": "7" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "until": "2026-04-01T00:00:00Z",
+                    "revokedAfter": "2026-05-01T00:00:00Z",
+                    "ownerTeam": "audit-panel",
+                },
+                {
+                    "id": "key:release-author/audit-2",
+                    "scheme": "ed25519",
+                    "public": "8" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-03-15T00:00:00Z",
+                    "ownerTeam": "audit-panel",
+                },
+                {
+                    "id": "key:release-author/ops-1",
+                    "scheme": "ed25519",
+                    "public": "9" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "ownerTeam": "ops-council",
+                },
+            ])
+            redigest(spec["core"])
+        one(self, overlap_before_until_when_until_lt_revoked, "shares ownerTeam")
+
+        def revoked_after_before_from(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["from"] = "2026-06-01T00:00:00Z"
+            spec["core"]["keyList"]["list"]["keys"][0]["revokedAfter"] = "2026-05-31T23:59:59Z"
+            redigest(spec["core"])
+        one(self, revoked_after_before_from, "must be at or after from")
+
+        def revoked_after_null(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["revokedAfter"] = None
+            redigest(spec["core"])
+        found = findings(revoked_after_null)
+        self.assertTrue(any("revokedAfter" in f for f in found), found)
+
+        def revoked_after_bad_calendar(spec):
+            spec["core"] = sample_core()
+            spec["core"]["keyList"]["list"]["keys"][0]["revokedAfter"] = "2026-02-30T00:00:00Z"
+            redigest(spec["core"])
+        one(self, revoked_after_bad_calendar, "not a valid calendar RFC 3339 timestamp")
+
+        def mixed_witness_kind(spec):
             spec["core"] = sample_core()
             spec["core"]["keyList"]["list"]["keys"].append({
-                "id": "key:witness/epoch-tsa-1",
+                "id": "key:witness/mixed-1",
                 "scheme": "ed25519",
                 "public": "6" * 64,
-                "kinds": ["witness"],
+                "kinds": ["witness", "checkpoint"],
                 "from": "2026-01-01T00:00:00Z",
             })
             redigest(spec["core"])
-        found = findings(witness_kind_refused_until_nc0b)
-        self.assertTrue(any("$.spec.core.keyList.list.keys[1].kinds[0]" in f for f in found), found)
-        self.assertTrue(any("kind 'witness' is refused until" in f for f in found), found)
+        one(self, mixed_witness_kind, "mixes 'witness' with other kinds")
 
         def mixed_rule_release_kind(spec):
             spec["core"] = sample_core()
@@ -951,14 +1185,18 @@ class CoreKeys(unittest.TestCase):
             redigest(spec["core"])
         one(self, staging_exemption_still_refuses_rfc8032_and_stage3_pubkeys, "denylisted synthetic/RFC 8032")
 
-        # Issue #136: typ: prod with kernelReady: true is refused until kernel sends x-amz-checksum-sha256.
-        def prod_kernel_ready_refused_until_nc0b(spec):
+        # Issue #136 / NC-0b: typ: prod with kernelReady: true is admitted on pinned 0.2.13+ (sending x-amz-checksum-sha256),
+        # and refused fail-closed if kernel_schema_supports_trust_keys() is False.
+        def prod_kernel_ready(spec):
             spec["typ"] = "prod"
             spec["core"] = sample_core()
             spec["core"]["kernelReady"] = True
             spec["core"]["signer"] = {"kms": True, "key": "node-kms-1"}
             spec["core"].pop("keyList", None)
-        one(self, prod_kernel_ready_refused_until_nc0b, "x-amz-checksum-sha256")
+        self.assertTrue(check.kernel_schema_supports_trust_keys())
+        self.assertEqual(findings(prod_kernel_ready), [])
+        with mock.patch.object(check, "kernel_schema_supports_trust_keys", return_value=False):
+            one(self, prod_kernel_ready, "x-amz-checksum-sha256")
 
         # KMS signer.kinds refuses rule-release and witness in check.py even without schema validation.
         for bad_kms_kind in ("rule-release", "witness"):
@@ -2480,6 +2718,28 @@ class CoreKeys(unittest.TestCase):
                     spec["core"]["schedulers"][0]["startCapabilities"] = [f"c-{i}" for i in range(17)]
                 one(self, too_many_start_caps, "$.spec.core.schedulers[0].startCapabilities")
 
+                # Scheduler projectCapabilities + readBindings admitted on live aeb9beb0 schema, refused when schema lacks them.
+                self.assertTrue(check.layer_schema_supports_scheduler_project_capabilities())
+                def with_proj_and_read(spec):
+                    add_scheduler(spec)
+                    spec["core"]["schedulers"][0]["readBindings"] = ["read-a"]
+                    spec["core"]["schedulers"][0]["projectCapabilities"] = ["proj-a"]
+                self.assertEqual(findings(with_proj_and_read), [])
+                with mock.patch.object(check, "layer_schema_supports_scheduler_project_capabilities", return_value=False):
+                    one(self, with_proj_and_read, "coreScheduler.properties.{readBindings,projectCapabilities}")
+                with mock.patch.object(check, "layer_schema_supports_scheduler_project_capabilities", return_value=True):
+                    self.assertEqual(findings(with_proj_and_read), [])
+
+                    def too_many_proj_caps(spec):
+                        add_scheduler(spec)
+                        spec["core"]["schedulers"][0]["projectCapabilities"] = [f"p-{i}" for i in range(17)]
+                    one(self, too_many_proj_caps, "$.spec.core.schedulers[0].projectCapabilities")
+
+                    def too_many_read_bindings(spec):
+                        add_scheduler(spec)
+                        spec["core"]["schedulers"][0]["readBindings"] = [f"rb-{i}" for i in range(17)]
+                    one(self, too_many_read_bindings, "$.spec.core.schedulers[0].readBindings")
+
                 def too_many_data_classes(spec):
                     spec["workspaces"]["dataClasses"] = ["normal"] + [f"cls-{i}" for i in range(32)]
                 one(self, too_many_data_classes, "$.spec.workspaces.dataClasses")
@@ -2687,7 +2947,7 @@ class CoreKeys(unittest.TestCase):
                     }
                 one(self, pub_mixed_stream, "must not bind a Stream")
 
-            # CLI acceptance proof against live pinned 0.2.7 contract:
+            # CLI acceptance proof against live pinned 0.2.14 contract:
             # 1) Subprocess `python3 infra/installationen/check.py` fails closed (exit 1) on prod + simMode: true.
             # 2) Subprocess `python3 infra/installationen/check.py` exits 0 on BOTH exp + simMode: false AND exp + simMode: true.
             self.assertTrue(check.kernel_schema_supports_clock_mode())
@@ -2827,7 +3087,7 @@ class CoreKeys(unittest.TestCase):
             spec["core"]["pgbouncer"] = {"enabled": True}
         one(self, adapter_use_pgb_refused_by_a9_gate, "A9 admission policy")
 
-        # 4. spec.core.ruleStore guards: PG >= 18, ready refused until pg_user_mappings fix, RDS conn cap, combined wave budget.
+        # 4. spec.core.ruleStore guards: PG >= 18, ready admitted with kernelReady (refused without), RDS conn cap, combined wave budget.
         def rule_store_valid(spec):
             spec["datenbank"]["klasse"] = "db.t4g.small"
             spec["core"] = sample_core()
@@ -2849,12 +3109,17 @@ class CoreKeys(unittest.TestCase):
             spec["datenbank"]["version"] = "17.11"
         one(self, rule_store_pg17, "spec.datenbank.version >= 18")
 
-        def rule_store_ready_refused_until_upstream_fix(spec):
+        def rule_store_ready_without_kernel(spec):
+            rule_store_valid(spec)
+            spec["core"]["ruleStore"]["ready"] = True
+        one(self, rule_store_ready_without_kernel, "spec.core.ruleStore.ready: true requires spec.core.kernelReady: true")
+
+        def rule_store_ready_admitted_with_kernel(spec):
             rule_store_valid(spec)
             spec["core"]["kernelReady"] = True
             spec["core"]["signer"] = {"kms": True, "key": "kms-node-1", "from": "1970-01-01T00:00:00Z"}
             spec["core"]["ruleStore"]["ready"] = True
-        one(self, rule_store_ready_refused_until_upstream_fix, "pg_catalog.pg_user_mappings")
+        self.assertEqual(findings(rule_store_ready_admitted_with_kernel), [])
 
         def rule_store_deadline_over_budget(spec):
             rule_store_valid(spec)

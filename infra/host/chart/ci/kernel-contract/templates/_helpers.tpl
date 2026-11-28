@@ -85,6 +85,11 @@ both rendered values and `--set-file input=...`. */ -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- /* Feature: N51d. Refuse a raw input that mixes `forge.token` and `forge.oidc`. */ -}}
+{{- $forgeIn := dig "forge" dict $in -}}
+{{- if and (hasKey $forgeIn "token") (hasKey $forgeIn "oidc") -}}
+{{- fail "forge of the input: token and oidc are mutually exclusive" -}}
+{{- end -}}
 {{- $file -}}
 {{- end -}}
 
@@ -94,6 +99,27 @@ pod's identity: `signer.region`, or `key_service.region` of the input the values
 {{- if .Values.input -}}
 {{- if dig "key_service" "region" "" (fromJson .Values.input) -}}true{{- end -}}
 {{- else if .Values.signer.region -}}true{{- end -}}
+{{- end -}}
+
+{{- /* Feature: N51d. Whether the node authenticates to the forge via projected ServiceAccount
+JWT OIDC exchange (`forge.oidc` in values or in a raw `.Values.input` file). */ -}}
+{{- define "nexus-kernel.forge-oidc" -}}
+{{- if .Values.input -}}
+{{- if hasKey (dig "forge" dict (fromJson .Values.input)) "oidc" -}}true{{- end -}}
+{{- else -}}
+{{- $oidc := .Values.forge.oidc | default dict -}}
+{{- if or (ne (toString ($oidc.clientId | default "")) "") (ne (toString ($oidc.scope | default "")) "") (ne (toString ($oidc.tokenEndpoint | default "")) "") -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* Feature: N51d. Audience for the projected ServiceAccount token used by `forge.oidc`:
+`edge.issuer` of `.Values.input`, or `installation.issuer`. */ -}}
+{{- define "nexus-kernel.forge-oidc-audience" -}}
+{{- if .Values.input -}}
+{{- required "edge.issuer of input names the identity service for forge.oidc" (dig "edge" "issuer" "" (fromJson .Values.input)) -}}
+{{- else -}}
+{{- required "installation.issuer names the identity service for forge.oidc" .Values.installation.issuer -}}
+{{- end -}}
 {{- end -}}
 
 {{- /* The pod takes keys of its identity: for the key service itself, or for the object store

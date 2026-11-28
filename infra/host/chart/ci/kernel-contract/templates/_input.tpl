@@ -128,11 +128,58 @@ letters, digits, `.`, `-` and `_`, none empty, `.` or `..` (the SPIFFE ID specif
   "spiffe_id" $kernel
   "installation_typ" ($i.typ | default "prod")
 -}}
+{{- /* Feature: N51d. Optional OAuth 2.0 client_credentials with RFC 7523 §2.2 federated-jwt
+assertion for the forge; mutually exclusive with `secrets.forgeToken`. */ -}}
 {{- with .Values.forge -}}
+{{- $oidc := .oidc | default dict -}}
+{{- $oidcClient := toString ($oidc.clientId | default "") -}}
+{{- $oidcScope := toString ($oidc.scope | default "") -}}
+{{- $oidcEndpoint := toString ($oidc.tokenEndpoint | default "") -}}
+{{- $oidcEnabled := or (ne $oidcClient "") (ne $oidcScope "") (ne $oidcEndpoint "") -}}
+{{- $normalizedScope := "" -}}
+{{- if $oidcEnabled -}}
+{{- if not .endpoint -}}
+{{- fail "forge.oidc requires forge.endpoint" -}}
+{{- end -}}
+{{- if or (eq $oidcClient "") (regexMatch "\\s" $oidcClient) -}}
+{{- fail "forge.oidc.clientId is required and must not contain whitespace when forge.oidc is configured" -}}
+{{- end -}}
+{{- if $.Values.secrets.forgeToken -}}
+{{- fail "forge.oidc and secrets.forgeToken are mutually exclusive" -}}
+{{- end -}}
+{{- if ne $oidcScope "" -}}
+{{- $trimmedScope := trim $oidcScope -}}
+{{- if eq $trimmedScope "" -}}
+{{- fail "forge.oidc.scope must not be whitespace-only" -}}
+{{- end -}}
+{{- if not (regexMatch "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+( +[\\x21\\x23-\\x5b\\x5d-\\x7e]+)*$" $trimmedScope) -}}
+{{- fail (printf "forge.oidc.scope: invalid scope %q (space-separated RFC 6749 NQCHAR tokens only)" $oidcScope) -}}
+{{- end -}}
+{{- $scopeTokens := regexSplit " +" $trimmedScope -1 -}}
+{{- range $tok := $scopeTokens -}}
+{{- $tl := lower $tok -}}
+{{- if or (hasPrefix "kc-admin-api" $tl) (hasPrefix "realm-management" $tl) -}}
+{{- fail (printf "forge.oidc.scope: forbidden scope %s" $tok) -}}
+{{- end -}}
+{{- end -}}
+{{- $normalizedScope = join " " $scopeTokens -}}
+{{- end -}}
+{{- end -}}
 {{- if .endpoint -}}
 {{- $forge := dict "endpoint" .endpoint "name" (required "forge.name" .name) "repositories" .repositories "bundle" (printf "%s/ca.pem" (include "nexus-kernel.forge" $)) -}}
 {{- if $.Values.secrets.forgeToken -}}
 {{- $_ := set $forge "token" "/var/run/nexus/forge-token/token" -}}
+{{- end -}}
+{{- if $oidcEnabled -}}
+{{- $tokenEndpoint := $oidcEndpoint | default (printf "%s/protocol/openid-connect/token" (trimSuffix "/" (required "installation.issuer names the identity service" $i.issuer))) -}}
+{{- if not (regexMatch "^https://[^\\s@?#/]+/[^\\s@?#]+$" $tokenEndpoint) -}}
+{{- fail (printf "forge.oidc.tokenEndpoint: %s must be an https URL with a path and without userinfo, query or fragment" $tokenEndpoint) -}}
+{{- end -}}
+{{- $oidcCfg := dict "token_endpoint" $tokenEndpoint "client_id" $oidcClient "assertion_file" "/var/run/nexus/forge-oidc/token" "bundle" "/etc/nexus/edge-roots/ca.pem" -}}
+{{- if ne $normalizedScope "" -}}
+{{- $_ := set $oidcCfg "scope" $normalizedScope -}}
+{{- end -}}
+{{- $_ := set $forge "oidc" $oidcCfg -}}
 {{- end -}}
 {{- $_ := set $input "forge" $forge -}}
 {{- end -}}
@@ -164,10 +211,24 @@ required whenever `declarations.views` declares an `over: "object"` view. */ -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- /* Feature: N21b. Optional Layer-2 installation start rows merged beside declarations.authority. */ -}}
+{{- /* Feature: N21b (#298). Fail closed when `stockOnly` is non-boolean or placed on non-object views. */ -}}
+{{- if kindIs "slice" .Values.declarations.views -}}
+{{- range $v := .Values.declarations.views -}}
+{{- if and (kindIs "map" $v) (hasKey $v "stockOnly") -}}
+{{- if not (kindIs "bool" $v.stockOnly) -}}
+{{- fail "declarations.views: stockOnly must be a boolean" -}}
+{{- end -}}
+{{- if ne (toString $v.over) "object" -}}
+{{- fail "declarations.views: stockOnly requires over: \"object\"" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* Feature: N21b. Optional Layer-2 installation start and stock-view rows merged beside declarations.authority. */ -}}
 {{- with .Values.installationAuthority -}}
 {{- $starts := .start | default list -}}
-{{- if gt (len $starts) 0 -}}
+{{- $stockViews := .stockView | default list -}}
+{{- if or (gt (len $starts) 0) (gt (len $stockViews) 0) -}}
 {{- $tdPrefix := printf "spiffe://%s/" $td -}}
 {{- $streamPrefix := printf "spiffe://%s/stream/" $td -}}
 {{- range $entry := $starts -}}
@@ -191,14 +252,74 @@ required whenever `declarations.views` declares an `over: "object"` view. */ -}}
 {{- fail (printf "installationAuthority.start: %s must be a fixed non-stream subject" $subject) -}}
 {{- end -}}
 {{- end -}}
-{{- $_ := set $input "installation_authority" (dict "start" $starts) -}}
+{{- $renderedStock := list -}}
+{{- range $entry := $stockViews -}}
+{{- $subject := toString $entry.subject -}}
+{{- if eq $subject $controller -}}
+{{- fail (printf "installationAuthority.stockView: %s is the controller, which holds its seven rights only" $controller) -}}
+{{- end -}}
+{{- if eq $subject $kernel -}}
+{{- fail (printf "installationAuthority.stockView: %s is the kernel's own SPIFFE id" $kernel) -}}
+{{- end -}}
+{{- if or (not (hasPrefix $tdPrefix $subject)) (eq $subject $tdPrefix) -}}
+{{- fail (printf "installationAuthority.stockView: %s must be a SPIFFE id under trust domain %s" $subject $td) -}}
+{{- end -}}
+{{- $pathRest := trimPrefix $tdPrefix $subject -}}
+{{- range $seg := splitList "/" $pathRest -}}
+{{- if or (eq $seg "") (eq $seg ".") (eq $seg "..") -}}
+{{- fail (printf "installationAuthority.stockView: %s contains an invalid SPIFFE path segment" $subject) -}}
+{{- end -}}
+{{- end -}}
+{{- if or (contains "{stream}" $subject) (contains "*" $subject) (hasPrefix $streamPrefix (lower $subject)) -}}
+{{- fail (printf "installationAuthority.stockView: %s must be a fixed non-stream subject" $subject) -}}
+{{- end -}}
+{{- $cap := toString $entry.capability -}}
+{{- $hasStart := false -}}
+{{- range $s := $starts -}}
+{{- if and (eq (toString $s.subject) $subject) (eq (toString $s.capability) $cap) -}}
+{{- $hasStart = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $hasStart -}}
+{{- fail (printf "installationAuthority.stockView: (%s, %s) requires a matching installationAuthority.start entry" $subject $cap) -}}
+{{- end -}}
+{{- $renderedStock = append $renderedStock (dict "subject" $subject "object_type" (toString $entry.objectType) "capability" $cap) -}}
+{{- end -}}
+{{- $ia := dict "start" $starts -}}
+{{- if gt (len $renderedStock) 0 -}}
+{{- $_ := set $ia "stock_view" $renderedStock -}}
+{{- end -}}
+{{- $_ := set $input "installation_authority" $ia -}}
 {{- end -}}
 {{- end -}}
 {{- if or .Values.declarations.adapters .Values.declarations.advisor -}}
 {{- $_ := set $input "svid" $svid -}}
 {{- end -}}
-{{- $_ := required "declarations.keys is the key list of the Cell" .Values.declarations.keys -}}
-{{- $declared := list "adapters" "advisor" "agent_templates" "authority" "bindings" "capabilities" "duties" "flow" "four_eyes" "gate" "heal" "inbound" "keys" "new_runs" "obligations" "principles" "publish" "questions" "rule_sets" "rule_signatures" "tables" "views" "windows" -}}
+{{- $tk := .Values.trustKeys | default dict -}}
+{{- $tkCm := $tk.configMap | default "" -}}
+{{- $tkDigest := $tk.digest | default "" -}}
+{{- if and $tkDigest (not $tkCm) -}}
+{{- fail "trustKeys.digest requires trustKeys.configMap" -}}
+{{- end -}}
+{{- if $tkCm -}}
+{{- if hasKey .Values.declarations "keys" -}}
+{{- fail "trustKeys.configMap and declarations.keys are mutually exclusive: unset declarations.keys when using trustKeys.configMap" -}}
+{{- end -}}
+{{- if $tkDigest -}}
+{{- if not (regexMatch "^sha256:[0-9a-f]{64}$" $tkDigest) -}}
+{{- fail "trustKeys.digest must be sha256:<64 lowercase hex>" -}}
+{{- end -}}
+{{- $_ := set $input "keys" (dict "list_file" "/var/run/nexus/trust-keys/key-list.json" "digest" $tkDigest) -}}
+{{- else -}}
+{{- $_ := set $input "keys" (dict "list_file" "/var/run/nexus/trust-keys/key-list.json" "digest_file" "/var/run/nexus/trust-keys/digest") -}}
+{{- end -}}
+{{- else -}}
+{{- $declKeys := required "declarations.keys is the key list of the Cell" .Values.declarations.keys -}}
+{{- if or (not (kindIs "map" $declKeys)) (hasKey $declKeys "list_file") (hasKey $declKeys "digest_file") (not (hasKey $declKeys "list")) (not (hasKey $declKeys "digest")) -}}
+{{- fail "declarations.keys must specify inline list and digest only (use trustKeys.configMap for file-backed keys)" -}}
+{{- end -}}
+{{- end -}}
+{{- $declared := list "adapters" "advisor" "agent_templates" "authority" "bindings" "capabilities" "duties" "flow" "four_eyes" "gate" "heal" "inbound" "keys" "new_runs" "obligations" "principles" "publish" "questions" "rule_admissions" "rule_sets" "rule_signatures" "tables" "views" "windows" -}}
 {{- range $member, $value := omit .Values.declarations "calls" -}}
 {{- if or (hasKey $input $member) (has $member (list "forge" "svid" "views_key" "subject_hmac_keys" "adapter_assertion_keys" "installation_authority")) -}}
 {{- fail (printf "declarations.%s is the chart's: it comes from the values of the installation" $member) -}}

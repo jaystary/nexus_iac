@@ -40,6 +40,16 @@ forge:
   declarations: ""
   # N56b: the ConfigMap of its roots (key `ca.pem`), needed with an endpoint.
   roots: ""
+  # Feature: N51d. Optional OAuth 2.0 `client_credentials` + RFC 7523 §2.2 (`federated-jwt`)
+  # OIDC Bearer authentication to the forge; mutually exclusive with `secrets.forgeToken` and
+  # requires a dedicated `serviceAccount`. Uses a projected ServiceAccount token (`audience:
+  # installation.issuer`, `expirationSeconds: 600` *(Vorschlag)*) exchanged at `tokenEndpoint`
+  # (defaults to `<installation.issuer>/protocol/openid-connect/token`) verified against
+  # `edgeKeys.roots`.
+  oidc:
+    clientId: ""
+    scope: ""
+    tokenEndpoint: ""
 
 # What a workload of a Stream reads with `project`, `fold` and `records`: the runs of these
 # capabilities, in its own Stream only.
@@ -79,10 +89,11 @@ declarations:
 # installation each write their own list and neither replaces the other.
 installationCalls: []
 
-# Feature: N21b. Optional Layer-2 installation start rows merged beside `declarations.authority`
-# without opening `declarations.authority` to arbitrary `spiffe://` subjects.
+# Feature: N21b. Optional Layer-2 installation start and stock-view rows merged beside
+# `declarations.authority` without opening `declarations.authority` to arbitrary `spiffe://` subjects.
 installationAuthority:
   start: []
+  stockView: []
 
 # Feature: N56b. The deployment unit.
 
@@ -198,6 +209,16 @@ telemetry:
 # Empty omits the volume and mount, keeping rendered manifests identical to 0.2.2.
 modules:
   configMaps: []
+
+# Feature: N62a (#279, MED-10). Optional ConfigMap holding the decoupled Cell trust key list
+# (`key-list.json`, plus `digest` when `trustKeys.digest` is empty) reconciled independently of
+# `declarations`. Mutually exclusive with `declarations.keys`. Optional `trustKeys.digest`
+# (`sha256:<64-hex>`) pins the mounted `key-list.json` from the chart values; when omitted,
+# ConfigMap RBAC/GitOps ownership is the trust boundary for `digest`. ConfigMap updates take
+# effect on pod restart (the node loads `keys` once at startup).
+trustKeys:
+  configMap: ""
+  digest: ""
 
 # The callers the NetworkPolicy admits to the node's port, as NetworkPolicy peers
 # (`podSelector`, `namespaceSelector`, `ipBlock`); none admits none.

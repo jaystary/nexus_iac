@@ -38,6 +38,7 @@
 {{- if or (eq (len $streams) 0) (gt (len $streams) 32) }}
 {{- fail "spec.eintritt.mcp.streams must contain between 1 and 32 entries" }}
 {{- end }}
+{{- $_ := include "eintritt.checkListenerBudget" . }}
 {{- $idStreams := (.Values.spec.identity | default dict).streams | default list }}
 {{- $allMcpNames := list }}
 {{- range $s := $streams }}
@@ -78,10 +79,11 @@
 {{- $broker := $mcp.intakeBroker }}
 {{- $brokerMaxBytes := 10485760 }}
 {{- $brokerManageNs := true }}
+{{- $brokerSpiffeId := "" }}
 {{- if $broker }}
   {{- $bNs := required "spec.eintritt.mcp.intakeBroker.namespace is required" $broker.namespace }}
   {{- $ctrlNs := dig "workspaces" "controller" "namespace" "" .Values.spec }}
-  {{- $reservedNs := list "agentgateway-system" "argocd" "cert-manager" "core" "core-gateway" "default" "external-secrets" "karpenter" "kata-system" "kosten" "kube-node-lease" "kube-public" "kube-system" "observability" "spire" "zentrale" }}
+  {{- $reservedNs := list "agentgateway-system" "argocd" "cert-manager" "core" "core-gateway" "default" "external-secrets" "karpenter" "kata-system" "kosten" "kube-node-lease" "kube-public" "kube-system" "observability" "rule-store" "spire" "zentrale" }}
   {{- if or (has $bNs $reservedNs) (and $ctrlNs (eq $bNs $ctrlNs)) (hasPrefix "stream-" $bNs) (hasPrefix "adapter-" $bNs) (hasPrefix "scheduler-" $bNs) }}
   {{- fail (printf "spec.eintritt.mcp.intakeBroker.namespace %q must not target a reserved host, controller, stream-*, adapter-*, or scheduler-* namespace" $bNs) }}
   {{- end }}
@@ -98,6 +100,7 @@
   {{- if hasKey $broker "manageNamespace" }}
   {{- $brokerManageNs = $broker.manageNamespace }}
   {{- end }}
+  {{- $brokerSpiffeId = include "eintritt.intakeBrokerSpiffeId" . }}
   {{- if or (not (kindIs "map" $broker.podSelector)) (eq (len $broker.podSelector) 0) }}
   {{- fail "spec.eintritt.mcp.intakeBroker.podSelector must be a non-empty label map" }}
   {{- end }}
@@ -179,7 +182,7 @@ spec:
           - url.full
         add:
           - name: http.path_redacted
-            expression: "request.path.startsWith('/uploads/') ? '/uploads/<redacted>' : request.path"
+            expression: "request.path.matches('(?i)^/uploads/') ? '/uploads/<redacted>' : (request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') ? '<noncanonical>' : request.path)"
 {{- range $s := $streams }}
 {{- $sName := $s.name }}
 {{- $sSvc := $s.service | default "app-mcp" }}
@@ -236,7 +239,35 @@ spec:
           name: {{ $sSvc | quote }}
           namespace: {{ printf "stream-%s" $sName | quote }}
           port: {{ $sPort }}
+    - name: cli-risk1
+      matches:
+        - path:
+            type: Exact
+            value: /v1/cli/risk1/beginnen
+          method: POST
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: {{ $sSvc | quote }}
+          namespace: {{ printf "stream-%s" $sName | quote }}
+          port: {{ $sPort }}
 {{- if $broker }}
+    - name: uploads-api
+      matches:
+        - path:
+            type: PathPrefix
+            value: /v1/uploads/
+          method: POST
+        - path:
+            type: PathPrefix
+            value: /v1/uploads/
+          method: GET
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: {{ $broker.service | quote }}
+          namespace: {{ $broker.namespace | quote }}
+          port: {{ int $broker.port }}
     - name: uploads
       matches:
         - path:
@@ -272,7 +303,7 @@ spec:
     transformation:
       {{- if $broker }}
       conditional:
-        - condition: "request.path.startsWith('/uploads/')"
+        - condition: "request.path.matches('(?i)(^/uploads/|//|(^|/)([.]|%2e){1,2}(/|$))')"
           policy:
             request:
               set:
@@ -317,6 +348,7 @@ spec:
                 - x-forwarded-preferred-username
                 - x-forwarded-client-cert
                 - x-forwarded-access-token
+                - cookie
                 - upgrade
       {{- else }}
       request:
@@ -338,12 +370,13 @@ spec:
           - x-forwarded-preferred-username
           - x-forwarded-client-cert
           - x-forwarded-access-token
+          - cookie
           - upgrade
       {{- end }}
 ---
-# Fail-closed Gateway-level authorization (and FailClosed request buffer ceiling when uploads are enabled):
-# if a route-level policy is ever missing or rejected, every path other than the two RFC 9728 GET endpoints
-# and non-Upgrade single-segment POST /uploads/<ticket> fails closed (403) while keeping the <= 10 MiB cap active.
+# Fail-closed Gateway-level authorization (Override on authorization ONLY so route-level upload buffer overrides the
+# default-inheritance listener buffer below): if a route-level policy is ever missing or rejected, every path other
+# than the two RFC 9728 GET endpoints and non-Upgrade single-segment canonical POST /uploads/<ticket> fails closed (403).
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -367,16 +400,36 @@ spec:
       policy:
         matchExpressions:
           {{- if $broker }}
-          - "(request.method == 'GET' && (request.path == '/.well-known/oauth-protected-resource' || request.path == '/.well-known/oauth-protected-resource/mcp')) || (request.method == 'POST' && !('upgrade' in request.headers) && request.path.matches('^/uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')) || (has(jwt.sub) && has(jwt.iss))"
+          - "!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') && ((request.method == 'GET' && (request.path == '/.well-known/oauth-protected-resource' || request.path == '/.well-known/oauth-protected-resource/mcp')) || (request.method == 'POST' && !('upgrade' in request.headers) && request.path.matches('^/uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')) || (has(jwt.sub) && has(jwt.iss)))"
           {{- else }}
-          - "(request.method == 'GET' && (request.path == '/.well-known/oauth-protected-resource' || request.path == '/.well-known/oauth-protected-resource/mcp')) || (has(jwt.sub) && has(jwt.iss))"
+          - "!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') && ((request.method == 'GET' && (request.path == '/.well-known/oauth-protected-resource' || request.path == '/.well-known/oauth-protected-resource/mcp')) || (has(jwt.sub) && has(jwt.iss)))"
           {{- end }}
-    {{- if $broker }}
+{{- if $broker }}
+---
+# Default-inheritance 10 MiB FailClosed listener buffer on mcp-{{ $sName }} (no Override): keeps the 10 MiB ceiling active
+# if a route-level upload policy is missing while letting entry-mcp-{{ $sName }}-uploads narrow POST /uploads/* to maxRequestBytes
+# without capping /mcp, /v1/cli/risk1/beginnen, or /v1/uploads/*.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "%s-buffer" $routeName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ $listenerName | quote }}
+  traffic:
     buffer:
       request:
-        maxBytes: {{ $brokerMaxBytes }}
+        maxBytes: 10485760
         failureMode: FailClosed
-    {{- end }}
+{{- end }}
 ---
 # RFC 9728 section 3.3 root metadata: resource = https://<stream>-mcp.<appDomain>[:<port>] (no /mcp suffix).
 apiVersion: agentgateway.dev/v1alpha1
@@ -430,7 +483,8 @@ spec:
           value: "'no-store'"
       body: {{ $prmMcpBody | quote }}
 ---
-# Strict JWT validation with Keycloak private-CA remote JWKS + RFC 9728 401 challenge + selected-backend Bearer forwarding.
+# Strict JWT validation with Keycloak private-CA remote JWKS + RFC 9728 401 challenge + selected-backend Bearer forwarding
+# for both /mcp and constrained CLI Risk-1 POST /v1/cli/risk1/beginnen on app-mcp.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -446,6 +500,10 @@ spec:
       kind: HTTPRoute
       name: {{ $routeName | quote }}
       sectionName: mcp
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $routeName | quote }}
+      sectionName: cli-risk1
   traffic:
     jwtAuthentication:
       mode: Strict
@@ -482,8 +540,67 @@ spec:
       passthrough: {}
 {{- if $broker }}
 ---
+# Strict JWT validation + Bearer passthrough (+ optional SPIFFE TLS) for MCP/CLI /v1/uploads/* against the Non-Stream Intake Broker.
+# Stage-2 wire contract: reuses the Stream's MCP resource audience; the intake broker enforces aud, iss, sub, Stream binding,
+# and nexus:upload scope (dedicated upload audience / token exchange is a post-Stage-2 hardening follow-up).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "%s-uploads-api" $routeName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $routeName | quote }}
+      sectionName: uploads-api
+  traffic:
+    jwtAuthentication:
+      mode: Strict
+      providers:
+        - issuer: {{ $issuer | quote }}
+          audiences:
+            - {{ $mcpResource | quote }}
+          validation:
+            requiredClaims:
+              - exp
+              - aud
+              - sub
+          jwks:
+            remote:
+              backendRef:
+                group: agentgateway.dev
+                kind: AgentgatewayBackend
+                name: entry-identity-jwks
+              jwksPath: {{ $jwksPath | quote }}
+              cacheDuration: {{ $jwksCache | quote }}
+      mcp:
+        resourceMetadata:
+          resource: {{ $mcpResource | quote }}
+          authorization_servers:
+            - {{ $issuer | quote }}
+          scopes_supported:
+            - "nexus:mcp:read"
+            - "nexus:mcp:draft"
+            - "nexus:upload"
+          bearer_methods_supported:
+            - "header"
+  backend:
+    auth:
+      passthrough: {}
+    {{- if $brokerSpiffeId }}
+    tls:
+      certificateSource: SPIFFE
+      verifySubjectAltNames:
+        - {{ $brokerSpiffeId | quote }}
+    {{- end }}
+---
 # Ticketed upload route (defense-in-depth alongside listener-level headers + fail-closed buffer): strip ambient credentials
-# (credentials: "omit") and enforce <= 10 MiB FailClosed body ceiling.
+# (credentials: "omit"), enforce <= 10 MiB FailClosed body ceiling, and originate SPIFFE TLS when spiffePath is configured.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -510,9 +627,231 @@ spec:
       request:
         maxBytes: {{ $brokerMaxBytes }}
         failureMode: FailClosed
+  {{- if $brokerSpiffeId }}
+  backend:
+    tls:
+      certificateSource: SPIFFE
+      verifySubjectAltNames:
+        - {{ $brokerSpiffeId | quote }}
+  {{- end }}
+---
+# Same-origin First-Party Werkbank ticketed upload route on https://{{ $sName }}.{{ $appDomain }} (SPEC 4.4):
+# routes ONLY credential-stripped POST /uploads/<ticket> directly to the Non-Stream Intake Broker bypassing apps-login;
+# /v1/uploads/* stays on stream-{{ $sName }}/HTTPRoute/apps-login -> apps-login -> BFF so __Host-ws_app session auth is never bypassed.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ printf "entry-apps-uploads-%s" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    {{ printf "%s/stream" $.Values.installation.labelPrefix | quote }}: {{ $sName | quote }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ printf "apps-%s" $sName | quote }}
+  hostnames:
+    - {{ printf "%s.%s" $sName $appDomain | quote }}
+  rules:
+    - name: uploads
+      matches:
+        - path:
+            type: PathPrefix
+            value: /uploads/
+          method: POST
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: {{ $broker.service | quote }}
+          namespace: {{ $broker.namespace | quote }}
+          port: {{ int $broker.port }}
+---
+# PreRouting header sanitization on exact-hostname apps-{{ $sName }} listener: strips spoofed identity/forwarding headers
+# across all paths while keeping Cookie for apps-login, and strips Cookie/Authorization/Proxy-Authorization/Upgrade on /uploads/.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-%s-headers" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ printf "apps-%s" $sName | quote }}
+  traffic:
+    phase: PreRouting
+    transformation:
+      conditional:
+        - condition: "request.path.matches('(?i)(^/uploads/|//|(^|/)([.]|%2e){1,2}(/|$))')"
+          policy:
+            request:
+              set:
+                - name: x-forwarded-for
+                  value: "string(source.address)"
+                - name: x-forwarded-host
+                  value: "request.host"
+                - name: x-forwarded-proto
+                  value: '"https"'
+              remove:
+                - forwarded
+                - x-forwarded-uri
+                - x-forwarded-port
+                - x-real-ip
+                - x-forwarded-user
+                - x-forwarded-groups
+                - x-forwarded-email
+                - x-forwarded-preferred-username
+                - x-forwarded-client-cert
+                - x-forwarded-access-token
+                - authorization
+                - proxy-authorization
+                - cookie
+                - upgrade
+        - policy:
+            request:
+              set:
+                - name: x-forwarded-for
+                  value: "string(source.address)"
+                - name: x-forwarded-host
+                  value: "request.host"
+                - name: x-forwarded-proto
+                  value: '"https"'
+              remove:
+                - forwarded
+                - x-forwarded-uri
+                - x-forwarded-port
+                - x-real-ip
+                - x-forwarded-user
+                - x-forwarded-groups
+                - x-forwarded-email
+                - x-forwarded-preferred-username
+                - x-forwarded-client-cert
+                - x-forwarded-access-token
+---
+# Fail-closed Gateway-level /uploads/ guard on apps-{{ $sName }} (Override on authorization ONLY so route-level
+# entry-apps-uploads-{{ $sName }}-policy can narrow POST /uploads/* below 10 MiB via maxRequestBytes): rejects non-canonical
+# // or dot-segment paths, GET /uploads/*, case variants, nested paths, and Upgrade smuggling (403) before apps-login.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-%s-fail-closed" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ printf "apps-%s" $sName | quote }}
+  strategy:
+    inheritance: Override
+  traffic:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+          - "!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') && (!request.path.matches('(?i)^/uploads/') || (request.method == 'POST' && !('upgrade' in request.headers) && request.path.matches('^/uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')))"
+---
+# Default-inheritance 10 MiB FailClosed listener buffer on apps-{{ $sName }} (no Override): keeps the 10 MiB ceiling active
+# if the upload route policy is missing while letting entry-apps-uploads-{{ $sName }}-policy enforce smaller maxRequestBytes
+# solely on POST /uploads/* without capping Werkbank apps-login traffic.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-%s-buffer" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ printf "apps-%s" $sName | quote }}
+  traffic:
+    buffer:
+      request:
+        maxBytes: 10485760
+        failureMode: FailClosed
+---
+# Route-level defense-in-depth policy for same-origin Werkbank POST /uploads/<ticket> on apps-{{ $sName }}.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-uploads-%s-policy" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ printf "entry-apps-uploads-%s" $sName | quote }}
+      sectionName: uploads
+  traffic:
+    headerModifiers:
+      request:
+        remove:
+          - authorization
+          - proxy-authorization
+          - cookie
+    buffer:
+      request:
+        maxBytes: {{ $brokerMaxBytes }}
+        failureMode: FailClosed
+  {{- if $brokerSpiffeId }}
+  backend:
+    tls:
+      certificateSource: SPIFFE
+      verifySubjectAltNames:
+        - {{ $brokerSpiffeId | quote }}
+  {{- end }}
 {{- end }}
 {{- end }}
 {{- if $broker }}
+---
+# Belt-and-suspenders guard on wildcard apps (*.{{ $appDomain }}) listener alongside 421 Misdirected Request:
+# denies non-canonical // or dot-segment paths and the /uploads/ prefix (case-insensitively) before they could ever reach
+# apps-login oauth2-proxy on any non-MCP or coalesced connection (while leaving nested paths like /media/uploads/* unaffected).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: entry-apps-wildcard-fail-closed
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: apps
+  strategy:
+    inheritance: Override
+  traffic:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+          - "!request.path.matches('(?i)(^/uploads/|//|(^|/)([.]|%2e){1,2}(/|$))')"
 {{- if $brokerManageNs }}
 ---
 apiVersion: v1

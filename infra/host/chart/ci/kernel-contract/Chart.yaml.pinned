@@ -5,4 +5,4 @@ apiVersion: v2
 name: nexus-kernel
 description: The kernel of one installation with the workspace layer, for one Factory.
 type: application
-version: 0.2.7
+version: 0.2.14

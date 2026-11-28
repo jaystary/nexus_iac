@@ -67689,6 +67689,7 @@ spec:
         - x-forwarded-email
         - x-forwarded-preferred-username
         - x-forwarded-client-cert
+        - x-forwarded-access-token
         set:
         - name: x-forwarded-for
           value: string(source.address)

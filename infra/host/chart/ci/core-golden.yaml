@@ -68620,6 +68620,7 @@ spec:
         - x-forwarded-email
         - x-forwarded-preferred-username
         - x-forwarded-client-cert
+        - x-forwarded-access-token
         set:
         - name: x-forwarded-for
           value: string(source.address)
@@ -68853,18 +68854,6 @@ spec:
                 name: authority-no-grant
                 regel: evidenz.befugnis.principle == 0 && (evidenz.befugnis.grant
                   == 0 || evidenz.code.approved >= 2)
-          keys:
-            digest: sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4
-            list:
-              keys:
-              - from: "1970-01-01T00:00:00Z"
-                id: node-1
-                kinds:
-                - gate
-                - checkpoint
-                - report
-                public: 22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add
-                scheme: ed25519
           publish:
             chain: authority/blobs
             max: 786423
@@ -68968,10 +68957,14 @@ spec:
           declarations: nordwind/declarations
           endpoint: forgejo.zentrale.svc.cluster.local:8444
           name: forgejo.zentrale.svc.cluster.local
+          oidc:
+            clientId: ""
+            scope: ""
+            tokenEndpoint: ""
           repositories:
           - nordwind/declarations
           roots: kern-forge-roots
-        image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/kernel-node@sha256:b7bee7847522cb66599a1244c811ed952c0f8f4849961d1051a7d1d8ce7d79d5
+        image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/kernel-node@sha256:625f19b7acfaeb669b653057e9901db0eb4e0fe382e5c597468d60f2344745fe
         imagePullPolicy: IfNotPresent
         input: ""
         installation:
@@ -68991,6 +68984,7 @@ spec:
             workspace-storage: gib-h
         installationAuthority:
           start: []
+          stockView: []
         installationCalls: []
         migration:
           deadlineSeconds: 300
@@ -69051,6 +69045,9 @@ spec:
           nodeTaintsPolicy: Honor
           topologyKey: kubernetes.io/hostname
           whenUnsatisfiable: DoNotSchedule
+        trustKeys:
+          configMap: nexus-kernel-trust-keys
+          digest: ""
     path: .
     repoURL: oci://999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/charts/nexus-kernel
     targetRevision: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

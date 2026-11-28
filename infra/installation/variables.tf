@@ -261,10 +261,12 @@ variable "core" {
       digest  = string
     }))
     schedulers = optional(list(object({
-      name              = string
-      lifecycle         = optional(string)
-      bindings          = list(string)
-      startCapabilities = list(string)
+      name                = string
+      lifecycle           = optional(string)
+      bindings            = list(string)
+      readBindings        = optional(list(string))
+      startCapabilities   = list(string)
+      projectCapabilities = optional(list(string))
       adapters = list(object({
         name = string
         port = number
@@ -326,9 +328,19 @@ variable "core" {
         length(s.bindings) >= 1 && length(s.bindings) <= 16 &&
         length(distinct(s.bindings)) == length(s.bindings) &&
         alltrue([for b in s.bindings : b != null && can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", b))]) &&
+        (s.readBindings == null || (
+          length(s.readBindings) <= 16 &&
+          length(distinct(s.readBindings)) == length(s.readBindings) &&
+          alltrue([for b in s.readBindings : b != null && can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", b))])
+        )) &&
         length(s.startCapabilities) >= 1 && length(s.startCapabilities) <= 16 &&
         length(distinct(s.startCapabilities)) == length(s.startCapabilities) &&
         alltrue([for c in s.startCapabilities : c != null && can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", c))]) &&
+        (s.projectCapabilities == null || (
+          length(s.projectCapabilities) <= 16 &&
+          length(distinct(s.projectCapabilities)) == length(s.projectCapabilities) &&
+          alltrue([for c in s.projectCapabilities : c != null && can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", c))])
+        )) &&
         length(s.adapters) >= 1 && length(s.adapters) <= 32 &&
         length(distinct([for sa in s.adapters : sa.name])) == length(s.adapters) &&
         alltrue([for sa in s.adapters :

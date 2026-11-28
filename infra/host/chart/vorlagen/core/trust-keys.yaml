@@ -2,10 +2,10 @@
      Reconciled directly by Application/host (wave -2) with zero dependency on git.declarationRepo or
      $declaration/kernel/enterprise.generated.yaml, and protected by ValidatingAdmissionPolicy/nexus-kernel-trust-keys-owner
      (wave -1) so no other Application in AppProject/default or non-host writer can overwrite or delete it.
-     Inactive for kernel-node runtime reads on pinned nexus-kernel 0.2.7 (which still reads declarations.keys);
-     runtime mounting activates in the follow-up kernel pin PR once trustKeys.configMap (mutually exclusive with
-     declarations.keys) lands in kernel-contract. Shares kern.keyListJson with ConfigMap/<controllerNs>/nexus-cell-key-list
-     and Application/kernel; host.yaml holds back rendering in Pass 1 until <<rueck:kernSignerPublicKey>> resolves. */ -}}
+     Mounted read-only by nexus-kernel (>= 0.2.13) via trustKeys.configMap: nexus-kernel-trust-keys (mutually exclusive
+     with declarations.keys, with trustKeys.digest: "" so ConfigMap data.digest is authoritative under VAP ownership).
+     Shares kern.keyListJson with ConfigMap/<controllerNs>/nexus-cell-key-list; host.yaml holds back rendering in Pass 1
+     until <<rueck:kernSignerPublicKey>> resolves. */ -}}
 {{- if .Values.spec.core }}
 {{- $keyListJson := include "kern.keyListJson" . }}
 apiVersion: v1

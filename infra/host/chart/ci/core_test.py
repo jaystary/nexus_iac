@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline verification of dual standalone vs spec.core host chart renders, multi-source Application/kernel
-enterprise layering against pinned nexus_v2@125cc96 kernel/deploy (chart 0.2.7), and core-enabled Zentrale DB role hooks
+enterprise layering against pinned nexus_v2@97f577f kernel/deploy (chart 0.2.14), and core-enabled Zentrale DB role hooks
 (SPEC 4.11, 6.10, 6.11, Issues #13, #45, #46).
 
 Verifies that:
@@ -10,16 +10,17 @@ Verifies that:
   with ignoreMissingValueFiles: true, valueFiles: [$declaration/kernel/enterprise.generated.yaml] beneath
   valuesObject; defence-in-depth pins input="", edgeKeys.otherOrigin=false, imagePullPolicy=IfNotPresent,
   shutdown={preStopSeconds:5, drainMs:20000}, installation.{typ,clockMode}, secrets.{subjectHmacKeys,adapterAssertionKeys},
-  egress.advisor=[]; forge.declarations in forge.repositories; required declarations.publish;
-  installation-owned declarations.gate; zero declarations.calls; installationCalls; KMS Pod Identity signing &
-  declared keyList), renewable ConfigMap/metrics-ca, and coreEnabled=true on Application/observability;
+  egress.advisor=[]; forge.declarations in forge.repositories; empty forge.oidc; trustKeys.configMap; required
+  declarations.publish; installation-owned declarations.gate; zero declarations.calls or declarations.keys;
+  installationCalls; installationAuthority.{start,stockView}; KMS Pod Identity signing & declared keyList),
+  renewable ConfigMap/metrics-ca, and coreEnabled=true on Application/observability;
 - AppProject/default in infra/cell-addons/host.tf admits BOTH git.declarationRepo and OCI nexus-kernel;
 - cross-rendering Application/kernel valuesObject layered on top of a realistic kernel/enterprise.generated.yaml
-  fixture against the pinned nexus_v2@125cc96 kernel/deploy 0.2.7 chart (verified by PIN.json SHA-256) passes real
+  fixture against the pinned nexus_v2@97f577f kernel/deploy 0.2.14 chart (verified by PIN.json SHA-256) passes real
   helm lint and helm template with zero member collision, preserves built-in + enterprise declarations.calls +
   installation installationCalls in exact order, renders authority_repository and svid (only when adapters/advisor non-empty),
   defeats hostile overrides (including Layer-2 modules.configMaps, installation.{typ,clockMode}, secrets, egress.advisor),
-  and enforces 0.2.7 closed declarations/resources/modules schemas and input-vs-installation guards;
+  and enforces 0.2.14 closed declarations/resources/modules/trustKeys schemas and input-vs-installation guards;
 - schema and template guards refuse invalid signers, bad call rights, controller SPIFFE IDs, bad {stream}
   patterns, invalid Gate digests, missing declarationRepo, and removed spec.core.rotation;
 - infra/zentrale with coreEnabled=true passes access_check.py alongside core-golden.yaml;
@@ -101,10 +102,11 @@ ENTERPRISE_OWNED_KERNEL_PATHS = frozenset({
     ("declarations", "adapters"),
     ("declarations", "views"),
 })
-# Optional kernel-node declarations in the closed 24-member declarations allow-list of nexus_v2@125cc96 kernel/deploy
-# 0.2.7 that neither the host chart nor W2 enterprise generation emits yet: kept absent from valuesObject (passing
-# empty {} or [] crashes kernel-node startup for structured declarations) and refused in kernel/enterprise.generated.yaml
-# at PR time by workspace-controller check's fail-closed allow-list.
+# Optional or mutually-exclusive kernel-node declarations in the closed 25-member declarations allow-list of
+# nexus_v2@97f577f kernel/deploy 0.2.14 that neither the host chart nor W2 enterprise generation emits: kept absent
+# from valuesObject (declarations.keys is mutually exclusive with trustKeys.configMap, and passing empty {} or []
+# crashes kernel-node startup for structured declarations) and refused in kernel/enterprise.generated.yaml at PR time
+# by workspace-controller check's fail-closed allow-list (and by _input.tpl for declarations.keys).
 KERNEL_OPTIONAL_DECLARED_PATHS = frozenset({
     ("declarations", "advisor"),
     ("declarations", "agent_templates"),
@@ -112,10 +114,12 @@ KERNEL_OPTIONAL_DECLARED_PATHS = frozenset({
     ("declarations", "four_eyes"),
     ("declarations", "heal"),
     ("declarations", "inbound"),
+    ("declarations", "keys"),
     ("declarations", "new_runs"),
     ("declarations", "obligations"),
     ("declarations", "principles"),
     ("declarations", "questions"),
+    ("declarations", "rule_admissions"),
     ("declarations", "tables"),
     ("declarations", "windows"),
 })
@@ -126,11 +130,10 @@ UNWRITTEN_KERNEL_PATHS = ENTERPRISE_OWNED_KERNEL_PATHS | KERNEL_OPTIONAL_DECLARE
 ATOMIC_PINNED_KERNEL_PATHS = frozenset({
     ("affinity",),
 })
-# Open object nodes in nexus_v2@125cc96 kernel/deploy 0.2.7 values.schema.json (declarations, resources, and modules are
-# closed; only dynamic usageKinds, nodeSelector label maps, and kernel-validated gate/keys maps remain open objects).
+# Open object nodes in nexus_v2@97f577f kernel/deploy 0.2.14 values.schema.json (declarations, resources, and modules are
+# closed; only dynamic usageKinds, nodeSelector label maps, and kernel-validated gate map remain open objects).
 KNOWN_OPEN_KERNEL_SCHEMA_OBJECTS = frozenset({
     ("declarations", "gate"),
-    ("declarations", "keys"),
     ("installation", "usageKinds"),
     ("nodeSelector",),
 })
@@ -257,8 +260,10 @@ def audit_values_object_against_kernel_schema(
         elif not isinstance(vals.get("installationAuthority"), dict) or not vals["installationAuthority"].get("start"):
             findings.append("active-scheduler top-level installationAuthority.start must be non-empty in valuesObject")
     elif schema_has_inst_auth:
-        if vals.get("installationAuthority") != {"start": []}:
-            findings.append("inactive-scheduler top-level installationAuthority must be pinned to {start: []} in valuesObject")
+        schema_has_stock = "stockView" in ((schema.get("properties") or {}).get("installationAuthority", {}).get("properties") or {})
+        want_empty_ia = {"start": [], "stockView": []} if schema_has_stock else {"start": []}
+        if vals.get("installationAuthority") != want_empty_ia:
+            findings.append(f"inactive-scheduler top-level installationAuthority must be pinned to {want_empty_ia} in valuesObject")
     elif "installationAuthority" in vals:
         findings.append("pre-N21b top-level installationAuthority must NOT be present in valuesObject")
     if expect_clock_mode is True:
@@ -608,7 +613,7 @@ class CoreHostChartTest(unittest.TestCase):
         sa = self.core_by_id[("ServiceAccount", "core", "nexus-kernel-node")]
         self.assertIs(sa["automountServiceAccountToken"], False)
 
-        # Multi-source Application/kernel (Issue #46, W2 SPEC.md 8.4, nexus_v2@125cc96 chart 0.2.7).
+        # Multi-source Application/kernel (Issue #46, W2 SPEC.md 8.4, nexus_v2@97f577f chart 0.2.14).
         app = self.core_by_id[("Application", "argocd", "kernel")]
         self.assertEqual(app["spec"]["project"], "default")
         self.assertNotIn("source", app["spec"])
@@ -657,7 +662,7 @@ class CoreHostChartTest(unittest.TestCase):
         pin_image_digest = pin_doc["imageDigest"]
         pin_chart_version = yaml.safe_load((KERNEL_CONTRACT_DIR / "Chart.yaml.pinned").read_text(encoding="utf-8"))["version"]
         pin_image_tag = f"{pin_chart_version}-{pin_commit[:7]}"
-        self.assertEqual(pin_chart_version, "0.2.7")
+        self.assertEqual(pin_chart_version, "0.2.14")
         core_values_doc = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
         harbor_doc = yaml.safe_load((ROOT / "infra/installationen/harbor.yaml").read_text(encoding="utf-8"))
         self.assertEqual(core_values_doc["spec"]["core"]["kernelChart"]["commit"], pin_commit)
@@ -694,9 +699,11 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual(vals["installation"]["clockMode"], "system")
         self.assertNotIn("streams", vals)
 
-        # nexus_v2@125cc96 forge.declarations (authority_repository) + required declarations.publish + declarations.gate.
+        # nexus_v2@97f577f forge.declarations + pinned empty forge.oidc + installationAuthority.stockView + gate/publish.
         self.assertEqual(vals["forge"]["repositories"], ["nordwind/declarations"])
         self.assertEqual(vals["forge"]["declarations"], "nordwind/declarations")
+        self.assertEqual(vals["forge"]["oidc"], {"clientId": "", "scope": "", "tokenEndpoint": ""})
+        self.assertEqual(vals["installationAuthority"], {"start": [], "stockView": []})
         self.assertIn(vals["forge"]["declarations"], vals["forge"]["repositories"])
         self.assertEqual(
             vals["declarations"]["publish"],
@@ -720,7 +727,7 @@ class CoreHostChartTest(unittest.TestCase):
         # Zero declarations.calls in valuesObject (sole writer: kernel/enterprise.generated.yaml); installationCalls and installationAuthority pinned.
         self.assertNotIn("calls", vals["declarations"])
         self.assertEqual(vals["installationCalls"], [])
-        self.assertEqual(vals["installationAuthority"], {"start": []})
+        self.assertEqual(vals["installationAuthority"], {"start": [], "stockView": []})
 
         # EKS Pod Identity + AWS KMS Ed25519 contract with ZERO static keys.
         self.assertEqual(vals["serviceAccount"], "nexus-kernel-node")
@@ -754,32 +761,29 @@ class CoreHostChartTest(unittest.TestCase):
             }],
         )
 
-        kl = vals["declarations"]["keys"]
-        self.assertIsInstance(kl["list"], dict)
-        self.assertIn("keys", kl["list"])
+        # Issue #136 / NC-0b: decoupled ConfigMap/core/nexus-kernel-trust-keys reconciled directly by Application/host
+        # carries byte-identical key-list.json and digest outside Application/kernel / enterprise.generated.yaml, mounted
+        # via trustKeys.configMap (mutually exclusive with declarations.keys) and protected by VAP nexus-kernel-trust-keys-owner.
+        self.assertEqual(vals["trustKeys"], {"configMap": "nexus-kernel-trust-keys", "digest": ""})
+        self.assertNotIn("keys", vals["declarations"])
         self.assertFalse(str(vals["signer"]["key"]).startswith("example-"))
-        for key_entry in kl["list"]["keys"]:
+        trust_cm = self.core_by_id[("ConfigMap", "core", "nexus-kernel-trust-keys")]
+        self.assertEqual(trust_cm["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "-2")
+        kl_cm = self.core_by_id[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]
+        raw_json = kl_cm["data"]["key-list.json"]
+        self.assertEqual(trust_cm["data"]["key-list.json"], raw_json)
+        kl_list = json.loads(raw_json)
+        self.assertIsInstance(kl_list, dict)
+        self.assertIn("keys", kl_list)
+        for key_entry in kl_list["keys"]:
             self.assertFalse(str(key_entry["id"]).startswith("example-"))
-        k0 = kl["list"]["keys"][0]
+        k0 = kl_list["keys"][0]
         self.assertEqual(k0["id"], "node-1")
         self.assertEqual(k0["scheme"], "ed25519")
         self.assertEqual(k0["public"], "22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add")
         self.assertEqual(k0["kinds"], ["gate", "checkpoint", "report"])
-
-        kl_cm = self.core_by_id[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]
-        raw_json = kl_cm["data"]["key-list.json"]
-        self.assertEqual(json.loads(raw_json), kl["list"])
-        self.assertEqual("sha256:" + hashlib.sha256(raw_json.encode("utf-8")).hexdigest(), kl["digest"])
-        self.assertEqual(kl["digest"], "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4")
-
-        # Issue #136: decoupled ConfigMap/core/nexus-kernel-trust-keys reconciled directly by Application/host
-        # carries byte-identical key-list.json and digest outside Application/kernel / enterprise.generated.yaml, protected
-        # by ValidatingAdmissionPolicy/nexus-kernel-trust-keys-owner (restricting mutations strictly to Application/host).
-        trust_cm = self.core_by_id[("ConfigMap", "core", "nexus-kernel-trust-keys")]
-        self.assertEqual(trust_cm["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "-2")
-        self.assertEqual(trust_cm["data"]["key-list.json"], raw_json)
-        self.assertEqual(trust_cm["data"]["digest"], kl["digest"])
-        self.assertNotIn("trustKeys", vals)
+        self.assertEqual("sha256:" + hashlib.sha256(raw_json.encode("utf-8")).hexdigest(), trust_cm["data"]["digest"])
+        self.assertEqual(trust_cm["data"]["digest"], "sha256:145e329db0d47e16b6903afbb9cc4b872f26f4f80a79e35885f9bdc56a1ad1a4")
         trust_vap = self.core_by_id[("ValidatingAdmissionPolicy", None, "nexus-kernel-trust-keys-owner")]
         self.assertEqual(trust_vap["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "-1")
         self.assertIn("host:/ConfigMap:core/nexus-kernel-trust-keys", trust_vap["spec"]["validations"][0]["expression"])
@@ -820,16 +824,16 @@ class CoreHostChartTest(unittest.TestCase):
         kernel_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
         kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
 
-        # Verify 0.2.7 closed declarations (exact 24-member partition), resources, and modules.
+        # Verify 0.2.14 closed declarations (exact 25-member partition), resources, and modules.
         _, open_objects = walk_kernel_schema_members(kernel_schema, kernel_defaults)
         self.assertEqual(open_objects, KNOWN_OPEN_KERNEL_SCHEMA_OBJECTS)
         self.assertNotIn(("declarations",), open_objects)
         self.assertNotIn(("resources",), open_objects)
         self.assertNotIn(("modules",), open_objects)
         decl_props = {("declarations", k) for k in kernel_schema["properties"]["declarations"]["properties"]}
-        pinned_decl = {("declarations", "keys"), ("declarations", "gate"), ("declarations", "publish")}
+        pinned_decl = {("declarations", "gate"), ("declarations", "publish")}
         enterprise_decl = {p for p in ENTERPRISE_OWNED_KERNEL_PATHS if p[0] == "declarations"}
-        self.assertEqual(len(decl_props), 24)
+        self.assertEqual(len(decl_props), 25)
         self.assertEqual(pinned_decl & enterprise_decl, set())
         self.assertEqual(pinned_decl & KERNEL_OPTIONAL_DECLARED_PATHS, set())
         self.assertEqual(enterprise_decl & KERNEL_OPTIONAL_DECLARED_PATHS, set())
@@ -878,10 +882,10 @@ class CoreHostChartTest(unittest.TestCase):
             )
 
     def test_cross_render_against_pinned_nexus_v2_chart_bootstrap_layered_and_hostile(self):
-        """Cross-render Application/kernel valuesObject against pinned nexus_v2@125cc96 kernel/deploy 0.2.7 with real
+        """Cross-render Application/kernel valuesObject against pinned nexus_v2@97f577f kernel/deploy 0.2.14 with real
         helm lint + helm template across (1) empty bootstrap (no enterprise.generated.yaml), (2) realistic W2
         enterprise.generated.yaml layered beneath valuesObject with publish/operatorCalls/gate, (3) hostile
-        enterprise.generated.yaml defence-in-depth overrides, and (4) 0.2.7 closed declarations/resources/modules and
+        enterprise.generated.yaml defence-in-depth overrides, and (4) 0.2.14 closed declarations/resources/modules and
         input-vs-installation schema/template refusal guards (Issue #46 AC 4)."""
         helm = helm_bin()
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
@@ -889,9 +893,9 @@ class CoreHostChartTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="nexus-kernel-cross-") as tmp:
             chart_dir, pin = materialize_pinned_kernel_chart(tmp)
             self.assertEqual(pin["repo"], "nexus_v2")
-            self.assertEqual(pin["commit"], "125cc96f59bee5de85b8e44efd4a72818e8a12da")
-            self.assertEqual(pin["imageDigest"], "sha256:b7bee7847522cb66599a1244c811ed952c0f8f4849961d1051a7d1d8ce7d79d5")
-            self.assertEqual(yaml.safe_load((chart_dir / "Chart.yaml").read_text(encoding="utf-8"))["version"], "0.2.7")
+            self.assertEqual(pin["commit"], "97f577fdbbb17818870edf75aaeac2918cd1a103")
+            self.assertEqual(pin["imageDigest"], "sha256:625f19b7acfaeb669b653057e9901db0eb4e0fe382e5c597468d60f2344745fe")
+            self.assertEqual(yaml.safe_load((chart_dir / "Chart.yaml").read_text(encoding="utf-8"))["version"], "0.2.14")
 
             # 1. Bootstrap (no enterprise.generated.yaml): core-golden.yaml AND harbor.yaml Pass-2 valuesObject alone.
             bootstrap_vals = kernel_values(self.core_by_id[("Application", "argocd", "kernel")])
@@ -902,10 +906,22 @@ class CoreHostChartTest(unittest.TestCase):
             boot_dep_spec = boot_docs[("Deployment", None, "t-node")]["spec"]["template"]["spec"]
             self.assertNotIn("modules", [v["name"] for v in boot_dep_spec.get("volumes") or []])
             self.assertNotIn("/var/run/nexus/modules", [m["mountPath"] for m in boot_dep_spec["containers"][0].get("volumeMounts") or []])
+            self.assertIn(
+                {"name": "trust-keys", "configMap": {"name": "nexus-kernel-trust-keys", "optional": False}},
+                boot_dep_spec.get("volumes") or [],
+            )
+            self.assertIn(
+                {"name": "trust-keys", "mountPath": "/var/run/nexus/trust-keys", "readOnly": True},
+                boot_dep_spec["containers"][0].get("volumeMounts") or [],
+            )
             boot_mig_spec = boot_docs[("Job", None, "t-migrate")]["spec"]["template"]["spec"]
             self.assertNotIn("modules", [v["name"] for v in boot_mig_spec.get("volumes") or []])
             boot_input_raw = boot_docs[("ConfigMap", None, "t-input")]["data"]["input.json"]
             boot_input = json.loads(boot_input_raw)
+            self.assertEqual(
+                boot_input["keys"],
+                {"list_file": "/var/run/nexus/trust-keys/key-list.json", "digest_file": "/var/run/nexus/trust-keys/digest"},
+            )
             self.assertEqual(boot_input["authority_repository"], "nordwind/declarations")
             self.assertEqual(boot_input["views_key"], "/var/run/nexus/views-key/key")
             self.assertNotIn("views", boot_input)
@@ -929,7 +945,7 @@ class CoreHostChartTest(unittest.TestCase):
             )
             self.assertEqual(len(boot_input["calls"]), 7)
 
-            # Harbor Pass-2 (including 5 enterprise dataClasses with 'besonders') lints and templates cleanly against nexus_v2@125cc96.
+            # Harbor Pass-2 (including 5 enterprise dataClasses with 'besonders') lints and templates cleanly against nexus_v2@97f577f.
             harbor_manifest = ROOT / "infra/installationen/harbor.yaml"
             harbor_p2_overlay = pathlib.Path(tmp) / "harbor-p2.yaml"
             harbor_p2_overlay.write_text(
@@ -1118,9 +1134,13 @@ class CoreHostChartTest(unittest.TestCase):
                 "signer": {"endpoint": "evil.example:8080", "key": "evil-key", "region": "us-east-1", "serviceKey": "evil-arn"},
                 "objectStore": {"bucket": "evil-bucket", "endpoint": "https://evil.example", "region": "us-east-1", "roots": "evil"},
                 "secrets": {"database": "evil-db", "migration": "evil-mig", "svid": "evil-svid", "objectStore": "evil-s3", "forgeToken": "evil-tok", "viewsKey": "evil-views-key", "subjectHmacKeys": "evil-hmac", "adapterAssertionKeys": "evil-assert", "databaseCa": "evil-ca"},
-                "forge": {"endpoint": "evil.example:443", "name": "evil.example", "repositories": ["evil/repo"], "declarations": "evil/repo", "roots": "evil"},
+                "forge": {"endpoint": "evil.example:443", "name": "evil.example", "repositories": ["evil/repo"], "declarations": "evil/repo", "roots": "evil", "oidc": {"clientId": "evil-client", "scope": "evil", "tokenEndpoint": "https://evil.example/token"}},
+                "trustKeys": {"configMap": "evil-trust-keys", "digest": "sha256:" + "f" * 64},
                 "installationCalls": [{"subject": "spiffe://nordwind.example.org/evil", "call": "checkpoint", "capability": "", "object_type": ""}],
-                "installationAuthority": {"start": [{"subject": "spiffe://nordwind.example.org/ops/evil", "capability": "vertragsfrist"}]},
+                "installationAuthority": {
+                    "start": [{"subject": "spiffe://nordwind.example.org/ops/evil", "capability": "vertragsfrist"}],
+                    "stockView": [{"subject": "spiffe://nordwind.example.org/ops/evil", "objectType": "foo", "capability": "vertragsfrist"}],
+                },
                 "callers": [{"ipBlock": {"cidr": "0.0.0.0/0"}}],
                 "egress": {
                     "database": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 5432}]}],
@@ -1134,7 +1154,6 @@ class CoreHostChartTest(unittest.TestCase):
                     "advisor": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}], "ports": [{"port": 9443}]}],
                 },
             })
-            hostile["declarations"]["keys"] = {"digest": "sha256:" + "f" * 64, "list": {"keys": []}}
             hostile["declarations"]["publish"] = {"chain": "evil", "task": "evil", "max": 1}
             hostile_file = pathlib.Path(tmp) / "hostile-enterprise.yaml"
             hostile_file.write_text(yaml.safe_dump(hostile), encoding="utf-8")
@@ -1162,6 +1181,8 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn("evil-hmac", yaml.safe_dump(defended_dep))
             self.assertNotIn("evil-assert", yaml.safe_dump(defended_dep))
             self.assertNotIn("evil-module-cm", yaml.safe_dump(defended_dep))
+            self.assertNotIn("evil-trust-keys", yaml.safe_dump(defended_dep))
+            self.assertNotIn("evil-client", yaml.safe_dump(defended_dep))
             self.assertNotIn("modules", [v["name"] for v in defended_dep["spec"]["template"]["spec"].get("volumes") or []])
             self.assertEqual(defended_dep["spec"]["strategy"]["type"], "RollingUpdate")
             defended_env = {e["name"]: e.get("value") for e in node_c["env"]}
@@ -1170,6 +1191,24 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertEqual(defended_docs[("NetworkPolicy", None, "t-node")], merged_docs[("NetworkPolicy", None, "t-node")])
             self.assertNotIn("installation_authority", defended_input)
             self.assertEqual(defended_input, merged_input)
+
+            # Hostile Layer-1 declarations.keys smuggling fails closed under Layer-2 trustKeys.configMap (both schema oneOf AND template guard).
+            hostile_keys = copy.deepcopy(ent_fixture)
+            hostile_keys["declarations"]["keys"] = {"digest": "sha256:" + "f" * 64, "list": {"keys": []}}
+            hostile_keys_file = pathlib.Path(tmp) / "hostile-keys.yaml"
+            hostile_keys_file.write_text(yaml.safe_dump(hostile_keys), encoding="utf-8")
+            hk_schema_proc = subprocess.run(
+                [helm, "template", "t", "--namespace", "core", str(chart_dir), "-f", str(hostile_keys_file), "-f", str(vals_file)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(hk_schema_proc.returncode, 0, "Layer-1 declarations.keys smuggling must fail closed at schema layer under trustKeys.configMap")
+            self.assertIn("oneOf", hk_schema_proc.stdout + hk_schema_proc.stderr)
+            hk_tpl_proc = subprocess.run(
+                [helm, "template", "t", "--namespace", "core", "--skip-schema-validation", str(chart_dir), "-f", str(hostile_keys_file), "-f", str(vals_file)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(hk_tpl_proc.returncode, 0, "Layer-1 declarations.keys smuggling must fail closed at template layer under trustKeys.configMap")
+            self.assertIn("mutually exclusive", hk_tpl_proc.stdout + hk_tpl_proc.stderr)
 
             # Hostile declarations.gate injection in Layer 1 causes canonical SHA-256 mismatch against pinned gate.digest (fail-closed at kernel load)
             # for BOTH custom spec.core.gate AND the default D21+W2+W1 Gate bundle.
@@ -1192,7 +1231,7 @@ class CoreHostChartTest(unittest.TestCase):
                     hg_gate["digest"],
                 )
 
-            # 4. Chart 0.2.7 closed-schema and template refusal proofs: unknown declarations.*, unknown resources.*,
+            # 4. Chart 0.2.14 closed-schema and template refusal proofs: unknown declarations.*, unknown resources.*,
             #    declarations.modules, and non-empty input beside installation.trustDomain / installation.factory.
             for label, mutate, schema_part, tpl_part in (
                 (
@@ -1263,7 +1302,7 @@ class CoreHostChartTest(unittest.TestCase):
                     text=True,
                     check=False,
                 )
-                self.assertNotEqual(schema_proc.returncode, 0, f"expected 0.2.7 schema to refuse {label}")
+                self.assertNotEqual(schema_proc.returncode, 0, f"expected 0.2.14 schema to refuse {label}")
                 self.assertIn(schema_part, schema_proc.stdout + schema_proc.stderr, f"{label}: {schema_proc.stderr}")
                 if tpl_part is not None:
                     tpl_proc = subprocess.run(
@@ -1272,7 +1311,7 @@ class CoreHostChartTest(unittest.TestCase):
                         text=True,
                         check=False,
                     )
-                    self.assertNotEqual(tpl_proc.returncode, 0, f"expected 0.2.7 template to refuse {label}")
+                    self.assertNotEqual(tpl_proc.returncode, 0, f"expected 0.2.14 template to refuse {label}")
                     self.assertIn(tpl_part, tpl_proc.stdout + tpl_proc.stderr, f"{label}: {tpl_proc.stderr}")
 
     def test_pass1_kms_defaults_rotation_and_endpoint_variants(self):
@@ -1322,14 +1361,17 @@ class CoreHostChartTest(unittest.TestCase):
             f.flush()
             r_by_id = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
         r_vals = kernel_values(r_by_id[("Application", "argocd", "kernel")])
-        r_keys = r_vals["declarations"]["keys"]["list"]["keys"]
+        self.assertEqual(r_vals["trustKeys"], {"configMap": "nexus-kernel-trust-keys", "digest": ""})
+        self.assertNotIn("keys", r_vals["declarations"])
+        r_trust_cm = r_by_id[("ConfigMap", "core", "nexus-kernel-trust-keys")]
+        r_cm_json = r_by_id[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"]
+        self.assertEqual(r_trust_cm["data"]["key-list.json"], r_cm_json)
+        self.assertEqual("sha256:" + hashlib.sha256(r_cm_json.encode("utf-8")).hexdigest(), r_trust_cm["data"]["digest"])
+        r_keys = json.loads(r_cm_json)["keys"]
         self.assertEqual([k["id"] for k in r_keys], ["node-kms-2", "node-1"])
         self.assertEqual(r_keys[0]["kinds"], ["gate", "checkpoint", "report"])
         self.assertEqual(r_keys[0]["from"], "1970-01-01T00:00:00Z")
         self.assertEqual(r_keys[0]["public"], base_core["rueck"]["kernSignerPublicKey"])
-        r_cm_json = r_by_id[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"]
-        self.assertEqual(json.loads(r_cm_json), r_vals["declarations"]["keys"]["list"])
-        self.assertEqual("sha256:" + hashlib.sha256(r_cm_json.encode("utf-8")).hexdigest(), r_vals["declarations"]["keys"]["digest"])
 
         # Backwards-compatible endpoint mode (.invalid fail-closed AND external signer) + models + publish -> installationCalls.
         static_kl = {
@@ -1550,7 +1592,7 @@ class CoreHostChartTest(unittest.TestCase):
             yaml.safe_dump(at_limit, f)
             f.flush()
             lim_by_id = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
-        lim_keys = kernel_values(lim_by_id[("Application", "argocd", "kernel")])["declarations"]["keys"]["list"]["keys"]
+        lim_keys = json.loads(lim_by_id[("ConfigMap", "core", "nexus-kernel-trust-keys")]["data"]["key-list.json"])["keys"]
         self.assertEqual(len(lim_keys), 64)
 
         for label, expected_parts, mutate in (
@@ -1825,7 +1867,7 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn("adapter-", yaml.safe_dump(gw_from))
             self.assertNotIn("stream-", yaml.safe_dump(gw_from))
 
-            # Cross-render against pinned nexus_v2@125cc96 kernel/deploy 0.2.7 chart: NetworkPolicy/t-node and W1 Gate classes pass.
+            # Cross-render against pinned nexus_v2@97f577f kernel/deploy 0.2.14 chart: NetworkPolicy/t-node and W1 Gate classes pass.
             chart_dir, _ = materialize_pinned_kernel_chart(tmp)
             vals_file = pathlib.Path(tmp) / "kernel-values.yaml"
             vals_file.write_text(yaml.safe_dump(vals), encoding="utf-8")
@@ -1900,7 +1942,7 @@ class CoreHostChartTest(unittest.TestCase):
     def test_kernel_modules_configmaps_mount_and_guards(self):
         """Verify optional spec.core.modules.configMaps pins Layer-2 modules.configMaps into Application/kernel,
         cross-renders a single read-only projected volume at /var/run/nexus/modules on the node container only
-        against pinned nexus-kernel 0.2.7, and fails closed on invalid or duplicate names."""
+        against pinned nexus-kernel 0.2.14, and fails closed on invalid or duplicate names."""
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
         kernel_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
         kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
@@ -2010,6 +2052,41 @@ class CoreHostChartTest(unittest.TestCase):
                     "from": "2026-01-01T00:00:00Z",
                     "ownerTeam": "ops-council",
                 },
+                {
+                    "id": "key:witness/epoch-tsa-1",
+                    "scheme": "ed25519",
+                    "public": "5" * 64,
+                    "kinds": ["witness"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "revokedAfter": "9999-12-31T23:59:59Z",
+                },
+                # Sub-millisecond truncation parity (UnixMilli) and effective end min(until, revokedAfter).
+                {
+                    "id": "key:witness/subms-parity",
+                    "scheme": "ed25519",
+                    "public": "6" * 64,
+                    "kinds": ["witness"],
+                    "from": "2026-06-01T00:00:00.0015Z",
+                    "revokedAfter": "2026-06-01T00:00:00.0012Z",
+                },
+                {
+                    "id": "key:release-author/audit-until-1",
+                    "scheme": "ed25519",
+                    "public": "7" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "until": "2026-04-01T00:00:00Z",
+                    "revokedAfter": "2026-05-01T00:00:00Z",
+                    "ownerTeam": "audit-panel",
+                },
+                {
+                    "id": "key:release-author/audit-until-2",
+                    "scheme": "ed25519",
+                    "public": "8" * 64,
+                    "kinds": ["rule-release"],
+                    "from": "2026-04-01T00:00:00Z",
+                    "ownerTeam": "audit-panel",
+                },
             ],
         }
         rr_digest = "sha256:" + hashlib.sha256(
@@ -2022,21 +2099,25 @@ class CoreHostChartTest(unittest.TestCase):
             rr_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f.name))
         rr_app = rr_docs[("Application", "argocd", "kernel")]
         rr_vals = rr_app["spec"]["sources"][1]["helm"]["valuesObject"]
-        rr_decl_keys = rr_vals["declarations"]["keys"]["list"]["keys"]
+        self.assertEqual(rr_vals["trustKeys"], {"configMap": "nexus-kernel-trust-keys", "digest": ""})
+        self.assertNotIn("keys", rr_vals["declarations"])
         rr_cm_raw = rr_docs[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"]
         rr_trust_cm = rr_docs[("ConfigMap", "core", "nexus-kernel-trust-keys")]
         self.assertEqual(rr_trust_cm["data"]["key-list.json"], rr_cm_raw)
-        self.assertEqual(rr_trust_cm["data"]["digest"], rr_vals["declarations"]["keys"]["digest"])
-        self.assertNotIn("trustKeys", rr_vals)
+        self.assertEqual(rr_trust_cm["data"]["digest"], "sha256:" + hashlib.sha256(rr_cm_raw.encode("utf-8")).hexdigest())
         rr_cm_keys = json.loads(rr_cm_raw)["keys"]
         rr_trust_keys = json.loads(rr_trust_cm["data"]["key-list.json"])["keys"]
         self.assertEqual(rr_vals["signer"]["key"], "key:signer/kms-2026")
         for expected_id in ("rule-release-2026", "key:release-author/legal-next-1", "key:release-author/team-a-1"):
-            for rendered_keys in (rr_decl_keys, rr_cm_keys, rr_trust_keys):
+            for rendered_keys in (rr_cm_keys, rr_trust_keys):
                 rr_matches = [k for k in rendered_keys if k["id"] == expected_id]
                 self.assertEqual(len(rr_matches), 1, rendered_keys)
                 self.assertEqual(rr_matches[0]["kinds"], ["rule-release"])
                 self.assertNotIn("ownerTeam", rr_matches[0])
+        wit_matches = [k for k in rr_trust_keys if k["id"] == "key:witness/epoch-tsa-1"]
+        self.assertEqual(len(wit_matches), 1, rr_trust_keys)
+        self.assertEqual(wit_matches[0]["kinds"], ["witness"])
+        self.assertEqual(wit_matches[0]["revokedAfter"], "9999-12-31T23:59:59Z")
 
         # Issue #136 (_kern_keys.tpl defense-in-depth negative tests with --skip-schema-validation):
         # synthetic/test IDs, synthetic: true, revokedAfter/witness, KMS witness/rule-release,
@@ -2076,14 +2157,18 @@ class CoreHostChartTest(unittest.TestCase):
                 "id": "key:regelautor/legal-1", "scheme": "ed25519", "public": "2" * 64,
                 "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "synthetic": True,
             }]), "must not set synthetic"),
-            ("static keyList revokedAfter refused", _make_kl_overlay([{
+            ("static keyList revokedAfter before from", _make_kl_overlay([{
                 "id": "key:regelautor/legal-1", "scheme": "ed25519", "public": "2" * 64,
-                "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "revokedAfter": "2026-06-01T00:00:00Z",
-            }]), "revokedAfter is refused until"),
-            ("static keyList witness refused", _make_kl_overlay([{
+                "kinds": ["rule-release"], "from": "2026-06-01T00:00:00Z", "revokedAfter": "2026-05-31T23:59:59Z",
+            }]), "must be at or after from"),
+            ("static keyList revokedAfter null", _make_kl_overlay([{
+                "id": "key:regelautor/legal-1", "scheme": "ed25519", "public": "2" * 64,
+                "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "revokedAfter": None,
+            }]), "strict UTC RFC 3339 timestamp with Z"),
+            ("static keyList mixed witness kind", _make_kl_overlay([{
                 "id": "key:witness/epoch-1", "scheme": "ed25519", "public": "2" * 64,
-                "kinds": ["witness"], "from": "2026-01-01T00:00:00Z",
-            }]), "kind 'witness' is refused until"),
+                "kinds": ["witness", "checkpoint"], "from": "2026-01-01T00:00:00Z",
+            }]), "must not mix witness with other kinds"),
             ("static keyList denylisted fixture pubkey", _make_kl_overlay([{
                 "id": "key:regelautor/legal-1", "scheme": "ed25519",
                 "public": "2e87aa80b909a247f2603207bf543b622694ba75e91ecb6028e3fd78807ee85b",
@@ -2099,6 +2184,30 @@ class CoreHostChartTest(unittest.TestCase):
                  "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "ownerTeam": "legal-board"},
                 {"id": "key:regelautor/legal-2", "scheme": "ed25519", "public": "3" * 64,
                  "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "ownerTeam": "LEGAL-BOARD"},
+            ]), "shares ownerTeam"),
+            ("static keyList 800ms subsecond overlap", _make_kl_overlay([
+                {"id": "key:regelautor/legal-1", "scheme": "ed25519", "public": "2" * 64,
+                 "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "until": "2026-06-01T00:00:00.900Z", "ownerTeam": "legal-board"},
+                {"id": "key:regelautor/legal-2", "scheme": "ed25519", "public": "3" * 64,
+                 "kinds": ["rule-release"], "from": "2026-06-01T00:00:00.100Z", "ownerTeam": "legal-board"},
+                {"id": "key:regelautor/ops-1", "scheme": "ed25519", "public": "4" * 64,
+                 "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "ownerTeam": "ops-council"},
+            ]), "shares ownerTeam"),
+            ("static keyList successor before revokedAfter", _make_kl_overlay([
+                {"id": "key:regelautor/legal-1", "scheme": "ed25519", "public": "2" * 64,
+                 "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "revokedAfter": "2026-03-01T00:00:00Z", "ownerTeam": "legal-board"},
+                {"id": "key:regelautor/legal-2", "scheme": "ed25519", "public": "3" * 64,
+                 "kinds": ["rule-release"], "from": "2026-02-15T00:00:00Z", "ownerTeam": "legal-board"},
+                {"id": "key:regelautor/ops-1", "scheme": "ed25519", "public": "4" * 64,
+                 "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "ownerTeam": "ops-council"},
+            ]), "shares ownerTeam"),
+            ("static keyList successor before until when until < revokedAfter", _make_kl_overlay([
+                {"id": "key:regelautor/audit-1", "scheme": "ed25519", "public": "2" * 64,
+                 "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "until": "2026-04-01T00:00:00Z", "revokedAfter": "2026-05-01T00:00:00Z", "ownerTeam": "audit-panel"},
+                {"id": "key:regelautor/audit-2", "scheme": "ed25519", "public": "3" * 64,
+                 "kinds": ["rule-release"], "from": "2026-03-15T00:00:00Z", "ownerTeam": "audit-panel"},
+                {"id": "key:regelautor/ops-1", "scheme": "ed25519", "public": "4" * 64,
+                 "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z", "ownerTeam": "ops-council"},
             ]), "shares ownerTeam"),
             ("static keyList missing ownerTeam on quorum", _make_kl_overlay([
                 {"id": "key:regelautor/legal-1", "scheme": "ed25519", "public": "2" * 64,
@@ -2174,7 +2283,7 @@ class CoreHostChartTest(unittest.TestCase):
 
             emerg_overlay = copy.deepcopy(rr_overlay)
             emerg_list = copy.deepcopy(rr_list)
-            emerg_list["keys"][2]["until"] = "2026-07-01T00:00:00Z"
+            emerg_list["keys"][2]["revokedAfter"] = "2026-07-01T00:00:00Z"
             emerg_overlay["spec"]["core"]["keyList"] = {
                 "digest": "sha256:" + hashlib.sha256(
                     json.dumps(emerg_list, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -2187,11 +2296,14 @@ class CoreHostChartTest(unittest.TestCase):
             emerg_trust_cm = emerg_docs[("ConfigMap", "core", "nexus-kernel-trust-keys")]
             self.assertNotEqual(emerg_trust_cm["data"]["digest"], rr_trust_cm["data"]["digest"])
             emerg_keys = {k["id"]: k for k in json.loads(emerg_trust_cm["data"]["key-list.json"])["keys"]}
-            self.assertEqual(emerg_keys["key:release-author/team-a-1"]["until"], "2026-07-01T00:00:00Z")
+            self.assertEqual(emerg_keys["key:release-author/team-a-1"]["revokedAfter"], "2026-07-01T00:00:00Z")
             self.assertEqual(
                 emerg_docs[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"],
                 emerg_trust_cm["data"]["key-list.json"],
             )
+            # True NC-0b decoupling proof: Application/kernel valuesObject stays 100% byte-identical during emergency
+            # key revocation (reconciled purely by Application/host -> ConfigMap/core/nexus-kernel-trust-keys).
+            self.assertEqual(emerg_docs[("Application", "argocd", "kernel")], rr_app)
         # Issue #133: Application/kernel always emits tokens: token alongside infrastructure usageKinds,
         # and refuses colliding/reserved/duplicate spec.core.usageKinds names.
         self.assertEqual(
@@ -2917,14 +3029,18 @@ class CoreHostChartTest(unittest.TestCase):
                 "name": "schedule-ticker",
                 "lifecycle": "active",
                 "bindings": ["tick-b", "tick-a"],
+                "readBindings": ["read-z", "read-a"],
                 "startCapabilities": ["tick-cap", "batch-cap"],
+                "projectCapabilities": ["proj-z", "proj-a"],
                 "adapters": [{"name": "enterprise-store", "port": 8443}],
             },
             {
                 "name": "paused-ticker",
                 "lifecycle": "disabled",
                 "bindings": ["paused-tick"],
+                "readBindings": ["paused-read"],
                 "startCapabilities": ["paused-cap"],
+                "projectCapabilities": ["paused-proj"],
                 "adapters": [{"name": "ledger-adapter", "port": 9444}],
             },
         ]
@@ -2963,23 +3079,26 @@ class CoreHostChartTest(unittest.TestCase):
             )
             self.assertNotIn("paused-ticker", yaml.safe_dump(callers))
 
-            # Layer-2 installationCalls: sorted (name, binding) inbound entries for active scheduler only.
+            # Layer-2 installationCalls: sorted (name, binding) inbound entries + sorted projectCapabilities call=project for active scheduler only.
             spiffe_active = "spiffe://nordwind.example.org/scheduler/schedule-ticker"
             self.assertEqual(
                 vals["installationCalls"],
                 [
                     {"call": "inbound", "capability": "", "object_type": "tick-a", "subject": spiffe_active},
                     {"call": "inbound", "capability": "", "object_type": "tick-b", "subject": spiffe_active},
+                    {"call": "project", "capability": "proj-a", "object_type": "", "subject": spiffe_active},
+                    {"call": "project", "capability": "proj-z", "object_type": "", "subject": spiffe_active},
                 ],
             )
-            # Layer-2 installationAuthority.start[]: sorted (name, cap), strictly {subject, capability} (NO kind!).
+            # Layer-2 installationAuthority.{start,stockView}: sorted (name, cap), strictly {subject, capability} (NO kind!).
             self.assertEqual(
                 vals["installationAuthority"],
                 {
                     "start": [
                         {"capability": "batch-cap", "subject": spiffe_active},
                         {"capability": "tick-cap", "subject": spiffe_active},
-                    ]
+                    ],
+                    "stockView": [],
                 },
             )
             for entry in vals["installationAuthority"]["start"]:
@@ -2991,7 +3110,7 @@ class CoreHostChartTest(unittest.TestCase):
                 gw_ingress = docs[("NetworkPolicy", "core-gateway", gw_name)]["spec"]["ingress"]
                 self.assertNotIn("scheduler", yaml.safe_dump(gw_ingress))
 
-            # Cross-render directly against the real pinned nexus_v2@125cc96 (0.2.7) chart natively admitting installationAuthority:
+            # Cross-render directly against the real pinned nexus_v2 (0.2.14) chart natively admitting installationAuthority:
             # proves NetworkPolicy/t-node ingress admits scheduler-schedule-ticker on TCP 8443 ONLY and input.json carries installation_authority.start.
             chart_dir, _ = materialize_pinned_kernel_chart(tmp)
             vals_file = tmp_path / "kernel-vals.yaml"
@@ -3006,13 +3125,14 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertIn({"name": "api", "containerPort": 8443}, node_ports)
             k_input = json.loads(k_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])
             self.assertEqual(k_input["gate"]["rules"]["classes"]["schedulers/*/scheduler.yaml"], 3)
-            self.assertEqual(k_input["installation_authority"], vals["installationAuthority"])
+            self.assertEqual(k_input["installation_authority"], {"start": vals["installationAuthority"]["start"]})
 
             # Verify rollout-path fail-closed pin gates, commit-suffix parity, and ECR digest check in infra/cell-addons/{host,installation}.tf.
             host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
             inst_tf = (ROOT / "infra/cell-addons/installation.tf").read_text(encoding="utf-8")
             self.assertIn("local.core_schedulers_list_valid", host_tf)
             self.assertIn("!local.has_schedulers_slot || local.layer_supports_core_schedulers", host_tf)
+            self.assertIn("!local.has_scheduler_project_or_read || local.layer_supports_scheduler_project_caps", host_tf)
             self.assertIn("!local.has_active_schedulers || local.kernel_supports_installation_authority", host_tf)
             self.assertIn('data "aws_ecr_image" "scheduler_chart"', inst_tf)
             self.assertIn("local.scheduler_pin_valid", inst_tf)
@@ -3022,7 +3142,7 @@ class CoreHostChartTest(unittest.TestCase):
 
             # MF3 regression test: evaluate host.tf's exact core_schedulers HCL expressions with real OpenTofu when
             # one scheduler omits lifecycle and another explicitly sets lifecycle: "disabled" (must never fail HCL
-            # tuple-to-list unification).
+            # tuple-to-list unification), plus the has_scheduler_project_or_read precondition expression.
             tofu_bin = shutil.which("tofu")
             if not tofu_bin:
                 tc_dir = subprocess.check_output(
@@ -3031,7 +3151,7 @@ class CoreHostChartTest(unittest.TestCase):
                 ).strip()
                 tofu_bin = str(pathlib.Path(tc_dir) / "bin" / "tofu")
             sched_block_m = re.search(
-                r"(^\s*core_schedulers_list_valid\s*=.*?^\s*has_active_schedulers\s*=[^\n]+)",
+                r"(^\s*core_schedulers_list_valid\s*=.*?^\s*has_scheduler_project_or_read\s*=[^\n]+)",
                 host_tf,
                 re.M | re.S,
             )
@@ -3049,10 +3169,11 @@ class CoreHostChartTest(unittest.TestCase):
                 "}\n"
                 'output "res" {\n'
                 "  value = {\n"
-                "    list_valid = local.core_schedulers_list_valid\n"
-                "    count      = length(local.core_schedulers)\n"
-                "    has_slot   = local.has_schedulers_slot\n"
-                "    has_active = local.has_active_schedulers\n"
+                "    list_valid          = local.core_schedulers_list_valid\n"
+                "    count               = length(local.core_schedulers)\n"
+                "    has_slot            = local.has_schedulers_slot\n"
+                "    has_active          = local.has_active_schedulers\n"
+                "    has_project_or_read = local.has_scheduler_project_or_read\n"
                 "  }\n"
                 "}\n",
                 encoding="utf-8",
@@ -3069,7 +3190,7 @@ class CoreHostChartTest(unittest.TestCase):
                         {"name": "s-default", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "a1", "port": 8443}]},
                         {"name": "s-paused", "lifecycle": "disabled", "bindings": ["b2"], "startCapabilities": ["c2"], "adapters": [{"name": "a1", "port": 8443}]},
                     ],
-                    {"list_valid": True, "count": 2, "has_slot": True, "has_active": True},
+                    {"list_valid": True, "count": 2, "has_slot": True, "has_active": True, "has_project_or_read": False},
                 ),
                 (
                     "all-disabled",
@@ -3077,7 +3198,15 @@ class CoreHostChartTest(unittest.TestCase):
                     [
                         {"name": "s-paused", "lifecycle": "disabled", "bindings": ["b2"], "startCapabilities": ["c2"], "adapters": [{"name": "a1", "port": 8443}]},
                     ],
-                    {"list_valid": True, "count": 1, "has_slot": True, "has_active": False},
+                    {"list_valid": True, "count": 1, "has_slot": True, "has_active": False, "has_project_or_read": False},
+                ),
+                (
+                    "with-project-and-read",
+                    True,
+                    [
+                        {"name": "s-proj", "bindings": ["b1"], "readBindings": ["rb1"], "startCapabilities": ["c1"], "projectCapabilities": ["p1"], "adapters": [{"name": "a1", "port": 8443}]},
+                    ],
+                    {"list_valid": True, "count": 1, "has_slot": True, "has_active": True, "has_project_or_read": True},
                 ),
                 (
                     "non-standalone-mixed",
@@ -3086,7 +3215,7 @@ class CoreHostChartTest(unittest.TestCase):
                         {"name": "s-default", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "a1", "port": 8443}]},
                         {"name": "s-paused", "lifecycle": "disabled", "bindings": ["b2"], "startCapabilities": ["c2"], "adapters": [{"name": "a1", "port": 8443}]},
                     ],
-                    {"list_valid": True, "count": 0, "has_slot": False, "has_active": False},
+                    {"list_valid": True, "count": 0, "has_slot": False, "has_active": False, "has_project_or_read": False},
                 ),
                 (
                     "active-plus-empty-malformed-item",
@@ -3095,7 +3224,7 @@ class CoreHostChartTest(unittest.TestCase):
                         {"name": "s-active", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "a1", "port": 8443}]},
                         {},
                     ],
-                    {"list_valid": False, "count": 2, "has_slot": True, "has_active": True},
+                    {"list_valid": False, "count": 2, "has_slot": True, "has_active": True, "has_project_or_read": False},
                 ),
                 (
                     "active-plus-invalid-lifecycle",
@@ -3104,7 +3233,7 @@ class CoreHostChartTest(unittest.TestCase):
                         {"name": "s-active", "bindings": ["b1"], "startCapabilities": ["c1"], "adapters": [{"name": "a1", "port": 8443}]},
                         {"name": "s-bad", "lifecycle": "paused", "bindings": ["b2"], "startCapabilities": ["c2"], "adapters": [{"name": "a1", "port": 8443}]},
                     ],
-                    {"list_valid": False, "count": 2, "has_slot": True, "has_active": True},
+                    {"list_valid": False, "count": 2, "has_slot": True, "has_active": True, "has_project_or_read": False},
                 ),
             ):
                 tfvars = hcl_dir / f"{case_label}.tfvars.json"
@@ -3122,7 +3251,7 @@ class CoreHostChartTest(unittest.TestCase):
                 out = subprocess.check_output([tofu_bin, "output", "-json", "res"], cwd=hcl_dir, env=tf_env, text=True)
                 self.assertEqual(json.loads(out), want, case_label)
 
-            # SF3 + MF-1: active schedulers pin non-empty installationAuthority.start on live 0.2.7 kernel schema,
+            # SF3 + MF-1: active schedulers pin non-empty installationAuthority.start on live 0.2.14 kernel schema,
             # while disabling all schedulers unconditionally pins installationAuthority: {start: []} so Layer-2
             # defeats any hostile Layer-1 installationAuthority.start override cleanly.
             self.assertEqual(
@@ -3130,7 +3259,7 @@ class CoreHostChartTest(unittest.TestCase):
                 [],
             )
             self.assertTrue(
-                any("must be pinned to {start: []}" in f for f in audit_values_object_against_kernel_schema(vals, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
+                any("must be pinned to" in f for f in audit_values_object_against_kernel_schema(vals, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
             )
 
             all_disabled = copy.deepcopy(with_scheds)
@@ -3141,12 +3270,12 @@ class CoreHostChartTest(unittest.TestCase):
             dis_vals = kernel_values(dis_docs[("Application", "argocd", "kernel")])
             self.assertEqual(len(dis_vals["callers"]), 3)
             self.assertEqual(dis_vals["installationCalls"], [])
-            self.assertEqual(dis_vals["installationAuthority"], {"start": []})
+            self.assertEqual(dis_vals["installationAuthority"], {"start": [], "stockView": []})
             self.assertEqual(audit_values_object_against_kernel_schema(dis_vals, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True), [])
-            # Cross-render disabled schedulers over a hostile Layer-1 installationAuthority.start: Layer-2 {start: []} defeats it.
+            # Cross-render disabled schedulers over a hostile Layer-1 installationAuthority.{start,stockView}: Layer-2 defeats both.
             hostile_ia = tmp_path / "hostile-ia.yaml"
             hostile_ia.write_text(
-                yaml.safe_dump({"installationAuthority": {"start": [{"subject": "spiffe://nordwind.example.org/ops/evil", "capability": "tick-cap"}]}}),
+                yaml.safe_dump({"installationAuthority": {"start": [{"subject": "spiffe://nordwind.example.org/ops/evil", "capability": "tick-cap"}], "stockView": [{"subject": "spiffe://nordwind.example.org/ops/evil", "objectType": "x", "capability": "tick-cap"}]}}),
                 encoding="utf-8",
             )
             dis_vals_file = tmp_path / "dis-kernel-vals.yaml"
@@ -3154,13 +3283,13 @@ class CoreHostChartTest(unittest.TestCase):
             dis_k_docs = by_id(render_helm(chart_dir, "core", hostile_ia, dis_vals_file))
             dis_k_input = json.loads(dis_k_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])
             self.assertNotIn("installation_authority", dis_k_input)
-            # Missing or empty {} installationAuthority fails loudly on 0.2.7 schema; presence on pre-N21b schema also fails loudly.
+            # Missing or empty {} installationAuthority fails loudly on >= 0.2.13 schema; presence on pre-N21b schema also fails loudly.
             dis_vals_no_ia = {k: v for k, v in dis_vals.items() if k != "installationAuthority"}
             self.assertTrue(
-                any("must be pinned to {start: []}" in f for f in audit_values_object_against_kernel_schema(dis_vals_no_ia, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
+                any("must be pinned to" in f for f in audit_values_object_against_kernel_schema(dis_vals_no_ia, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
             )
             self.assertTrue(
-                any("must be pinned to {start: []}" in f for f in audit_values_object_against_kernel_schema({**dis_vals_no_ia, "installationAuthority": {}}, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
+                any("must be pinned to" in f for f in audit_values_object_against_kernel_schema({**dis_vals_no_ia, "installationAuthority": {}}, kernel_schema, kernel_defaults, expect_installation_authority=False, expect_clock_mode=True))
             )
             legacy_kernel_schema = copy.deepcopy(kernel_schema)
             legacy_kernel_schema["properties"].pop("installationAuthority", None)
@@ -3212,6 +3341,14 @@ class CoreHostChartTest(unittest.TestCase):
             ("bad-lifecycle-tpl", "must be active or disabled", True, lambda c: c["spec"]["core"]["schedulers"][0].update(lifecycle="paused")),
             ("empty-bindings-tpl", "bindings must be a non-empty list", True, lambda c: c["spec"]["core"]["schedulers"][0].update(bindings=[])),
             ("empty-start-caps-tpl", "startCapabilities must be a non-empty list", True, lambda c: c["spec"]["core"]["schedulers"][0].update(startCapabilities=[])),
+            ("dup-project-caps-tpl", "projectCapabilities duplicates", True, lambda c: c["spec"]["core"]["schedulers"][0].update(projectCapabilities=["proj-a", "proj-a"])),
+            ("too-many-project-caps-tpl", "projectCapabilities must be a list of 0..=16", True, lambda c: c["spec"]["core"]["schedulers"][0].update(projectCapabilities=[f"p-{i}" for i in range(17)])),
+            ("bad-label-project-caps-tpl", "must be a valid DNS label", True, lambda c: c["spec"]["core"]["schedulers"][0].update(projectCapabilities=["Bad_Cap"])),
+            ("null-project-caps-tpl", "projectCapabilities must be a list of 0..=16", True, lambda c: c["spec"]["core"]["schedulers"][0].update(projectCapabilities=None)),
+            ("dup-read-bindings-tpl", "readBindings duplicates", True, lambda c: c["spec"]["core"]["schedulers"][0].update(readBindings=["rb-a", "rb-a"])),
+            ("too-many-read-bindings-tpl", "readBindings must be a list of 0..=16", True, lambda c: c["spec"]["core"]["schedulers"][0].update(readBindings=[f"rb-{i}" for i in range(17)])),
+            ("bad-label-read-bindings-tpl", "must be a valid DNS label", True, lambda c: c["spec"]["core"]["schedulers"][0].update(readBindings=["Bad_Bind"])),
+            ("null-read-bindings-tpl", "readBindings must be a list of 0..=16", True, lambda c: c["spec"]["core"]["schedulers"][0].update(readBindings=None)),
             ("schedulers-null-tpl", "spec.core.schedulers must be a list", True, lambda c: c["spec"]["core"].update(schedulers=None)),
             ("kernel-path-scheduler", "reserved scheduler/ SPIFFE path", False, lambda c: c["spec"]["core"].update(kernelPath="scheduler/kernel")),
             ("ctrl-path-scheduler", "reserved scheduler/ SPIFFE path", False, lambda c: c["spec"]["core"].update(controllerPath="scheduler/ctrl")),
@@ -3240,7 +3377,7 @@ class CoreHostChartTest(unittest.TestCase):
         kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
 
-        # Baseline core-golden.yaml (0.2.7 with derived.kernelSupportsClockMode: true, no simMode): pins typ/clockMode.
+        # Baseline core-golden.yaml (0.2.14 with derived.kernelSupportsClockMode: true, no simMode): pins typ/clockMode.
         golden_vals = kernel_values(by_id(load_docs(CORE_GOLDEN))[("Application", "argocd", "kernel")])
         self.assertEqual(golden_vals["installation"]["typ"], "bau")
         self.assertEqual(golden_vals["installation"]["clockMode"], "system")
@@ -3270,7 +3407,7 @@ class CoreHostChartTest(unittest.TestCase):
                 [],
             )
 
-            # Materialize the real pinned nexus_v2@125cc96 (0.2.7) chart with native N61 support.
+            # Materialize the real pinned nexus_v2@97f577f (0.2.14) chart with native N61 support.
             chart_dir, _ = materialize_pinned_kernel_chart(tmp)
             ext_schema = kernel_schema
             ext_defaults = kernel_defaults
@@ -3801,9 +3938,9 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertIn(":5432/kern", m_p1[("ExternalSecret", "core", "kern-node-db")]["spec"]["target"]["template"]["data"]["url"])
         self.assertIn(":5432/rule_store?sslmode=verify-full", m_p1[("ExternalSecret", "rule-store", "rs-writer-db")]["spec"]["target"]["template"]["data"]["url"])
 
-        # 3. Pass-2 active overlay (simulating future layer A9 admission + RDS-safe audit pin + harvested PgBouncer CAs).
+        # 3. Pass-2 active overlay (simulating future layer A9 admission + harvested PgBouncer CAs + ruleStore ready).
         ov2 = copy.deepcopy(ov)
-        ov2["derived"] = {"layerSupportsAdapterPgBouncer": True, "ruleStoreAuditRdsSafe": True}
+        ov2["derived"] = {"layerSupportsAdapterPgBouncer": True}
         ov2["spec"]["core"]["adapters"][0]["rds"]["usePgBouncer"] = True
         ov2["spec"]["core"]["ruleStore"]["ready"] = True
         ov2["rueck"]["pgbouncerEnterpriseCa"] = "-----BEGIN CERTIFICATE-----\nUEdCRU5U\n-----END CERTIFICATE-----\n"
@@ -3946,6 +4083,52 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn('"postgres"', cmd)
             self.assertIn('ssl_mode="verify-full"', cmd)
 
+        # Wave 1 and wave 2 DDL hooks MUST refuse any pre-3228d36 image querying pg_user_mapping BEFORE connecting to RDS,
+        # and proceed past preflight for an RDS-safe image querying pg_catalog.pg_user_mappings.
+        for ddl_job in ("rule-store-slice1-ddl", "rule-store-t6-ddl"):
+            script = m[("Job", "rule-store", ddl_job)]["spec"]["template"]["spec"]["containers"][0]["command"][2]
+            for case_name, cat_sql, t6_sql, want_preflight_pass in (
+                ("old-catalog-check", "SELECT * FROM pg_catalog.pg_user_mapping um", "SELECT * FROM pg_catalog.pg_user_mappings um", False),
+                ("old-uppercase-catalog-check", "SELECT * FROM PG_CATALOG.PG_USER_MAPPING um", "SELECT * FROM pg_catalog.pg_user_mappings um", False),
+                ("old-template-catalog-check", "SELECT * FROM pg_catalog.pg_user_mappings um", "SELECT * FROM pg_catalog.pg_user_mapping um", False),
+                ("missing-mappings-view", "SELECT 1", "SELECT 1", False),
+                ("rds-safe-both", "SELECT * FROM pg_catalog.pg_user_mappings um", "SELECT * FROM pg_catalog.pg_user_mappings um", True),
+            ):
+                with tempfile.TemporaryDirectory() as tmp:
+                    gs = pathlib.Path(tmp) / "graph_store"
+                    gs.mkdir()
+                    (gs / "__init__.py").write_text("", encoding="utf-8")
+                    (gs / "catalog_check.py").write_text(
+                        f"def collect_live_catalog_snapshot():\n    return {cat_sql!r}\n",
+                        encoding="utf-8",
+                    )
+                    (gs / "template_catalog_check.py").write_text(
+                        f"def collect_template_catalog_snapshot():\n    return {t6_sql!r}\n",
+                        encoding="utf-8",
+                    )
+                    (gs / "ddl.py").write_text("SchemaConfig = lambda **kw: kw\napply_ddl = lambda c, cfg: 0\n", encoding="utf-8")
+                    (gs / "template_ddl.py").write_text("TemplateSchemaConfig = lambda **kw: kw\napply_template_ddl = lambda c, cfg: 0\n", encoding="utf-8")
+                    (gs / "seal.py").write_text(
+                        "import sys\nclass PgWireConnection:\n"
+                        "    def __init__(self, **kw):\n        print('REACHED_PGWIRE')\n        sys.exit(0)\n",
+                        encoding="utf-8",
+                    )
+                    env = {
+                        "PATH": os.environ.get("PATH", ""),
+                        "PYTHONPATH": tmp,
+                        "RULE_STORE_PG": "postgresql://u:p@127.0.0.1:5432/rule_store",
+                        "PGSSLROOTCERT": "/nonexistent/ca.pem",
+                        "VERSION_TIMELINE_HASH_PARTITIONS": "8",
+                    }
+                    res = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)
+                    if want_preflight_pass:
+                        self.assertEqual(res.returncode, 0, (ddl_job, case_name, res.stdout, res.stderr))
+                        self.assertIn("REACHED_PGWIRE", res.stdout, (ddl_job, case_name))
+                    else:
+                        self.assertNotEqual(res.returncode, 0, (ddl_job, case_name, res.stdout, res.stderr))
+                        self.assertNotIn("REACHED_PGWIRE", res.stdout, (ddl_job, case_name))
+                        self.assertIn("lacks RDS-safe pg_catalog.pg_user_mappings query", res.stderr, (ddl_job, case_name))
+
         # 4. Template fail-closed guards under --skip-schema-validation.
         for neg_label, mutate, want_err in (
             ("resources-limit-too-low", lambda c: c["spec"]["core"].update(resources={"limits": {"memory": "512Mi"}}), "between 1Gi"),
@@ -3953,7 +4136,6 @@ class CoreHostChartTest(unittest.TestCase):
             ("pgb-journal-without-enabled", lambda c: c["spec"]["core"].update(pgbouncer={"enabled": False, "journalSessionPool": True}), "requires spec.core.pgbouncer.enabled: true"),
             ("pgb-exceeds-rds-max-conn", lambda c: c["spec"]["datenbank"].update(klasse="db.t4g.micro"), "exceeds db.t4g.micro max_connections"),
             ("adapter-pgb-without-a9", lambda c: c["derived"].update(layerSupportsAdapterPgBouncer=False), "A9 admission policy"),
-            ("rule-store-ready-without-rds-safe-pin", lambda c: c["derived"].update(ruleStoreAuditRdsSafe=False), "pg_catalog.pg_user_mappings"),
             ("rule-store-ready-without-kernel", lambda c: c["spec"]["core"].update(kernelReady=False), "requires spec.core.kernelReady: true"),
             ("rule-store-deadline-budget", lambda c: c["spec"]["core"]["ruleStore"].update(migrationDeadlineSeconds=240, auditDeadlineSeconds=120), "exceeds 540s budget"),
             ("combined-wave-budget", lambda c: (c["spec"]["core"]["adapters"][0]["rds"].update(catalogConfigMap="enterprise-catalog", migrationDeadlineSeconds=240, catalogSyncDeadlineSeconds=240), c["spec"]["core"]["ruleStore"].update(auditDeadlineSeconds=120)), "combined enterprise + ruleStore"),

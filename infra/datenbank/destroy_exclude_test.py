@@ -264,9 +264,9 @@ class DatenbankDestroyGuard(unittest.TestCase):
             "infra/datenbank/main.tf must refuse spec.core.blobRetention: false on spec.typ: prod",
         )
         self.assertIn(
-            '!local.has_core || local.spec.typ != "prod" || !try(local.spec.core.kernelReady, false)',
+            '!local.has_core || local.spec.typ != "prod" || !try(local.spec.core.kernelReady, false) || local.kernel_supports_trust_keys',
             code,
-            "infra/datenbank/main.tf must refuse spec.typ: prod with spec.core.kernelReady: true until NC-0b checksums ship",
+            "infra/datenbank/main.tf must gate spec.typ: prod + spec.core.kernelReady: true on pinned NC-0b kernel_supports_trust_keys",
         )
 
         bucket_policies = dict(resource_blocks("aws_s3_bucket_policy"))
@@ -431,12 +431,12 @@ class DatenbankDestroyGuard(unittest.TestCase):
             "        name: workspace-own-node\n"
             "        unit: node-s\n"
             "    kernelChart:\n"
-            "      commit: 125cc96f59bee5de85b8e44efd4a72818e8a12da\n"
-            "      version: 0.2.7\n"
+            "      commit: 97f577fdbbb17818870edf75aaeac2918cd1a103\n"
+            "      version: 0.2.14\n"
             "      digest: sha256:" + "a" * 64 + "\n"
             "    kernelImage:\n"
-            "      tag: 0.2.7-125cc96\n"
-            "      digest: sha256:b7bee7847522cb66599a1244c811ed952c0f8f4849961d1051a7d1d8ce7d79d5\n"
+            "      tag: 0.2.14-97f577f\n"
+            "      digest: sha256:625f19b7acfaeb669b653057e9901db0eb4e0fe382e5c597468d60f2344745fe\n"
             "    signer:\n"
             "      kms: true\n"
             "      key: node-1\n"

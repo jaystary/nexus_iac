@@ -1,11 +1,11 @@
-{{- /* Argo CD Application for the kernel (nexus_v2 kernel/deploy @ 125cc96, chart 0.2.7; SPEC 4.11, 6.11, Issues #13, #45, #46).
+{{- /* Argo CD Application for the kernel (nexus_v2 kernel/deploy >= 0.2.13; SPEC 4.11, 6.11, Issues #13, #45, #46, #136).
      Multi-source composition matching Application/installation and W2 SPEC.md 8.4:
        - Source 0 (ref: declaration): git.declarationRepo on main supplying optional $declaration/kernel/enterprise.generated.yaml
          (ignoreMissingValueFiles: true) as Layer 1 (enterprise declarations.* and streams.reads only).
        - Source 1 (OCI nexus-kernel chart): Layer 2 valuesObject overlaid on top so installation coordinates, defence-in-depth
-         pins (input, edgeKeys.otherOrigin, imagePullPolicy, shutdown), declarations.{keys,gate,publish}, forge.declarations,
-         and top-level installationCalls always take precedence over the declaration repository while never writing
-         declarations.calls or streams.reads.
+         pins (input, edgeKeys.otherOrigin, imagePullPolicy, shutdown, trustKeys, forge.oidc, installationAuthority),
+         declarations.{gate,publish}, forge.declarations, and top-level installationCalls always take precedence over the
+         declaration repository while never writing declarations.calls, declarations.keys, or streams.reads.
      Rendered only when spec.core is declared and all core runtime outputs (RDS, S3 blob bucket, Zentrale CA, and KMS signing
      key when signer.kms: true) are present. */ -}}
 {{- if .Values.spec.core }}
@@ -155,6 +155,21 @@
 {{- end }}
 {{- $_ := set $seenBindings $b true }}
 {{- end }}
+{{- if hasKey $sc "readBindings" }}
+{{- if or (not (kindIs "slice" $sc.readBindings)) (gt (len $sc.readBindings) 16) }}
+{{- fail (printf "spec.core.schedulers[%d].readBindings must be a list of 0..=16 DNS labels" $sIdx) }}
+{{- end }}
+{{- $seenReadBindings := dict }}
+{{- range $rbIdx, $rb := $sc.readBindings }}
+{{- if or (not (kindIs "string" $rb)) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $rb)) }}
+{{- fail (printf "spec.core.schedulers[%d].readBindings[%d] %q must be a valid DNS label" $sIdx $rbIdx $rb) }}
+{{- end }}
+{{- if hasKey $seenReadBindings $rb }}
+{{- fail (printf "spec.core.schedulers[%d].readBindings duplicates %q" $sIdx $rb) }}
+{{- end }}
+{{- $_ := set $seenReadBindings $rb true }}
+{{- end }}
+{{- end }}
 {{- if or (not (hasKey $sc "startCapabilities")) (not (kindIs "slice" $sc.startCapabilities)) (eq (len $sc.startCapabilities) 0) (gt (len $sc.startCapabilities) 16) }}
 {{- fail (printf "spec.core.schedulers[%d].startCapabilities must be a non-empty list of 1..=16 DNS labels" $sIdx) }}
 {{- end }}
@@ -167,6 +182,21 @@
 {{- fail (printf "spec.core.schedulers[%d].startCapabilities duplicates %q" $sIdx $c) }}
 {{- end }}
 {{- $_ := set $seenCaps $c true }}
+{{- end }}
+{{- if hasKey $sc "projectCapabilities" }}
+{{- if or (not (kindIs "slice" $sc.projectCapabilities)) (gt (len $sc.projectCapabilities) 16) }}
+{{- fail (printf "spec.core.schedulers[%d].projectCapabilities must be a list of 0..=16 DNS labels" $sIdx) }}
+{{- end }}
+{{- $seenProjCaps := dict }}
+{{- range $pcIdx, $pc := $sc.projectCapabilities }}
+{{- if or (not (kindIs "string" $pc)) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $pc)) }}
+{{- fail (printf "spec.core.schedulers[%d].projectCapabilities[%d] %q must be a valid DNS label" $sIdx $pcIdx $pc) }}
+{{- end }}
+{{- if hasKey $seenProjCaps $pc }}
+{{- fail (printf "spec.core.schedulers[%d].projectCapabilities duplicates %q" $sIdx $pc) }}
+{{- end }}
+{{- $_ := set $seenProjCaps $pc true }}
+{{- end }}
 {{- end }}
 {{- if or (not (hasKey $sc "adapters")) (not (kindIs "slice" $sc.adapters)) (eq (len $sc.adapters) 0) (gt (len $sc.adapters) 32) }}
 {{- fail (printf "spec.core.schedulers[%d].adapters must be a non-empty list of 1..=32 declared adapters" $sIdx) }}
@@ -507,7 +537,8 @@
 {{- $instCalls = append $instCalls $item }}
 {{- end }}
 {{- /* Active non-stream schedulers (SPEC 4.11, Issue #120, nexus-workspaces SPEC.md §8.6): deterministic Layer-2
-       installationCalls (call: inbound) and installationAuthority.start[] (no kind key); disabled revokes immediately. */ -}}
+       installationCalls (call: inbound + least-privilege call: project) and installationAuthority.start[] (no kind key);
+       disabled revokes immediately. */ -}}
 {{- $instAuthStart := list }}
 {{- range $sName := $activeSchedulerNames }}
 {{- $sc := index $activeSchedulersByName $sName }}
@@ -517,6 +548,15 @@
 {{- $itemKey := $item | toJson }}
 {{- if hasKey $seenInstCalls $itemKey }}
 {{- fail (printf "spec.core.schedulers duplicates installationCalls entry (%q, inbound, %q)" $sSpiffe $b) }}
+{{- end }}
+{{- $_ := set $seenInstCalls $itemKey true }}
+{{- $instCalls = append $instCalls $item }}
+{{- end }}
+{{- range $pc := (($sc.projectCapabilities | default list) | sortAlpha) }}
+{{- $item := dict "subject" $sSpiffe "call" "project" "capability" $pc "object_type" "" }}
+{{- $itemKey := $item | toJson }}
+{{- if hasKey $seenInstCalls $itemKey }}
+{{- fail (printf "spec.core.schedulers duplicates installationCalls entry (%q, project, %q)" $sSpiffe $pc) }}
 {{- end }}
 {{- $_ := set $seenInstCalls $itemKey true }}
 {{- $instCalls = append $instCalls $item }}
@@ -552,10 +592,11 @@ spec:
           image: {{ printf "%s/spiegel/nexus-v2/kernel-node@%s" .Values.installation.registry $core.kernelImage.digest | quote }}
           # Defence-in-depth pins (#46, W2 SPEC.md 8.4): Helm valuesObject overrides valueFiles so enterprise.generated.yaml
           # can never replace scalars, lists, or closed-schema infrastructure keys (input, imagePullPolicy, shutdown,
-          # resources, edgeKeys.otherOrigin, signer, installationCalls, installationAuthority, declarations.{keys,gate.digest,publish},
-          # secrets.{subjectHmacKeys,adapterAssertionKeys}, egress.advisor, etc.) even if allow-list checks were bypassed.
-          # Remaining open maps (installation.usageKinds) and optional unset members of the closed 24-member declarations
-          # allow-list remain guarded by workspace-controller check's fail-closed allow-list.
+          # resources, edgeKeys.otherOrigin, trustKeys, forge.oidc, signer, installationCalls, installationAuthority,
+          # declarations.{gate.digest,publish}, secrets.{subjectHmacKeys,adapterAssertionKeys}, egress.advisor, etc.) even
+          # if allow-list checks were bypassed. Remaining open maps (installation.usageKinds) and optional unset members of
+          # the closed 25-member declarations allow-list (24 declaration members plus calls; declarations.keys fails closed
+          # via mutual exclusion with trustKeys.configMap) remain guarded by workspace-controller check's allow-list.
           imagePullPolicy: IfNotPresent
           input: ""
           replicas: 2
@@ -655,7 +696,7 @@ spec:
             # Cursor sealing key (Issue #71, nexus_v2@60f28c5 N21a): pinned to the installation's own Secret synced by
             # ExternalSecret/kern-views-key so declarations.views renders while enterprise values cannot substitute another Secret.
             viewsKey: kern-views-key
-            # Defence-in-depth pins (nexus-kernel 0.2.7, N11c/N21b): subjectHmacKeys stays empty until provisioned by
+            # Defence-in-depth pins (nexus-kernel >= 0.2.7, N11c/N21b): subjectHmacKeys stays empty until provisioned by
             # installation infrastructure; adapterAssertionKeys pins to kern-adapter-assertion-keys when a
             # kind: schema-pg-rds adapter is declared (Issue #134, shared KMS-encrypted write-only HMAC keyring) and
             # stays "" otherwise so Layer-1 enterprise.generated.yaml can never substitute arbitrary Secret names.
@@ -710,9 +751,13 @@ spec:
               - {{ $declRepo | quote }}
             declarations: {{ $declRepo | quote }}
             roots: kern-forge-roots
+            oidc:
+              clientId: ""
+              scope: ""
+              tokenEndpoint: ""
           telemetry:
             endpoint: http://otel-collector.observability.svc.cluster.local:4320
-          # Layer-2 defence-in-depth pin (nexus-kernel 0.2.7): optional read-only projected wasm-core/1 module ConfigMaps
+          # Layer-2 defence-in-depth pin (nexus-kernel 0.2.14): optional read-only projected wasm-core/1 module ConfigMaps
           # mounted at /var/run/nexus/modules on the node container only; empty omits the volume and mount.
           modules:
             {{- if $moduleConfigMaps }}
@@ -721,6 +766,12 @@ spec:
             {{- else }}
             configMaps: []
             {{- end }}
+          # Decoupled trust key-list ConfigMap reconciled by Application/host (wave -2) under ValidatingAdmissionPolicy
+          # nexus-kernel-trust-keys-owner (wave -1); mutually exclusive with declarations.keys so emergency key
+          # revocation proceeds independently of git.declarationRepo / enterprise.generated.yaml (SPEC 6.11).
+          trustKeys:
+            configMap: nexus-kernel-trust-keys
+            digest: ""
           {{- if $isKms }}
           # AWS KMS Ed25519 direct signing under EKS Pod Identity (nexus_v2@1dc0962+ N60, Issue #45); zero Secrets.
           signer:
@@ -737,15 +788,6 @@ spec:
             key: {{ $signerKey | quote }}
           {{- end }}
           declarations:
-            keys:
-              {{- if not (contains "<<rueck:" $keyListJson) }}
-              {{- $keyListObj := fromJson $keyListJson }}
-              digest: {{ printf "sha256:%s" ($keyListJson | sha256sum) | quote }}
-              list:
-{{- toYaml $keyListObj | nindent 16 }}
-              {{- else }}
-              digest: {{ $keyListJson | quote }}
-              {{- end }}
             gate:
               digest: {{ $gateDigest | quote }}
               rules:
@@ -760,14 +802,14 @@ spec:
           {{- else }}
           installationCalls: []
           {{- end }}
-          {{- if $instAuthStart }}
           installationAuthority:
+            {{- if $instAuthStart }}
             start:
 {{- toYaml $instAuthStart | nindent 14 }}
-          {{- else }}
-          installationAuthority:
+            {{- else }}
             start: []
-          {{- end }}
+            {{- end }}
+            stockView: []
           callers:
             - namespaceSelector:
                 matchLabels:
@@ -970,7 +1012,7 @@ spec:
                   - protocol: TCP
                     port: {{ int $adapter.port }}
               {{- end }}
-            # Defence-in-depth pin (nexus-kernel 0.2.7, N26b): closed until an installation-declared advisor endpoint is wired.
+            # Defence-in-depth pin (nexus-kernel >= 0.2.7, N26b): closed until an installation-declared advisor endpoint is wired.
             advisor: []
   destination:
     server: https://kubernetes.default.svc
