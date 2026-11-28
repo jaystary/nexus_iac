@@ -236,7 +236,7 @@
     "applicationsEnabled": {
       "type": "boolean",
       "default": false,
-      "description": "true when spec.eintritt.appDomain is set: admits to Keycloak 8443 the pods app.kubernetes.io/name and <labelPrefix>/component apps-login, not synced from a virtual cluster, in Stream namespaces labelled <labelPrefix>/applications: \"true\" (docs/SPEC.md 4.4)."
+      "description": "true when spec.eintritt.appDomain is set: admits to Keycloak 8443 the pods app.kubernetes.io/name and <labelPrefix>/component apps-login, not synced from a virtual cluster, in Stream namespaces labelled <labelPrefix>/applications: \"true\" or <labelPrefix>/terminal: \"true\" (docs/SPEC.md 4.4)."
     },
     "mcpEnabled": {
       "type": "boolean",

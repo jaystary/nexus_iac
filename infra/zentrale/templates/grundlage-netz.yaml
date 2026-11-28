@@ -62,9 +62,15 @@ spec:
             matchExpressions: [{key: vcluster.loft.sh/managed-by, operator: DoesNotExist}]
         {{- if .Values.applicationsEnabled }}
         # A Stream's application login proxy (the layer's Deployment/apps-login) reads the issuer and redeems the login code,
-        # only in a Stream namespace with applications declared, never a pod synced from the virtual cluster (SPEC 4.4).
+        # in a Stream namespace with applications or an interactive terminal declared, never a pod synced from the virtual cluster (SPEC 4.4).
         - namespaceSelector:
             matchLabels: {{ dict (printf "%s/applications" $prefix) "true" | toJson }}
+            matchExpressions: [{key: {{ printf "%s/stream" $prefix | quote }}, operator: Exists}]
+          podSelector:
+            matchLabels: {{ dict "app.kubernetes.io/name" "apps-login" (printf "%s/component" $prefix) "apps-login" | toJson }}
+            matchExpressions: [{key: vcluster.loft.sh/managed-by, operator: DoesNotExist}]
+        - namespaceSelector:
+            matchLabels: {{ dict (printf "%s/terminal" $prefix) "true" | toJson }}
             matchExpressions: [{key: {{ printf "%s/stream" $prefix | quote }}, operator: Exists}]
           podSelector:
             matchLabels: {{ dict "app.kubernetes.io/name" "apps-login" (printf "%s/component" $prefix) "apps-login" | toJson }}

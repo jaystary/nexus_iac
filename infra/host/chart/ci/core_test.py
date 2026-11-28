@@ -3642,6 +3642,7 @@ class CoreHostChartTest(unittest.TestCase):
                 return str(pp), str(ap)
 
             live_lc = (str(live_layer_contract_dir / "PIN.json"), str(live_layer_contract_dir / "templates/applications.yaml"))
+            pre_mcp_lc = make_lc_pair("pre-mcp", "name: allow-apps-login-ingress\n")
             tampered_lc = make_lc_pair("tampered", "name: allow-app-mcp-ingress\nname: allow-entry-mcp-backend\n", sha_override="0" * 64)
             partial_lc = make_lc_pair("partial", "name: allow-app-mcp-ingress\n")
             full_lc = make_lc_pair("full", "name: allow-app-mcp-ingress\nname: allow-entry-mcp-backend\n")
@@ -3687,8 +3688,8 @@ class CoreHostChartTest(unittest.TestCase):
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
                 ),
                 (
-                    "mcp-refused-on-live-9358720",
-                    live_lc,
+                    "mcp-refused-on-pre-mcp-pin",
+                    pre_mcp_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True},
                 ),
@@ -3703,6 +3704,12 @@ class CoreHostChartTest(unittest.TestCase):
                     partial_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True},
+                ),
+                (
+                    "mcp-admitted-on-live-aeb9beb0",
+                    live_lc,
+                    {"eintritt": {"mcp": {"entryPort": 8443}}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
                 ),
                 (
                     "mcp-admitted-on-verified-full-markers",

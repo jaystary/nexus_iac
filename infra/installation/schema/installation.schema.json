@@ -149,6 +149,15 @@
               },
               "pattern": "^system:serviceaccount:[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?:[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?)*$"
             },
+            "mcpExchangeSubject": {
+              "type": "string",
+              "maxLength": 339,
+              "description": "Optional virtual service account whose token a Stream's MCP/CLI RFC 8693 human token-exchange client (stream-<name>-mcp-kernel, UX-1a) accepts when installation.core is present; default system:serviceaccount:default:mcp-exchange (Vorschlag). Exact subject, never in kube-system, and must differ from both effective workloadSubject and effective kernelExchangeSubject.",
+              "not": {
+                "pattern": "^system:serviceaccount:kube-system:"
+              },
+              "pattern": "^system:serviceaccount:[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?:[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?)*$"
+            },
             "certificateAuthority": {
               "type": "string",
               "minLength": 1,
@@ -447,7 +456,7 @@
               "items": {
                 "$ref": "#/$defs/coreScheduler"
               },
-              "description": "Optional dedicated non-stream schedulers (up to 32) rendering Layer-2 installationCalls (inbound) and installationAuthority.start[] bounded under 512 KiB (SPEC.md section 8.6)."
+              "description": "Optional dedicated non-stream schedulers (up to 32) rendering Layer-2 installationCalls (inbound + optional project) and installationAuthority.start[] bounded under 512 KiB (SPEC.md section 8.6)."
             }
           },
           "allOf": [
@@ -891,8 +900,17 @@
             "properties": {
               "identity": {
                 "not": {
-                  "required": [
-                    "kernelExchangeSubject"
+                  "anyOf": [
+                    {
+                      "required": [
+                        "kernelExchangeSubject"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "mcpExchangeSubject"
+                      ]
+                    }
                   ]
                 }
               }
@@ -970,6 +988,15 @@
           },
           "description": "Non-empty unique list of up to 16 kernel inbound bindings authorized via Layer-2 installationCalls."
         },
+        "readBindings": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/dnsLabel"
+          },
+          "description": "Optional unique list of up to 16 read-only binding names projected into /etc/scheduler/config.json (SPEC.md section 8.6)."
+        },
         "startCapabilities": {
           "type": "array",
           "minItems": 1,
@@ -979,6 +1006,15 @@
             "$ref": "#/$defs/dnsLabel"
           },
           "description": "Non-empty unique list of up to 16 kernel capabilities authorized via Layer-2 installationAuthority.start[]."
+        },
+        "projectCapabilities": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/dnsLabel"
+          },
+          "description": "Optional unique list of up to 16 kernel capabilities authorized for least-privilege Layer-2 installationCalls call=project and projected into /etc/scheduler/config.json (SPEC.md section 8.6)."
         },
         "adapters": {
           "type": "array",

@@ -198,6 +198,12 @@ class Render(unittest.TestCase):
             kc_mcp = [d for d in with_mcp if kind_name(d) == ("NetworkPolicy", "zentrale-keycloak")][0]
             self.assertIn("kubernetes.io/metadata.name: agentgateway-system", kc_mcp)
             self.assertIn("app.kubernetes.io/name: agentgateway", kc_mcp)
+            # Standalone omits apps-login ingress; applicationsEnabled admits both applications and terminal-only Streams.
+            self.assertNotIn("apps-login", pol[0])
+            with_apps = render_values(dict(values(name), applicationsEnabled=True))
+            kc_apps = [d for d in with_apps if kind_name(d) == ("NetworkPolicy", "zentrale-keycloak")][0]
+            self.assertIn(f'"{values(name)["labelPrefix"]}/applications":"true"', kc_apps)
+            self.assertIn(f'"{values(name)["labelPrefix"]}/terminal":"true"', kc_apps)
 
     def test_forgejo_admits_the_cost_publisher_only_with_spec_kosten(self):
         for name in self.docs:
