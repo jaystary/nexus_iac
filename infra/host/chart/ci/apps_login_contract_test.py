@@ -123,6 +123,7 @@ def matches(selector, labels):
         return False
     for e in selector.get("matchExpressions") or []:
         has, value, op = e["key"] in labels, labels.get(e["key"]), e["operator"]
+        assert op in ("In", "NotIn", "Exists", "DoesNotExist"), f"unsupported label selector operator {op!r}"
         if (op == "Exists" and not has) or (op == "DoesNotExist" and has) or (op == "In" and value not in e["values"]) \
                 or (op == "NotIn" and has and value in e["values"]):
             return False
@@ -134,7 +135,7 @@ def ports_cover(ports, port):
     if not ports:
         return True
     for p in ports:
-        if p.get("protocol", "TCP") != "TCP":
+        if (p.get("protocol") or "TCP") != "TCP":
             continue
         p_port = p.get("port")
         if p_port is None:
@@ -171,6 +172,16 @@ def policies_selecting(docs, kind_type, ns, labels):
             and kind_type in types(d["spec"]) and matches(d["spec"]["podSelector"], labels)]
 
 
+def ingress_admits(docs, namespaces, pods, src, dst, port):
+    """Evaluate Kubernetes NetworkPolicy Ingress rules on dst for TCP traffic from src on port."""
+    dst_ns = dst[0]
+    ingress = policies_selecting(docs, "Ingress", dst_ns, pods[dst])
+    return (not ingress) or any(
+        src in peers(r.get("from"), dst_ns, namespaces, pods) and ports_cover(r.get("ports"), port)
+        for p in ingress for r in p["spec"].get("ingress") or []
+    )
+
+
 def dead_hops(docs, namespaces, pods, sources):
     """Each cross-namespace egress (source, target, port) that no ingress policy on the target's side admits."""
     checked, dead = set(), []
@@ -181,29 +192,23 @@ def dead_hops(docs, namespaces, pods, sources):
                 for dst in peers(rule.get("to"), src_ns, namespaces, pods):
                     if dst[0] == src_ns:
                         continue
-                    for port in [p["port"] for p in rule.get("ports") or []]:
+                    assert rule.get("ports"), f"cross-namespace egress rule without ports in {pol['metadata']['name']}"
+                    for port in [p["port"] for p in rule["ports"] if (p.get("protocol") or "TCP") == "TCP"]:
                         checked.add((src, dst, port))
-                        ingress = policies_selecting(docs, "Ingress", dst[0], pods[dst])
-                        if ingress and not any(src in peers(r.get("from"), dst[0], namespaces, pods) and ports_cover(r.get("ports"), port)
-                                               for p in ingress for r in p["spec"].get("ingress") or []):
+                        if not ingress_admits(docs, namespaces, pods, src, dst, port):
                             dead.append(f"{src[0]}/{src[1]} -> {dst[0]}/{dst[1]}:{port} ({pol['metadata']['name']}) is admitted by no ingress policy")
     return checked, dead
 
 
 def hop_allowed(docs, namespaces, pods, src, dst, port):
     """Evaluate Kubernetes NetworkPolicy semantics on both egress (src) and ingress (dst) for a single TCP hop."""
-    src_ns, dst_ns = src[0], dst[0]
+    src_ns = src[0]
     egress = policies_selecting(docs, "Egress", src_ns, pods[src])
-    ingress = policies_selecting(docs, "Ingress", dst_ns, pods[dst])
     egress_ok = (not egress) or any(
         dst in peers(r.get("to"), src_ns, namespaces, pods) and ports_cover(r.get("ports"), port)
         for p in egress for r in p["spec"].get("egress") or []
     )
-    ingress_ok = (not ingress) or any(
-        src in peers(r.get("from"), dst_ns, namespaces, pods) and ports_cover(r.get("ports"), port)
-        for p in ingress for r in p["spec"].get("ingress") or []
-    )
-    return egress_ok and ingress_ok
+    return egress_ok and ingress_admits(docs, namespaces, pods, src, dst, port)
 
 
 class ApplicationPathContract(unittest.TestCase):
@@ -430,12 +435,25 @@ class TerminalWorkbenchContract(unittest.TestCase):
             with self.subTest(denied=f"{src[1]}->{dst[1]}:{port}"):
                 self.assertFalse(hop_allowed(docs, namespaces, pods, src, dst, port))
 
-        # Verify vCluster-synced apps-login spoof pod is also rejected on terminal-only Stream namespaces.
+        # Directly exercise NetworkPolicy/zentrale-keycloak Ingress independently of source egress policies
+        # (proving vcluster.loft.sh/managed-by: DoesNotExist and apps-login podSelector on both peers).
+        self.assertTrue(ingress_admits(docs, namespaces, pods, ("stream-probe", "apps-login"), ("zentrale", "keycloak"), 8443))
+        for src in (
+            ("stream-probe", "spoof-apps-login"),
+            ("stream-probe", "session-a"),
+            ("stream-probe", "broker"),
+        ):
+            with self.subTest(keycloak_ingress_denied=src[1]):
+                self.assertFalse(ingress_admits(docs, namespaces, pods, src, ("zentrale", "keycloak"), 8443))
+
+        # Verify positive control + vCluster-synced apps-login spoof pod rejection on terminal-only Stream namespaces.
         docs_only, ns_only, pods_only = self._world(self.terminal_only, applications=True)
         pods_only = {
             **pods_only,
             ("stream-probe", "spoof-apps-login"): {**pods_only[("stream-probe", "apps-login")], "vcluster.loft.sh/managed-by": "vc-probe", "vcluster.loft.sh/namespace": "terminal-workbench"},
         }
+        self.assertTrue(ingress_admits(docs_only, ns_only, pods_only, ("stream-probe", "apps-login"), ("zentrale", "keycloak"), 8443))
+        self.assertFalse(ingress_admits(docs_only, ns_only, pods_only, ("stream-probe", "spoof-apps-login"), ("zentrale", "keycloak"), 8443))
         self.assertFalse(hop_allowed(docs_only, ns_only, pods_only, ("stream-probe", "spoof-apps-login"), ("zentrale", "keycloak"), 8443))
 
     def test_networkpolicy_evaluator_k8s_semantics(self):
@@ -447,13 +465,16 @@ class TerminalWorkbenchContract(unittest.TestCase):
                                "ingress": [{"ports": [{"port": 7682}]}]}}]
         self.assertTrue(hop_allowed(open_from, namespaces, pods, ("ns", "a"), ("ns", "b"), 7682))
         self.assertFalse(hop_allowed(open_from, namespaces, pods, ("ns", "a"), ("ns", "b"), 7681))
-        # endPort ranges, protocol-only entries, and fail-loud named ports.
+        # endPort ranges, protocol-only / null-protocol entries, and fail-loud named ports + unknown operators.
         self.assertTrue(ports_cover([{"port": 7680, "endPort": 7685}], 7682))
         self.assertFalse(ports_cover([{"port": 7680, "endPort": 7685}], 7686))
         self.assertTrue(ports_cover([{"protocol": "TCP"}], 9999))
+        self.assertTrue(ports_cover([{"protocol": None, "port": 7682}], 7682))
         self.assertFalse(ports_cover([{"protocol": "UDP"}], 9999))
         with self.assertRaises(AssertionError):
             ports_cover([{"port": "http"}], 80)
+        with self.assertRaises(AssertionError):
+            matches({"matchExpressions": [{"key": "a", "operator": "Gt", "values": ["1"]}]}, {"a": "2"})
         # Omitted policyTypes infers Egress only when egress is non-empty.
         empty_egress = [{"kind": POLICY, "metadata": {"namespace": "ns", "name": "p"},
                          "spec": {"podSelector": {"matchLabels": {"app": "a"}}, "egress": []}}]
