@@ -4153,6 +4153,258 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0, f"expected refusal for {neg_label}")
             self.assertIn(want_err, proc.stdout + proc.stderr, neg_label)
 
+    def test_core_gateway_configurable_model_formats_and_systemone_backend(self):
+        """Verify configurable spec.core.models.{hosted,selfHosted}.formats, policies.ai.routes, maxTokens guards,
+        and optional spec.core.models.systemOne backend match pinned agentgateway v1.7.0 crds.yaml (Issue #144)."""
+        crds_docs = load_docs(HOST_CHART / "vorlagen/agentgateway/crds.yaml")
+        be_crd = next(d for d in crds_docs if d["kind"] == "CustomResourceDefinition" and d["metadata"]["name"] == "agentgatewaybackends.agentgateway.dev")
+        be_schema = be_crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]
+
+        jv_bin = shutil.which("jv")
+        if not jv_bin:
+            tc = subprocess.check_output([sys.executable, str(ROOT / "tools/toolchain/fetch.py"), "--dir"], text=True).strip()
+            jv_bin = str(pathlib.Path(tc) / "bin/jv")
+
+        def assert_matches_backend_crd(backend_doc, tmp_dir):
+            schema_path = pathlib.Path(tmp_dir) / "agentgatewaybackend.schema.json"
+            if not schema_path.exists():
+                schema_path.write_text(json.dumps(be_schema), encoding="utf-8")
+            inst_path = pathlib.Path(tmp_dir) / f"{backend_doc['metadata']['name']}.json"
+            inst_path.write_text(json.dumps(backend_doc), encoding="utf-8")
+            res = subprocess.run([jv_bin, str(schema_path), str(inst_path)], capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, f"AgentgatewayBackend {backend_doc['metadata']['name']} failed CRD OpenAPI check:\n{res.stdout}\n{res.stderr}")
+            fmts = backend_doc["spec"]["ai"]["provider"]["custom"]["formats"]
+            types = [f["type"] for f in fmts]
+            self.assertEqual(len(types), len(set(types)), f"duplicate format types: {types}")
+            ai_pol = (backend_doc["spec"].get("policies") or {}).get("ai")
+            if ai_pol is not None:
+                self.assertTrue(bool(ai_pol), "policies.ai must set at least one field per CRD CEL")
+                self.assertNotIn("Passthrough", (ai_pol.get("routes") or {}).values())
+
+        # (a) Default core-golden.yaml (formats omitted) has strictly Completions, no routes, and no systemone-models backend.
+        self.assertNotIn(("AgentgatewayBackend", "core-gateway", "systemone-models"), self.core_by_id)
+        for be_name in ("hosted-models", "self-hosted-models"):
+            be = self.core_by_id[("AgentgatewayBackend", "core-gateway", be_name)]
+            self.assertEqual(be["spec"]["ai"]["provider"]["custom"]["formats"], [{"type": "Completions"}])
+            self.assertNotIn("ai", be["spec"].get("policies") or {})
+
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="nexus-gw-formats-") as tmp:
+            # Explicit formats: [Completions] renders bit-identically to omitting formats.
+            omitted_cfg = copy.deepcopy(base_core)
+            omitted_cfg["spec"]["core"]["models"] = {
+                "hosted": {
+                    "provider": "hosted-a",
+                    "host": "api.models.example.org",
+                    "port": 443,
+                    "maxTokens": 8192,
+                    "auth": {"secretName": "hosted-key"},
+                },
+                "selfHosted": {
+                    "provider": "local-vllm",
+                    "host": "vllm.ml-models.svc.cluster.local",
+                    "port": 8000,
+                    "tls": False,
+                    "auth": {"none": True},
+                },
+            }
+            explicit_comp_cfg = copy.deepcopy(omitted_cfg)
+            explicit_comp_cfg["spec"]["core"]["models"]["hosted"]["formats"] = ["Completions"]
+            explicit_comp_cfg["spec"]["core"]["models"]["selfHosted"]["formats"] = ["Completions"]
+            f_omit = pathlib.Path(tmp) / "omit.yaml"
+            f_comp = pathlib.Path(tmp) / "comp.yaml"
+            f_omit.write_text(yaml.safe_dump(omitted_cfg), encoding="utf-8")
+            f_comp.write_text(yaml.safe_dump(explicit_comp_cfg), encoding="utf-8")
+            docs_omit = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f_omit))
+            docs_comp = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f_comp))
+            for be_name in ("hosted-models", "self-hosted-models"):
+                self.assertEqual(
+                    docs_omit[("AgentgatewayBackend", "core-gateway", be_name)],
+                    docs_comp[("AgentgatewayBackend", "core-gateway", be_name)],
+                )
+                assert_matches_backend_crd(docs_omit[("AgentgatewayBackend", "core-gateway", be_name)], tmp)
+
+            # (b) Multi-format hosted ([Completions, Responses]) + multi-format selfHosted ([Completions, Responses, SystemOne])
+            #     + dedicated systemOne backend (external TLS + ESO secret).
+            multi_cfg = copy.deepcopy(base_core)
+            multi_cfg["spec"]["core"]["models"] = {
+                "maxRequestBytes": 2097152,
+                "hosted": {
+                    "provider": "hosted-resp",
+                    "host": "api.models.example.org",
+                    "port": 443,
+                    "tls": True,
+                    "formats": ["Completions", "Responses"],
+                    "auth": {"secretName": "hosted-api-key"},
+                },
+                "selfHosted": {
+                    "provider": "local-multi",
+                    "host": "vllm.ml-models.svc.cluster.local",
+                    "port": 8000,
+                    "tls": False,
+                    "formats": ["Completions", "Responses", "SystemOne"],
+                    "auth": {"none": True},
+                },
+                "systemOne": {
+                    "provider": "judge-prod",
+                    "host": "judge.models.example.org",
+                    "port": 443,
+                    "tls": True,
+                    "auth": {"secretName": "systemone-api-key", "key": "api-key", "header": {"name": "x-api-key"}},
+                },
+            }
+            f_multi = pathlib.Path(tmp) / "multi.yaml"
+            f_multi.write_text(yaml.safe_dump(multi_cfg), encoding="utf-8")
+            m_docs = render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f_multi)
+            m_by_id = by_id(m_docs)
+
+            hosted_be = m_by_id[("AgentgatewayBackend", "core-gateway", "hosted-models")]
+            self_be = m_by_id[("AgentgatewayBackend", "core-gateway", "self-hosted-models")]
+            sysone_be = m_by_id[("AgentgatewayBackend", "core-gateway", "systemone-models")]
+            for be in (hosted_be, self_be, sysone_be):
+                assert_matches_backend_crd(be, tmp)
+                self.assertNotIn("passthrough", yaml.safe_dump(be).lower())
+
+            self.assertEqual(
+                hosted_be["spec"]["ai"]["provider"]["custom"]["formats"],
+                [{"type": "Completions"}, {"type": "Responses"}],
+            )
+            self.assertEqual(
+                hosted_be["spec"]["policies"]["ai"],
+                {"routes": {"/chat/completions": "Completions", "/responses": "Responses"}},
+            )
+            self.assertEqual(hosted_be["spec"]["policies"]["auth"], {"secretRef": {"name": "hosted-api-key"}})
+            self.assertEqual(hosted_be["spec"]["policies"]["tls"], {"sni": "api.models.example.org"})
+
+            self.assertEqual(
+                self_be["spec"]["ai"]["provider"]["custom"]["formats"],
+                [{"type": "Completions"}, {"type": "Responses"}, {"type": "SystemOne"}],
+            )
+            self.assertEqual(
+                self_be["spec"]["policies"]["ai"],
+                {"routes": {"/chat/completions": "Completions", "/responses": "Responses", "/systemone": "SystemOne"}},
+            )
+            self.assertNotIn("auth", self_be["spec"]["policies"])
+            self.assertNotIn("tls", self_be["spec"]["policies"])
+
+            self.assertEqual(sysone_be["spec"]["ai"]["provider"]["host"], "judge.models.example.org")
+            self.assertEqual(sysone_be["spec"]["ai"]["provider"]["port"], 443)
+            self.assertEqual(sysone_be["spec"]["ai"]["provider"]["custom"]["formats"], [{"type": "SystemOne"}])
+            self.assertEqual(sysone_be["spec"]["policies"]["ai"], {"routes": {"/systemone": "SystemOne"}})
+            self.assertEqual(
+                sysone_be["spec"]["policies"]["auth"],
+                {"secretRef": {"name": "systemone-api-key", "key": "api-key"}, "location": {"header": {"name": "x-api-key"}}},
+            )
+            self.assertEqual(sysone_be["spec"]["policies"]["tls"], {"sni": "judge.models.example.org"})
+
+            # ESO syncs both hosted-api-key and systemone-api-key strictly inside core-gateway; access_check passes.
+            sysone_es = m_by_id[("ExternalSecret", "core-gateway", "systemone-api-key")]
+            self.assertEqual(
+                sysone_es["spec"]["data"][0]["remoteRef"],
+                {"key": "fabrik/werk/nordwind/core-gateway/systemone-api-key", "property": "api-key"},
+            )
+            sys.path.insert(0, str(ROOT / "infra" / "external-secrets"))
+            import access_check  # noqa: E402
+            nordwind_manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+            es_eingabe = yaml.safe_load((ROOT / "infra" / "external-secrets" / "eingabe" / "nordwind.yaml").read_text(encoding="utf-8"))
+            es_eingabe = {
+                **es_eingabe,
+                "namensraeume": {**es_eingabe["namensraeume"], "core": [], "core-gateway": []},
+                "uebernahme": {**es_eingabe["uebernahme"], "core": ["kern-migration-db", "kern-node-db"]},
+            }
+            self.assertEqual(access_check.render_findings(es_eingabe, nordwind_manifest["spec"], m_docs), [])
+
+            # OTLP access-log attributes map systemone-models -> judge-prod while preserving SPIFFE attribution and guards.
+            access_log = m_by_id[("AgentgatewayPolicy", "core-gateway", "model-gateway-access-log")]
+            add_map = {a["name"]: a["expression"] for a in access_log["spec"]["frontend"]["accessLog"]["otlp"]["attributes"]["add"]}
+            self.assertIn("source.spiffeId", add_map["stream"])
+            self.assertIn("systemone-models", add_map["provider"])
+            self.assertIn("judge-prod", add_map["provider"])
+            guards = m_by_id[("AgentgatewayPolicy", "core-gateway", "model-gateway-ingress-guards")]
+            self.assertEqual(guards["spec"]["strategy"], {"inheritance": "Override"})
+            self.assertEqual(
+                guards["spec"]["traffic"]["headerModifiers"]["request"]["remove"],
+                ["authorization", "x-api-key", "api-key", "x-request-id"],
+            )
+
+            # Single-format Responses (without maxTokens) renders /responses route with no overrides; Completions+Messages
+            # + maxTokens uses max_tokens; shared in-cluster (ns, port) between selfHosted and systemOne deduplicates egress.
+            ov_cfg = copy.deepcopy(base_core)
+            ov_cfg["spec"]["core"]["models"] = {
+                "hosted": {
+                    "host": "api.models.example.org",
+                    "port": 443,
+                    "formats": ["Responses"],
+                    "auth": {"secretName": "hosted-key"},
+                },
+                "selfHosted": {
+                    "host": "vllm.ml-models.svc.cluster.local",
+                    "port": 8000,
+                    "tls": False,
+                    "formats": ["Completions", "Messages"],
+                    "maxTokens": 2048,
+                    "auth": {"none": True},
+                },
+                "systemOne": {
+                    "host": "judge.ml-models.svc.cluster.local",
+                    "port": 8000,
+                    "tls": False,
+                    "auth": {"none": True},
+                },
+            }
+            f_ov = pathlib.Path(tmp) / "overrides.yaml"
+            f_ov.write_text(yaml.safe_dump(ov_cfg), encoding="utf-8")
+            ov_by_id = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, f_ov))
+            ov_hosted = ov_by_id[("AgentgatewayBackend", "core-gateway", "hosted-models")]
+            ov_self = ov_by_id[("AgentgatewayBackend", "core-gateway", "self-hosted-models")]
+            ov_sysone = ov_by_id[("AgentgatewayBackend", "core-gateway", "systemone-models")]
+            for be in (ov_hosted, ov_self, ov_sysone):
+                assert_matches_backend_crd(be, tmp)
+            self.assertNotIn("overrides", ov_hosted["spec"]["policies"]["ai"])
+            self.assertEqual(ov_hosted["spec"]["policies"]["ai"]["routes"], {"/responses": "Responses"})
+            self.assertEqual(ov_self["spec"]["policies"]["ai"]["overrides"], [{"field": "max_tokens", "value": 2048}])
+            self.assertEqual(ov_self["spec"]["policies"]["ai"]["routes"], {"/chat/completions": "Completions", "/messages": "Messages"})
+            self.assertNotIn("tls", ov_sysone["spec"]["policies"])
+            self.assertNotIn("auth", ov_sysone["spec"]["policies"])
+            gw_egress = ov_by_id[("NetworkPolicy", "core-gateway", "model-gateway")]["spec"]["egress"]
+            ml_rules = [r for r in gw_egress if r.get("to") == [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ml-models"}}}]]
+            self.assertEqual(len(ml_rules), 1, f"expected deduplicated ml-models:8000 egress rule, got {ml_rules}")
+
+            # (c) Fail-closed guards under both schema validation and --skip-schema-validation.
+            for neg_label, mutate, want_err, also_schema in (
+                ("empty-formats", lambda c: c["spec"]["core"]["models"]["hosted"].update(formats=[]), "1..4 entries", True),
+                ("dup-formats", lambda c: c["spec"]["core"]["models"]["hosted"].update(formats=["Responses", "Responses"]), "duplicates format", True),
+                ("bad-format", lambda c: c["spec"]["core"]["models"]["selfHosted"].update(formats=["Bogus"]), "unsupported format", True),
+                ("non-list-formats", lambda c: c["spec"]["core"]["models"]["hosted"].update(formats="Responses"), "must be a non-empty list", True),
+                ("single-responses-max-tokens", lambda c: c["spec"]["core"]["models"]["hosted"].update(formats=["Responses"], maxTokens=4096), "cannot be combined with formats", False),
+                ("mixed-responses-max-tokens", lambda c: c["spec"]["core"]["models"]["hosted"].update(formats=["Completions", "Responses"], maxTokens=4096), "cannot be combined with formats", False),
+                ("selfhosted-responses-max-tokens", lambda c: c["spec"]["core"]["models"]["selfHosted"].update(formats=["Responses"], maxTokens=1024), "cannot be combined with formats", False),
+                ("systemone-max-tokens", lambda c: c["spec"]["core"]["models"]["selfHosted"].update(formats=["SystemOne"], maxTokens=1024), "cannot be combined with formats", False),
+                ("systemone-external-tls-false", lambda c: c["spec"]["core"]["models"]["systemOne"].update(tls=False), "tls=false with auth.secretName", False),
+                ("systemone-bad-auth-empty", lambda c: c["spec"]["core"]["models"]["systemOne"].update(auth={}), "exactly one of none: true or secretName", True),
+                ("systemone-bad-auth-both", lambda c: c["spec"]["core"]["models"]["systemOne"].update(auth={"none": True, "secretName": "k"}), "exactly one of none: true or secretName", True),
+                ("systemone-reserved-ns", lambda c: c["spec"]["core"]["models"]["systemOne"].update(host="judge.rule-store.svc.cluster.local", tls=False, auth={"none": True}), "must not target reserved host", False),
+                ("systemone-secret-key-conflict", lambda c: c["spec"]["core"]["models"]["systemOne"].update(auth={"secretName": "hosted-api-key", "key": "other-key"}), "conflicting keys", False),
+            ):
+                bad = copy.deepcopy(multi_cfg)
+                mutate(bad)
+                bf = pathlib.Path(tmp) / f"bad-{neg_label}.yaml"
+                bf.write_text(yaml.safe_dump(bad), encoding="utf-8")
+                if also_schema:
+                    s_proc = subprocess.run(
+                        [helm_bin(), "template", "t", "--namespace", "argocd",
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(s_proc.returncode, 0, f"expected values.schema.json refusal for {neg_label}")
+                t_proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(t_proc.returncode, 0, f"expected template refusal for {neg_label}")
+                self.assertIn(want_err, t_proc.stdout + t_proc.stderr, neg_label)
+
 
 if __name__ == "__main__":
     unittest.main()

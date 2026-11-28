@@ -126,7 +126,7 @@ spec:
   factory: harbor
   host:
     chart:
-      version: 0.1.42
+      version: 0.1.43
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     observability:
       version: 0.1.7

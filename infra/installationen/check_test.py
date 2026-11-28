@@ -2181,6 +2181,164 @@ class CoreKeys(unittest.TestCase):
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(want, found[0])
 
+    def test_models_formats_max_tokens_and_systemone_validated(self):
+        import shutil
+        from unittest import mock
+
+        def with_models(models_cfg):
+            def _apply(spec):
+                spec["core"] = sample_core()
+                spec["core"]["models"] = copy.deepcopy(models_cfg)
+            return _apply
+
+        base_hosted = {
+            "provider": "hosted-example",
+            "host": "api.models.example.org",
+            "port": 443,
+            "tls": True,
+            "auth": {"secretName": "hosted-api-key"},
+        }
+        base_self = {
+            "provider": "vllm-example",
+            "host": "vllm.inference.svc.cluster.local",
+            "port": 8000,
+            "tls": False,
+            "auth": {"none": True},
+        }
+        base_sysone_in_cluster = {
+            "provider": "judge-local",
+            "host": "judge.routing.svc.cluster.local",
+            "port": 8080,
+            "tls": False,
+            "auth": {"none": True},
+        }
+        base_sysone_external = {
+            "provider": "judge-remote",
+            "host": "judge.models.example.org",
+            "port": 443,
+            "tls": True,
+            "auth": {"secretName": "systemone-api-key", "key": "Authorization"},
+        }
+
+        # Valid format combinations (with and without maxTokens) + optional dedicated systemOne backend.
+        for valid_cfg in (
+            {"hosted": {**base_hosted}},
+            {"hosted": {**base_hosted, "formats": ["Completions"], "maxTokens": 8192}},
+            {"hosted": {**base_hosted, "formats": ["Responses"]}},
+            {"hosted": {**base_hosted, "formats": ["Completions", "Messages"], "maxTokens": 4096}},
+            {"hosted": {**base_hosted, "formats": ["Completions", "Responses"]}},
+            {"hosted": {**base_hosted, "formats": ["Completions", "Responses", "Messages", "SystemOne"]}},
+            {"selfHosted": {**base_self, "formats": ["Completions", "Responses", "SystemOne"]}},
+            {"selfHosted": {**base_self, "formats": ["Responses"]}},
+            {"hosted": {**base_hosted, "formats": ["Completions", "Responses"]}, "systemOne": base_sysone_in_cluster},
+            {"hosted": {**base_hosted, "formats": ["Completions", "Responses"]}, "systemOne": base_sysone_external},
+            # Reusing secretName with matching effective key (omitted default Authorization vs explicit Authorization) is admitted.
+            {
+                "hosted": {**base_hosted, "auth": {"secretName": "shared-api-key"}},
+                "systemOne": {**base_sysone_external, "auth": {"secretName": "shared-api-key", "key": "Authorization"}},
+            },
+        ):
+            with self.subTest(valid_cfg=valid_cfg):
+                self.assertEqual(findings(with_models(valid_cfg)), [])
+
+        # Invalid, empty, duplicate, wrong-case, or oversized formats fail closed on both hosted and selfHosted.
+        for m_key, base_entry in (("hosted", base_hosted), ("selfHosted", base_self)):
+            for bad_formats in (
+                [],
+                ["Unknown"],
+                ["responses"],
+                ["Completions", "Completions"],
+                "Responses",
+            ):
+                with self.subTest(m_key=m_key, bad_formats=bad_formats):
+                    one(self, with_models({m_key: {**base_entry, "formats": bad_formats}}), f"$.spec.core.models.{m_key}.formats")
+            oversized = findings(with_models({m_key: {**base_entry, "formats": ["Completions", "Responses", "Messages", "SystemOne", "Embeddings"]}}))
+            self.assertTrue(any(f"$.spec.core.models.{m_key}.formats: maxItems" in f for f in oversized), oversized)
+
+        # maxTokens cannot combine with Responses or SystemOne (fail closed; allowed strictly on Completions/Messages).
+        for m_key, base_entry in (("hosted", base_hosted), ("selfHosted", base_self)):
+            for bad_combo in (
+                ["Responses"],
+                ["Completions", "Responses"],
+                ["Responses", "Messages"],
+                ["SystemOne"],
+                ["Completions", "Responses", "SystemOne"],
+            ):
+                with self.subTest(m_key=m_key, bad_combo=bad_combo):
+                    one(
+                        self,
+                        with_models({m_key: {**base_entry, "formats": bad_combo, "maxTokens": 4096}}),
+                        f"spec.core.models.{m_key}.maxTokens cannot be combined with formats",
+                    )
+
+        # Reusing auth.secretName with conflicting auth.key across {hosted,selfHosted,systemOne} fails closed (eso.yaml parity).
+        one(
+            self,
+            with_models({
+                "hosted": {**base_hosted, "auth": {"secretName": "shared-api-key"}},
+                "systemOne": {**base_sysone_external, "auth": {"secretName": "shared-api-key", "key": "api-key"}},
+            }),
+            "reuses secretName 'shared-api-key' with conflicting keys ('Authorization' vs 'api-key')",
+        )
+        one(
+            self,
+            with_models({
+                "hosted": {**base_hosted, "auth": {"secretName": "shared-api-key", "key": "key-a"}},
+                "selfHosted": {**base_self, "auth": {"secretName": "shared-api-key", "key": "key-b"}},
+            }),
+            "reuses secretName 'shared-api-key' with conflicting keys ('key-a' vs 'key-b')",
+        )
+
+        # Dedicated systemOne auth, TLS, host/namespace, layer-pin, and ESO dual-writer guards.
+        one(self, with_models({"systemOne": {"host": "judge.models.example.org", "port": 443}}), "missing property 'auth'")
+        one(self, with_models({"systemOne": {**base_sysone_external, "auth": {}}}), "$.spec.core.models.systemOne.auth")
+        one(self, with_models({"systemOne": {**base_sysone_external, "auth": {"none": True, "secretName": "k"}}}), "$.spec.core.models.systemOne.auth")
+        one(self, with_models({"systemOne": {**base_sysone_external, "tls": False}}), "refuses tls=false with auth.secretName on external host")
+        one(self, with_models({"systemOne": {**base_sysone_in_cluster, "maxTokens": 100}}), "additional properties 'maxTokens' not allowed")
+        one(self, with_models({"systemOne": {**base_sysone_in_cluster, "formats": ["SystemOne"]}}), "additional properties 'formats' not allowed")
+        for bad_ns in ("core", "core-gateway", "rule-store", "ws-ctrl", "stream-alpha", "adapter-ent", "scheduler-tick"):
+            for host_val in (f"judge.{bad_ns}.svc.cluster.local", f"judge.{bad_ns}.svc", f"judge.{bad_ns}"):
+                with self.subTest(host_val=host_val):
+                    found = findings(with_models({"systemOne": {**base_sysone_in_cluster, "host": host_val}}))
+                    self.assertTrue(
+                        any("must not target reserved host, controller, stream, adapter, or scheduler namespace" in f for f in found),
+                        found,
+                    )
+
+        pre_gw_schema = json.loads(check.LAYER_SCHEMA.read_text(encoding="utf-8"))
+        pre_gw_schema["properties"]["installation"]["properties"].pop("budgets", None)
+        with tempfile.TemporaryDirectory(prefix="nw-pre-gw-sysone-") as schema_tmp:
+            pre_gw_path = pathlib.Path(schema_tmp) / "installation.schema.json"
+            pre_gw_path.write_text(json.dumps(pre_gw_schema), encoding="utf-8")
+            with mock.patch.object(check, "LAYER_SCHEMA", pre_gw_path):
+                one(self, with_models({"systemOne": base_sysone_external}), "isolates core-gateway under AppProject/workspace-gateway")
+                self.assertEqual(findings(with_models({"systemOne": base_sysone_in_cluster})), [])
+
+        for label, body, want in (
+            ("sysone-missing-core-gateway", "namensraeume:\n  core:\n    - forge-token\n", "namensraeume must include 'core-gateway'"),
+            ("sysone-dup-namensraeume", "namensraeume:\n  core:\n    - forge-token\n  core-gateway:\n    - systemone-api-key\n", "namensraeume.core-gateway must not declare 'systemone-api-key'"),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="nw-sysone-es-") as tmp:
+                base = pathlib.Path(tmp)
+                (base / "installationen").mkdir()
+                (base / "konten").mkdir()
+                (base / "external-secrets" / "eingabe").mkdir(parents=True)
+                shutil.copy2(HERE.parent / "konten" / "999988887777.yaml", base / "konten" / "999988887777.yaml")
+                harbor_text = (HERE / "harbor.yaml").read_text(encoding="utf-8")
+                harbor_text += (
+                    "    models:\n"
+                    "      systemOne:\n"
+                    "        host: judge.models.example.org\n"
+                    "        port: 443\n"
+                    "        auth:\n"
+                    "          secretName: systemone-api-key\n"
+                )
+                (base / "installationen" / "harbor.yaml").write_text(harbor_text, encoding="utf-8")
+                (base / "external-secrets" / "eingabe" / "harbor.yaml").write_text("installation: harbor\n" + body, encoding="utf-8")
+                found = check.manifest_findings([base / "installationen" / "harbor.yaml"], SCHEMA)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(want, found[0])
+
     def test_workspaces_budgets_and_core_token_cap_validated(self):
         # Default spendConfigMap (kosten/workspace-epic-spend) passes when spec.kosten is set (nordwind has spec.kosten).
         self.assertEqual(findings(lambda spec: spec["workspaces"].update(budgets={"required": True})), [])

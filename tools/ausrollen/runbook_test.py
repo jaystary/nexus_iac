@@ -7,6 +7,7 @@ every layer artifact with the pinned commit."""
 import itertools
 import pathlib
 import re
+import subprocess
 import tempfile
 import unittest
 
@@ -119,15 +120,29 @@ class RunbookTest(unittest.TestCase):
         # must skip already-present immutable tags via ImageNotFoundException.
         self.assertIn("RepositoryNotFoundException", block)
         self.assertLess(block.index("RepositoryNotFoundException"), block.index("crane push "))
-        for repo_var in ("ADAPTER_REPO", "SCHEDULER_REPO", "TW_IMG_REPO", "TW_CHART_REPO"):
+        for repo_var in ("ADAPTER_REPO", "SCHEDULER_REPO", "TW_IMG_REPO", "TW_CHART_REPO", "DW_IMG_REPO", "CODEX_IMG_REPO"):
             self.assertIn(f'ecr_repo_present "${repo_var}"', block)
         self.assertIn("ImageNotFoundException", block)
-        # Multi-arch terminal-workbench build and post-push index verification (linux/amd64 + linux/arm64).
+        # Multi-arch terminal-workbench, desktop-workbench, and terminal-session-codex build and post-push index verification (linux/amd64 + linux/arm64).
         self.assertIn("--platform linux/amd64,linux/arm64 --provenance=false --sbom=false", block)
         self.assertIn('"$LAYER_DIR/tools/terminal-workbench/Containerfile"', block)
+        self.assertIn('"$LAYER_DIR/tools/desktop-workbench/Containerfile"', block)
+        self.assertIn('"$LAYER_DIR/tools/terminal-workbench/Containerfile.desktop"', block)
+        self.assertIn('"$LAYER_DIR/tools/terminal-session-codex/Containerfile"', block)
+        self.assertIn('"$LAYER_DIR/tools/terminal-workbench/Containerfile.codex"', block)
         self.assertIn('crane manifest "$TW_IMG_REF@$TW_IMG_DIGEST"', block)
         self.assertIn('[ "$TW_PLATFORMS" = "linux/amd64,linux/arm64" ]', block)
+        self.assertIn('crane manifest "$DW_IMG_REF@$DW_IMG_DIGEST"', block)
+        self.assertIn('[ "$DW_PLATFORMS" = "linux/amd64,linux/arm64" ]', block)
+        self.assertIn('crane manifest "$CODEX_IMG_REF@$CODEX_IMG_DIGEST"', block)
+        self.assertIn('[ "$CODEX_PLATFORMS" = "linux/amd64,linux/arm64" ]', block)
         self.assertIn("terminalWorkbenchChart: %s@%s\\nterminalWorkbench.image: %s@%s (%s)\\n", block)
+        self.assertIn("desktopWorkbench.image: %s@%s (%s)\\n", block)
+        self.assertIn("terminalSessionCodex.image: %s@%s (%s)\\n", block)
+        # Verify the A6.1 shell snippet parses cleanly with bash -n (substituting doc placeholders like <installation>).
+        syntax_input = re.sub(r"<[A-Za-z0-9_-]+>", "placeholder", block)
+        syntax = subprocess.run(["bash", "-n"], input=syntax_input, text=True, capture_output=True, check=False)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
 
 if __name__ == "__main__":

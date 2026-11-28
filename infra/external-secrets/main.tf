@@ -101,6 +101,7 @@ locals {
   core_gateway_model_secrets = local.has_core ? toset(compact([
     try(local.spec.core.models.hosted.auth.secretName, ""),
     try(local.spec.core.models.selfHosted.auth.secretName, ""),
+    try(local.spec.core.models.systemOne.auth.secretName, ""),
   ])) : toset([])
   core_gateway_model_prefix = "fabrik/${local.spec.factory}/${local.installation}/core-gateway/"
   rds_instanz               = "arn:aws:rds:${local.spec.region}:${local.spec.account}:db:${local.installation}-zentrale"

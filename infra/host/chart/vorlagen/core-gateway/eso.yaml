@@ -1,12 +1,12 @@
-{{- /* External Secrets Operator access and model provider credentials for namespace core-gateway (SPEC 4.11, 6.8, Issue #107).
-     Rendered strictly when spec.core.models.{hosted,selfHosted} declares at least one auth.secretName.
+{{- /* External Secrets Operator access and model provider credentials for namespace core-gateway (SPEC 4.11, 6.8, Issues #107, #144).
+     Rendered strictly when spec.core.models.{hosted,selfHosted,systemOne} declares at least one auth.secretName.
      Secrets Manager containers under fabrik/<factory>/<installation>/core-gateway/<secretName> are created empty by
      infra/external-secrets under the installation's KMS key (ebs_key_arn); the owner sets each value out-of-band in one
      command, and ESO projects it into namespace core-gateway only (never into any Stream namespace or pod). */ -}}
 {{- if .Values.spec.core }}
 {{- $models := .Values.spec.core.models | default dict }}
 {{- $secrets := dict }}
-{{- range $backend := list ($models.hosted | default dict) ($models.selfHosted | default dict) }}
+{{- range $backend := list ($models.hosted | default dict) ($models.selfHosted | default dict) ($models.systemOne | default dict) }}
 {{- $auth := $backend.auth | default dict }}
 {{- if $auth.secretName }}
 {{- $key := $auth.key | default "Authorization" }}

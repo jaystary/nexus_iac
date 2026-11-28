@@ -2125,7 +2125,7 @@
               }
             },
             "models": {
-              "description": "Optional provider-neutral upstream LLM backend endpoints and credential references for hosted-models and self-hosted-models AgentgatewayBackends (spec.ai.provider) in core-gateway (SPEC 4.11, 6.11, Issue #107). Absent targets RFC 2606 .invalid placeholders that fail closed with zero credential passthrough.",
+              "description": "Optional provider-neutral upstream LLM backend endpoints, provider-native API formats, and credential references for hosted-models, self-hosted-models, and optional systemone-models AgentgatewayBackends (spec.ai.provider) in core-gateway (SPEC 4.11, 6.11, Issues #107, #144). Absent targets RFC 2606 .invalid placeholders for hosted/self-hosted (and renders no systemone-models backend) that fail closed with zero credential passthrough.",
               "type": "object",
               "additionalProperties": false,
               "x-optional": true,
@@ -2140,7 +2140,7 @@
                   "x-wirkung": {"kosten": "none on the host", "riskClass": 2, "aenderbar": "jederzeit"}
                 },
                 "hosted": {
-                  "description": "Upstream hosted LLM provider endpoint, TLS toggle, optional token override, and mandatory gateway-held credential reference for AgentgatewayBackend/hosted-models (never passthrough).",
+                  "description": "Upstream hosted LLM provider endpoint, API formats, TLS toggle, optional token override, and mandatory gateway-held credential reference for AgentgatewayBackend/hosted-models (never passthrough).",
                   "type": "object",
                   "additionalProperties": false,
                   "required": ["host", "port", "auth"],
@@ -2151,7 +2151,20 @@
                     "host": {"description": "Upstream DNS hostname (provider-neutral input; never an IPv4 literal).", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "not": {"pattern": "(^|\\.)[0-9]+$"}, "maxLength": 253, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "port": {"description": "Upstream TCP port.", "type": "integer", "minimum": 1, "maximum": 65535, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "tls": {"description": "Originate TLS with SNI to the upstream host (default true; set false only for plaintext in-cluster services).", "type": "boolean", "default": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                    "maxTokens": {"description": "Optional max_tokens request body override enforced by agentgateway policies.ai.overrides (e.g. 8192).", "type": "integer", "minimum": 1, "maximum": 1000000, "x-optional": true, "x-wirkung": {"kosten": "bounds per-call output tokens at the upstream provider", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "formats": {
+                      "description": "Optional provider-native API formats declared on AgentgatewayBackend/hosted-models spec.ai.provider.custom.formats (agentgateway v1.7.0; default [Completions] when omitted). Declaring any non-Completions format also emits matching policies.ai.routes path-suffix rules ('/chat/completions', '/responses', '/messages', '/systemone' [proposal; unverified live]); combining maxTokens with Responses or SystemOne fails closed.",
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 4,
+                      "uniqueItems": true,
+                      "default": ["Completions"],
+                      "items": {
+                        "type": "string",
+                        "enum": ["Completions", "Responses", "Messages", "SystemOne"]
+                      },
+                      "x-wirkung": {"kosten": "none on the host", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "maxTokens": {"description": "Optional output token request body override (max_tokens) enforced by agentgateway policies.ai.overrides strictly for Completions/Messages backends; refused fail-closed whenever formats includes Responses or SystemOne.", "type": "integer", "minimum": 1, "maximum": 1000000, "x-optional": true, "x-wirkung": {"kosten": "bounds per-call output tokens at the upstream provider", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "auth": {
                       "description": "Gateway-held upstream credential attached by AgentgatewayBackend policies.auth.secretRef from a Secret synced by ESO in core-gateway from Secrets Manager container fabrik/<factory>/<installation>/core-gateway/<secretName> (value set out-of-band by the owner; never passthrough).",
                       "type": "object",
@@ -2178,7 +2191,7 @@
                   }
                 },
                 "selfHosted": {
-                  "description": "Upstream self-hosted LLM endpoint, TLS toggle, optional token override, and explicit auth mode (auth.none: true when unauthenticated inside the cluster, or auth.secretName when keyed; never passthrough).",
+                  "description": "Upstream self-hosted LLM endpoint, API formats, TLS toggle, optional token override, and explicit auth mode (auth.none: true when unauthenticated inside the cluster, or auth.secretName when keyed; never passthrough).",
                   "type": "object",
                   "additionalProperties": false,
                   "required": ["host", "port", "auth"],
@@ -2189,7 +2202,20 @@
                     "host": {"description": "Upstream DNS hostname (in-cluster <svc>.<ns>.svc[.cluster.local] or external; never an IPv4 literal).", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "not": {"pattern": "(^|\\.)[0-9]+$"}, "maxLength": 253, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "port": {"description": "Upstream TCP port.", "type": "integer", "minimum": 1, "maximum": 65535, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "tls": {"description": "Originate TLS with SNI to the upstream host (default true; set false only for plaintext in-cluster services).", "type": "boolean", "default": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                    "maxTokens": {"description": "Optional max_tokens request body override enforced by agentgateway policies.ai.overrides.", "type": "integer", "minimum": 1, "maximum": 1000000, "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "formats": {
+                      "description": "Optional provider-native API formats declared on AgentgatewayBackend/self-hosted-models spec.ai.provider.custom.formats (agentgateway v1.7.0; default [Completions] when omitted). Declaring any non-Completions format also emits matching policies.ai.routes path-suffix rules ('/chat/completions', '/responses', '/messages', '/systemone' [proposal; unverified live]); combining maxTokens with Responses or SystemOne fails closed.",
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 4,
+                      "uniqueItems": true,
+                      "default": ["Completions"],
+                      "items": {
+                        "type": "string",
+                        "enum": ["Completions", "Responses", "Messages", "SystemOne"]
+                      },
+                      "x-wirkung": {"kosten": "none on the host", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "maxTokens": {"description": "Optional output token request body override (max_tokens) enforced by agentgateway policies.ai.overrides strictly for Completions/Messages backends; refused fail-closed whenever formats includes Responses or SystemOne.", "type": "integer", "minimum": 1, "maximum": 1000000, "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "auth": {
                       "description": "Explicit upstream auth for self-hosted-models: either {none: true} (no upstream credential; caller credentials are still stripped) or {secretName, key?, header?} synced by ESO in core-gateway.",
                       "type": "object",
@@ -2197,6 +2223,53 @@
                       "x-wirkung": {"kosten": "0.40 USD/month if secretName is declared; none for none: true", "riskClass": 3, "aenderbar": "jederzeit"},
                       "properties": {
                         "none": {"description": "Explicitly declare that the self-hosted backend requires no upstream credential (caller credentials are still stripped at the gateway).", "type": "boolean", "const": true, "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                        "secretName": {"description": "Kubernetes Secret and Secrets Manager container leaf name under fabrik/<factory>/<installation>/core-gateway/<secretName>.", "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", "x-optional": true, "x-wirkung": {"kosten": "0.40 USD/month", "riskClass": 3, "aenderbar": "jederzeit"}},
+                        "key": {"description": "Key in the Secret and JSON property in Secrets Manager holding the credential (default Authorization; valid only with secretName).", "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$", "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                        "header": {
+                          "description": "Optional custom upstream HTTP header location (valid only with secretName).",
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["name"],
+                          "x-optional": true,
+                          "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                          "properties": {
+                            "name": {"description": "HTTP header name to inject the credential into.", "type": "string", "pattern": "^[A-Za-z0-9!#$%&'*+\\-.^_`|~]{1,256}$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                            "prefix": {"description": "Optional prefix prepended to the credential value.", "type": "string", "pattern": "^[A-Za-z0-9._:/ -]{1,64}$", "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
+                          }
+                        }
+                      },
+                      "oneOf": [
+                        {
+                          "required": ["none"],
+                          "not": {"anyOf": [{"required": ["secretName"]}, {"required": ["key"]}, {"required": ["header"]}]}
+                        },
+                        {
+                          "required": ["secretName"],
+                          "not": {"required": ["none"]}
+                        }
+                      ]
+                    }
+                  }
+                },
+                "systemOne": {
+                  "description": "Optional dedicated SystemOne routing-judge endpoint rendered as AgentgatewayBackend/systemone-models in core-gateway with custom.formats: [{type: SystemOne}] and policies.ai.routes: {'/systemone': SystemOne} (proposal; unverified live until probe-checked; unreachable from Streams until the workspace layer adds a systemOneBackend route; omitted renders no systemone-models backend; never passthrough).",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["host", "port", "auth"],
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "0.40 USD/month if secretName is declared; none on the host for none: true", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "properties": {
+                    "provider": {"description": "Neutral provider identifier recorded in model usage logs for systemone-models (default systemone).", "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$", "default": "systemone", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "host": {"description": "Upstream DNS hostname for SystemOne (in-cluster <svc>.<ns>.svc[.cluster.local] or external; never an IPv4 literal).", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "not": {"pattern": "(^|\\.)[0-9]+$"}, "maxLength": 253, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "port": {"description": "Upstream TCP port.", "type": "integer", "minimum": 1, "maximum": 65535, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "tls": {"description": "Originate TLS with SNI to the upstream host (default true; set false only for plaintext in-cluster services).", "type": "boolean", "default": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "auth": {
+                      "description": "Explicit upstream auth for systemone-models: either {none: true} (no upstream credential; caller credentials are still stripped) or {secretName, key?, header?} synced by ESO in core-gateway.",
+                      "type": "object",
+                      "additionalProperties": false,
+                      "x-wirkung": {"kosten": "0.40 USD/month if secretName is declared; none for none: true", "riskClass": 3, "aenderbar": "jederzeit"},
+                      "properties": {
+                        "none": {"description": "Explicitly declare that the SystemOne backend requires no upstream credential (caller credentials are still stripped at the gateway).", "type": "boolean", "const": true, "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                         "secretName": {"description": "Kubernetes Secret and Secrets Manager container leaf name under fabrik/<factory>/<installation>/core-gateway/<secretName>.", "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", "x-optional": true, "x-wirkung": {"kosten": "0.40 USD/month", "riskClass": 3, "aenderbar": "jederzeit"}},
                         "key": {"description": "Key in the Secret and JSON property in Secrets Manager holding the credential (default Authorization; valid only with secretName).", "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$", "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                         "header": {

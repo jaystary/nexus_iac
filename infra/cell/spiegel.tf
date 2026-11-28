@@ -19,6 +19,8 @@ locals {
     "spiegel/nexus-workspaces/charts/terminal-workbench",
     "spiegel/nexus-workspaces/workspace-controller",
     "spiegel/nexus-workspaces/terminal-workbench",
+    "spiegel/nexus-workspaces/desktop-workbench",
+    "spiegel/nexus-workspaces/terminal-session-codex",
     # Kernel OCI artifacts built from nexus_v2 until published to an upstream registry (SPEC 4.11, Issue #13).
     "spiegel/nexus-v2/charts/nexus-kernel",
     "spiegel/nexus-v2/kernel-node",

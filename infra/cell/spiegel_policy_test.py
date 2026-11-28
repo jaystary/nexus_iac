@@ -567,7 +567,7 @@ class SpiegelPolicyAndIsolationGuard(unittest.TestCase):
         self.assertEqual([c.split()[0] for c in calls], ["digest", "copy"])
 
     def test_terminal_workbench_ecr_repositories_and_isolation(self):
-        """Both terminal-workbench repositories are immutable, scan-on-push, lifecycle-managed, and denied to CodeBuild."""
+        """All workspace-layer workbench ECR repositories are immutable, scan-on-push, lifecycle-managed, and denied to CodeBuild."""
         raw = SPIEGEL_TF.read_text(encoding="utf-8")
         ecr_block = extract_block(raw, r'resource\s+"aws_ecr_repository"\s+"spiegel"\s*\{')
         lc_block = extract_block(raw, r'resource\s+"aws_ecr_lifecycle_policy"\s+"history"\s*\{')
@@ -580,9 +580,11 @@ class SpiegelPolicyAndIsolationGuard(unittest.TestCase):
         self.assertRegex(scan_block, r"scan_on_push\s*=\s*true\b")
         self.assertRegex(lc_block, r"for_each\s*=\s*aws_ecr_repository\.spiegel\b")
 
-        terminal_repos = (
+        workbench_repos = (
             "spiegel/nexus-workspaces/charts/terminal-workbench",
             "spiegel/nexus-workspaces/terminal-workbench",
+            "spiegel/nexus-workspaces/desktop-workbench",
+            "spiegel/nexus-workspaces/terminal-session-codex",
         )
         for core in (False, True):
             for inst, region, pfad in (
@@ -604,7 +606,7 @@ class SpiegelPolicyAndIsolationGuard(unittest.TestCase):
                         if stmt.get("Effect") == "Deny" and stmt.get("Action") == EXPECTED_ECR_ACTIONS
                         for res in (stmt["Resource"] if isinstance(stmt["Resource"], list) else [stmt["Resource"]])
                     ]
-                    for repo in terminal_repos:
+                    for repo in workbench_repos:
                         self.assertIn(repo, data["ecr_repos"])
                         arn = f"{ecr_prefix}{repo}"
                         self.assertNotIn(arn, role_allow_resources)
