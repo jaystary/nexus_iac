@@ -17,6 +17,7 @@ Verifies with the real pinned OpenTofu binary (no AWS access, no mock AWS provid
   kopie worker fails closed on crane digest errors, immutable digest conflicts, and crane copy failures.
 """
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -133,7 +134,7 @@ def parse_codebuild_env_vars(project_block):
     return env_vars
 
 
-def evaluate_spiegel_tf(name, region, pfad):
+def evaluate_spiegel_tf(name, region, pfad, core=True):
     """Evaluate spiegel.tf's locals, IAM JSON policies, and actual CodeBuild env bindings using real pinned OpenTofu."""
     raw = SPIEGEL_TF.read_text(encoding="utf-8")
     eks_raw = EKS_TF.read_text(encoding="utf-8")
@@ -178,6 +179,7 @@ def evaluate_spiegel_tf(name, region, pfad):
     boundary_policy_expr = expr(boundary_block, "policy")
     assume_policy_expr = expr(role_block, "assume_role_policy")
 
+    core_expr = "{}" if core else "null"
     env_entries = "\n".join(f'    {k} = {project_env_vars[k]}' for k in required_vars)
     tf_src = (
         "locals {\n"
@@ -185,7 +187,7 @@ def evaluate_spiegel_tf(name, region, pfad):
         '  spec = {\n'
         '    account = "999988887777"\n'
         f'    region  = "{region}"\n'
-        '    core    = {}\n'
+        f'    core    = {core_expr}\n'
         '  }\n'
         f'  ecr_praefix = "{pfad}"\n'
         '  kosten      = true\n'
@@ -194,6 +196,7 @@ def evaluate_spiegel_tf(name, region, pfad):
         f'  eks_regional_deny    = {{{deny_block}}}\n'
         f"{patched_locals}\n"
         "}\n"
+        'output "ecr_repos" {\n  value = sort(tolist(local.ecr_repos))\n}\n'
         'output "role_policy" {\n  value = jsondecode(' + role_policy_expr + ')\n}\n'
         'output "boundary_policy" {\n  value = jsondecode(' + boundary_policy_expr + ')\n}\n'
         'output "assume_policy" {\n  value = jsondecode(' + assume_policy_expr + ')\n}\n'
@@ -562,6 +565,51 @@ class SpiegelPolicyAndIsolationGuard(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertNotIn("copied ", proc.stdout)
         self.assertEqual([c.split()[0] for c in calls], ["digest", "copy"])
+
+    def test_terminal_workbench_ecr_repositories_and_isolation(self):
+        """Both terminal-workbench repositories are immutable, scan-on-push, lifecycle-managed, and denied to CodeBuild."""
+        raw = SPIEGEL_TF.read_text(encoding="utf-8")
+        ecr_block = extract_block(raw, r'resource\s+"aws_ecr_repository"\s+"spiegel"\s*\{')
+        lc_block = extract_block(raw, r'resource\s+"aws_ecr_lifecycle_policy"\s+"history"\s*\{')
+        self.assertIsNotNone(ecr_block)
+        self.assertIsNotNone(lc_block)
+        self.assertRegex(ecr_block, r"for_each\s*=\s*local\.registry_eigen\s*\?\s*local\.ecr_repos\s*:\s*toset\(\[\]\)")
+        self.assertRegex(ecr_block, r'image_tag_mutability\s*=\s*"IMMUTABLE"')
+        scan_block = extract_block(ecr_block, r"\bimage_scanning_configuration\s*\{")
+        self.assertIsNotNone(scan_block)
+        self.assertRegex(scan_block, r"scan_on_push\s*=\s*true\b")
+        self.assertRegex(lc_block, r"for_each\s*=\s*aws_ecr_repository\.spiegel\b")
+
+        terminal_repos = (
+            "spiegel/nexus-workspaces/charts/terminal-workbench",
+            "spiegel/nexus-workspaces/terminal-workbench",
+        )
+        for core in (False, True):
+            for inst, region, pfad in (
+                ("nordwind", "eu-central-1", "nordwind/"),
+                ("suedwind", "eu-west-1", "suedwind/"),
+            ):
+                with self.subTest(core=core, inst=inst, region=region, pfad=pfad):
+                    data = evaluate_spiegel_tf(inst, region, pfad, core=core)
+                    ecr_prefix = f"arn:aws:ecr:{region}:999988887777:repository/{pfad}"
+                    role_allow_resources = [
+                        res
+                        for stmt in data["role_policy"]["Statement"]
+                        if stmt.get("Effect") == "Allow" and stmt.get("Action") == EXPECTED_ECR_ACTIONS
+                        for res in (stmt["Resource"] if isinstance(stmt["Resource"], list) else [stmt["Resource"]])
+                    ]
+                    boundary_deny_patterns = [
+                        res
+                        for stmt in data["boundary_policy"]["Statement"]
+                        if stmt.get("Effect") == "Deny" and stmt.get("Action") == EXPECTED_ECR_ACTIONS
+                        for res in (stmt["Resource"] if isinstance(stmt["Resource"], list) else [stmt["Resource"]])
+                    ]
+                    for repo in terminal_repos:
+                        self.assertIn(repo, data["ecr_repos"])
+                        arn = f"{ecr_prefix}{repo}"
+                        self.assertNotIn(arn, role_allow_resources)
+                        self.assertFalse(any(fnmatch.fnmatchcase(arn, pat) for pat in role_allow_resources), arn)
+                        self.assertTrue(any(fnmatch.fnmatchcase(arn, pat) for pat in boundary_deny_patterns), arn)
 
 
 if __name__ == "__main__":
