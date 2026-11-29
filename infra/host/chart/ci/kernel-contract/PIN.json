@@ -1,7 +1,7 @@
 {
   "repo": "nexus_v2",
-  "commit": "97f577fdbbb17818870edf75aaeac2918cd1a103",
-  "imageDigest": "sha256:625f19b7acfaeb669b653057e9901db0eb4e0fe382e5c597468d60f2344745fe",
+  "commit": "4b87c62d24df44d2def8cdbe96811c3697bd18d3",
+  "imageDigest": "sha256:e08d8998b240bbacd114f92595509c9ec4e35da36c25cdaabc65ba7e3190645b",
   "path": "kernel/deploy",
   "files": {
     "Chart.yaml.pinned": "f38767fff2718ad7582e4810e639c74e4dec5d78d993d1216f26f378e82f2111",

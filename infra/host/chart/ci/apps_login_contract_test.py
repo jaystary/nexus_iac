@@ -353,7 +353,7 @@ class ApplicationPathContract(unittest.TestCase):
         self.assertIn("-> zentrale/keycloak:8443", dead[0])
 
     def test_stage2_mcp_receiving_contract_and_isolated_confirmation_origin(self):
-        """Pinned f579f522 boundary chart renders isolated-confirmation-origin label, allow-app-mcp-ingress,
+        """Pinned ec1dd418 boundary chart renders isolated-confirmation-origin label, allow-app-mcp-ingress,
         and ReferenceGrant/allow-entry-mcp-backend matching Gateway/entry HTTPRoute/entry-mcp-probe with zero dead hops."""
         with tempfile.TemporaryDirectory() as tmp:
             _, mcp_layer = layer_render(tmp, {
