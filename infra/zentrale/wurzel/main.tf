@@ -63,7 +63,10 @@ locals {
   has_enterprise_db        = length(local.enterprise_rds_adapters) > 0
   enterprise_rds_adapter   = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
   # The provider does not see a change inside a local chart; the hash in the release description turns one into a plan.
-  chart_sha256 = sha256(join("", [for f in sort(fileset(local.chart, "{Chart.yaml,values.yaml,values.schema.json,templates/*}")) : "${f}=${filesha256("${local.chart}/${f}")}\n" if !endswith(f, ".terragrunt-source-manifest")]))
+  chart_sha256 = sha256(join("", [for f in sort(setunion(
+    fileset(local.chart, "{Chart.yaml,values.yaml,values.schema.json,templates/*}"),
+    fileset(local.chart, "themes/**"),
+  )) : "${f}=${filesha256("${local.chart}/${f}")}\n" if !endswith(f, ".terragrunt-source-manifest")]))
 
   # Forgejo under its Service name; the layer reads both as git.apiUrl and git.declarationRepo of installation.yaml.
   forgejo_url = "https://forgejo.zentrale.svc.cluster.local:8444"

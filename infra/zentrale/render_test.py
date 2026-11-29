@@ -411,7 +411,7 @@ class Render(unittest.TestCase):
     def test_only_identity_git_and_their_database_roles_are_rendered(self):
         # An allowlist: an object of the Factory model (its Management Plane, its workflow engine, a database operator's
         # Cluster) has none of these names, and the issue's grep over this directory stays empty.
-        ours = re.compile(r"^(keycloak|forgejo|datenbank-rollen|deklaration|rds-ca|gp3|zentrale-(ca|selfsigned|keycloak|grundlage-[a-z]+))(-[0-9a-f]{12}|-tls|-realm|-config|-data|-db|-master|-admin|-admin-api|-repo)?$")
+        ours = re.compile(r"^(keycloak|forgejo|datenbank-rollen|deklaration|rds-ca|gp3|zentrale-(ca|selfsigned|keycloak|grundlage-[a-z]+))(-[0-9a-f]{12}|-tls|-realm|-login-theme|-config|-data|-db|-master|-admin|-admin-api|-repo)?$")
         for name, docs in self.docs.items():
             self.assertEqual([kind_name(d) for d in docs if not ours.match(kind_name(d)[1])], [], name)
             self.assertEqual([kind_name(d) for d in docs if kind_name(d)[0] in ("Cluster", "Database", "Pooler")], [], name)

@@ -1,0 +1,474 @@
+/*
+ * Login theme "nexus": dark-mode Nexus identity styling over keycloak.v2.
+ * Surfaces stay cold black with square corners, high-contrast controls, crisp focus rings,
+ * system typography (no external fonts), and the inline Nexus wordmark plus bottom-right threshold.
+ */
+
+html.nexus {
+  /* System fonts only so the login page makes zero external font or CDN requests. */
+  --nexus-font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --nexus-code-font: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --nexus-cold-black: #090f1b;
+  --nexus-grey-800: #262c38;
+  --nexus-grey-700: #454d5d;
+  --nexus-grey-400: #767e8f;
+  --nexus-grey-200: #a3a8b2;
+  --nexus-white: #fff;
+  --nexus-red: #ff002b;
+  --nexus-red-ui: #ec0016;
+  --nexus-red-ui-hover: #c20012;
+  --nexus-edge: clamp(1.5rem, 5vw, 4.5rem);
+
+  /* Pages this theme does not restyle still follow the palette through PatternFly's globals. */
+  --pf-v5-global--BackgroundColor--100: var(--nexus-cold-black);
+  --pf-v5-global--BackgroundColor--200: var(--nexus-grey-800);
+  --pf-v5-global--Color--100: var(--nexus-white);
+  --pf-v5-global--Color--200: var(--nexus-grey-200);
+  --pf-v5-global--BorderColor--100: var(--nexus-grey-400);
+  --pf-v5-global--primary-color--100: var(--nexus-red-ui);
+  --pf-v5-global--primary-color--200: var(--nexus-red-ui-hover);
+  --pf-v5-global--link--Color: var(--nexus-white);
+  --pf-v5-global--link--Color--hover: var(--nexus-white);
+  --pf-v5-global--danger-color--100: var(--nexus-red);
+  --pf-v5-global--BorderRadius--sm: 0;
+  --pf-v5-global--BorderRadius--lg: 0;
+  --pf-v5-global--FontFamily--text: var(--nexus-font);
+  --pf-v5-global--FontFamily--heading: var(--nexus-font);
+
+  color-scheme: dark;
+  background: var(--nexus-cold-black);
+}
+
+/* Replaces the keycloak.v2 background image. */
+html.nexus body {
+  height: auto;
+  min-height: 100%;
+  margin: 0;
+  background: var(--nexus-cold-black);
+  color: var(--nexus-white);
+  font: 400 1rem/1.4 var(--nexus-font);
+}
+
+/* Page format */
+
+.nexus-page {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.nexus-brand {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: var(--nexus-edge) var(--nexus-edge) 0;
+}
+
+/* Self-contained Nexus wordmark (N with red diagonal and white lettering); message stays accessible for forced colours and screen readers. */
+.nexus-wordmark {
+  flex: none;
+  margin: 0;
+  width: 7.385rem;
+  height: 1.75rem;
+  overflow: hidden;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 422 100'%3E%3Cg fill='%23FFFFFF'%3E%3Crect x='0' y='0' width='20' height='14' rx='2'/%3E%3Crect x='80' y='0' width='20' height='14' rx='2'/%3E%3Crect x='0' y='21.5' width='20' height='14' rx='2'/%3E%3Crect x='80' y='21.5' width='20' height='14' rx='2'/%3E%3Crect x='0' y='43' width='20' height='14' rx='2'/%3E%3Crect x='80' y='43' width='20' height='14' rx='2'/%3E%3Crect x='0' y='64.5' width='20' height='14' rx='2'/%3E%3Crect x='80' y='64.5' width='20' height='14' rx='2'/%3E%3Crect x='0' y='86' width='20' height='14' rx='2'/%3E%3Crect x='80' y='86' width='20' height='14' rx='2'/%3E%3C/g%3E%3Cg fill='%23EC0016'%3E%3Crect x='24' y='0' width='24' height='14' rx='2'/%3E%3Crect x='31' y='21.5' width='24' height='14' rx='2'/%3E%3Crect x='38' y='43' width='24' height='14' rx='2'/%3E%3Crect x='45' y='64.5' width='24' height='14' rx='2'/%3E%3Crect x='52' y='86' width='24' height='14' rx='2'/%3E%3C/g%3E%3Cg transform='translate(138.25 23.38) scale(0.619)' fill='none' stroke='%23FFFFFF' stroke-width='14' stroke-linejoin='round'%3E%3CclipPath id='x'%3E%3Crect x='-20' y='-7' width='104' height='100'/%3E%3C/clipPath%3E%3Cpath d='M0,93V-7M0,32A32,32 0 0 1 64,32V93'/%3E%3Cpath transform='translate(94 0)' d='M0,43H93M86,43A43,43 0 1 0 76,70.6'/%3E%3Cg transform='translate(207 0)' clip-path='url(%23x)'%3E%3Cpath d='M-6.4,-17L70.4,103M70.4,-17L-6.4,103'/%3E%3C/g%3E%3Cpath transform='translate(300 0)' d='M0,-7V54A32,32 0 0 0 64,54M64,-7V93'/%3E%3Cpath transform='translate(396 0)' d='M51.5,12.4A27,21.5 0 1 0 27,43A27,21.5 0 1 1 2.5,73.6'/%3E%3C/g%3E%3C/svg%3E") left center / contain no-repeat;
+  font-size: 1.125rem;
+  font-weight: 800;
+  line-height: 1.1;
+  white-space: nowrap;
+  text-indent: 100%;
+}
+
+/* Forced colours drop background images: there the message becomes the visible wordmark. */
+@media (forced-colors: active) {
+  .nexus-wordmark {
+    width: auto;
+    height: auto;
+    background: none;
+    text-indent: 0;
+  }
+}
+
+/* Zero-JS locale switcher links when realm internationalization exposes multiple locales. */
+.nexus-locale-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nexus-page a.nexus-locale-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--nexus-grey-400);
+  background: var(--nexus-grey-800);
+  color: var(--nexus-grey-200);
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.nexus-page a.nexus-locale-link:hover {
+  border-color: var(--nexus-grey-200);
+  color: var(--nexus-white);
+}
+
+.nexus-page a.nexus-locale-link[aria-current="true"] {
+  border-color: var(--nexus-white);
+  background: var(--nexus-grey-700);
+  color: var(--nexus-white);
+}
+
+.nexus-main {
+  box-sizing: border-box;
+  align-self: center;
+  width: 100%;
+  max-width: calc(26rem + 2 * var(--nexus-edge));
+  padding: clamp(2.5rem, 8vh, 6rem) var(--nexus-edge);
+}
+
+.nexus-title {
+  margin: 0 0 2rem;
+  font-size: clamp(2rem, 1.25rem + 2.5vw, 3.25rem);
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.015em;
+}
+
+.nexus-title p {
+  margin: 0;
+}
+
+.nexus-title img {
+  display: block;
+  max-height: 3rem;
+  margin-bottom: 1rem;
+}
+
+/* Two thirds of the page width, flush with the bottom and right edge, capped within a 14:1 proportion. */
+.nexus-threshold {
+  display: block;
+  justify-self: end;
+  width: 66.667%;
+  height: auto;
+  aspect-ratio: 14 / 1;
+  min-height: 2rem;
+  fill: var(--nexus-red);
+}
+
+/* Form */
+
+.nexus-page .pf-v5-c-form {
+  display: grid;
+  gap: 1.5rem;
+  width: 100%;
+  margin: 0;
+}
+
+/* Single column that cannot grow with its content so long option labels never widen the form. */
+.nexus-page .pf-v5-c-form__group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+}
+
+.nexus-page .pf-v5-c-form__group-label {
+  padding: 0 0 0.25rem;
+}
+
+.nexus-page .pf-v5-c-form__label {
+  display: inline-block;
+  padding-bottom: 0.25rem;
+  color: var(--nexus-white);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.nexus-page .pf-v5-c-form-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--nexus-grey-400);
+  border-radius: 0;
+  background: var(--nexus-grey-800);
+  color: var(--nexus-white);
+}
+
+.nexus-page .pf-v5-c-form-control::before,
+.nexus-page .pf-v5-c-form-control::after,
+.nexus-page .pf-v5-c-button::after,
+.nexus-page .pf-v5-c-alert::before {
+  content: none;
+}
+
+.nexus-page .pf-v5-c-form-control:hover {
+  border-color: var(--nexus-grey-200);
+}
+
+.nexus-page .pf-v5-c-form-control:focus-within {
+  border-color: var(--nexus-white);
+  outline: 2px solid var(--nexus-white);
+  outline-offset: 2px;
+}
+
+.nexus-page .pf-v5-c-form-control.pf-m-error {
+  border-color: var(--nexus-red);
+}
+
+.nexus-page .pf-v5-c-form-control.pf-m-readonly {
+  background: var(--nexus-cold-black);
+}
+
+.nexus-page .pf-v5-c-form-control > input,
+.nexus-page .pf-v5-c-form-control > select {
+  flex: 1;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 3rem;
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  appearance: none;
+}
+
+/* Browser autofill would otherwise paint a light field with light text. */
+.nexus-page .pf-v5-c-form-control > input:-webkit-autofill {
+  -webkit-text-fill-color: var(--nexus-white);
+  box-shadow: inset 0 0 0 100vmax var(--nexus-grey-800);
+  caret-color: var(--nexus-white);
+}
+
+.nexus-page .pf-v5-c-form-control__utilities {
+  display: flex;
+  padding-right: 1rem;
+  pointer-events: none;
+}
+
+.nexus-page .pf-v5-c-form-control__icon.pf-m-status {
+  color: var(--nexus-red);
+}
+
+.nexus-page #device_user_code {
+  font-family: var(--nexus-code-font);
+  font-size: 1.25rem;
+  letter-spacing: 0.12em;
+}
+
+.nexus-page .pf-v5-c-input-group {
+  display: flex;
+  width: 100%;
+}
+
+.nexus-page .pf-v5-c-input-group__item {
+  display: flex;
+}
+
+.nexus-page .pf-v5-c-input-group__item.pf-m-fill {
+  flex: 1;
+  min-width: 0;
+}
+
+.nexus-page .pf-v5-c-form__helper-text {
+  margin-top: 0.5rem;
+  color: var(--nexus-grey-200);
+  font-size: 0.875rem;
+}
+
+.nexus-page .pf-v5-c-form__helper-text:not(:has(.pf-v5-c-helper-text__item)) {
+  display: none;
+}
+
+.nexus-page .pf-v5-c-helper-text {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.nexus-page .pf-v5-c-helper-text__item.pf-m-error {
+  color: var(--nexus-red);
+}
+
+.nexus-page .pf-v5-c-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.nexus-page .pf-v5-c-check__input {
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  accent-color: var(--nexus-red-ui);
+}
+
+/* Buttons */
+
+.nexus-page .pf-v5-c-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin: 0;
+  padding-top: 0.25rem;
+}
+
+.nexus-page .pf-v5-c-form__actions.pf-v5-u-flex-nowrap {
+  flex-wrap: nowrap;
+}
+
+.nexus-page .pf-v5-c-form__actions > * {
+  margin: 0;
+}
+
+.nexus-page .pf-v5-c-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  box-sizing: border-box;
+  min-height: 3rem;
+  margin: 0;
+  padding: 0.75rem 1.5rem;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--nexus-white);
+  font: 700 1rem/1.25 var(--nexus-font);
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.nexus-page .pf-v5-c-button.pf-m-block {
+  display: flex;
+  width: 100%;
+}
+
+.nexus-page .pf-v5-c-button.pf-m-primary {
+  background: var(--nexus-red-ui);
+}
+
+.nexus-page .pf-v5-c-button.pf-m-primary:hover {
+  background: var(--nexus-red-ui-hover);
+}
+
+.nexus-page .pf-v5-c-button.pf-m-secondary {
+  border-color: var(--nexus-white);
+}
+
+.nexus-page .pf-v5-c-button.pf-m-secondary:hover,
+.nexus-page .pf-v5-c-button.pf-m-control:hover {
+  background: var(--nexus-grey-700);
+}
+
+.nexus-page .pf-v5-c-button.pf-m-control {
+  min-width: 3rem;
+  padding: 0 0.75rem;
+  border-color: var(--nexus-grey-400);
+  border-left-width: 0;
+  background: var(--nexus-grey-800);
+}
+
+.nexus-page .pf-v5-c-button:disabled {
+  background: var(--nexus-grey-700);
+  color: var(--nexus-grey-200);
+  cursor: default;
+}
+
+.nexus-page .pf-v5-c-button:focus-visible,
+.nexus-page a:focus-visible,
+.nexus-page .pf-v5-c-check__input:focus-visible {
+  outline: 2px solid var(--nexus-white);
+  outline-offset: 2px;
+}
+
+/* Match field focus borders so every interactive control displays one consistent ring. */
+.nexus-page .pf-v5-c-button:focus-visible {
+  border-color: var(--nexus-white);
+}
+
+.nexus-page a:not(.pf-v5-c-button):not(.nexus-locale-link) {
+  color: var(--nexus-white);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.nexus-page a:not(.pf-v5-c-button):not(.nexus-locale-link):hover {
+  text-decoration-thickness: 2px;
+}
+
+/* Messages */
+
+.nexus-page .pf-v5-c-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border: 0;
+  border-left: 4px solid var(--nexus-grey-200);
+  border-radius: 0;
+  background: var(--nexus-grey-800);
+  box-shadow: none;
+  color: var(--nexus-white);
+}
+
+.nexus-page .pf-v5-c-alert.pf-m-danger {
+  border-left-color: var(--nexus-red);
+}
+
+.nexus-page .pf-v5-c-alert.pf-m-danger .pf-v5-c-alert__icon {
+  color: var(--nexus-red);
+}
+
+.nexus-page .pf-v5-c-alert__title {
+  margin: 0;
+  color: inherit;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+/* Consent */
+
+.nexus-page #kc-oauth h3 {
+  margin: 0 0 0.75rem;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.nexus-page #kc-oauth .pf-v5-c-list {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--nexus-grey-700);
+  list-style: none;
+}
+
+.nexus-page #kc-oauth .pf-v5-c-list > li {
+  margin: 0;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--nexus-grey-700);
+}
+
+.nexus-page #kc-oauth form {
+  margin-top: 1rem;
+}
+
+.nexus-info {
+  margin-top: 1.5rem;
+}

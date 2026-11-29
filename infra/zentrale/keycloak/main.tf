@@ -294,6 +294,7 @@ resource "keycloak_realm" "realm" {
   reset_password_allowed    = false
   # The layer's API servers refuse a token that lives longer than 900 s.
   access_token_lifespan    = "15m"
+  login_theme              = "nexus"
   login_with_email_allowed = true
   security_defenses {
     brute_force_detection {}

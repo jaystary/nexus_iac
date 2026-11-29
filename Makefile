@@ -63,6 +63,7 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) infra/zentrale/wurzel/kern_db_wait_test.py
 	$(PYTHON) infra/zentrale/keycloak/wait_ready_test.py
 	$(PYTHON) infra/zentrale/render_test.py
+	$(PYTHON) infra/zentrale/login_theme_test.py
 	$(PYTHON) infra/forgejo-bau/schicht_test.py
 	$(PYTHON) infra/external-secrets/access_check_test.py
 	$(PYTHON) infra/installationen/check.py
