@@ -944,6 +944,143 @@ class InstallationRootTests(unittest.TestCase):
             {"required": False, "spendConfigMap": {"namespace": "kosten", "name": "workspace-epic-spend"}},
         )
 
+    def test_components_normen_emits_connect_components_and_validates_against_pinned_schema(self):
+        """Issue #153: spec.components.normen emits installation.connect.components[] strictly when ready=true with Connect + appDomain."""
+        # Omitted -> zero drift (connect.components absent).
+        manifest_off = second_installation_manifest()
+        manifest_off["spec"]["eintritt"]["appDomain"] = "apps.suedsee.internal"
+        rc, rendered_off, err = render_with_tofu(self.tofu, self._render_manifest_inputs(manifest_off))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered_off)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertNotIn("components", yaml.safe_load(rendered_off)["installation"]["connect"])
+
+        # M3: ready=false (or omitted) must NOT publish a dead Connect Portal link.
+        manifest_not_ready = second_installation_manifest()
+        manifest_not_ready["spec"]["eintritt"]["appDomain"] = "apps.suedsee.internal"
+        manifest_not_ready["spec"]["components"] = {
+            "normen": {
+                "ready": False,
+                "stream": "versand",
+                "werkbankNamespace": "werkbank",
+                "chart": {"version": "0.1.0-abc1234", "digest": "sha256:" + "b" * 64},
+                "images": {"api": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "c" * 64}},
+            }
+        }
+        rc, rendered_nr, err = render_with_tofu(self.tofu, self._render_manifest_inputs(manifest_not_ready))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered_nr)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertNotIn("components", yaml.safe_load(rendered_nr)["installation"]["connect"])
+
+        # Enabled (ready=true) with default connectComponent metadata (uses connect.entryPort=8443 from second_installation_manifest).
+        manifest_on = second_installation_manifest()
+        manifest_on["spec"]["eintritt"]["appDomain"] = "apps.suedsee.internal"
+        manifest_on["spec"]["components"] = {
+            "normen": {
+                "ready": True,
+                "stream": "versand",
+                "werkbankNamespace": "werkbank",
+                "chart": {"version": "0.1.0-abc1234", "digest": "sha256:" + "b" * 64},
+                "images": {"api": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "c" * 64}},
+            }
+        }
+        rc, rendered_on, err = render_with_tofu(self.tofu, self._render_manifest_inputs(manifest_on))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered_on)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertEqual(
+            yaml.safe_load(rendered_on)["installation"]["connect"]["components"],
+            [
+                {
+                    "id": "normen",
+                    "label": "Normen",
+                    "url": "https://versand.apps.suedsee.internal:8443/normen",
+                    "description": "Norm-Katalog und effektive Normen-Linse",
+                    "category": "Governance",
+                }
+            ],
+        )
+
+        # L5: connect.entryPort unset omits port suffix (canonical 443).
+        manifest_no_port = second_installation_manifest()
+        manifest_no_port["spec"]["eintritt"]["appDomain"] = "apps.suedsee.internal"
+        manifest_no_port["spec"]["workspaces"]["connect"].pop("entryPort", None)
+        manifest_no_port["spec"]["components"] = {
+            "normen": {
+                "ready": True,
+                "stream": "versand",
+                "werkbankNamespace": "werkbank",
+                "chart": {"version": "0.1.0-abc1234", "digest": "sha256:" + "b" * 64},
+                "images": {"api": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "c" * 64}},
+            }
+        }
+        rc, rendered_np, err = render_with_tofu(self.tofu, self._render_manifest_inputs(manifest_no_port))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered_np)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertEqual(
+            yaml.safe_load(rendered_np)["installation"]["connect"]["components"][0]["url"],
+            "https://versand.apps.suedsee.internal/normen",
+        )
+
+        # Explicit overrides + port 443 omits :443 suffix.
+        manifest_custom = second_installation_manifest()
+        manifest_custom["spec"]["eintritt"]["appDomain"] = "apps.suedsee.internal"
+        manifest_custom["spec"]["workspaces"]["connect"]["entryPort"] = 443
+        manifest_custom["spec"]["components"] = {
+            "normen": {
+                "ready": True,
+                "stream": "versand",
+                "werkbankNamespace": "werkbank",
+                "chart": {"version": "0.1.0-abc1234", "digest": "sha256:" + "b" * 64},
+                "images": {"api": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "c" * 64}},
+                "connectComponent": {
+                    "enabled": True,
+                    "id": "regelwerk",
+                    "label": "Regelwerk-Linse",
+                    "description": "Effective norms and rules catalog",
+                    "category": "Compliance",
+                    "path": "/normen/katalog",
+                },
+            }
+        }
+        rc, rendered_custom, err = render_with_tofu(self.tofu, self._render_manifest_inputs(manifest_custom))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered_custom)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertEqual(
+            yaml.safe_load(rendered_custom)["installation"]["connect"]["components"],
+            [
+                {
+                    "id": "regelwerk",
+                    "label": "Regelwerk-Linse",
+                    "url": "https://versand.apps.suedsee.internal/normen/katalog",
+                    "description": "Effective norms and rules catalog",
+                    "category": "Compliance",
+                }
+            ],
+        )
+
+        # connectComponent.enabled: false omits components completely even when ready=true.
+        manifest_disabled = second_installation_manifest()
+        manifest_disabled["spec"]["eintritt"]["appDomain"] = "apps.suedsee.internal"
+        manifest_disabled["spec"]["components"] = {
+            "normen": {
+                "ready": True,
+                "stream": "versand",
+                "werkbankNamespace": "werkbank",
+                "chart": {"version": "0.1.0-abc1234", "digest": "sha256:" + "b" * 64},
+                "images": {"api": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "c" * 64}},
+                "connectComponent": {"enabled": False},
+            }
+        }
+        rc, rendered_dis, err = render_with_tofu(self.tofu, self._render_manifest_inputs(manifest_disabled))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered_dis)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertNotIn("components", yaml.safe_load(rendered_dis)["installation"]["connect"])
+
     def test_negative_removed_volume_snapshot_class_fails_naming_key(self):
         main_tf = (ROOT_DIR / "main.tf").read_text(encoding="utf-8")
         mutated = re.sub(r'(?m)^\s*volumeSnapshotClass\s*=\s*"ebs-delete"\s*\n', "", main_tf)

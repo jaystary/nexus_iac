@@ -24,7 +24,7 @@ locals {
     # Kernel OCI artifacts built from nexus_v2 until published to an upstream registry (SPEC 4.11, Issue #13).
     "spiegel/nexus-v2/charts/nexus-kernel",
     "spiegel/nexus-v2/kernel-node",
-  ], try(local.spec.core, null) != null ? ["spiegel/nexus-workspaces/charts/adapter", "spiegel/nexus-workspaces/charts/scheduler", "spiegel/nexus-v2/schema-pg-adapter", "spiegel/nexus-normen/rule-store-ddl"] : [], local.kosten_abbild))
+  ], try(local.spec.core, null) != null ? ["spiegel/nexus-workspaces/charts/adapter", "spiegel/nexus-workspaces/charts/scheduler", "spiegel/nexus-v2/schema-pg-adapter", "spiegel/nexus-normen/rule-store-ddl"] : [], try(local.spec.components.normen, null) != null ? ["spiegel/nexus-normen/charts/normen", "spiegel/nexus-normen/normen-api", "spiegel/nexus-normen/normen-intake"] : [], local.kosten_abbild))
   # The base every image and chart reference starts with: the ECR host and the installation's pfad, without a trailing slash.
   registry = trimsuffix("${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com/${local.ecr_praefix}", "/")
 }

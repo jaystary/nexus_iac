@@ -96,6 +96,10 @@ locals {
   # Optional core block (W5 bearerOnly kernelAudience realm client).
   core = try(local.spec.core, null)
 
+  # Optional normen component block (D19 bearerOnly audience realm client, Issue #153).
+  normen          = try(local.spec.components.normen, null)
+  normen_audience = local.normen == null ? null : coalesce(try(local.normen.audience, null), "nexus-normen-api")
+
   # Only a throw-away installation has the probe user; never a real person.
   probe          = var.endet ? try(local.identity.probeUser, null) : null
   probe_secret   = "fabrik/${local.spec.factory}/${var.installation}/zentrale/probe-user"
@@ -152,6 +156,16 @@ data "aws_eks_cluster" "cell" {
     precondition {
       condition     = local.core == null || (!startswith(local.core.kernelAudience, "stream-") && local.core.kernelAudience != local.identity.controllerClientId && local.core.kernelAudience != "forgejo")
       error_message = "spec.core.kernelAudience must not start with stream- and must be distinct from controllerClientId and forgejo."
+    }
+    precondition {
+      condition = local.normen_audience == null || (
+        !startswith(local.normen_audience, "stream-") &&
+        local.normen_audience != local.identity.controllerClientId &&
+        local.normen_audience != "forgejo" &&
+        (local.connect == null || local.normen_audience != local.connect.clientId) &&
+        (local.core == null || local.normen_audience != local.core.kernelAudience)
+      )
+      error_message = "spec.components.normen.audience must not start with stream- and must be distinct from controllerClientId, forgejo, connect.clientId, and kernelAudience (D19)."
     }
     precondition {
       condition     = !var.abbau || var.endet
@@ -633,6 +647,27 @@ resource "keycloak_openid_client" "kernel_audience" {
   client_secret_wo_version     = "1"
   realm_id                     = keycloak_realm.realm.id
   client_id                    = local.core.kernelAudience
+  enabled                      = true
+  access_type                  = "BEARER-ONLY"
+  standard_flow_enabled        = false
+  implicit_flow_enabled        = false
+  direct_access_grants_enabled = false
+  service_accounts_enabled     = false
+  full_scope_allowed           = false
+}
+
+# Optional D19 bearerOnly realm client for spec.components.normen.audience (Issue #153, disjoint from kernelAudience).
+ephemeral "aws_secretsmanager_random_password" "normen_audience" {
+  count           = local.normen_audience == null ? 0 : 1
+  password_length = 64
+}
+
+resource "keycloak_openid_client" "normen_audience" {
+  count                        = local.normen_audience == null ? 0 : 1
+  client_secret_wo             = ephemeral.aws_secretsmanager_random_password.normen_audience[0].random_password
+  client_secret_wo_version     = "1"
+  realm_id                     = keycloak_realm.realm.id
+  client_id                    = local.normen_audience
   enabled                      = true
   access_type                  = "BEARER-ONLY"
   standard_flow_enabled        = false

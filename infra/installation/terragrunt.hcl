@@ -91,6 +91,13 @@ inputs = {
   workspaces         = try(local.spec.workspaces, null)
   sandboxed          = try(local.spec.knoten.sandboxed, null)
   kosten_enabled     = try(local.spec.kosten, null) != null
+  components = try(local.spec.components, null) != null ? {
+    normen = try(local.spec.components.normen, null) != null ? {
+      ready            = try(local.spec.components.normen.ready, false)
+      stream           = local.spec.components.normen.stream
+      connectComponent = try(local.spec.components.normen.connectComponent, null)
+    } : null
+  } : null
   core = try(local.spec.core, null) != null ? {
     kernelAudience  = local.spec.core.kernelAudience
     kernelPath      = local.spec.core.kernelPath

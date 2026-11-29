@@ -1202,6 +1202,7 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                 )
     if "unzugeordnet" in (dig(spec, "identity", "streams") or []):
         out.append(f"{name}: spec.identity.streams must not use reserved ledger sentinel 'unzugeordnet'")
+    inst_typ = spec.get("typ")
     core = spec.get("core")
     if isinstance(core, dict):
         k_aud = core.get("kernelAudience")
@@ -1261,7 +1262,6 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                     if u_name in seen_uk:
                         out.append(f"{name}: spec.core.usageKinds names must be distinct ({u_name!r} used by {seen_uk[u_name]} and {kind_key})")
                     seen_uk[u_name] = kind_key
-        inst_typ = spec.get("typ")
         allow_staging_raw = core.get("allowStagingSyntheticKeys", False)
         allow_staging_synthetic = False
         if "allowStagingSyntheticKeys" in core and not isinstance(core["allowStagingSyntheticKeys"], bool):
@@ -2023,6 +2023,144 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                         f"{name}: spec.core.witness.accountId ({w_acct}) must be disjoint from spec.account "
                         "(D17 requires independent off-host witness account custody)"
                     )
+    components = spec.get("components")
+    if isinstance(components, dict):
+        normen = components.get("normen")
+        if isinstance(normen, dict):
+            if not isinstance(core, dict):
+                out.append(f"{name}: spec.components.normen requires spec.core")
+            else:
+                rs = core.get("ruleStore")
+                pgb_c = core.get("pgbouncer")
+                if not isinstance(rs, dict):
+                    out.append(f"{name}: spec.components.normen requires spec.core.ruleStore")
+                if not (isinstance(pgb_c, dict) and pgb_c.get("enabled") is True):
+                    out.append(f"{name}: spec.components.normen requires spec.core.pgbouncer.enabled: true")
+                if normen.get("ready") is True and not (isinstance(rs, dict) and rs.get("ready") is True):
+                    out.append(f"{name}: spec.components.normen.ready: true requires spec.core.ruleStore.ready: true")
+            n_aud = normen.get("audience", "nexus-normen-api")
+            k_aud = core.get("kernelAudience") if isinstance(core, dict) else None
+            ctrl_cid = dig(spec, "identity", "controllerClientId")
+            conn_cid = dig(spec, "workspaces", "connect", "clientId")
+            if isinstance(n_aud, str):
+                if n_aud.startswith("stream-"):
+                    out.append(f"{name}: spec.components.normen.audience ({n_aud!r}) must not start with 'stream-'")
+                if n_aud == "forgejo":
+                    out.append(f"{name}: spec.components.normen.audience ({n_aud!r}) must not be reserved 'forgejo'")
+                if isinstance(ctrl_cid, str) and n_aud == ctrl_cid:
+                    out.append(f"{name}: spec.components.normen.audience ({n_aud!r}) must be distinct from spec.identity.controllerClientId")
+                if isinstance(conn_cid, str) and n_aud == conn_cid:
+                    out.append(f"{name}: spec.components.normen.audience ({n_aud!r}) must be distinct from spec.workspaces.connect.clientId")
+                if isinstance(k_aud, str) and n_aud == k_aud:
+                    out.append(
+                        f"{name}: spec.components.normen.audience ({n_aud!r}) must differ from "
+                        f"spec.core.kernelAudience ({k_aud!r}) (D19)"
+                    )
+            n_up = normen.get("upstreamUrl")
+            if isinstance(n_up, str):
+                if ".svc.cluster.local" in n_up.lower():
+                    out.append(
+                        f"{name}: spec.components.normen.upstreamUrl ({n_up!r}) must not target host-only *.svc.cluster.local "
+                        "(vCluster fallbackHostCluster is false; use https://normen-api.workspace.svc:8443 or an explicit routable origin)"
+                    )
+            n_stream = normen.get("stream")
+            id_streams = dig(spec, "identity", "streams") or []
+            if isinstance(n_stream, str) and isinstance(id_streams, list) and n_stream not in id_streams:
+                out.append(f"{name}: spec.components.normen.stream ({n_stream!r}) is not declared in spec.identity.streams")
+            n_rep = normen.get("replicas", 2)
+            if isinstance(n_rep, int) and not isinstance(n_rep, bool) and inst_typ == "prod" and n_rep < 2:
+                out.append(f"{name}: spec.components.normen.replicas ({n_rep}) must be >= 2 when spec.typ is 'prod'")
+            act_ep = normen.get("activeEpoch", 1)
+            ann_ep = normen.get("announcedReclassEpoch", 1)
+            if (
+                isinstance(act_ep, int)
+                and not isinstance(act_ep, bool)
+                and isinstance(ann_ep, int)
+                and not isinstance(ann_ep, bool)
+                and ann_ep < act_ep
+            ):
+                out.append(
+                    f"{name}: spec.components.normen.announcedReclassEpoch ({ann_ep}) must be >= activeEpoch ({act_ep})"
+                )
+            td_str = spec.get("trustDomain") if isinstance(spec.get("trustDomain"), str) else ""
+            for idx, sp in enumerate(normen.get("extraCallerSpiffePaths") or []):
+                if isinstance(sp, str):
+                    segs = sp.split("/")
+                    low_segs = [seg.lower() for seg in segs]
+                    if any(seg in ("", ".", "..") for seg in segs):
+                        out.append(
+                            f"{name}: spec.components.normen.extraCallerSpiffePaths[{idx}] ({sp!r}) must not contain dot or empty segments"
+                        )
+                    elif "stream" in low_segs:
+                        out.append(
+                            f"{name}: spec.components.normen.extraCallerSpiffePaths[{idx}] ({sp!r}) must not name a cross-Stream SPIFFE path (C9)"
+                        )
+                    elif sp == "ns/rule-store/sa/normen-api":
+                        out.append(
+                            f"{name}: spec.components.normen.extraCallerSpiffePaths[{idx}] ({sp!r}) must not name normen-api's own SPIFFE path"
+                        )
+                    elif td_str and len(f"spiffe://{td_str}/{sp}") > 256:
+                        out.append(
+                            f"{name}: spec.components.normen.extraCallerSpiffePaths[{idx}] ({sp!r}) produces a SPIFFE ID exceeding 256 characters"
+                        )
+            n_seed = normen.get("seed")
+            if isinstance(n_seed, dict):
+                c_cm = n_seed.get("corpusConfigMap")
+                c_pvc = n_seed.get("corpusPvc")
+                if c_cm and c_pvc:
+                    out.append(
+                        f"{name}: spec.components.normen.seed.corpusConfigMap and seed.corpusPvc are mutually exclusive"
+                    )
+                if n_seed.get("enabled") is True and not isinstance(dig(normen, "images", "intake"), dict):
+                    out.append(f"{name}: spec.components.normen.seed.enabled: true requires spec.components.normen.images.intake")
+                if n_seed.get("enabled") is True and not (c_cm or c_pvc):
+                    out.append(
+                        f"{name}: spec.components.normen.seed.enabled: true requires seed.corpusConfigMap or seed.corpusPvc"
+                    )
+                if n_seed.get("demoEntities") is True:
+                    allow_synth = isinstance(core, dict) and core.get("allowStagingSyntheticKeys") is True
+                    if inst_typ != "bau" or not allow_synth:
+                        out.append(
+                            f"{name}: spec.components.normen.seed.demoEntities: true requires spec.typ: bau and "
+                            "spec.core.allowStagingSyntheticKeys: true (forbidden on exp and prod)"
+                        )
+                local_w = n_seed.get("allowLocalWitness") is True
+                if local_w and inst_typ == "prod":
+                    out.append(f"{name}: spec.components.normen.seed.allowLocalWitness: true is forbidden when spec.typ is 'prod'")
+                rel_kid = n_seed.get("releaseKeyId", "key:normen-seed/rule-release-1")
+                wit_kid = n_seed.get("witnessKeyId", "key:normen-seed/admission-witness-1")
+                if n_seed.get("enabled") is True and local_w and rel_kid == wit_kid:
+                    out.append(
+                        f"{name}: spec.components.normen.seed.releaseKeyId and seed.witnessKeyId must be strictly disjoint"
+                    )
+                if n_seed.get("enabled") is True and not local_w:
+                    if not n_seed.get("witnessAttestationsConfigMapName"):
+                        out.append(
+                            f"{name}: spec.components.normen.seed.enabled: true without seed.allowLocalWitness requires "
+                            "spec.components.normen.seed.witnessAttestationsConfigMapName"
+                        )
+            n_conn = normen.get("connectComponent")
+            if isinstance(n_conn, dict):
+                _secret_markers = (
+                    "private key-----",
+                    "client-key-data",
+                    "client-certificate-data",
+                    "client_secret",
+                    "access_token",
+                    "id_token",
+                    "refresh_token",
+                    "\ntoken:",
+                    " token:",
+                )
+                for field in ("id", "label", "description", "category", "path"):
+                    val = n_conn.get(field)
+                    if isinstance(val, str):
+                        low = val.lower()
+                        has_jwt = bool(re.search(r"eyJ[A-Za-z0-9_-]*\.eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+", val))
+                        if low.startswith("token:") or any(m in low for m in _secret_markers) or has_jwt:
+                            out.append(
+                                f"{name}: spec.components.normen.connectComponent.{field} must not contain secret or token markers"
+                            )
     kosten = spec.get("kosten")
     if isinstance(kosten, dict):
         target_ccy = kosten.get("waehrung", "USD")

@@ -152,6 +152,8 @@ locals {
   has_enterprise_db                = length(local.enterprise_rds_adapters) > 0
   layer_supports_schema_pg_rds     = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
   layer_supports_adapter_pgbouncer = contains(try(keys(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties), []), "usePgBouncer") || contains(try(keys(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties), []), "pgbouncer")
+  layer_supports_host_services     = contains(try(keys(jsondecode(file("${path.module}/../installation/schema/installation.schema.json")).properties.installation.properties.core.properties), []), "hostServices")
+  installation_emits_host_services = can(regex("hostServices", file("${path.module}/../installation/main.tf")))
   enterprise_rds_adapter           = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
   enterprise_rds_ready             = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.ready, false)
   enterprise_rds_use_pgbouncer     = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.usePgBouncer, false)
@@ -172,6 +174,31 @@ locals {
     try(local.spec.core.ruleStore.image.digest, null) != null &&
     can(regex("^sha256:[0-9a-f]{64}$", local.spec.core.ruleStore.image.digest)) &&
     local.spec.core.ruleStore.image.digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  )
+  has_normen_component  = local.has_core && try(local.spec.components.normen, null) != null
+  normen_ready          = local.has_normen_component && try(local.spec.components.normen.ready, false)
+  normen_chart_repo     = "${local.ecr_pfad}spiegel/nexus-normen/charts/normen"
+  normen_api_repo       = "${local.ecr_pfad}spiegel/nexus-normen/normen-api"
+  normen_intake_repo    = "${local.ecr_pfad}spiegel/nexus-normen/normen-intake"
+  normen_has_intake_img = local.has_normen_component && try(local.spec.components.normen.images.intake, null) != null
+  normen_pin_valid = !local.has_normen_component ? true : (
+    try(local.spec.components.normen.chart.version, null) != null &&
+    can(regex("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$", local.spec.components.normen.chart.version)) &&
+    try(local.spec.components.normen.chart.digest, null) != null &&
+    can(regex("^sha256:[0-9a-f]{64}$", local.spec.components.normen.chart.digest)) &&
+    local.spec.components.normen.chart.digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000" &&
+    try(local.spec.components.normen.images.api.tag, null) != null &&
+    can(regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", local.spec.components.normen.images.api.tag)) &&
+    try(local.spec.components.normen.images.api.digest, null) != null &&
+    can(regex("^sha256:[0-9a-f]{64}$", local.spec.components.normen.images.api.digest)) &&
+    local.spec.components.normen.images.api.digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000" &&
+    (!local.normen_has_intake_img || (
+      try(local.spec.components.normen.images.intake.tag, null) != null &&
+      can(regex("^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$", local.spec.components.normen.images.intake.tag)) &&
+      try(local.spec.components.normen.images.intake.digest, null) != null &&
+      can(regex("^sha256:[0-9a-f]{64}$", local.spec.components.normen.images.intake.digest)) &&
+      local.spec.components.normen.images.intake.digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    ))
   )
   has_pgbouncer            = local.has_core && try(local.spec.core.pgbouncer.enabled, false)
   has_enterprise_pgbouncer = local.has_pgbouncer && local.enterprise_rds_use_pgbouncer && local.layer_supports_adapter_pgbouncer
@@ -242,6 +269,63 @@ data "aws_ecr_image" "rule_store" {
   count           = local.rule_store_ready && local.rule_store_pin_valid ? 1 : 0
   repository_name = local.rule_store_repo
   image_tag       = local.spec.core.ruleStore.image.tag
+}
+
+data "aws_ecr_image" "normen_chart" {
+  count           = local.normen_ready && local.normen_pin_valid ? 1 : 0
+  repository_name = local.normen_chart_repo
+  image_tag       = local.spec.components.normen.chart.version
+}
+
+data "aws_ecr_image" "normen_api" {
+  count           = local.normen_ready && local.normen_pin_valid ? 1 : 0
+  repository_name = local.normen_api_repo
+  image_tag       = local.spec.components.normen.images.api.tag
+}
+
+data "aws_ecr_image" "normen_intake" {
+  count           = local.normen_ready && local.normen_pin_valid && local.normen_has_intake_img ? 1 : 0
+  repository_name = local.normen_intake_repo
+  image_tag       = local.spec.components.normen.images.intake.tag
+}
+
+data "kubernetes_resources" "normen_stream_ns" {
+  count          = local.normen_ready ? 1 : 0
+  api_version    = "v1"
+  kind           = "Namespace"
+  field_selector = "metadata.name=stream-${local.spec.components.normen.stream}"
+}
+
+data "kubernetes_resources" "normen_jwks_cm" {
+  count          = local.normen_ready ? 1 : 0
+  api_version    = "v1"
+  kind           = "ConfigMap"
+  namespace      = "rule-store"
+  field_selector = "metadata.name=${coalesce(try(local.spec.components.normen.jwksConfigMapName, null), "normen-keycloak-jwks")}"
+}
+
+data "kubernetes_resources" "normen_writer_trust_cm" {
+  count          = local.normen_ready && try(local.spec.components.normen.seed.enabled, false) ? 1 : 0
+  api_version    = "v1"
+  kind           = "ConfigMap"
+  namespace      = "rule-store"
+  field_selector = "metadata.name=${coalesce(try(local.spec.components.normen.seed.writerTrustKeysConfigMapName, null), "normen-writer-trust-keys")}"
+}
+
+data "kubernetes_resources" "normen_witness_att_cm" {
+  count          = local.normen_ready && try(local.spec.components.normen.seed.enabled, false) && !try(local.spec.components.normen.seed.allowLocalWitness, false) && try(local.spec.components.normen.seed.witnessAttestationsConfigMapName, null) != null ? 1 : 0
+  api_version    = "v1"
+  kind           = "ConfigMap"
+  namespace      = "rule-store"
+  field_selector = "metadata.name=${local.spec.components.normen.seed.witnessAttestationsConfigMapName}"
+}
+
+data "kubernetes_resources" "normen_corpus_pvc" {
+  count          = local.normen_ready && try(local.spec.components.normen.seed.enabled, false) && try(local.spec.components.normen.seed.corpusPvc, null) != null ? 1 : 0
+  api_version    = "v1"
+  kind           = "PersistentVolumeClaim"
+  namespace      = "rule-store"
+  field_selector = "metadata.name=${local.spec.components.normen.seed.corpusPvc}"
 }
 
 data "kubernetes_resources" "zertifikat" {
@@ -405,6 +489,9 @@ resource "helm_release" "project" {
         ] : [],
         local.has_core ? [
           "oci://${local.registry}/nexus-v2/charts/nexus-kernel",
+        ] : [],
+        local.has_normen_component ? [
+          "oci://${local.registry}/nexus-normen/charts/normen",
         ] : [],
       )
       destinations               = [{ server = local.in_cluster, namespace = "*" }]
@@ -579,6 +666,50 @@ resource "helm_release" "host" {
     precondition {
       condition     = !local.rule_store_ready || try(local.datenbank_out.rule_store_database.database == "rule_store", false)
       error_message = "spec.core.ruleStore.ready is true, but infra/datenbank output rule_store_database is missing; apply infra/datenbank and infra/zentrale/wurzel first."
+    }
+    precondition {
+      condition     = !local.normen_ready || (local.rule_store_ready && local.has_rule_store_pgbouncer)
+      error_message = "spec.components.normen.ready is true, but spec.core.ruleStore.ready and spec.core.pgbouncer.enabled must both be true first."
+    }
+    precondition {
+      condition     = !local.normen_ready || try(local.ca["pgbouncerRuleStoreCa"], null) != null
+      error_message = "spec.components.normen.ready is true, but rule-store/pgbouncer-rule-store-tls CA has not been harvested yet; run PgBouncer Pass 1 apply first."
+    }
+    precondition {
+      condition     = !local.normen_ready || (local.normen_pin_valid && try(data.aws_ecr_image.normen_chart[0].image_digest == local.spec.components.normen.chart.digest, false))
+      error_message = "spec.components.normen.ready is true, but spec.components.normen.chart.digest does not match ECR under spiegel/nexus-normen/charts/normen."
+    }
+    precondition {
+      condition     = !local.normen_ready || (local.normen_pin_valid && try(data.aws_ecr_image.normen_api[0].image_digest == local.spec.components.normen.images.api.digest, false))
+      error_message = "spec.components.normen.ready is true, but spec.components.normen.images.api.digest does not match ECR under spiegel/nexus-normen/normen-api."
+    }
+    precondition {
+      condition     = !(local.normen_ready && local.normen_has_intake_img) || (local.normen_pin_valid && try(data.aws_ecr_image.normen_intake[0].image_digest == local.spec.components.normen.images.intake.digest, false))
+      error_message = "spec.components.normen.ready is true with images.intake, but spec.components.normen.images.intake.digest does not match ECR under spiegel/nexus-normen/normen-intake."
+    }
+    precondition {
+      condition     = !local.normen_ready || (local.layer_supports_host_services && local.installation_emits_host_services)
+      error_message = "spec.components.normen.ready is true, but the pinned workspace layer + infra/installation do not yet wire core.hostServices (vCluster workspace/normen-api DNS) and D19 stream-<stream>-kernel audience exchange."
+    }
+    precondition {
+      condition     = !local.normen_ready || length(try(data.kubernetes_resources.normen_stream_ns[0].objects, [])) == 1
+      error_message = "spec.components.normen.ready is true, but target Stream namespace stream-<stream> does not exist yet; reconcile Application/installation and the Stream before enabling normen."
+    }
+    precondition {
+      condition     = !local.normen_ready || contains(keys(try(data.kubernetes_resources.normen_jwks_cm[0].objects[0].data, {})), coalesce(try(local.spec.components.normen.jwksConfigMapKey, null), "jwks.json"))
+      error_message = "spec.components.normen.ready is true, but ConfigMap rule-store/<jwksConfigMapName> or its <jwksConfigMapKey> entry is missing; stage Keycloak OIDC JWKS before enabling normen."
+    }
+    precondition {
+      condition     = !(local.normen_ready && try(local.spec.components.normen.seed.enabled, false)) || contains(keys(try(data.kubernetes_resources.normen_writer_trust_cm[0].objects[0].data, {})), "writer-trust-keys.json")
+      error_message = "spec.components.normen.seed.enabled is true, but ConfigMap rule-store/<writerTrustKeysConfigMapName> or its writer-trust-keys.json entry is missing; stage writer trust keys before enabling normen-seed."
+    }
+    precondition {
+      condition     = !(local.normen_ready && try(local.spec.components.normen.seed.enabled, false) && !try(local.spec.components.normen.seed.allowLocalWitness, false)) || contains(keys(try(data.kubernetes_resources.normen_witness_att_cm[0].objects[0].data, {})), "witness-attestations.json")
+      error_message = "spec.components.normen.seed.enabled is true with allowLocalWitness=false, but ConfigMap rule-store/<witnessAttestationsConfigMapName> or its witness-attestations.json entry is missing; stage external witness attestations before enabling normen-seed."
+    }
+    precondition {
+      condition     = !(local.normen_ready && try(local.spec.components.normen.seed.enabled, false) && try(local.spec.components.normen.seed.corpusPvc, null) != null) || length(try(data.kubernetes_resources.normen_corpus_pvc[0].objects, [])) == 1
+      error_message = "spec.components.normen.seed.corpusPvc is set, but PersistentVolumeClaim rule-store/<corpusPvc> is missing; stage the signed corpus PVC before enabling normen-seed."
     }
     precondition {
       condition     = !local.kernel_ready || local.spec.typ != "prod" || local.kernel_supports_trust_keys
@@ -822,15 +953,16 @@ resource "terraform_data" "karpenter_drain" {
         fi
         while IFS= read -r child_app || [ -n "$child_app" ]; do
           case "$child_app" in
-            adapter-*|scheduler-*) k -n argocd delete application.argoproj.io "$child_app" --ignore-not-found --wait=true --timeout=300s ;;
+            adapter-*|scheduler-*|normen) k -n argocd delete application.argoproj.io "$child_app" --ignore-not-found --wait=true --timeout=300s ;;
           esac
         done <"$tmp/child_apps"
       fi
-      # Defense-in-depth fallback cleanup: remove any remaining adapter-* or scheduler-* Deployments explicitly in case an Application lacked a cascading finalizer or left pods behind.
+      # Defense-in-depth fallback cleanup: remove any remaining adapter-*, scheduler-*, or rule-store normen-api Deployments explicitly in case an Application lacked a cascading finalizer or left SPIFFE-CSI pods behind.
       k get namespaces -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' >"$tmp/namespaces"
       while IFS= read -r ns || [ -n "$ns" ]; do
         case "$ns" in
           adapter-*|scheduler-*) k -n "$ns" delete deployments.apps --all --ignore-not-found --wait=true --timeout=300s ;;
+          rule-store) k -n "$ns" delete deployment.apps normen-api --ignore-not-found --wait=true --timeout=300s ;;
         esac
       done <"$tmp/namespaces"
       gw_crd=$(k get crd gateways.gateway.networking.k8s.io --ignore-not-found -o name)

@@ -1,0 +1,332 @@
+{{- /* Optional nexus-normen component (SPEC 4.11, Issue #153): absent produces zero objects and zero drift. */ -}}
+{{- if and .Values.spec.components .Values.spec.components.normen }}
+{{- $normen := .Values.spec.components.normen }}
+{{- $core := .Values.spec.core }}
+{{- if not $core }}
+{{- fail "spec.components.normen requires spec.core" }}
+{{- end }}
+{{- $rs := $core.ruleStore }}
+{{- if not $rs }}
+{{- fail "spec.components.normen requires spec.core.ruleStore" }}
+{{- end }}
+{{- $pgbEnabled := eq (dig "pgbouncer" "enabled" false $core) true }}
+{{- if not $pgbEnabled }}
+{{- fail "spec.components.normen requires spec.core.pgbouncer.enabled: true" }}
+{{- end }}
+{{- $ready := false }}
+{{- if hasKey $normen "ready" }}
+{{- if not (kindIs "bool" $normen.ready) }}
+{{- fail "spec.components.normen.ready must be a boolean" }}
+{{- end }}
+{{- $ready = $normen.ready }}
+{{- end }}
+{{- $rsReady := eq (dig "ready" false $rs) true }}
+{{- if and $ready (not $rsReady) }}
+{{- fail "spec.components.normen.ready: true requires spec.core.ruleStore.ready: true" }}
+{{- end }}
+{{- $zeroDigest := "sha256:0000000000000000000000000000000000000000000000000000000000000000" }}
+{{- $chartDigest := dig "chart" "digest" "" $normen }}
+{{- if or (not (regexMatch "^sha256:[0-9a-f]{64}$" $chartDigest)) (eq $chartDigest $zeroDigest) }}
+{{- fail "spec.components.normen.chart.digest must be a non-zero sha256 digest" }}
+{{- end }}
+{{- $apiDigest := dig "images" "api" "digest" "" $normen }}
+{{- if or (not (regexMatch "^sha256:[0-9a-f]{64}$" $apiDigest)) (eq $apiDigest $zeroDigest) }}
+{{- fail "spec.components.normen.images.api.digest must be a non-zero sha256 digest" }}
+{{- end }}
+{{- $intakeDigest := dig "images" "intake" "digest" "" $normen }}
+{{- if and (not (empty $intakeDigest)) (or (not (regexMatch "^sha256:[0-9a-f]{64}$" $intakeDigest)) (eq $intakeDigest $zeroDigest)) }}
+{{- fail "spec.components.normen.images.intake.digest must be a non-zero sha256 digest" }}
+{{- end }}
+{{- $stream := required "spec.components.normen.stream is required" $normen.stream }}
+{{- if not (regexMatch "^[a-z]([a-z0-9-]{0,33}[a-z0-9])?$" $stream) }}
+{{- fail (printf "spec.components.normen.stream %q must be a valid RFC 1035 stream name" $stream) }}
+{{- end }}
+{{- $idStreams := dig "identity" "streams" (list) .Values.spec }}
+{{- if and (gt (len $idStreams) 0) (not (has $stream $idStreams)) }}
+{{- fail (printf "spec.components.normen.stream %q is not declared in spec.identity.streams" $stream) }}
+{{- end }}
+{{- $wbNs := required "spec.components.normen.werkbankNamespace is required" $normen.werkbankNamespace }}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $wbNs) }}
+{{- fail (printf "spec.components.normen.werkbankNamespace %q must be a valid DNS-1123 label" $wbNs) }}
+{{- end }}
+{{- $typ := .Values.spec.typ | default "prod" }}
+{{- $replicas := 2 }}
+{{- if hasKey $normen "replicas" }}
+{{- if not (or (kindIs "int" $normen.replicas) (kindIs "int64" $normen.replicas) (kindIs "float64" $normen.replicas)) }}
+{{- fail "spec.components.normen.replicas must be an integer in 1..4" }}
+{{- end }}
+{{- $replicas = int $normen.replicas }}
+{{- if or (ne (float64 $replicas) (float64 $normen.replicas)) (lt $replicas 1) (gt $replicas 4) }}
+{{- fail (printf "spec.components.normen.replicas (%d) must be in 1..4" $replicas) }}
+{{- end }}
+{{- end }}
+{{- if and (eq $typ "prod") (lt $replicas 2) }}
+{{- fail (printf "spec.components.normen.replicas (%d) must be >= 2 when spec.typ is prod" $replicas) }}
+{{- end }}
+{{- $audience := $normen.audience | default "nexus-normen-api" }}
+{{- $ctrlCid := dig "identity" "controllerClientId" "" .Values.spec }}
+{{- $connCid := dig "workspaces" "connect" "clientId" "" .Values.spec }}
+{{- if or (hasPrefix "stream-" $audience) (eq $audience "forgejo") (eq $audience ($core.kernelAudience | default "")) (and (not (empty $ctrlCid)) (eq $audience $ctrlCid)) (and (not (empty $connCid)) (eq $audience $connCid)) }}
+{{- fail (printf "spec.components.normen.audience %q must not start with stream- or equal forgejo, controllerClientId, connect.clientId, or spec.core.kernelAudience (D19)" $audience) }}
+{{- end }}
+{{- $upstreamUrl := $normen.upstreamUrl | default "https://normen-api.workspace.svc:8443" }}
+{{- if or (not (regexMatch "^https://[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(?::[1-9][0-9]{0,4})?$" $upstreamUrl)) (regexMatch "(?i)\\.svc\\.cluster\\.local(?::|$)" $upstreamUrl) }}
+{{- fail (printf "spec.components.normen.upstreamUrl %q must be an https:// origin without path and must not target host-only *.svc.cluster.local" $upstreamUrl) }}
+{{- end }}
+{{- $activeEpoch := int ($normen.activeEpoch | default 1) }}
+{{- $reclassEpoch := int ($normen.announcedReclassEpoch | default 1) }}
+{{- if lt $reclassEpoch $activeEpoch }}
+{{- fail (printf "spec.components.normen.announcedReclassEpoch (%d) must be >= activeEpoch (%d)" $reclassEpoch $activeEpoch) }}
+{{- end }}
+{{- $allowSynth := eq (dig "allowStagingSyntheticKeys" false $core) true }}
+{{- $seed := $normen.seed | default dict }}
+{{- $seedEnabled := eq (dig "enabled" false $seed) true }}
+{{- $seedDemo := eq (dig "demoEntities" false $seed) true }}
+{{- $seedLocalWitness := eq (dig "allowLocalWitness" false $seed) true }}
+{{- $corpusCm := dig "corpusConfigMap" "" $seed }}
+{{- $corpusPvc := dig "corpusPvc" "" $seed }}
+{{- if and (not (empty $corpusCm)) (not (empty $corpusPvc)) }}
+{{- fail "spec.components.normen.seed.corpusConfigMap and seed.corpusPvc are mutually exclusive" }}
+{{- end }}
+{{- if and $seedEnabled (empty $intakeDigest) }}
+{{- fail "spec.components.normen.seed.enabled: true requires spec.components.normen.images.intake" }}
+{{- end }}
+{{- if and $seedEnabled (empty $corpusCm) (empty $corpusPvc) }}
+{{- fail "spec.components.normen.seed.enabled: true requires seed.corpusConfigMap or seed.corpusPvc" }}
+{{- end }}
+{{- if and $seedDemo (or (ne $typ "bau") (not $allowSynth)) }}
+{{- fail "spec.components.normen.seed.demoEntities: true requires spec.typ: bau and spec.core.allowStagingSyntheticKeys: true" }}
+{{- end }}
+{{- if and $seedLocalWitness (eq $typ "prod") }}
+{{- fail "spec.components.normen.seed.allowLocalWitness: true is forbidden when spec.typ is prod" }}
+{{- end }}
+{{- $releaseKeyId := dig "releaseKeyId" "key:normen-seed/rule-release-1" $seed }}
+{{- $witnessKeyId := dig "witnessKeyId" "key:normen-seed/admission-witness-1" $seed }}
+{{- if and $seedEnabled $seedLocalWitness (eq $releaseKeyId $witnessKeyId) }}
+{{- fail "spec.components.normen.seed.releaseKeyId and seed.witnessKeyId must be strictly disjoint" }}
+{{- end }}
+{{- $witnessAttCm := dig "witnessAttestationsConfigMapName" "" $seed }}
+{{- if and $seedEnabled (not $seedLocalWitness) (empty $witnessAttCm) }}
+{{- fail "spec.components.normen.seed.enabled: true without seed.allowLocalWitness requires seed.witnessAttestationsConfigMapName" }}
+{{- end }}
+{{- $trustDomain := .Values.installation.trustDomain }}
+{{- $callerSpiffeIds := list (printf "spiffe://%s/stream/%s" $trustDomain $stream) }}
+{{- range $p := ($normen.extraCallerSpiffePaths | default list) }}
+{{- if regexMatch "(?:^|/)\\.{1,2}(?:/|$)|//" $p }}
+{{- fail (printf "spec.components.normen.extraCallerSpiffePaths entry %q must not contain dot or empty segments" $p) }}
+{{- end }}
+{{- if regexMatch "(?i)(?:^|/)stream(?:/|$)" $p }}
+{{- fail (printf "spec.components.normen.extraCallerSpiffePaths entry %q must not name a cross-Stream SPIFFE path (C9)" $p) }}
+{{- end }}
+{{- if eq $p "ns/rule-store/sa/normen-api" }}
+{{- fail (printf "spec.components.normen.extraCallerSpiffePaths entry %q must not name normen-api's own SPIFFE path" $p) }}
+{{- end }}
+{{- $callerSpiffeIds = append $callerSpiffeIds (printf "spiffe://%s/%s" $trustDomain $p) }}
+{{- end }}
+{{- $callerSpiffeIds = uniq $callerSpiffeIds }}
+{{- $jwksCm := $normen.jwksConfigMapName | default "normen-keycloak-jwks" }}
+{{- $jwksKey := $normen.jwksConfigMapKey | default "jwks.json" }}
+{{- $identityHost := dig "eintritt" "identityHost" "keycloak.zentrale.svc.cluster.local" .Values.spec }}
+{{- $realm := required "spec.identity.realm is required with spec.components.normen" (dig "identity" "realm" "" .Values.spec) }}
+{{- $issuer := printf "https://%s:8443/realms/%s" $identityHost $realm }}
+{{- $apiImage := printf "%s/spiegel/nexus-normen/normen-api@%s" .Values.installation.registry $apiDigest }}
+{{- $intakeImage := "" }}
+{{- if not (empty $intakeDigest) }}
+{{- $intakeImage = printf "%s/spiegel/nexus-normen/normen-intake@%s" .Values.installation.registry $intakeDigest }}
+{{- end }}
+{{- $spiffeHelperImage := printf "%s/spiegel/ghcr.io/spiffe/spiffe-helper@sha256:58f28329f6be32ab5a80248931845157d858f0aebdf7e462217a43f019e3452f" .Values.installation.registry }}
+{{- $pgbCa := (.Values.rueck | default dict).pgbouncerRuleStoreCa | default "<<rueck:pgbouncerRuleStoreCa>>" }}
+{{- $modId := dig "connectComponent" "id" "normen" $normen }}
+{{- $modLabel := dig "connectComponent" "label" "Normen" $normen }}
+{{- $modHref := dig "connectComponent" "path" "/normen" $normen }}
+{{- $moduleEntry := dict
+      "id" $modId
+      "label" $modLabel
+      "icon" "graph"
+      "group" "factory"
+      "kind" "route"
+      "href" $modHref
+      "capabilities" (list "catalog.read" "lens.read" "horizon.read")
+      "upstream" (dict
+        "url" $upstreamUrl
+        "audience" $audience
+        "pathPrefix" "/v1/normen"
+        "spiffePath" "ns/rule-store/sa/normen-api"
+        "allowedMethods" (list "GET")
+      ) }}
+# Normen Werkbank values snippet for charts/werkbank >= 0.2.4 (Rule-1 clean, zero Secrets; deleted by decommission step because permanent Argo CD has no delete on ConfigMap).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: normen-werkbank-module
+  namespace: rule-store
+  labels:
+    app.kubernetes.io/name: normen-werkbank-module
+    app.kubernetes.io/part-of: rule-store
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+data:
+  werkbank-values-snippet.yaml: |
+{{ toYaml (dict "modules" (list $moduleEntry)) | indent 4 }}
+{{- if $ready }}
+# normen-guard: pgbouncer-ca={{ if contains "<<rueck:" $pgbCa }}{{ $pgbCa }}{{ else }}ready{{ end }}
+---
+# Host-side egress allowlist letting Stream Werkbank BFF pods reach normen-api:8443 over SPIFFE TLS 1.3 mTLS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-werkbank-to-normen-api
+  namespace: {{ printf "stream-%s" $stream | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    {{ printf "%s/stream" .Values.installation.labelPrefix | quote }}: {{ $stream | quote }}
+spec:
+  podSelector:
+    matchLabels:
+      vcluster.loft.sh/managed-by: {{ printf "vc-%s" $stream | quote }}
+      vcluster.loft.sh/namespace: {{ $wbNs | quote }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: rule-store
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: normen-api
+              app.kubernetes.io/instance: normen
+      ports:
+        - port: 8443
+          protocol: TCP
+---
+# Argo CD Application deploying charts/normen (normen-api + optional normen-seed Job) into namespace rule-store.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: normen
+  namespace: argocd
+{{- if .Values.installation.wegwerf }}
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+{{- end }}
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+spec:
+  project: default
+  source:
+    repoURL: oci://{{ .Values.installation.registry }}/spiegel/nexus-normen/charts/normen
+    targetRevision: {{ $chartDigest }}
+    path: .
+    helm:
+      releaseName: normen
+      valuesObject:
+        deploymentTier: {{ $typ | quote }}
+        allowStagingSyntheticKeys: {{ $allowSynth }}
+        factory: {{ .Values.installation.factory | quote }}
+        stream: {{ $stream | quote }}
+        activeEpoch: {{ $activeEpoch }}
+        announcedReclassEpoch: {{ $reclassEpoch }}
+        imagePullPolicy: IfNotPresent
+        images:
+          api: {{ $apiImage | quote }}
+          intake: {{ $intakeImage | quote }}
+          spiffeHelper: {{ $spiffeHelperImage | quote }}
+        spiffe:
+          trustDomain: {{ $trustDomain | quote }}
+          workloadPath: "/ns/rule-store/sa/normen-api"
+          clusterSpiffeIdEnabled: true
+          csiDriver: "csi.spiffe.io"
+          allowedCallerSpiffeIds:
+{{- range $sid := $callerSpiffeIds }}
+            - {{ $sid | quote }}
+{{- end }}
+        auth:
+          jwt:
+            enabled: true
+            jwksConfigMapName: {{ $jwksCm | quote }}
+            jwksConfigMapKey: {{ $jwksKey | quote }}
+            issuer: {{ $issuer | quote }}
+            audiences:
+              - {{ $audience | quote }}
+            allowedAzp:
+              - {{ printf "stream-%s-kernel" $stream | quote }}
+          assertion:
+            enabled: false
+        api:
+          replicas: {{ $replicas }}
+          port: 8443
+          probePort: 8081
+          serviceAccount:
+            create: true
+            name: normen-api
+          nodeSelector:
+            {{ include "host.basis" . }}
+          pdb:
+            enabled: {{ ge $replicas 2 }}
+            minAvailable: 1
+        database:
+          namespace: rule-store
+          pgbouncerServiceName: pgbouncer-rule-store
+          pgbouncerPort: 6432
+          pgbouncerPodLabels:
+            app.kubernetes.io/name: pgbouncer-rule-store
+            app.kubernetes.io/component: pooler
+          caConfigMapName: rule-store-rds-ca
+          caConfigMapKey: pgbouncer-ca.pem
+          readerSecrets:
+            rsReader: {name: rs-reader-db, key: url}
+            t6RsReader: {name: t6-rs-reader-db, key: url}
+            vertragReader: {name: vertrag-reader-db, key: url}
+          sealKeySecrets:
+            slice1: {name: rule-store-seal-key, key: key}
+            track6: {name: rule-store-t6-seal-key, key: key}
+        networkPolicy:
+          enabled: true
+          allowedIngressPeers:
+            - namespaceLabels:
+                kubernetes.io/metadata.name: {{ printf "stream-%s" $stream | quote }}
+              podLabels:
+                vcluster.loft.sh/managed-by: {{ printf "vc-%s" $stream | quote }}
+                vcluster.loft.sh/namespace: {{ $wbNs | quote }}
+          dnsNamespaceLabels:
+            kubernetes.io/metadata.name: kube-system
+          dnsPodLabels:
+            k8s-app: kube-dns
+        seed:
+          enabled: {{ $seedEnabled }}
+          minBundles: {{ int (dig "minBundles" 40 $seed) }}
+{{- if not (empty $corpusCm) }}
+          corpusVolume:
+            configMap:
+              name: {{ $corpusCm | quote }}
+              defaultMode: 292
+{{- else if not (empty $corpusPvc) }}
+          corpusVolume:
+            persistentVolumeClaim:
+              claimName: {{ $corpusPvc | quote }}
+              readOnly: true
+{{- end }}
+          writerTrustKeysConfigMapName: {{ (dig "writerTrustKeysConfigMapName" "normen-writer-trust-keys" $seed) | quote }}
+          allowLocalWitness: {{ $seedLocalWitness }}
+          witnessAttestationsConfigMapName: {{ $witnessAttCm | quote }}
+          releaseKeyId: {{ $releaseKeyId | quote }}
+          witnessKeyId: {{ $witnessKeyId | quote }}
+          demoEntities:
+            enabled: {{ $seedDemo }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: rule-store
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
+    retry:
+      limit: 5
+      backoff: { duration: 30s, factor: 2, maxDuration: 10m }
+{{- end }}
+{{- end }}

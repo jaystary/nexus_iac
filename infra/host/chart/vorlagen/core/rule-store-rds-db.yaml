@@ -631,13 +631,13 @@ spec:
                   database=u.path.lstrip("/"),
                   ssl_mode="verify-full", ssl_cafile=os.environ["PGSSLROOTCERT"],
               ) as conn:
-                  # RDS master username matches infra/datenbank/main.tf (fabrik_admin); zero postgres role on RDS.
+                  # RDS master username matches infra/datenbank/main.tf (fabrik_admin); rds_superuser is AWS RDS's built-in NOLOGIN admin group role holding pg_monitor/pg_read_all_data/etc.
                   report = audit_combined_live_database(
                       conn,
                       slice1_config=s1,
                       template_config=t6,
                       login_role_map=login_map,
-                      declared_admins=("rdsadmin", "rdsrepladmin", "fabrik_admin", "rule_store_migrator"),
+                      declared_admins=("rdsadmin", "rdsrepladmin", "rds_superuser", "fabrik_admin", "rule_store_migrator"),
                       check_log_parameter_max_length=True,
                   )
               if not report.ok:

@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 GOLDEN = HERE.parent / "host" / "chart" / "ci" / "nordwind-golden.yaml"
 CORE_GOLDEN = HERE.parent / "host" / "chart" / "ci" / "core-golden.yaml"
 # Unpublished local-build OCI charts (not in infra/spiegel/images.txt; authorized separately in AppProject sourceRepos).
-UNPUBLISHED_CHARTS = {"nexus-v2/charts/nexus-kernel"}
+UNPUBLISHED_CHARTS = {"nexus-v2/charts/nexus-kernel", "nexus-normen/charts/normen"}
 
 # The kinds the workspace layer applies through Argo CD and prunes when a Stream goes (docs/SPEC.md 4.6; the layer's own
 # list is the ClusterRole in its deploy/throwaway-host/templates/argocd.yaml, charts/installation/templates/host-appproject.yaml,
@@ -54,7 +54,7 @@ LAYER = [
     ("argoproj.io", "applicationsets", "ApplicationSet", False),
     ("monitoring.coreos.com", "prometheusrules", "PrometheusRule", False),
 ]
-# Retired host-chart kinds kept for the transition release (host chart 0.1.30–0.1.46) with delete permission so Argo CD declaratively
+# Retired host-chart kinds kept for the transition release (host chart 0.1.30–0.1.47) with delete permission so Argo CD declaratively
 # prunes MutatingAdmissionPolicy/basis-platz-core (Prune=true) on standing installations upgraded from <= 0.1.29
 # after nexus-kernel 0.2.2+ native placement replaced vorlagen/core/platz.yaml.
 RETIRED_PRUNE = [

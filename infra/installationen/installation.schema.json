@@ -2498,6 +2498,345 @@
               }
             }
           ]
+        },
+        "components": {
+          "description": "Optional deployable platform components installed into host namespaces and surfaced cleanly in Werkbank and Connect Portal when enabled (zero objects and zero dead links when omitted; Issue #153).",
+          "type": "object",
+          "additionalProperties": false,
+          "x-optional": true,
+          "x-wirkung": {"kosten": "optional component workloads on host cluster nodes", "riskClass": 2, "aenderbar": "jederzeit"},
+          "properties": {
+            "normen": {
+              "description": "Optional nexus-normen component (read-only normen-api + optional normen-seed Job via charts/normen in namespace rule-store, Werkbank module manifest, SPIFFE mTLS peer allowlist, and Connect Portal component discovery; Issue #153). Requires spec.core.ruleStore and spec.core.pgbouncer.enabled: true.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["chart", "images", "stream", "werkbankNamespace"],
+              "x-optional": true,
+              "x-wirkung": {"kosten": "normen-api pods on system-ondemand and optional normen-seed Job in namespace rule-store", "riskClass": 2, "aenderbar": "jederzeit"},
+              "properties": {
+                "ready": {
+                  "description": "Gates rendering of Argo CD Application/normen deploying charts/normen into namespace rule-store (requires spec.core.ruleStore.ready: true and ECR digest verification in infra/cell-addons/host.tf).",
+                  "type": "boolean",
+                  "default": false,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "starts normen-api pods and optional normen-seed Job in namespace rule-store", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "chart": {
+                  "description": "Digest-pinned OCI Helm chart spiegel/nexus-normen/charts/normen.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["version", "digest"],
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "properties": {
+                    "version": {
+                      "description": "Chart SemVer tag pushed under spiegel/nexus-normen/charts/normen.",
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$",
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "digest": {
+                      "description": "Immutable non-zero sha256 digest of spiegel/nexus-normen/charts/normen.",
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$",
+                      "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    }
+                  }
+                },
+                "images": {
+                  "description": "Digest-pinned OCI runtime images for normen-api and optional normen-intake (used by normen-seed).",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["api"],
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "properties": {
+                    "api": {
+                      "description": "Digest-pinned spiegel/nexus-normen/normen-api image.",
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["tag", "digest"],
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                      "properties": {
+                        "tag": {
+                          "description": "Immutable image tag under spiegel/nexus-normen/normen-api.",
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$",
+                          "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                        },
+                        "digest": {
+                          "description": "Immutable non-zero sha256 digest of spiegel/nexus-normen/normen-api.",
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$",
+                          "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
+                          "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                        }
+                      }
+                    },
+                    "intake": {
+                      "description": "Optional digest-pinned spiegel/nexus-normen/normen-intake image (required when seed.enabled is true).",
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["tag", "digest"],
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                      "properties": {
+                        "tag": {
+                          "description": "Immutable image tag under spiegel/nexus-normen/normen-intake.",
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$",
+                          "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                        },
+                        "digest": {
+                          "description": "Immutable non-zero sha256 digest of spiegel/nexus-normen/normen-intake.",
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$",
+                          "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
+                          "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                        }
+                      }
+                    }
+                  }
+                },
+                "stream": {
+                  "description": "Declared Stream name (member of spec.identity.streams) whose Werkbank BFF calls normen-api over SPIFFE mTLS and hosts the /normen view.",
+                  "type": "string",
+                  "pattern": "^[a-z]([a-z0-9-]{0,33}[a-z0-9])?$",
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "werkbankNamespace": {
+                  "description": "In-vCluster namespace hosting the Stream's Werkbank BFF pods (required; scopes NetworkPolicy/allow-werkbank-to-normen-api and charts/normen allowedIngressPeers so unrelated Stream workloads cannot reach normen-api).",
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "upstreamUrl": {
+                  "description": "Optional explicit HTTPS origin reachable from inside the Stream vCluster (default https://normen-api.workspace.svc:8443 when the pinned workspace layer maps hostServices; refuses host-only *.svc.cluster.local because vCluster disables fallbackHostCluster).",
+                  "type": "string",
+                  "pattern": "^https://[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(?::[1-9][0-9]{0,4})?$",
+                  "not": {"pattern": "(?i)\\.svc\\.cluster\\.local(?::|$)"},
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "replicas": {
+                  "description": "Replica count for Deployment/normen-api (default 2, bounds 1..4; spec.typ: prod requires >= 2).",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4,
+                  "default": 2,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "scales normen-api pods on system-ondemand", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "audience": {
+                  "description": "Dedicated RFC 8693 JWT audience admitted by normen-api (default nexus-normen-api; must never equal spec.core.kernelAudience, forgejo, controllerClientId, or connect.clientId, or start with stream-, D19).",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "^[A-Za-z0-9._:@/-]{1,256}$",
+                  "not": {"pattern": "^(?:stream-|forgejo$)"},
+                  "default": "nexus-normen-api",
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "jwksConfigMapName": {
+                  "description": "Read-only ConfigMap name in namespace rule-store carrying Keycloak OIDC JWKS JSON (default normen-keycloak-jwks).",
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "default": "normen-keycloak-jwks",
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "jwksConfigMapKey": {
+                  "description": "Key inside jwksConfigMapName holding the JWKS JSON (default jwks.json).",
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._-]{1,128}$",
+                  "default": "jwks.json",
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "activeEpoch": {
+                  "description": "Active rule_store recorded epoch passed to normen-api (default 1).",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991,
+                  "default": 1,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "announcedReclassEpoch": {
+                  "description": "Announced reclassification epoch passed to normen-api (default 1; must be >= activeEpoch).",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991,
+                  "default": 1,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "extraCallerSpiffePaths": {
+                  "description": "Optional additional non-Stream relative SPIFFE paths under spec.trustDomain admitted alongside stream/<stream> on normen-api mTLS (C9: refuses stream/*, dot segments, and normen-api's own path).",
+                  "type": "array",
+                  "maxItems": 8,
+                  "uniqueItems": true,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$",
+                    "maxLength": 256,
+                    "not": {"pattern": "(?i)(?:^|/)stream(?:/|$)|(?:^|/)\\.{1,2}(?:/|$)|^ns/rule-store/sa/normen-api$"}
+                  }
+                },
+                "connectComponent": {
+                  "description": "Optional Connect Portal component card overrides (emitted into installation.connect.components[] when spec.workspaces.connect and spec.eintritt.appDomain are set and enabled is not false).",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 1, "aenderbar": "jederzeit"},
+                  "properties": {
+                    "enabled": {
+                      "description": "Whether to emit a Connect Portal component entry for Normen (default true when Connect and appDomain are configured).",
+                      "type": "boolean",
+                      "default": true,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 1, "aenderbar": "jederzeit"}
+                    },
+                    "id": {
+                      "description": "Component identifier on Connect Portal (default normen).",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 32,
+                      "pattern": "^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$",
+                      "default": "normen",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 1, "aenderbar": "jederzeit"}
+                    },
+                    "label": {
+                      "description": "Display label on Connect Portal (default Normen).",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64,
+                      "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$",
+                      "default": "Normen",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 1, "aenderbar": "jederzeit"}
+                    },
+                    "description": {
+                      "description": "Short ASCII description on Connect Portal (default Norm-Katalog und effektive Normen-Linse).",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 160,
+                      "pattern": "^[!-~](?:[ -~]{0,158}[!-~])?$",
+                      "default": "Norm-Katalog und effektive Normen-Linse",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 1, "aenderbar": "jederzeit"}
+                    },
+                    "category": {
+                      "description": "Optional category tag on Connect Portal (default Governance).",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 32,
+                      "pattern": "^[!-~](?:[ -~]{0,30}[!-~])?$",
+                      "default": "Governance",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 1, "aenderbar": "jederzeit"}
+                    },
+                    "path": {
+                      "description": "Clean Werkbank route path appended to https://<stream>.<appDomain> (default /normen).",
+                      "type": "string",
+                      "pattern": "^/[a-z0-9][a-z0-9/-]{0,63}$",
+                      "not": {"pattern": "//|\\.\\.|/$"},
+                      "default": "/normen",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 1, "aenderbar": "jederzeit"}
+                    }
+                  }
+                },
+                "seed": {
+                  "description": "Optional idempotent normen-seed Job configuration inside charts/normen (Issue #153).",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "short-lived normen-seed Job in namespace rule-store", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "properties": {
+                    "enabled": {
+                      "description": "Render the idempotent normen-seed Job (requires images.intake).",
+                      "type": "boolean",
+                      "default": false,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "runs normen-seed Job in namespace rule-store", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "demoEntities": {
+                      "description": "Seed clearly-badged synthetic demo vertrag entities alongside signed bundles (Owner Decision 2; strictly refused unless spec.typ is bau AND spec.core.allowStagingSyntheticKeys is true).",
+                      "type": "boolean",
+                      "default": false,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "allowLocalWitness": {
+                      "description": "Allow local witness co-signing inside normen-seed (unconditionally forbidden on spec.typ: prod).",
+                      "type": "boolean",
+                      "default": false,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                    },
+                    "minBundles": {
+                      "description": "Minimum signed bundle count required by normen-seed (default 40).",
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 1000,
+                      "default": 40,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "corpusConfigMap": {
+                      "description": "Optional read-only ConfigMap in namespace rule-store mounted as seed.corpusVolume (mutually exclusive with corpusPvc).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "corpusPvc": {
+                      "description": "Optional read-only PersistentVolumeClaim in namespace rule-store mounted as seed.corpusVolume (mutually exclusive with corpusConfigMap).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "writerTrustKeysConfigMapName": {
+                      "description": "Read-only ConfigMap pinning writer rule-release and admission-witness public keys (default normen-writer-trust-keys).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "default": "normen-writer-trust-keys",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "witnessAttestationsConfigMapName": {
+                      "description": "Read-only ConfigMap carrying external witness attestations (required on spec.typ: prod when seed.enabled is true).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "releaseKeyId": {
+                      "description": "Rule-release signing key identifier passed to normen-seed.",
+                      "type": "string",
+                      "pattern": "^key:[a-z0-9][a-z0-9._/-]{1,127}$",
+                      "default": "key:normen-seed/rule-release-1",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "witnessKeyId": {
+                      "description": "Admission-witness signing key identifier passed to normen-seed.",
+                      "type": "string",
+                      "pattern": "^key:[a-z0-9][a-z0-9._/-]{1,127}$",
+                      "default": "key:normen-seed/admission-witness-1",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "allOf": [
@@ -2529,6 +2868,21 @@
                     "items": {
                       "properties": {
                         "call": {"not": {"const": "sim-clock"}}
+                      }
+                    }
+                  }
+                }
+              },
+              "components": {
+                "properties": {
+                  "normen": {
+                    "properties": {
+                      "replicas": {"minimum": 2},
+                      "seed": {
+                        "properties": {
+                          "demoEntities": {"const": false},
+                          "allowLocalWitness": {"const": false}
+                        }
                       }
                     }
                   }
