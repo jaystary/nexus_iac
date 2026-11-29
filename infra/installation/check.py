@@ -212,7 +212,7 @@ def second_installation_manifest() -> dict:
                 "kubernetesVersion": "1.36.6",
                 "corednsVersion": "1.15.0",
                 "rewriteHostsVersion": "3.24.2",
-                "snapshotVersion": "3.14.10-alpine3.24",
+                "snapshotVersion": "3.15.2-alpine3.24",
             },
         },
         "dataClasses": ["open", "internal", "secret"],
