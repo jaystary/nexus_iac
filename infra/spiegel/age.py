@@ -56,6 +56,8 @@ IMAGE_RELEASES = {
     "ghcr.io/loft-sh/kubernetes:v1.36.6@sha256:967b956bd407adcacc5e6323bb20346c58e190d8a292cc63dea7cef60b5e9cbc": "2026-10-28T19:11:14Z",
     "ghcr.io/loft-sh/kubernetes:v1.35.10@sha256:6113017f3f3508497063a82c3b3b553f5b9475c4383dbbe2a4d5479a47141286": "2026-10-28T19:07:57Z",
     "docker.io/coredns/coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26": "2026-10-21T03:28:00Z",
+    # Multi-arch index (amd64+arm64), linux/arm64 creation instant read on 2026-11-29.
+    "docker.io/library/python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd": "2026-11-05T19:23:34.674028413Z",
     "docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67": "2026-11-05T19:24:34Z",
     "docker.io/library/python:3.13.18-alpine3.24@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e": "2026-11-05T19:30:11Z",
     # Read from the registries on 2026-11-25 the same way (each an index with linux/arm64).

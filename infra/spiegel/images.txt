@@ -58,11 +58,15 @@ cr.agentgateway.dev/charts/agentgateway:v1.7.0@sha256:40340d639e35206317c934e9af
 cr.agentgateway.dev/controller:v1.7.0@sha256:87c1363bf0cbc7fdb375866e592294114c8763097d2d0c9fc45fcb1fe00a4ab8
 cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
 # Issue #7 (A6), workspace layer rings. vCluster 0.38.0 (chart and image, 2026-11-17), loft-sh/kubernetes v1.36.6 and
-# v1.35.10 (2026-10-28), and coredns 1.15.0 (2026-10-21) above; Python 3.14.10 Alpine 3.24 snapshot helper (2026-11-05)
-# below. The three workspace-layer OCI artifacts built from nexus-workspaces (nexus-workspaces/charts/installation,
+# v1.35.10 (2026-10-28), and coredns 1.15.0 (2026-10-21) above; multi-arch (linux/amd64+linux/arm64) Python 3.15.2
+# Alpine 3.24 snapshot helper (created 2026-11-05, read 2026-11-29) plus transitional Python 3.14.10 Alpine 3.24 (kept
+# until live installations finish mirroring 3.15.2 and the workspace layer, ausserhalb-iac.md, and person_check_app.yaml
+# retire 3.14.10) below.
+# The three workspace-layer OCI artifacts built from nexus-workspaces (nexus-workspaces/charts/installation,
 # nexus-workspaces/charts/boundary, nexus-workspaces/workspace-controller) have no published upstream registry yet:
 # infra/cell creates their ECR repositories under spiegel/, tools/ausrollen/ausserhalb-iac.md lists the push step, and
 # their version/digest pins live in spec.workspaces of the installation manifest.
+docker.io/library/python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
 docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67
 # Issue #13 (B6), core gateway and kernel. Multi-arch indexes (linux/amd64 + linux/arm64), creation instants read via
 # crane config --platform linux/arm64 on 2026-11-25 (age.py): envoyproxy/ratelimit 3dfe2f9a (2026-11-13, matching

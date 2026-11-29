@@ -21,7 +21,7 @@ separation is a second installation.
 ## Prerequisites
 
 - An AWS account and an admin identity in it; the account's state bucket (`spec.stateBucket` of the account file).
-- On the machine that rolls out: Python 3, `make`, `git`, the AWS CLI v2 with the Session Manager plugin (for
+- On the machine that rolls out: Python 3 (plus Python 3.12 or 3.13 for the ledger fixture venv in `make pre-ci`, or set `LEDGER_PYTHON`), `make`, `git`, the AWS CLI v2 with the Session Manager plugin (for
   `infra/tunnel.sh`), `jq`, `curl`, `openssl`, and `docker` with `buildx` (the layer's controller image, runbook A6.1).
   These are not pinned here.
 - Network for the first `make toolchain`, which fetches the pinned tools of
@@ -36,7 +36,7 @@ separation is a second installation.
   | crane | 0.22.1 |
   | jv | 6.0.3 |
   | otelcol-contrib | 0.164.0 |
-  | PyYAML | 6.0.3 |
+  | PyYAML | 6.0.4 |
 
 - A checkout of `nexus-workspaces` at the commit of `infra/installation/schema/PIN.json`; with `spec.core`, a checkout
   of `nexus_v2` at the commit runbook block B6.1 names.

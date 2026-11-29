@@ -33,7 +33,7 @@ import age  # noqa: E402
 FIXED_NOW = datetime.datetime(2026, 11, 27, 0, 0, 0, tzinfo=datetime.timezone.utc)
 VALID_CATALOG = IMAGES_TXT.read_text(encoding="utf-8")
 SAMPLE_IMAGE = "docker.io/library/redis:8.2.10-alpine@sha256:0f16771e42330c740f93cc57e2ebd1d60c75569b6e4e2aa90ff4bc8f65618078"
-SAMPLE_IMAGE_2 = "docker.io/library/python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67"
+SAMPLE_IMAGE_2 = "docker.io/library/python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd"
 SAMPLE_IMAGE_2_ALT = "docker.io/library/python:3.13.18-alpine3.24@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e"
 SAMPLE_CHART = "ghcr.io/argoproj/argo-helm/argo-cd:10.18.0@sha256:b9e529e96ae02d215dd4a3d354a40f7f393f4a3379337114de5926f99b7ac52e"
 

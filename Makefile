@@ -1,6 +1,7 @@
 # The one command a change must pass before review, the same on a laptop and in CI, and the targets that roll an
-# installation out and tear it down. It needs Python 3, make, git and network for the first make toolchain; every other
-# tool comes pinned from tools/toolchain/versions.json into a cache outside the checkout.
+# installation out and tear it down. It needs Python 3 (and Python 3.12 or 3.13 for the ledger fixture tests in pre-ci),
+# make, git and network for the first make toolchain; every other tool comes pinned from tools/toolchain/versions.json
+# into a cache outside the checkout.
 
 # Leave no bytecode in the checkout.
 export PYTHONDONTWRITEBYTECODE = 1
@@ -28,8 +29,13 @@ CHARTS := infra/host/chart:host infra/host/observability:observability infra/zen
 # The host chart reads the installation manifest as its values, with what infra/cell-addons computes beside it.
 HOST_VALUES := -f infra/installationen/$(BEISPIEL).yaml -f infra/host/chart/ci/$(BEISPIEL)-values.yaml
 HOST_GOLDEN := infra/host/chart/ci/$(BEISPIEL)-golden.yaml
-# The cost ledger's fixture run (dbt on DuckDB) in a virtualenv per content of its hashed lock, shared between checkouts.
-LEDGER_VENV := $(CACHE)/ledger-$(shell $(PYTHON) -c "import hashlib; print(hashlib.sha256(open('ledger/requirements-test.txt','rb').read()).hexdigest()[:16])")
+# Ledger fixture venv shared by lock+interpreter hash; dbt-core 1.11.16 supports Python <=3.13 (needs 3.12 or 3.13).
+LEDGER_PYTHON ?= $(shell for p in python3.13 python3.12 /usr/bin/python3 $(PYTHON); do \
+  if command -v "$$p" >/dev/null 2>&1 && "$$p" -c 'import sys; sys.exit(0 if (3,12) <= sys.version_info[:2] <= (3,13) else 1)' 2>/dev/null; then \
+    printf '%s' "$$p"; break; \
+  fi; done)
+LEDGER_PYTHON := $(LEDGER_PYTHON)
+LEDGER_VENV := $(CACHE)/ledger-$(shell { cat ledger/requirements-test.txt; if [ -n "$(LEDGER_PYTHON)" ] && command -v "$(LEDGER_PYTHON)" >/dev/null 2>&1; then "$(LEDGER_PYTHON)" -VV; else echo missing; fi; } | $(PYTHON) -c "import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])")
 HOST_CORE_VALUES := $(HOST_VALUES) -f infra/host/chart/ci/core-values.yaml
 HOST_CORE_GOLDEN := infra/host/chart/ci/core-golden.yaml
 # A second invented installation over the example: other names, an end, a value of the running installation missing.
@@ -46,8 +52,13 @@ toolchain:
 # complete one is renamed into place: rename(2) never moves into an existing directory, and a checkout that loses the
 # race to another drops its copy. pip comes from the toolchain (PYTHONPATH).
 $(LEDGER_VENV): | toolchain
-	@set -e; tmp=$$(mktemp -d "$@.XXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
-	  $(PYTHON) -m venv --without-pip "$$tmp"; \
+	@set -e; \
+	  if [ -z "$(LEDGER_PYTHON)" ] || ! command -v "$(LEDGER_PYTHON)" >/dev/null 2>&1 || ! "$(LEDGER_PYTHON)" -c 'import sys; sys.exit(0 if (3,12) <= sys.version_info[:2] <= (3,13) else 1)' 2>/dev/null; then \
+	    echo "error: ledger fixture tests require Python 3.12 or 3.13 (dbt-core 1.11.16 supports Python <=3.13); set LEDGER_PYTHON" >&2; \
+	    exit 1; \
+	  fi; \
+	  tmp=$$(mktemp -d "$@.XXXXXX"); trap 'rm -rf "$$tmp"' EXIT; \
+	  "$(LEDGER_PYTHON)" -m venv --without-pip "$$tmp"; \
 	  "$$tmp/bin/python" -m pip install --quiet --disable-pip-version-check --no-deps --require-hashes --only-binary :all: \
 	    -r ledger/requirements-test.txt; \
 	  $(PYTHON) -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$$tmp" "$@" 2>/dev/null || test -x "$@/bin/python"

@@ -2,6 +2,7 @@
 # (docs/SPEC.md 6.12). Build context: ledger/. The base is the mirrored line of infra/spiegel/images.txt; the build and push
 # are a hand step (tools/ausrollen/ausserhalb-iac.md), the digest goes into spec.kosten.abbild of the installation manifest.
 ARG REGISTRY
+# Upstream dbt-core 1.11.16 supports Python <=3.13 (not 3.15); kept on Python 3.13.18.
 FROM ${REGISTRY}/spiegel/docker.io/library/python:3.13.18-alpine3.24@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
 COPY requirements.txt /opt/ledger/requirements.txt
 # mmh3 4.1.0 (a dependency of dbt-athena) has no wheel for CPython 3.13 on musl, so pip builds it; the compiler goes again.
