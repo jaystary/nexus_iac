@@ -46,15 +46,15 @@ spec:
     labelPrefix: ws.nordwind.example.org
     installationReady: false
     installationChart:
-      commit: ec1dd418fad0c4c9ef3c814ec8cf358a18e93a2b
-      version: 0.1.6-ec1dd41
+      commit: 891ff693dcff161b145f2e0ee313e30bc3cb6ea1
+      version: 0.1.6-891ff69
       digest: sha256:3333333333333333333333333333333333333333333333333333333333333333
     controller:
       namespace: ws-ctrl
       serviceAccount: workspace-controller-sa
       webhookSecretName: git-webhook-hmac
       image:
-        tag: 0.1.6-ec1dd41
+        tag: 0.1.6-891ff69
         digest: sha256:4444444444444444444444444444444444444444444444444444444444444444
     connect:
       clientId: workspace-connect
@@ -82,7 +82,7 @@ spec:
       "0":
         vclusterVersion: 0.38.0
         boundaryChart:
-          version: 0.1.1-ec1dd41
+          version: 0.1.1-891ff69
           digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
         kubernetesVersion: 1.36.6
         corednsVersion: 1.15.0
