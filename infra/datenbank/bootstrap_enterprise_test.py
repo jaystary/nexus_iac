@@ -25,6 +25,7 @@ also runs the live local PG18 integration proof:
 - verifies siegel_eigner has rolcanlogin = false, rolbypassrls = false, rolsuper = false, and cannot log in.
 """
 
+import json
 import os
 import pathlib
 import re
@@ -208,7 +209,7 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
                 "      kms: true\n"
                 "      key: node-1\n"
                 "    adapterChart:\n"
-                "      version: 0.2.0-891ff69\n"
+                f"      version: 0.2.0-{json.loads((ROOT / 'infra/installation/schema/PIN.json').read_text(encoding='utf-8'))['commit'][:7]}\n"
                 "      digest: sha256:" + "d" * 64 + "\n"
                 "    adapters:\n"
                 "      - name: legacy-adapter\n"
