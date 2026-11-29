@@ -5,5 +5,7 @@ keycloak/
 .terraform/
 /*_test.py
 /*.md
+__pycache__/
+*.pyc
 # Terragrunt writes one into every directory of its copy of the repository (infra/root.hcl); it is binary, never a template.
 .terragrunt-source-manifest
