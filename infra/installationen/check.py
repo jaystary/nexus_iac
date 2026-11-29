@@ -486,7 +486,7 @@ def _canonical_json_bytes(value):
 OPERATOR_CELL_CALLS = frozenset({"archive", "checkpoint", "checkpoint-proof", "publish", "sim-clock"})
 OPERATOR_FACTORY_CALLS = frozenset({
     "flows", "holds", "lease-check", "lease-release", "lease-renew", "lease-take",
-    "mode", "set-mode", "signals", "stream-open", "stream-quiesce", "stream-resume",
+    "mode", "set-mode", "signals", "staging", "staging-read", "stream-open", "stream-quiesce", "stream-resume",
 })
 OPERATOR_FACTORY_TASK_CALLS = frozenset({"budget", "budgets", "usage-append"})
 OPERATOR_CAP_CALLS = frozenset({"fold", "link", "project", "records", "withdraw"})
@@ -550,7 +550,7 @@ def _validate_operator_call(
     kernel_spiffe=None, td=None, inst_typ=None, sim_mode=False,
     stream_exact=None, adapter_exact=None, adapter_prefix=None,
 ):
-    """Enforce nexus_v2@60f28c5+ _input.tpl, kernel-node config.rs (incl. N61 sim-clock), and lib.rs beyond() guards on one spec.core.operatorCalls entry."""
+    """Enforce nexus_v2@60f28c5+ _input.tpl, kernel-node config.rs, and lib.rs headless()/beyond() guards (incl. N11d staging/staging-read & N61 sim-clock) on one spec.core.operatorCalls entry."""
     out = []
     if not isinstance(entry, dict):
         return out
@@ -606,6 +606,11 @@ def _validate_operator_call(
                 segs = subj[len(td_prefix):].split("/")
                 if any(s in ("", ".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", s) for s in segs):
                     out.append(f"{prefix} (sim-clock).subject {subj!r} contains an invalid SPIFFE path segment")
+    if call in ("staging", "staging-read"):
+        if isinstance(subj, str) and not subj_flagged and "spiffe://" in subj.lower():
+            out.append(
+                f"{prefix} ({call}).subject {subj!r} must not grant human-only staging call to a SPIFFE identity (N11d)"
+            )
     if not isinstance(cap, str) or not isinstance(obj, str):
         return out
     asks = call in OPERATOR_FACTORY_TASK_CALLS or call in OPERATOR_DECISION_OBJ_CALLS or call == "decision-cut"

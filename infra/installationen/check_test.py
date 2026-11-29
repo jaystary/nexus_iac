@@ -1494,12 +1494,37 @@ class CoreKeys(unittest.TestCase):
                 {"subject": "spiffe://nordwind.example.org/core/ci", "call": "gate", "objectType": "pointer"},
                 {"subject": "spiffe://nordwind.example.org/core/ci", "call": "gate", "objectType": "pin"},
                 {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "flows", "objectType": "werk"},
+                {"subject": "group:/werk/unternehmen/mitglied", "call": "staging", "objectType": "werk"},
+                {"subject": "group:/werk/unternehmen/mitglied", "call": "staging-read", "objectType": "werk"},
             ]
         self.assertEqual(findings(valid_ops), [])
+
+        def valid_prod_staging_ops(spec):
+            spec["typ"] = "prod"
+            spec["core"] = sample_core()
+            spec["core"]["blobRetention"] = True
+            spec["core"]["operatorCalls"] = [
+                {"subject": "group:/werk/unternehmen/mitglied", "call": "staging", "objectType": "werk"},
+                {"subject": "group:/werk/unternehmen/mitglied", "call": "staging-read", "objectType": "werk"},
+            ]
+        self.assertEqual(findings(valid_prod_staging_ops), [])
 
         for label, entry, expected in (
             ("subject-placeholder", {"subject": "spiffe://nordwind.example.org/core/{foo}", "call": "checkpoint"}, "must not contain '{', '}' or '*' placeholders"),
             ("subject-wildcard", {"subject": "spiffe://nordwind.example.org/core/*", "call": "checkpoint"}, "must not contain '{', '}' or '*' placeholders"),
+            ("staging-stream-pattern", {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "staging", "objectType": "werk"}, "refused by kernel beyond()"),
+            ("staging-read-stream-pattern", {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "staging-read", "objectType": "werk"}, "refused by kernel beyond()"),
+            ("staging-concrete-stream", {"subject": "spiffe://nordwind.example.org/stream/alpha", "call": "staging", "objectType": "werk"}, "must not grant Cell/Factory-wide call 'staging' to a Stream identity"),
+            ("staging-read-concrete-stream", {"subject": "spiffe://nordwind.example.org/stream/alpha", "call": "staging-read", "objectType": "werk"}, "must not grant Cell/Factory-wide call 'staging-read' to a Stream identity"),
+            ("staging-spiffe-subject", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "staging", "objectType": "werk"}, "must not grant human-only staging call to a SPIFFE identity"),
+            ("staging-read-spiffe-subject", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "staging-read", "objectType": "werk"}, "must not grant human-only staging call to a SPIFFE identity"),
+            ("staging-bare-upper-spiffe", {"subject": "SPIFFE://nordwind.example.org/core/ops", "call": "staging", "objectType": "werk"}, "must not grant human-only staging call to a SPIFFE identity"),
+            ("staging-mixed-case-spiffe", {"subject": "group:SPIFFE://nordwind.example.org/ops", "call": "staging", "objectType": "werk"}, "must not grant human-only staging call to a SPIFFE identity"),
+            ("staging-read-mixed-case-spiffe", {"subject": "group:SPIFFE://nordwind.example.org/ops", "call": "staging-read", "objectType": "werk"}, "must not grant human-only staging call to a SPIFFE identity"),
+            ("staging-with-capability", {"subject": "group:/werk/ops", "call": "staging", "capability": "vertragsfrist", "objectType": "werk"}, "requires empty capability and non-empty objectType"),
+            ("staging-read-wrong-factory", {"subject": "group:/werk/ops", "call": "staging-read", "objectType": "other"}, "must equal spec.factory"),
+            ("staging-missing-object-type", {"subject": "group:/werk/ops", "call": "staging"}, "requires empty capability and non-empty objectType"),
+            ("staging-read-with-tasks", {"subject": "group:/werk/ops", "call": "staging-read", "objectType": "werk", "tasks": ["t1"]}, "must not set tasks"),
             ("lift-both-cap-and-obj", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "lift", "capability": "vertragsfrist", "objectType": "werk"}, "requires exactly one of capability or objectType"),
             ("stop-neither-cap-nor-obj", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "stop"}, "requires exactly one of capability or objectType"),
             ("stop-wrong-factory", {"subject": "spiffe://nordwind.example.org/core/ops", "call": "stop", "objectType": "other"}, "must equal spec.factory"),

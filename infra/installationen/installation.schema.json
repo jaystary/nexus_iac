@@ -1751,6 +1751,8 @@
                       "set-mode",
                       "signals",
                       "sim-clock",
+                      "staging",
+                      "staging-read",
                       "stop",
                       "stream-open",
                       "stream-quiesce",
