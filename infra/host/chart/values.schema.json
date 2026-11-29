@@ -998,6 +998,11 @@
               "type": "integer",
               "minimum": 1
             },
+            "subjectHmacKeyVersion": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
             "blobRetention": {
               "type": "boolean"
             },

@@ -171,4 +171,42 @@ spec:
       remoteRef:
         key: {{ .Values.installation.secretPraefix }}/core/kern-views-key
         property: key
+---
+# N11c subject HMAC keyring (AssertionKeyring JSON) for nexus-kernel-node person-answered asks.
+# Generated write-only by infra/external-secrets under the installation's KMS key (ebs_key_arn); read
+# identically by every replica as /var/run/nexus/subject-hmac/keys.json.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: kern-subject-hmac-keys
+  namespace: core
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: kern-subject-hmac-keys
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1125-core
+      data:
+        keys.json: '{{ `{{ .keyring }}` }}'
+  data:
+    - secretKey: keyring
+      remoteRef:
+        key: {{ .Values.installation.secretPraefix }}/core/kern-subject-hmac-keys
+        property: keyring
 {{- end }}

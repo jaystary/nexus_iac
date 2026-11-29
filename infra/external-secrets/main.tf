@@ -93,11 +93,13 @@ locals {
     "gate-batch-prover-db",
     "audit-verifikator-db",
   ]
-  rule_store_seal_key_name    = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-seal-key" : null
-  rule_store_t6_seal_key_name = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-t6-seal-key" : null
-  rule_store_seal_key_ver     = local.has_rule_store_db ? coalesce(try(local.spec.core.ruleStore.sealKeyVersion, null), 1) : 1
-  kern_views_key_name         = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
-  kern_views_key_version      = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
+  rule_store_seal_key_name       = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-seal-key" : null
+  rule_store_t6_seal_key_name    = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-t6-seal-key" : null
+  rule_store_seal_key_ver        = local.has_rule_store_db ? coalesce(try(local.spec.core.ruleStore.sealKeyVersion, null), 1) : 1
+  kern_views_key_name            = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
+  kern_views_key_version         = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
+  kern_subject_hmac_keys_name    = "fabrik/${local.spec.factory}/${local.installation}/core/kern-subject-hmac-keys"
+  kern_subject_hmac_keys_version = local.has_core ? coalesce(try(local.spec.core.subjectHmacKeyVersion, null), 1) : 1
   core_gateway_model_secrets = local.has_core ? toset(compact([
     try(local.spec.core.models.hosted.auth.secretName, ""),
     try(local.spec.core.models.selfHosted.auth.secretName, ""),
@@ -178,12 +180,24 @@ data "aws_eks_cluster" "cell" {
       error_message = "rdsMaster is a boolean, and true needs zentrale in namensraeume."
     }
     precondition {
-      condition     = !local.has_core || (contains(keys(local.eingabe.namensraeume), "core") && !contains(keys(local.secrets), "core/kern-views-key") && !contains(keys(local.erzeugen), "core/kern-views-key") && !contains(try(local.uebernahme["core"], []), "kern-views-key"))
-      error_message = "With spec.core declared, namensraeume must include core and must not declare kern-views-key in namensraeume, uebernahme, or erzeugen (owned declaratively by this root)."
+      condition = !local.has_core || (
+        contains(keys(local.eingabe.namensraeume), "core") &&
+        !contains(keys(local.secrets), "core/kern-views-key") &&
+        !contains(keys(local.erzeugen), "core/kern-views-key") &&
+        !contains(try(local.uebernahme["core"], []), "kern-views-key") &&
+        !contains(keys(local.secrets), "core/kern-subject-hmac-keys") &&
+        !contains(keys(local.erzeugen), "core/kern-subject-hmac-keys") &&
+        !contains(try(local.uebernahme["core"], []), "kern-subject-hmac-keys")
+      )
+      error_message = "With spec.core declared, namensraeume must include core and must not declare kern-views-key or kern-subject-hmac-keys in namensraeume, uebernahme, or erzeugen (owned declaratively by this root)."
     }
     precondition {
       condition     = !local.has_core || (floor(local.kern_views_key_version) == local.kern_views_key_version && local.kern_views_key_version >= 1)
       error_message = "spec.core.viewsKeyVersion must be an integer of at least 1."
+    }
+    precondition {
+      condition     = !local.has_core || (floor(local.kern_subject_hmac_keys_version) == local.kern_subject_hmac_keys_version && local.kern_subject_hmac_keys_version >= 1 && local.kern_subject_hmac_keys_version <= 9007199254740991)
+      error_message = "spec.core.subjectHmacKeyVersion must be an integer in 1..9007199254740991."
     }
     precondition {
       condition = length(local.core_gateway_model_secrets) == 0 || (
@@ -357,6 +371,19 @@ resource "aws_iam_policy" "leser" {
           "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.kern_views_key[0].arn
         }
       }
+      }, {
+      # core/kern-subject-hmac-keys is encrypted under the installation's KMS key (ebs_key_arn); grant kms:Decrypt
+      # strictly through Secrets Manager for this exact secret ARN so ESO in namespace core can read it (N11c).
+      Sid      = "DecryptKernSubjectHmacKeys"
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt"]
+      Resource = [data.terraform_remote_state.cell[0].outputs.ebs_key_arn]
+      Condition = {
+        StringEquals = {
+          "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"
+          "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.kern_subject_hmac_keys[0].arn
+        }
+      }
     }] : [],
     local.has_enterprise_db && each.key == "core" ? [{
       # core/adapter-assertion-keys is encrypted under the installation's KMS key (ebs_key_arn); grant
@@ -505,6 +532,32 @@ resource "aws_secretsmanager_secret_version" "kern_views_key" {
   secret_id                = aws_secretsmanager_secret.kern_views_key[0].id
   secret_string_wo         = jsonencode({ key = sha256(ephemeral.aws_secretsmanager_random_password.kern_views_key[0].random_password) })
   secret_string_wo_version = local.kern_views_key_version
+}
+
+# Kernel N11c subject HMAC pseudonym/digest keyring (nexus_v2 AssertionKeyring JSON): 64 lowercase hex digits
+# (32 random bytes derived via sha256 over a 64-char CSPRNG password), wrapped as
+# {"active":{"kid":"k<ver>","key":"<64 lower-hex>"}}, kept in Secrets Manager under the installation's KMS key
+# (ebs_key_arn), written write-only so zero key material enters OpenTofu state or plan output. Raise
+# spec.core.subjectHmacKeyVersion to rotate (writes a fresh single-key active keyring without retaining previous keys).
+resource "aws_secretsmanager_secret" "kern_subject_hmac_keys" {
+  count                   = local.has_core ? 1 : 0
+  name                    = local.kern_subject_hmac_keys_name
+  description             = "N11c subject HMAC keyring for nexus-kernel-node in namespace core of ${local.installation}."
+  kms_key_id              = data.terraform_remote_state.cell[0].outputs.ebs_key_arn
+  recovery_window_in_days = var.endet ? 0 : 7
+  tags                    = merge(local.tags, { "fabrik.example.org/namespace" = "core" })
+}
+
+ephemeral "aws_secretsmanager_random_password" "kern_subject_hmac_keys" {
+  count           = local.has_core ? 1 : 0
+  password_length = 64
+}
+
+resource "aws_secretsmanager_secret_version" "kern_subject_hmac_keys" {
+  count                    = local.has_core ? 1 : 0
+  secret_id                = aws_secretsmanager_secret.kern_subject_hmac_keys[0].id
+  secret_string_wo         = jsonencode({ keyring = jsonencode({ active = { kid = "k${local.kern_subject_hmac_keys_version}", key = sha256(ephemeral.aws_secretsmanager_random_password.kern_subject_hmac_keys[0].random_password) } }) })
+  secret_string_wo_version = local.kern_subject_hmac_keys_version
 }
 
 # Enterprise schema-pg-rds transaction sealing key (Issue #119, NV2-3 ADAPTER_SEAL_KEY_FILE): 64 lowercase hex digits
