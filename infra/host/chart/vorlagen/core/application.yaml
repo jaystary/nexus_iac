@@ -696,11 +696,12 @@ spec:
             # Cursor sealing key (Issue #71, nexus_v2@60f28c5 N21a): pinned to the installation's own Secret synced by
             # ExternalSecret/kern-views-key so declarations.views renders while enterprise values cannot substitute another Secret.
             viewsKey: kern-views-key
-            # Defence-in-depth pins (nexus-kernel >= 0.2.7, N11c/N21b): subjectHmacKeys stays empty until provisioned by
-            # installation infrastructure; adapterAssertionKeys pins to kern-adapter-assertion-keys when a
-            # kind: schema-pg-rds adapter is declared (Issue #134, shared KMS-encrypted write-only HMAC keyring) and
-            # stays "" otherwise so Layer-1 enterprise.generated.yaml can never substitute arbitrary Secret names.
-            subjectHmacKeys: ""
+            # Defence-in-depth pins (nexus-kernel >= 0.2.7, N11c/N21b): subjectHmacKeys pins to kern-subject-hmac-keys
+            # synced by ExternalSecret/kern-subject-hmac-keys (write-only KMS-encrypted AssertionKeyring JSON);
+            # adapterAssertionKeys pins to kern-adapter-assertion-keys when a kind: schema-pg-rds adapter is declared
+            # (Issue #134, shared KMS-encrypted write-only HMAC keyring) and stays "" otherwise so Layer-1
+            # enterprise.generated.yaml can never substitute arbitrary Secret names.
+            subjectHmacKeys: kern-subject-hmac-keys
             adapterAssertionKeys: {{ if $hasSchemaPgRds }}"kern-adapter-assertion-keys"{{ else }}""{{ end }}
           spire:
             helper: {{ printf "%s/spiegel/ghcr.io/spiffe/spiffe-helper@sha256:58f28329f6be32ab5a80248931845157d858f0aebdf7e462217a43f019e3452f" .Values.installation.registry | quote }}

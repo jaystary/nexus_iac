@@ -1577,6 +1577,14 @@
               "default": 1,
               "x-wirkung": {"kosten": "0.40 USD/month for one Secrets Manager secret plus KMS Decrypt calls", "riskClass": 2, "aenderbar": "jederzeit"}
             },
+            "subjectHmacKeyVersion": {
+              "description": "Write-only rotation counter for the kernel N11c subject HMAC pseudonym/digest keyring in Secrets Manager (fabrik/<factory>/<installation>/core/kern-subject-hmac-keys, AssertionKeyring JSON {\"active\":{\"kid\":\"k<ver>\",\"key\":\"<64 lower-hex>\"}} encrypted under the installation's KMS key ebs_key_arn). Increment by 1, apply infra/external-secrets, force-sync ExternalSecret/core/kern-subject-hmac-keys, and rollout-restart deploy/nexus-kernel-node (B3.12) without storing any secret in state. WARNING: single-key write-only rotation replaces active without retaining previous keys and unknown v2 kids fail closed; because the Coordinator cannot globally enumerate person-targeted Holds, schedule a rotation window with explicit owner approval (proposal) before bumping (bounded to safe JSON integer <= 9007199254740991).",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "default": 1,
+              "x-wirkung": {"kosten": "0.40 USD/month for one Secrets Manager secret plus KMS Decrypt calls", "riskClass": 2, "aenderbar": "jederzeit"}
+            },
             "blobRetention": {
               "description": "Enable S3 Object Lock default retention on the kernel blob bucket (COMPLIANCE 365 days on spec.typ: prod, GOVERNANCE 1 day on non-prod; Issue #136). Defaults to false on non-prod (opt-in true supported on pinned nexus-kernel >= 0.2.13 sending x-amz-checksum-sha256 on S3 PutObject; ObjectLockEnabled and s3:if-none-match = '*' bucket/IAM policies stay active regardless). Mandatory true on spec.typ: prod (setting false is refused).",
               "type": "boolean",

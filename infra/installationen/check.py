@@ -2147,11 +2147,12 @@ def manifest_findings(paths, schema, *, strict_dataclass_lattice=False):
                 )
             for section in ("namensraeume", "uebernahme", "erzeugen"):
                 sec_entry = dig(es_doc, section, "core")
-                if isinstance(sec_entry, (list, dict)) and "kern-views-key" in sec_entry:
-                    out.append(
-                        f"{path.name}: external-secrets/eingabe/{path.name} {section}.core "
-                        "must not declare 'kern-views-key' (owned solely by infra/external-secrets)"
-                    )
+                for owned_sec in ("kern-views-key", "kern-subject-hmac-keys"):
+                    if isinstance(sec_entry, (list, dict)) and owned_sec in sec_entry:
+                        out.append(
+                            f"{path.name}: external-secrets/eingabe/{path.name} {section}.core "
+                            f"must not declare {owned_sec!r} (owned solely by infra/external-secrets)"
+                        )
             model_secrets = sorted({
                 s for m_key in ("hosted", "selfHosted", "systemOne")
                 for s in [dig(doc, "spec", "core", "models", m_key, "auth", "secretName")]

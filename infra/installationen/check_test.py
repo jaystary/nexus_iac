@@ -1972,11 +1972,24 @@ class CoreKeys(unittest.TestCase):
             spec["core"]["viewsKeyVersion"] = 0
         one(self, zero_ver, "$.spec.core.viewsKeyVersion")
 
+        def valid_hmac_v2(spec):
+            spec["core"] = sample_core()
+            spec["core"]["subjectHmacKeyVersion"] = 2
+        self.assertEqual(findings(valid_hmac_v2), [])
+
+        def zero_hmac_ver(spec):
+            spec["core"] = sample_core()
+            spec["core"]["subjectHmacKeyVersion"] = 0
+        one(self, zero_hmac_ver, "$.spec.core.subjectHmacKeyVersion")
+
         for label, body, want in (
             ("missing-core", "namensraeume:\n  ws-ctrl:\n    - git-token\n", "namensraeume must include 'core'"),
             ("namensraeume", "namensraeume:\n  core:\n    - forge-token\n    - kern-views-key\n", "namensraeume.core must not declare 'kern-views-key'"),
             ("uebernahme", "namensraeume:\n  core:\n    - forge-token\nuebernahme:\n  core:\n    - kern-views-key\n", "uebernahme.core must not declare 'kern-views-key'"),
             ("erzeugen", "namensraeume:\n  core:\n    - forge-token\nerzeugen:\n  core:\n    kern-views-key:\n      zufall:\n        - key\n", "erzeugen.core must not declare 'kern-views-key'"),
+            ("hmac-namensraeume", "namensraeume:\n  core:\n    - forge-token\n    - kern-subject-hmac-keys\n", "namensraeume.core must not declare 'kern-subject-hmac-keys'"),
+            ("hmac-uebernahme", "namensraeume:\n  core:\n    - forge-token\nuebernahme:\n  core:\n    - kern-subject-hmac-keys\n", "uebernahme.core must not declare 'kern-subject-hmac-keys'"),
+            ("hmac-erzeugen", "namensraeume:\n  core:\n    - forge-token\nerzeugen:\n  core:\n    kern-subject-hmac-keys:\n      zufall:\n        - keyring\n", "erzeugen.core must not declare 'kern-subject-hmac-keys'"),
         ):
             with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="nw-vk-dup-") as tmp:
                 base = pathlib.Path(tmp)

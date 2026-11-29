@@ -69014,7 +69014,7 @@ spec:
           forgeToken: forge-token
           migration: kern-migration-db
           objectStore: ""
-          subjectHmacKeys: ""
+          subjectHmacKeys: kern-subject-hmac-keys
           svid: ""
           viewsKey: kern-views-key
         serviceAccount: nexus-kernel-node
@@ -69576,6 +69576,42 @@ spec:
     template:
       data:
         key: '{{ .key }}'
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: werk
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1125-core
+      type: Opaque
+---
+# Source: host-chart/templates/host.yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: werk
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+  name: kern-subject-hmac-keys
+  namespace: core
+spec:
+  data:
+  - remoteRef:
+      key: fabrik/werk/nordwind/core/kern-subject-hmac-keys
+      property: keyring
+    secretKey: keyring
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    name: kern-subject-hmac-keys
+    template:
+      data:
+        keys.json: '{{ .keyring }}'
       metadata:
         labels:
           fabrik.example.org/agent: bootstrap

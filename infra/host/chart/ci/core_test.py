@@ -490,6 +490,8 @@ class CoreHostChartTest(unittest.TestCase):
         standalone_raw = STANDALONE_GOLDEN.read_text(encoding="utf-8")
         self.assertNotIn("kern-views-key", standalone_raw)
         self.assertNotIn("viewsKey", standalone_raw)
+        self.assertNotIn("kern-subject-hmac-keys", standalone_raw)
+        self.assertNotIn("subjectHmacKeys", standalone_raw)
         for d in self.standalone:
             ns = d["metadata"].get("namespace")
             name = d["metadata"]["name"]
@@ -505,6 +507,7 @@ class CoreHostChartTest(unittest.TestCase):
                     ("ConfigMap", "nexus-kernel-trust-keys"),
                     ("ExternalSecret", "forge-token"),
                     ("ExternalSecret", "kern-views-key"),
+                    ("ExternalSecret", "kern-subject-hmac-keys"),
                     ("Gateway", "model-gateway"),
                     ("Gateway", "model-gateway-internal"),
                     ("Deployment", "gateway-ratelimit"),
@@ -806,7 +809,7 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual(vals["secrets"]["objectStore"], "")
         self.assertEqual(vals["secrets"]["forgeToken"], "forge-token")
         self.assertEqual(vals["secrets"]["viewsKey"], "kern-views-key")
-        self.assertEqual(vals["secrets"]["subjectHmacKeys"], "")
+        self.assertEqual(vals["secrets"]["subjectHmacKeys"], "kern-subject-hmac-keys")
         self.assertEqual(vals["secrets"]["adapterAssertionKeys"], "")
         self.assertEqual(vals["secrets"]["database"], "kern-node-db")
         self.assertEqual(vals["secrets"]["migration"], "kern-migration-db")
@@ -878,6 +881,16 @@ class CoreHostChartTest(unittest.TestCase):
             [{"secretKey": "key", "remoteRef": {"key": "fabrik/werk/nordwind/core/kern-views-key", "property": "key"}}],
         )
         self.assertEqual(views_es["spec"]["target"]["template"]["data"], {"key": "{{ .key }}"})
+        hmac_es = self.core_by_id[("ExternalSecret", "core", "kern-subject-hmac-keys")]
+        self.assertEqual(hmac_es["spec"]["secretStoreRef"], {"kind": "SecretStore", "name": "secrets-manager"})
+        self.assertEqual(hmac_es["spec"]["target"]["name"], "kern-subject-hmac-keys")
+        self.assertEqual(hmac_es["spec"]["target"]["creationPolicy"], "Owner")
+        self.assertEqual(hmac_es["spec"]["target"]["deletionPolicy"], "Retain")
+        self.assertEqual(
+            hmac_es["spec"]["data"],
+            [{"secretKey": "keyring", "remoteRef": {"key": "fabrik/werk/nordwind/core/kern-subject-hmac-keys", "property": "keyring"}}],
+        )
+        self.assertEqual(hmac_es["spec"]["target"]["template"]["data"], {"keys.json": "{{ .keyring }}"})
         self.assertFalse(
             any((d.get("metadata") or {}).get("annotations", {}).get("argocd.argoproj.io/hook") for d in self.core),
             "host chart must not rely on Argo CD hooks (kern roles run inside zentrale release datenbank-rollen)",
@@ -1127,6 +1140,7 @@ class CoreHostChartTest(unittest.TestCase):
             )
             self.assertEqual(merged_input["authority_repository"], "nordwind/declarations")
             self.assertEqual(merged_input["views_key"], "/var/run/nexus/views-key/key")
+            self.assertEqual(merged_input["subject_hmac_keys"], "/var/run/nexus/subject-hmac/keys.json")
             self.assertEqual(merged_input["views"], ent_fixture["declarations"]["views"])
             self.assertEqual(merged_input["svid"], "/var/run/nexus/svid")
             merged_node_c = dep["spec"]["template"]["spec"]["containers"][0]
@@ -1136,6 +1150,14 @@ class CoreHostChartTest(unittest.TestCase):
             )
             self.assertIn(
                 {"name": "views-key", "secret": {"secretName": "kern-views-key", "defaultMode": 0o440}},
+                dep["spec"]["template"]["spec"]["volumes"],
+            )
+            self.assertIn(
+                {"name": "subject-hmac-keys", "mountPath": "/var/run/nexus/subject-hmac", "readOnly": True},
+                merged_node_c["volumeMounts"],
+            )
+            self.assertIn(
+                {"name": "subject-hmac-keys", "secret": {"secretName": "kern-subject-hmac-keys", "defaultMode": 0o440}},
                 dep["spec"]["template"]["spec"]["volumes"],
             )
             self.assertEqual(merged_input["authority"], ent_fixture["declarations"]["authority"])
@@ -1247,6 +1269,10 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertEqual(defended_dep["spec"]["template"]["spec"]["serviceAccountName"], "nexus-kernel-node")
             self.assertIn(
                 {"name": "views-key", "secret": {"secretName": "kern-views-key", "defaultMode": 0o440}},
+                defended_dep["spec"]["template"]["spec"]["volumes"],
+            )
+            self.assertIn(
+                {"name": "subject-hmac-keys", "secret": {"secretName": "kern-subject-hmac-keys", "defaultMode": 0o440}},
                 defended_dep["spec"]["template"]["spec"]["volumes"],
             )
             self.assertNotIn("evil-views-key", yaml.safe_dump(defended_dep))
@@ -1403,6 +1429,7 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertIn(("Gateway", "core-gateway", "model-gateway"), p1_by_id)
         self.assertIn(("SecretStore", "core", "secrets-manager"), p1_by_id)
         self.assertIn(("ExternalSecret", "core", "kern-views-key"), p1_by_id)
+        self.assertIn(("ExternalSecret", "core", "kern-subject-hmac-keys"), p1_by_id)
         self.assertNotIn(("ConfigMap", "ws-ctrl", "nexus-cell-key-list"), p1_by_id)
         self.assertNotIn(("ConfigMap", "core", "nexus-kernel-trust-keys"), p1_by_id)
         self.assertNotIn(("Application", "argocd", "kernel"), p1_by_id)
