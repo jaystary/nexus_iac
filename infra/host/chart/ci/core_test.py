@@ -1068,6 +1068,8 @@ class CoreHostChartTest(unittest.TestCase):
                 {"subject": "spiffe://nordwind.example.org/core/ops", "call": "set-mode", "objectType": "werk"},
                 {"subject": "spiffe://nordwind.example.org/core/ci", "call": "link", "capability": "vertragsfrist"},
                 {"subject": "spiffe://nordwind.example.org/core/ci", "call": "gate", "objectType": "pin"},
+                {"subject": "group:/werk/unternehmen/mitglied", "call": "staging", "objectType": "werk"},
+                {"subject": "group:/werk/unternehmen/mitglied", "call": "staging-read", "objectType": "werk"},
             ]
             w2_gate_rules = {
                 "classes": {
@@ -1108,7 +1110,7 @@ class CoreHostChartTest(unittest.TestCase):
             layered_host_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, layered_host_file))
             layered_vals = kernel_values(layered_host_docs[("Application", "argocd", "kernel")])
             self.assertNotIn("calls", layered_vals["declarations"])
-            self.assertEqual(len(layered_vals["installationCalls"]), 8)
+            self.assertEqual(len(layered_vals["installationCalls"]), 10)
 
             ent_fixture = sample_enterprise_generated_yaml("nordwind.example.org", "werk")
             # Zero member collision between Layer 1 (enterprise.generated.yaml) and Layer 2 (valuesObject).
@@ -1172,7 +1174,7 @@ class CoreHostChartTest(unittest.TestCase):
                 w2_gate_digest,
             )
 
-            # Exact order in input.json calls: 7 built-in controller + 3 stream reads + 5 enterprise + 8 installation = 23.
+            # Exact order in input.json calls: 7 built-in controller + 3 stream reads + 5 enterprise + 10 installation = 25.
             calls = merged_input["calls"]
             self.assertEqual(len(calls), 7 + 3 + len(ent_fixture["declarations"]["calls"]) + len(layered_vals["installationCalls"]))
             self.assertEqual(
@@ -1549,6 +1551,8 @@ class CoreHostChartTest(unittest.TestCase):
             {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "fold", "capability": "vertragsfrist"},
             {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "project", "capability": "vertragsfrist"},
             {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "records", "capability": "vertragsfrist"},
+            {"subject": "group:/werk/unternehmen/mitglied", "call": "staging", "objectType": "werk"},
+            {"subject": "group:/werk/unternehmen/mitglied", "call": "staging-read", "objectType": "werk"},
         ]
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
             yaml.safe_dump(variant, f)
@@ -1651,6 +1655,8 @@ class CoreHostChartTest(unittest.TestCase):
                 {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "fold", "capability": "vertragsfrist", "object_type": ""},
                 {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "project", "capability": "vertragsfrist", "object_type": ""},
                 {"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "records", "capability": "vertragsfrist", "object_type": ""},
+                {"subject": "group:/werk/unternehmen/mitglied", "call": "staging", "capability": "", "object_type": "werk"},
+                {"subject": "group:/werk/unternehmen/mitglied", "call": "staging-read", "capability": "", "object_type": "werk"},
             ],
         )
 
@@ -1725,6 +1731,19 @@ class CoreHostChartTest(unittest.TestCase):
             ("ops-publish-concrete-stream", ("must not grant Cell/Factory-wide call",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/stream/alpha", "call": "publish"}])),
             ("ops-publish-stream-pattern", ("refused by kernel beyond()",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "publish"}])),
             ("ops-mode-stream-pattern", ("refused by kernel beyond()",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "mode", "objectType": "werk"}])),
+            ("ops-staging-stream-pattern", ("refused by kernel beyond()",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "staging", "objectType": "werk"}])),
+            ("ops-staging-read-stream-pattern", ("refused by kernel beyond()",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/stream/{stream}", "call": "staging-read", "objectType": "werk"}])),
+            ("ops-staging-concrete-stream", ("must not grant Cell/Factory-wide call",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/stream/alpha", "call": "staging", "objectType": "werk"}])),
+            ("ops-staging-read-concrete-stream", ("must not grant Cell/Factory-wide call",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/stream/alpha", "call": "staging-read", "objectType": "werk"}])),
+            ("ops-staging-spiffe-subject", ("must not grant human-only staging call to a SPIFFE identity",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "staging", "objectType": "werk"}])),
+            ("ops-staging-read-spiffe-subject", ("must not grant human-only staging call to a SPIFFE identity",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "staging-read", "objectType": "werk"}])),
+            ("ops-staging-bare-upper-spiffe", ("must not grant human-only staging call to a SPIFFE identity",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "SPIFFE://nordwind.example.org/core/ops", "call": "staging", "objectType": "werk"}])),
+            ("ops-staging-mixed-case-spiffe", ("must not grant human-only staging call to a SPIFFE identity",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "group:SPIFFE://nordwind.example.org/ops", "call": "staging", "objectType": "werk"}])),
+            ("ops-staging-read-mixed-case-spiffe", ("must not grant human-only staging call to a SPIFFE identity",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "group:SPIFFE://nordwind.example.org/ops", "call": "staging-read", "objectType": "werk"}])),
+            ("ops-staging-with-capability", ("requires empty capability and objectType equal to factory",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "group:/werk/ops", "call": "staging", "capability": "vertragsfrist", "objectType": "werk"}])),
+            ("ops-staging-read-wrong-factory", ("requires empty capability and objectType equal to factory",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "group:/werk/ops", "call": "staging-read", "objectType": "other"}])),
+            ("ops-staging-missing-object-type", ("requires empty capability and objectType equal to factory",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "group:/werk/ops", "call": "staging"}])),
+            ("ops-staging-read-with-tasks", ("must not set tasks",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "group:/werk/ops", "call": "staging-read", "objectType": "werk", "tasks": ["t1"]}])),
             ("ops-dup-publish-and-ops", ("duplicates installationCalls entry",), lambda c: c["spec"]["core"].update(publish={"chain": "authority/blobs", "task": "betrieb", "max": 64, "subjects": ["spiffe://nordwind.example.org/core/ci"]}, operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ci", "call": "publish"}])),
             ("ops-dup-normalized", ("duplicates installationCalls entry",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint"}, {"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint", "capability": "", "objectType": ""}])),
             ("ops-cell-with-object-type", ("requires empty capability and objectType",), lambda c: c["spec"]["core"].update(operatorCalls=[{"subject": "spiffe://nordwind.example.org/core/ops", "call": "checkpoint", "objectType": "werk"}])),
@@ -3582,12 +3601,23 @@ class CoreHostChartTest(unittest.TestCase):
             #    attempting installation: {typ: exp, clockMode: sim} -> Layer-2 pins typ="prod", clockMode="system", RollingUpdate!
             prod_pin = copy.deepcopy(base_core)
             prod_pin["spec"]["typ"] = "prod"
+            prod_pin["spec"]["core"]["operatorCalls"] = [
+                {"subject": "group:/werk/unternehmen/mitglied", "call": "staging", "objectType": "werk"},
+                {"subject": "group:/werk/unternehmen/mitglied", "call": "staging-read", "objectType": "werk"},
+            ]
             prod_pin["derived"] = {"kernelSupportsClockMode": True}
             prod_ov = tmp_path / "prod-pin.yaml"
             prod_ov.write_text(yaml.safe_dump(prod_pin), encoding="utf-8")
             prod_vals = kernel_values(by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, prod_ov))[("Application", "argocd", "kernel")])
             self.assertEqual(prod_vals["installation"]["typ"], "prod")
             self.assertEqual(prod_vals["installation"]["clockMode"], "system")
+            self.assertEqual(
+                prod_vals["installationCalls"],
+                [
+                    {"subject": "group:/werk/unternehmen/mitglied", "call": "staging", "capability": "", "object_type": "werk"},
+                    {"subject": "group:/werk/unternehmen/mitglied", "call": "staging-read", "capability": "", "object_type": "werk"},
+                ],
+            )
             self.assertEqual(
                 audit_values_object_against_kernel_schema(prod_vals, ext_schema, ext_defaults, expect_clock_mode=True),
                 [],
@@ -3602,7 +3632,16 @@ class CoreHostChartTest(unittest.TestCase):
             prod_env = {e["name"]: e.get("value") for e in prod_dep["spec"]["template"]["spec"]["containers"][0]["env"]}
             self.assertEqual(prod_env["NEXUS_INSTALLATION_TYP"], "prod")
             self.assertNotIn("NEXUS_CLOCK_MODE", prod_env)
-            self.assertEqual(json.loads(k_prod_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])["installation_typ"], "prod")
+            prod_input = json.loads(k_prod_docs[("ConfigMap", None, "t-input")]["data"]["input.json"])
+            self.assertEqual(prod_input["installation_typ"], "prod")
+            self.assertIn(
+                {"subject": "group:/werk/unternehmen/mitglied", "call": "staging", "capability": "", "object_type": "werk"},
+                prod_input["calls"],
+            )
+            self.assertIn(
+                {"subject": "group:/werk/unternehmen/mitglied", "call": "staging-read", "capability": "", "object_type": "werk"},
+                prod_input["calls"],
+            )
 
             # 4) Offline OpenTofu evaluation of infra/cell-addons/host.tf exact NIAC-3 locals, PIN SHA-256 / partial &
             #    non-object schema integrity checks, and derived merge.

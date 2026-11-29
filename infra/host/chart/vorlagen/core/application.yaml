@@ -435,7 +435,7 @@
 {{- $instCalls = append $instCalls $item }}
 {{- end }}
 {{- $cellCalls := list "archive" "checkpoint" "checkpoint-proof" "publish" "sim-clock" }}
-{{- $factoryCalls := list "flows" "holds" "lease-check" "lease-release" "lease-renew" "lease-take" "mode" "set-mode" "signals" "stream-open" "stream-quiesce" "stream-resume" }}
+{{- $factoryCalls := list "flows" "holds" "lease-check" "lease-release" "lease-renew" "lease-take" "mode" "set-mode" "signals" "staging" "staging-read" "stream-open" "stream-quiesce" "stream-resume" }}
 {{- $factoryTaskCalls := list "budget" "budgets" "usage-append" }}
 {{- $capCalls := list "fold" "link" "project" "records" "withdraw" }}
 {{- $capXorFactoryCalls := list "lift" "stop" }}
@@ -487,6 +487,11 @@
 {{- if or (has $seg (list "" "." "..")) (not (regexMatch "^[A-Za-z0-9._-]+$" $seg)) }}
 {{- fail (printf "spec.core.operatorCalls (sim-clock) %q contains an invalid SPIFFE path segment" $subj) }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- if or (eq $call "staging") (eq $call "staging-read") }}
+{{- if contains "spiffe://" (lower $subj) }}
+{{- fail (printf "spec.core.operatorCalls (%s) %q must not grant human-only staging call to a SPIFFE identity (N11d)" $call $subj) }}
 {{- end }}
 {{- end }}
 {{- $asks := or (has $call $factoryTaskCalls) (has $call $decisionObjCalls) (eq $call "decision-cut") }}
