@@ -25,6 +25,8 @@ THEME_ROOT = CHART / "themes" / "nexus" / "login"
 EXPECTED_THEME_FILES = {
     "theme.properties": "theme.properties",
     "template.ftl": "template.ftl",
+    "error.ftl": "error.ftl",
+    "info.ftl": "info.ftl",
     "nexus.css": "resources/css/nexus.css",
     "messages_de.properties": "messages/messages_de.properties",
     "messages_en.properties": "messages/messages_en.properties",
@@ -45,6 +47,18 @@ REQUIRED_MESSAGE_KEYS = frozenset({
     "username",
     "email",
     "password",
+    "errorTitle",
+    "infoTitle",
+    "invalidCodeMessage",
+    "staleCodeMessage",
+    "expiredCodeMessage",
+    "expiredActionMessage",
+    "expiredActionTokenNoSessionMessage",
+    "expiredActionTokenSessionExistsMessage",
+    "alreadyLoggedIn",
+    "cookieNotFoundMessage",
+    "backToApplication",
+    "proceedWithAction",
 })
 
 
@@ -172,6 +186,66 @@ class LoginThemeContractTest(unittest.TestCase):
         letters = [ch for ch in frame if ch.isalpha()]
         self.assertEqual(letters, [], f"hardcoded letters found in template.ftl frame: {''.join(letters)!r}")
 
+    def test_error_and_info_ftl_structure_and_security_contract(self):
+        error_ftl = (THEME_ROOT / "error.ftl").read_text(encoding="utf-8")
+        info_ftl = (THEME_ROOT / "info.ftl").read_text(encoding="utf-8")
+
+        for name, ftl in (("error.ftl", error_ftl), ("info.ftl", info_ftl)):
+            self.assertIn('<#import "template.ftl" as layout>', ftl, name)
+            self.assertIn("<@layout.registrationLayout displayMessage=false; section>", ftl, name)
+            self.assertIn("</@layout.registrationLayout>", ftl, name)
+            self.assertNotIn("?no_esc", ftl, name)
+            self.assertIsNone(re.search(r"(?i)<script\b", ftl), f"<script> forbidden in {name}")
+            self.assertIsNone(re.search(r"(?i)\bon[a-z]+\s*=", ftl), f"inline event handler forbidden in {name}")
+            self.assertIsNone(re.search(r"(?i)javascript\s*:", ftl), f"javascript: URI forbidden in {name}")
+            self.assertIn('class="nx-btn nx-btn-primary"', ftl, name)
+            # Zero hardcoded visible letters outside FreeMarker comments/interpolations/directives and HTML tags.
+            frame = ftl
+            for pattern in (
+                r"(?s)<#--.*?-->",
+                r"\$\{[^}]*\}",
+                r"</?[#@][^>]*>",
+                r"<[^>]*>",
+            ):
+                frame = re.sub(pattern, " ", frame)
+            letters = [ch for ch in frame if ch.isalpha()]
+            self.assertEqual(letters, [], f"hardcoded letters found in {name}: {''.join(letters)!r}")
+
+        skip_guard = "<#if !(skipLink?? && (!skipLink?is_boolean || skipLink))"
+        for required in (
+            '${msg("errorTitle")}',
+            'id="kc-error-message"',
+            "${message.summary}",
+            'id="traceId"',
+            '${msg("traceIdSupportMessage", traceId)}',
+            f"{skip_guard} && (client.baseUrl)?has_content>",
+            'id="backToApplication" class="nx-btn nx-btn-primary" href="${client.baseUrl}">${msg("backToApplication")}</a>',
+        ):
+            self.assertIn(required, error_ftl)
+        self.assertEqual(set(re.findall(r'(?i)\bhref\s*=\s*"([^"]*)"', error_ftl)), {"${client.baseUrl}"})
+
+        for required in (
+            "messageHeader?has_content",
+            "${msg(messageHeader)}",
+            '${msg("infoTitle")}',
+            'id="kc-info-message"',
+            "${message.summary}",
+            "requiredActions?has_content",
+            '${msg("requiredAction." + reqActionItem)}',
+            f"{skip_guard}>",
+            "pageRedirectUri?has_content",
+            'id="backToApplication" class="nx-btn nx-btn-primary" href="${pageRedirectUri}">${msg("backToApplication")}</a>',
+            "actionUri?has_content",
+            'id="proceedWithAction" class="nx-btn nx-btn-primary" href="${actionUri}">${msg("proceedWithAction")}</a>',
+            "(client.baseUrl)?has_content",
+            'id="backToApplication" class="nx-btn nx-btn-primary" href="${client.baseUrl}">${msg("backToApplication")}</a>',
+        ):
+            self.assertIn(required, info_ftl)
+        self.assertEqual(
+            set(re.findall(r'(?i)\bhref\s*=\s*"([^"]*)"', info_ftl)),
+            {"${pageRedirectUri}", "${actionUri}", "${client.baseUrl}"},
+        )
+
     def test_nexus_css_structure_and_dark_mode_contract(self):
         css = (THEME_ROOT / "resources/css/nexus.css").read_text(encoding="utf-8")
         self.assertEqual(css.count("{"), css.count("}"), "unbalanced CSS braces")
@@ -190,6 +264,10 @@ class LoginThemeContractTest(unittest.TestCase):
             ":focus-visible",
             ":-webkit-autofill",
             ".pf-v5-c-alert.pf-m-danger",
+            ".nexus-status {",
+            ".nexus-page .nx-btn {",
+            ".nexus-page .nx-btn-primary {",
+            ":not(.nx-btn)",
         ):
             self.assertIn(required, css)
 
@@ -216,6 +294,13 @@ class LoginThemeContractTest(unittest.TestCase):
         self.assertEqual(en["nexusWordmark"], "Nexus")
         self.assertNotEqual(de["doLogIn"], en["doLogIn"])
         self.assertNotEqual(de["password"], en["password"])
+        self.assertEqual(en["backToApplication"], "Continue to application")
+        self.assertEqual(de["backToApplication"], "Weiter zur Anwendung")
+        for lang, bundle in (("en", en), ("de", de)):
+            combined = "\n".join(bundle.values()).lower()
+            self.assertNotIn("we are sorry", combined, lang)
+            self.assertNotIn("please login again through your application", combined, lang)
+            self.assertNotIn("es tut uns leid", combined, lang)
 
     def test_zero_external_urls_and_zero_legacy_leftovers(self):
         legacy_pattern = re.compile(
@@ -260,6 +345,11 @@ class LoginThemeHelmAndTofuTest(unittest.TestCase):
             self.assertEqual(len(realm_cms), 1, name)
             realm_json = json.loads(realm_cms[0]["data"]["realm.json"])
             self.assertEqual(realm_json.get("loginTheme"), "nexus", name)
+            self.assertEqual(realm_json.get("accessTokenLifespan"), 900, name)
+            self.assertEqual(realm_json.get("accessCodeLifespanLogin"), 900, name)
+            forgejo_clients = [c for c in realm_json.get("clients") or [] if c.get("clientId") == "forgejo"]
+            self.assertEqual(len(forgejo_clients), 1, name)
+            self.assertEqual(forgejo_clients[0].get("baseUrl"), "https://forgejo.zentrale.svc.cluster.local:8444/", name)
 
             deployments = [o for o in objs if (o["kind"], o["metadata"]["name"]) == ("Deployment", "keycloak")]
             self.assertEqual(len(deployments), 1, name)
@@ -322,17 +412,30 @@ class LoginThemeHelmAndTofuTest(unittest.TestCase):
             mutated_sha = mutated_dep["spec"]["template"]["metadata"]["annotations"]["checksum/login-theme"]
             self.assertNotEqual(base_sha, mutated_sha)
 
-            # Removing a required theme file must fail Helm template closed.
-            (copy_dir / "themes/nexus/login/messages/messages_en.properties").unlink()
-            missing_res = _render_chart_dir(copy_dir, vals)
-            self.assertNotEqual(missing_res.returncode, 0)
-            self.assertIn("messages_en.properties is required", missing_res.stderr)
+            # Removing any required theme file must fail Helm template closed.
+            for rel, err_needle in (
+                ("themes/nexus/login/error.ftl", "error.ftl is required"),
+                ("themes/nexus/login/info.ftl", "info.ftl is required"),
+                ("themes/nexus/login/messages/messages_en.properties", "messages_en.properties is required"),
+            ):
+                p = copy_dir / rel
+                saved = p.read_text(encoding="utf-8")
+                p.unlink()
+                missing_res = _render_chart_dir(copy_dir, vals)
+                self.assertNotEqual(missing_res.returncode, 0, rel)
+                self.assertIn(err_needle, missing_res.stderr, rel)
+                p.write_text(saved, encoding="utf-8")
 
     def test_opentofu_roots_wire_login_theme_and_chart_hash(self):
         keycloak_tf = (CHART / "keycloak/main.tf").read_text(encoding="utf-8")
         realm_block = re.search(r'(?s)resource\s+"keycloak_realm"\s+"realm"\s*\{.*?\n\}', keycloak_tf)
         self.assertIsNotNone(realm_block)
         self.assertRegex(realm_block.group(0), r'(?m)^\s*login_theme\s*=\s*"nexus"\s*$')
+        self.assertRegex(realm_block.group(0), r'(?m)^\s*access_code_lifespan_login\s*=\s*"15m"\s*$')
+
+        connect_block = re.search(r'(?s)resource\s+"keycloak_openid_client"\s+"connect"\s*\{.*?\n\}', keycloak_tf)
+        self.assertIsNotNone(connect_block)
+        self.assertRegex(connect_block.group(0), r'(?m)^\s*base_url\s*=\s*"\$\{local\.connect_origin\}/"\s*$')
 
         wurzel_tf = (CHART / "wurzel/main.tf").read_text(encoding="utf-8")
         self.assertIn('fileset(local.chart, "themes/**")', wurzel_tf)

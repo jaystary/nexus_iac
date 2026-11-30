@@ -402,13 +402,13 @@ html.nexus body {
   border-color: var(--nexus-white);
 }
 
-.nexus-page a:not(.pf-v5-c-button):not(.nexus-locale-link) {
+.nexus-page a:not(.pf-v5-c-button):not(.nexus-locale-link):not(.nx-btn) {
   color: var(--nexus-white);
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
 
-.nexus-page a:not(.pf-v5-c-button):not(.nexus-locale-link):hover {
+.nexus-page a:not(.pf-v5-c-button):not(.nexus-locale-link):not(.nx-btn):hover {
   text-decoration-thickness: 2px;
 }
 
@@ -471,4 +471,83 @@ html.nexus body {
 
 .nexus-info {
   margin-top: 1.5rem;
+}
+
+/* Status pages (error.ftl, info.ftl) */
+
+.nexus-status {
+  display: grid;
+  gap: 1.5rem;
+  padding: 1.5rem;
+  border: 1px solid var(--nexus-grey-700);
+  border-left: 4px solid var(--nexus-red-ui);
+  background: var(--nexus-grey-800);
+}
+
+#kc-info-message.nexus-status {
+  border-left-color: var(--nexus-grey-200);
+}
+
+.nexus-status-message,
+.nexus-status .instruction {
+  margin: 0;
+  color: var(--nexus-white);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.nexus-status-meta {
+  margin: 0;
+  color: var(--nexus-grey-200);
+  font-family: var(--nexus-code-font);
+  font-size: 0.875rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.nexus-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  padding-top: 0.25rem;
+}
+
+.nexus-page .nx-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 3rem;
+  margin: 0;
+  padding: 0.75rem 1.5rem;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--nexus-white);
+  font: 700 1rem/1.25 var(--nexus-font);
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.nexus-page .nx-btn-primary {
+  background: var(--nexus-red-ui);
+}
+
+.nexus-page .nx-btn-primary:hover {
+  background: var(--nexus-red-ui-hover);
+}
+
+.nexus-page .nx-btn:focus-visible {
+  border-color: var(--nexus-white);
+  outline: 2px solid var(--nexus-white);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .nexus-page .nx-btn-primary {
+    border-color: CanvasText;
+  }
 }

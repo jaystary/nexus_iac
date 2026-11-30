@@ -2,6 +2,8 @@
 {{- define "zentrale.keycloakLoginTheme" }}
 {{- $themeProps := required "themes/nexus/login/theme.properties is required" (.Files.Get "themes/nexus/login/theme.properties") }}
 {{- $templateFtl := required "themes/nexus/login/template.ftl is required" (.Files.Get "themes/nexus/login/template.ftl") }}
+{{- $errorFtl := required "themes/nexus/login/error.ftl is required" (.Files.Get "themes/nexus/login/error.ftl") }}
+{{- $infoFtl := required "themes/nexus/login/info.ftl is required" (.Files.Get "themes/nexus/login/info.ftl") }}
 {{- $nexusCss := required "themes/nexus/login/resources/css/nexus.css is required" (.Files.Get "themes/nexus/login/resources/css/nexus.css") }}
 {{- $messagesDe := required "themes/nexus/login/messages/messages_de.properties is required" (.Files.Get "themes/nexus/login/messages/messages_de.properties") }}
 {{- $messagesEn := required "themes/nexus/login/messages/messages_en.properties is required" (.Files.Get "themes/nexus/login/messages/messages_en.properties") }}
@@ -9,6 +11,10 @@
 {{ $themeProps | trimSuffix "\n" | indent 4 }}
   template.ftl: |
 {{ $templateFtl | trimSuffix "\n" | indent 4 }}
+  error.ftl: |
+{{ $errorFtl | trimSuffix "\n" | indent 4 }}
+  info.ftl: |
+{{ $infoFtl | trimSuffix "\n" | indent 4 }}
   nexus.css: |
 {{ $nexusCss | trimSuffix "\n" | indent 4 }}
   messages_de.properties: |
@@ -46,6 +52,7 @@ data:
       "registrationAllowed": false,
       "resetPasswordAllowed": false,
       "accessTokenLifespan": 900,
+      "accessCodeLifespanLogin": 900,
       "bruteForceProtected": true,
       "loginTheme": "nexus",
       "clients": [{
@@ -55,6 +62,7 @@ data:
         "secret": "${FORGEJO_CLIENT_SECRET}",
         "standardFlowEnabled": true, "implicitFlowEnabled": false,
         "directAccessGrantsEnabled": false, "serviceAccountsEnabled": false,
+        "baseUrl": "{{ include "zentrale.forgejoURL" . }}/",
         "redirectUris": ["{{ include "zentrale.forgejoURL" . }}/user/oauth2/keycloak/callback"],
         "webOrigins": ["{{ include "zentrale.forgejoURL" . }}"],
         "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email"],
@@ -202,6 +210,8 @@ spec:
             items:
               - {key: theme.properties, path: theme.properties}
               - {key: template.ftl, path: template.ftl}
+              - {key: error.ftl, path: error.ftl}
+              - {key: info.ftl, path: info.ftl}
               - {key: nexus.css, path: resources/css/nexus.css}
               - {key: messages_de.properties, path: messages/messages_de.properties}
               - {key: messages_en.properties, path: messages/messages_en.properties}
