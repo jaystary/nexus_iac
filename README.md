@@ -1,31 +1,29 @@
 # nexus_iac
 
-Infrastructure as code for one **installation** of the Nexus workspace layer on AWS.
+Infrastructure as code for one **installation** of the Nexus workspace platform on AWS.
 
-An installation is one host cluster (EKS, eu-central-1) with the base on it: identity (Keycloak), Git (Forgejo),
-delivery (Argo CD), registry (ECR), the trust root (SPIRE), the entry Gateway, and, when declared, the core gateway and
-the kernel. Streams run on that host as virtual clusters; the workspace layer `nexus-workspaces` creates them. Hard
-separation is a second installation.
+An installation is a single EKS host cluster (`eu-central-1`) with its complete operational base:
+
+- **Platform base:** identity (Keycloak with the static dark Nexus login and error theme), Git (Forgejo), GitOps delivery (Argo CD), container and chart registry (ECR mirror), workload trust root (SPIRE), secret federation (External Secrets Operator), entry gateway (AgentGateway + `oauth2-proxy` with dark error recovery), and observability (Mimir, OpenTelemetry).
+- **Workspace layer:** `nexus-workspaces` runs Streams on the host as isolated virtual clusters (`vCluster`) and reconciles Connect Portal, Stream gateways, and boundary policies from the installation's Forgejo declaration repository.
+- **Optional core (`spec.core`):** core gateway, `nexus_v2` kernel (`kern` RDS database), W1 `schema-pg-rds` binding adapters (`enterprise` RDS database), non-stream schedulers, PgBouncer poolers, and the `rule_store` database. Omitting `spec.core` renders none of it.
+- **Optional host components & ledger:** deployable host components (`spec.components.normen` for the normative rule store, API, seed, and zero-egress intake) and the per-installation daily CUR 2.0 cost ledger (`spec.kosten`, `ledger/`).
+- **Optional off-host witness (`infra/witness/`):** standalone Terragrunt/OpenTofu unit and Helm chart for an independent replay verifier and KMS-backed C2SP witness (`ECS` or independent `EKS`).
+
+Hard isolation between tenants or environments is a second installation.
 
 ## Status
 
-- Probe installations have been brought up from `main`, checked and torn down to an empty inventory; the runs from
-  25.11.2026 on are in [`docs/probe-runs.md`](docs/probe-runs.md).
-- Every root validates offline, and `make pre-ci` checks the whole tree ([`docs/testing.md`](docs/testing.md)).
-- The core (core gateway, kernel) is part of the release and optional: an installation without `spec.core` renders
-  none of it.
-- The starting material, what was left out and the rename from `cell` to `installation` are in
-  [`docs/origin.md`](docs/origin.md). German identifiers of the starting material stay; the READMEs of
-  `infra/installationen`, `infra/konto` and `infra/spiegel` are still German.
+- Probe installations have been brought up cleanly from `main`, verified live against AWS, and torn down to an empty inventory with zero drift (`make installation-diff` exit `0`); the run record from 25.11.2026 onward is in [`docs/probe-runs.md`](docs/probe-runs.md).
+- Every OpenTofu root, Terragrunt unit, Helm chart, schema, and guard validates offline via `make pre-ci` ([`docs/testing.md`](docs/testing.md)).
+- The core stack (`spec.core`), host components (`spec.components`), and cost ledger (`spec.kosten`) are strictly opt-in: omitting any block renders zero objects for it.
+- Background on the starting material, what was left out, and the rename from `cell` to `installation` is in [`docs/origin.md`](docs/origin.md). Checked primary-source facts behind the specification are in [`docs/verified.md`](docs/verified.md). German identifiers from the starting material remain unchanged; the READMEs of `infra/installationen`, `infra/konto`, and `infra/spiegel` remain in German.
 
 ## Prerequisites
 
-- An AWS account and an admin identity in it; the account's state bucket (`spec.stateBucket` of the account file).
-- On the machine that rolls out: Python 3 (plus Python 3.12 or 3.13 for the ledger fixture venv in `make pre-ci`, or set `LEDGER_PYTHON`), `make`, `git`, the AWS CLI v2 with the Session Manager plugin (for
-  `infra/tunnel.sh`), `jq`, `curl`, `openssl`, and `docker` with `buildx` (the layer's controller image, runbook A6.1).
-  These are not pinned here.
-- Network for the first `make toolchain`, which fetches the pinned tools of
-  [`tools/toolchain/versions.json`](tools/toolchain/versions.json), each checked against its published sha256:
+- An AWS account with an admin identity and the account's OpenTofu state bucket (`spec.stateBucket` in the account file).
+- On the machine running rollouts or offline checks: Python 3 (plus Python 3.12 or 3.13 for the `ledger` dbt fixture venv in `make pre-ci`, or set `LEDGER_PYTHON`), `make`, `git`, AWS CLI v2 with the Session Manager plugin (for `infra/tunnel.sh`), `jq`, `curl`, `openssl`, and `docker` with `buildx` (for building layer images, runbook A6.1). These host tools are not pinned here.
+- Network access for the first `make toolchain`, which downloads the pinned tools in [`tools/toolchain/versions.json`](tools/toolchain/versions.json) into `$HOME/.cache/nexus_iac`, verifying every archive against its pinned SHA-256 digest:
 
   | Tool | Version |
   |---|---|
@@ -37,146 +35,145 @@ separation is a second installation.
   | jv | 6.0.3 |
   | otelcol-contrib | 0.164.0 |
   | PyYAML | 6.0.4 |
+  | pip | 26.3 |
 
-- A checkout of `nexus-workspaces` at the commit of `infra/installation/schema/PIN.json`; with `spec.core`, a checkout
-  of `nexus_v2` at the commit runbook block B6.1 names.
+- A checkout of `nexus-workspaces` at the commit pinned in [`infra/installation/schema/PIN.json`](infra/installation/schema/PIN.json); with `spec.core`, a checkout of `nexus_v2` at the commit named in runbook block B6.1.
 
-## Start
+## Rollout and Teardown
 
-Follow one file: [`tools/ausrollen/ausserhalb-iac.md`](tools/ausrollen/ausserhalb-iac.md). Its table "Order of an
-installation" takes an empty account to "installation ready" (`docs/SPEC.md` section 3), each step with its exact
-command and the check before the next; its table "Teardown of an installation" takes the installation down to an empty
-inventory. Everything else is declared in the units of `infra/` and applied by `make ausrollen`.
+Every manual step lives in one runbook: [`tools/ausrollen/ausserhalb-iac.md`](tools/ausrollen/ausserhalb-iac.md). Its table **Order of an installation** takes an empty account to a ready installation (`docs/SPEC.md` section 3) in ordered passes (Pass 1 base cluster and Zentrale → Pass 2 workspace layer, kernel, and streams → optional Day-2 `schema-pg-rds` adapter enablement with `charts/adapter` as sole namespace writer), each with its exact command and verification check. Its table **Teardown of an installation** takes a disposable installation back down to an empty inventory. Everything else is declared in `infra/` and applied by `make ausrollen`.
 
 | Command | What it does |
 |---|---|
-| `make toolchain` | fetches the pinned tools into `$HOME/.cache/nexus_iac`; a changed cached file stops it |
-| `make pre-ci` | every offline check (`docs/testing.md`): the guard, the input lints, `tofu validate` and `tofu test` of every root, the Terragrunt render of every unit, the chart renders against their committed copies, the render, mirror and access checks, the runbook's names |
-| `make ausrollen-plan INSTALLATION=<name>`, `make ausrollen INSTALLATION=<name>` | one `terragrunt run --all` plan or apply over every unit; `TG_FILTER=./infra/<root>` narrows it. With `KEYCLOAK_PROXY=http://127.0.0.1:<port>` (the proxy of runbook step 7) it includes `infra/zentrale/keycloak` and `infra/installation`; without it, they are left out |
-| `make abbauen-plan INSTALLATION=<name>`, `make abbauen INSTALLATION=<name>` | the same for the teardown, with `KEYCLOAK_PROXY=http://127.0.0.1:<port>`: without it `infra/zentrale/keycloak` stops in its hook and nothing after it is destroyed. Only an installation with an end can be torn down |
-| `make spiegel INSTALLATION=<name>` | pushes the charts of `infra/spiegel/images.txt` without an OCI source and this checkout's host and observability charts into the installation's ECR, printing the two chart digests, then starts the CodeBuild project of `infra/cell` that copies the images of the list inside AWS, and prints its log |
-| `make installation-diff INSTALLATION=<name>` | compares a fresh render of `installation.yaml` with the one on `main` of the declaration repository; read-only |
+| `make toolchain` | Fetches the pinned tools into `$HOME/.cache/nexus_iac`; fails if any cached binary hash changes. |
+| `make pre-ci` | Runs the complete offline check suite ([`docs/testing.md`](docs/testing.md)): repository guard, input schema and semantic lints, `tofu validate` and `tofu test` for every root, Terragrunt renders, Helm chart renders against committed goldens, mirror and access-rule tests, ledger SQL/fixture tests, and runbook consistency checks. |
+| `make ausrollen-plan INSTALLATION=<name>` / `make ausrollen INSTALLATION=<name>` | Runs one `terragrunt run --all` plan or apply over every unit (`TG_FILTER=./infra/<root>` narrows to one root). Setting `KEYCLOAK_PROXY=http://127.0.0.1:<port>` (runbook step 7) includes `infra/zentrale/keycloak` and `infra/installation`; omitting it excludes both. |
+| `make abbauen-plan INSTALLATION=<name>` / `make abbauen INSTALLATION=<name>` | Runs the guarded teardown plan or destroy, requiring `KEYCLOAK_PROXY=http://127.0.0.1:<port>` so `infra/zentrale/keycloak` cleans up first. Permanent installations are refused unless explicitly unlocked by the owner. |
+| `make spiegel INSTALLATION=<name>` | Pushes non-OCI charts from `infra/spiegel/images.txt` plus this checkout's host and observability charts into the installation's ECR, prints the chart digests, starts the `infra/cell` CodeBuild mirror project to copy catalog images inside AWS, and streams its log. |
+| `make installation-diff INSTALLATION=<name>` | Compares a fresh render of `installation.yaml` against `main` of the declaration repository (read-only). |
 
 ## Configuration
 
-Every setting of an installation comes from an input file with a schema; no name of an installation, account, Factory
-or Stream is bound in code. The committed examples are the installations `nordwind` and `harbor` in the placeholder
-account `999988887777`. **Git ignores every other manifest, account file and root input** (`.gitignore`): a real
-installation's inputs stay on the machine that rolls it out.
+Every installation setting comes from a schema-validated input file; no installation, account, Factory, or Stream name is hardcoded. The committed examples are `nordwind` and `harbor` in the placeholder account `999988887777`. **Git ignores every other manifest, account file, and root input** (`.gitignore`) so real installation inputs stay solely on the operator's machine.
 
-| File | Schema and lint |
+| File | Schema and validation |
 |---|---|
-| `infra/installationen/<installation>.yaml`, the installation manifest | `installation.schema.json`, `python3 infra/installationen/check.py`; every field with its effect in [`infra/installationen/README.md`](infra/installationen/README.md) |
-| `infra/konten/<account>.yaml`, the account file | `konto.schema.json`, `python3 infra/konten/check.py` |
+| `infra/installationen/<installation>.yaml` | `installation.schema.json`, `python3 infra/installationen/check.py` (field reference in [`infra/installationen/README.md`](infra/installationen/README.md)) |
+| `infra/konten/<account>.yaml` | `konto.schema.json`, `python3 infra/konten/check.py` |
 | `infra/external-secrets/eingabe/<installation>.yaml` | `infra/external-secrets/eingabe/external-secrets.schema.json` |
 | `infra/zentrale/eingabe/<installation>.yaml` | `infra/zentrale/eingabe/zentrale.schema.json` |
+| `infra/witness/eingabe/<witness>.yaml` | `infra/witness/witness.schema.json`, `python3 infra/witness/check.py` (standalone off-host witness) |
 
-The keys of `spec` in the installation manifest (required ones marked \*):
+### Installation manifest (`spec` keys, required marked \*)
 
-| Key | What it sets |
+| Key | What it configures |
 |---|---|
-| `typ`\* | kind of installation: `bau`, `exp` or `prod` |
-| `account`\*, `region`\* | the AWS account (twelve digits, as text) and region; OpenTofu refuses any other |
-| `factory`\* | the one Factory of the installation, as `installation.yaml` names it |
-| `lebensdauer`\* | `dauerhaft`, or the date from which only the teardown is allowed |
-| `groesse`\* | size class; only `XS` is built |
-| `kubernetes`\* | the Kubernetes minor, node release and EKS add-ons of the host |
-| `knoten`\* | nodes beyond the system pool: `steuerung`, the Karpenter classes `shared` and `sandboxed`, `podPidsLimit` |
-| `systemKnoten`, `natTyp` | number of system nodes; instance type of the NAT instance |
-| `netz`\* | the VPC and service CIDRs and the CNI |
-| `zugang`\* | cluster admins (`admins`, `breakGlassRole`) and the local ports of the tunnel and of Keycloak |
-| `workspaces`\* | the workspace layer: controller, `labelPrefix`, `installationReady`, `connect`, capacity, sizes, data classes, snapshots, runtimes |
-| `registry`, `ecrHistorie` | ECR: own repositories or another installation's, and their path; images kept per repository |
-| `host` | version and digest of the host chart and the observability chart in the installation's ECR |
-| `datenbank` | the RDS instance of the Zentrale: class, version, storage, backup days, endpoint |
-| `identity` | the realm, group claim and scheme, controller client, synthetic probe user |
-| `eintritt`, `git` | the domain and identity host; the declaration repository and its status context |
-| `trustDomain`, `spireSchluessel` | the SPIRE trust domain; where SPIRE keeps its keys |
-| `grundlageVorForgejo` | cert-manager and gp3 come before Forgejo, without Argo CD (every new installation) |
-| `verschluesselung`, `eksSecretsEncryption` | one KMS key or one per root; KMS envelope encryption of Kubernetes Secrets (opt-in) |
-| `observability` | the metrics and alert stack |
-| `argocd` | Argo CD's reconciliation time and jitter |
-| `core` | the core gateway, the kernel, its signer, keys and adapters; absent, nothing of the core is rendered |
-| `datenklasse`\*, `connectivity`\* | the class of data the installation may hold; its degree of outside connection |
-| `budgetDeckel`\* | the installation's monthly cost cap |
-| `namen`, `betrieb`, `ausgerollt`, `wiederaufbauVon`, `template` | account-wide name prefix; `wach` or `schlaf`; rolled out once; the permanent installation a disposable rebuild uses; template pin |
+| `typ`\* | Installation tier: `bau`, `exp`, or `prod`. |
+| `account`\*, `region`\* | Twelve-digit AWS account ID (as text) and AWS region; OpenTofu refuses any mismatch. |
+| `factory`\* | The installation's single Factory identifier, propagated to `installation.yaml`. |
+| `lebensdauer`\* | `dauerhaft` (permanent) or an end date after which only teardown is permitted. |
+| `groesse`\* | Capacity class (`XS` is currently implemented). |
+| `kubernetes`\* | EKS Kubernetes minor version, node AMI release, and managed EKS add-ons. |
+| `knoten`\* | Compute pools beyond system nodes: `steuerung`, Karpenter `shared` and `sandboxed` pools, and `podPidsLimit`. |
+| `systemKnoten`, `natTyp` | System node count and NAT instance type. |
+| `netz`\* | VPC and service CIDRs and CNI configuration. |
+| `zugang`\* | Cluster admins (`admins`, `breakGlassRole`) and local tunnel / Keycloak proxy ports. |
+| `workspaces`\* | Workspace layer: controller image and chart pins, `labelPrefix`, `installationReady`, Connect Portal, capacities, sizes, data classes, snapshots, budgets, and runtimes. |
+| `registry`, `ecrHistorie` | Own ECR repositories or another installation's registry mirror, path prefix, and image retention count. |
+| `host` | Version and digest of the host chart and observability chart in the installation's ECR. |
+| `datenbank` | Zentrale RDS PostgreSQL instance: class, version (`18+` required for `schema-pg-rds` and `rule_store`), storage, backup retention, and restore endpoint override. |
+| `identity` | Keycloak realm, group claim and scheme, controller client, stream declarations, and synthetic probe user. |
+| `eintritt`, `git` | Entry domains (`domain`, `appDomain`, `identityHost`) and Forgejo declaration repository and status context. |
+| `trustDomain`, `spireSchluessel` | SPIFFE trust domain and SPIRE key storage backend. |
+| `grundlageVorForgejo` | Installs cert-manager and `gp3` storage class ahead of Forgejo without Argo CD (required for new installations). |
+| `verschluesselung`, `eksSecretsEncryption` | Shared or per-root KMS keys; opt-in KMS envelope encryption for Kubernetes Secrets. |
+| `observability` | Metrics, Mimir, OpenTelemetry, and alert stack settings. |
+| `argocd` | Argo CD reconciliation interval and jitter. |
+| `core` | Optional core stack: core gateway, kernel (`kernelChart`, `kernelImage`, `kernelReady`), signer, trust keys, W1 `schema-pg-rds` adapters, non-stream schedulers, PgBouncer, `ruleStore`, and witness metadata. Absent renders zero core objects. |
+| `components` | Optional deployable host components surfaced in Werkbank and Connect Portal (`components.normen` for API, seed, governance, and zero-egress intake). Absent renders zero objects. |
+| `kosten` | Optional per-installation daily CUR 2.0 cost ledger (`kosten-publisher` CronJob, Athena workgroup, Glue databases, and publisher Pod Identity). Absent renders none. |
+| `datenklasse`\*, `connectivity`\* | Maximum data classification the installation may hold and its external connectivity tier. |
+| `budgetDeckel`\* | Installation monthly cost cap. |
+| `namen`, `betrieb`, `ausgerollt`, `wiederaufbauVon`, `template` | Account-wide naming prefix; `wach` or `schlaf` operating mode; rollout marker; permanent source installation for a disposable rebuild; template pin. |
 
-The keys of `spec` in the account file:
+### Account manifest (`spec` keys, required marked \*)
 
-| Key | What it sets |
+| Key | What it configures |
 |---|---|
-| `kontoObjekte`\* | who owns the account-wide objects: `eigen` (this repository's `infra/konto`) or `vorhanden` (another repository; `infra/konto` writes there only the cost tag keys of `costAllocationTags`, for `costAllocationTagsInstallation`) |
-| `region`\*, `stateBucket`\* | the home region and the state bucket of every unit |
-| `kapazitaet`\* | the cap on compute one installation may create, enforced by `infra/cell/kapazitaet` |
-| `kontoweiteInstallation` | the one permanent installation that owns the account-wide objects |
-| `quote`, `budgetDeckel`, `costAllocationTags`, `scad` | the vCPU quotas expected; the monthly budget alarm; the nine cost allocation tags; split cost allocation for EKS |
-| `loeschschutzAufgehoben` | permanent installations whose deletion guard is lifted, only on the owner's go |
+| `kontoObjekte`\* | Ownership of account-wide objects: `eigen` (`infra/konto` manages them) or `vorhanden` (managed externally; `infra/konto` writes only cost allocation tag keys when configured). |
+| `region`\*, `stateBucket`\* | Home AWS region and S3 state bucket shared by every OpenTofu root. |
+| `kapazitaet`\* | Compute ceiling one installation may provision, enforced by `infra/cell/kapazitaet`. |
+| `kontoweiteInstallation` | The single permanent installation that owns account-wide objects. |
+| `quote`, `budgetDeckel`, `costAllocationTags`, `costAllocationTagsInstallation`, `scad` | Expected vCPU quotas, account monthly budget alarm, nine cost allocation tag keys (and their owning installation), and EKS split cost allocation data. |
+| `loeschschutzAufgehoben` | Permanent installations whose deletion guard has been explicitly lifted by the owner. |
 
 ## Cost
 
-What costs money while a probe installation runs (`docs/SPEC.md` section 9): the EKS control plane; nodes `t4g.large`
-×2 and `t4g.medium` ×1; the NAT instance `t4g.nano`; RDS `db.t4g.micro` with 20 GiB; EBS volumes and snapshots;
-Secrets Manager secrets; KMS keys; ECR storage. The hourly objects cost 0.32 USD per hour, 7.70 USD per 24 hours, at
-on-demand prices for eu-central-1; storage, snapshots, secrets, keys and data transfer come on top *(unverified)*.
-After a teardown the OpenTofu states and the KMS keys stay until the keys' deletion window ends.
+While a probe installation runs (`docs/SPEC.md` section 9), hourly infrastructure consists of the EKS control plane, nodes (`t4g.large` ×2 and `t4g.medium` ×1), the NAT instance (`t4g.nano`), and RDS (`db.t4g.micro` with 20 GiB), plus EBS volumes and snapshots, Secrets Manager secrets, KMS keys, and ECR storage. The hourly compute and database items total 0.32 USD/hour (7.70 USD/24 hours) at on-demand prices in `eu-central-1`; storage, snapshots, secrets, keys, and data transfer are additional *(unverified)*. After teardown, OpenTofu state objects and KMS keys remain until KMS deletion windows expire.
 
-## Operation without a model
+## Deterministic Operation
 
-Every operation is a declaration and a deterministic writer (`docs/SPEC.md` section 7). Release: a pin in
-`infra/spiegel/images.txt` or a `Chart.yaml`, `make spiegel`, `make ausrollen`; Argo CD syncs by digest. Rollback: the
-previous version and digest in the input, the same two commands. Database restore: RDS point-in-time restore and a
-changed endpoint input. Scaling: Karpenter by NodePool limits, node groups by input, Streams by declaration. The restore
-and rotation procedures are blocks B1 to B3 of the runbook. None of these calls a model.
+Every operational change is a declarative input update and deterministic apply (`docs/SPEC.md` section 7):
+
+- **Release:** bump a digest pin in `infra/spiegel/images.txt`, `infra/argocd/runtime.json`, or a chart/manifest input, then run `make spiegel` and `make ausrollen`; Argo CD reconciles strictly by digest.
+- **Rollback:** restore the prior version and digest in the input and run the same two commands.
+- **Database restore & credential rotation:** RDS point-in-time recovery (via `spec.datenbank.endpunkt`) and zero-downtime password/key rotation follow runbook blocks B1–B3 (`tools/ausrollen/ausserhalb-iac.md`).
+- **Scaling:** Karpenter `NodePool` caps, node group sizes in the manifest, and Stream declarations in Forgejo.
+
+None of these procedures requires an AI model at runtime.
 
 ## Layout
 
+```text
+docs/SPEC.md                 Normative infrastructure specification
+docs/testing.md              Offline check suite and pre-ci contract
+docs/probe-runs.md           Record of live AWS probe bring-ups and teardowns
+docs/verified.md             Primary-source technical facts behind SPEC.md
+docs/gap.md                  Initial gap analysis
+docs/origin.md               Starting material provenance and cell -> installation rename
+infra/root.hcl               Shared Terragrunt configuration
+infra/installationen/        Installation manifests, schema, and semantic lint
+infra/konten/                Account manifests, schema, and lint
+infra/konto/                 Account-wide resources (state bucket, budget, cost tags)
+infra/cell/                  VPC, EKS, Karpenter pools, KMS keys, ECR mirror, S3 storage
+infra/cell-addons/           Cilium, Argo CD, External Secrets, host Application
+infra/argocd/                Pinned Argo CD and Redis runtime image digests
+infra/host/chart/            Host Helm chart (gateway, core, adapters, normen, budgets)
+infra/host/observability/    Observability chart (Mimir, OpenTelemetry, alerts)
+infra/datenbank/             Zentrale RDS PostgreSQL instance and DB bootstrap SQL
+infra/zentrale/              Keycloak (with static dark Nexus theme) and Forgejo chart, root, and realm
+infra/installation/          Output-only root rendering installation.yaml
+infra/spiegel/               Mirrored image/chart catalog (by digest) and CodeBuild copy step
+infra/external-secrets/      Per-namespace ESO IAM roles and Secrets Manager wiring
+infra/forgejo-bau/           Forgejo organization, repository, and branch protection bootstrap
+infra/forgejo-sicherung/     Forgejo backup wiring
+infra/spire/aws/             SPIRE AWS trust infrastructure
+infra/witness/               Standalone off-host replay verifier and KMS C2SP witness (ECS / EKS)
+ledger/                      Daily CUR 2.0 dbt cost ledger, publisher, and AWS root (ledger/aws/)
+tools/ausrollen/             Ordered manual runbook, checks, and read-only installation diff
+tools/guard/                 Repository hygiene and invariant guard for make pre-ci
+tools/toolchain/             Pinned SHA-256-verified tool fetcher
 ```
-docs/SPEC.md                 the requirement
-docs/testing.md              how the installation base is checked
-docs/probe-runs.md           the record of the probe runs on AWS
-docs/gap.md                  the comparison the specification started from
-docs/origin.md               where the starting material comes from and what was left out
-infra/root.hcl               what every Terragrunt unit shares
-infra/installationen/, infra/konten/ installation manifests and account files, their schemas and lints
-infra/konto/                 account: state bucket, budget, cost tags
-infra/cell/                  network, EKS, node pools, keys, registry, storage
-infra/cell-addons/           Cilium, Argo CD, External Secrets, the Application of the host chart
-infra/host/chart/            the host chart; infra/host/observability/ its metrics stack
-infra/datenbank/             the RDS instance of the Zentrale
-infra/zentrale/              Keycloak and Forgejo: chart, root (wurzel/), realm (keycloak/)
-infra/installation/          the output-only root that computes installation.yaml
-infra/spiegel/               the mirror list (images and charts by digest) and the copy step
-infra/external-secrets/, infra/forgejo-bau/, infra/forgejo-sicherung/, infra/spire/aws/, ledger/aws/
-tools/ausrollen/             the hand steps in order, their check, and the read-only comparison
-tools/guard/                 the guard of make pre-ci
-```
 
-German names in paths and inputs come from the starting material (`installationen` installations, `konten` accounts,
-`eingabe` input, `wurzel` root, `ausrollen` roll out, `abbauen` tear down, `spiegel` mirror). They stay as they are.
+German identifiers in paths and inputs come from the starting material (`installationen`, `konten`, `eingabe`, `wurzel`, `ausrollen`, `abbauen`, `spiegel`, `kosten`) and are kept stable for compatibility.
 
-## How work happens
+## Development Workflow
 
-- The requirement is [`docs/SPEC.md`](docs/SPEC.md). Its work packages A0 to B7 are the issues of this repository.
-- One issue, one branch, one pull request. The pull request carries each proof bullet with its command and output.
-- `make pre-ci` is the one check before review.
-- The workflow `pre-ci` runs a pull request's code as the runner's user on the shared build server, with the shared
-  cache writable: accepted for this private repository with trusted authors only, so there is no isolation between runs.
-- Proof is plan and apply on a throwaway probe installation, torn down right after. Only the coordinator runs anything
-  against AWS, and every apply needs the owner's yes. OpenTofu state and KMS keys are never deleted.
-- [`AGENTS.md`](AGENTS.md) has the rules.
+- [`docs/SPEC.md`](docs/SPEC.md) is the source of truth; new behavior updates the specification in the same pull request.
+- One issue, one branch, one pull request, using Conventional Commits and listing each proof bullet with its exact command and output.
+- `make pre-ci` must pass locally and in CI before review.
+- The `pre-ci` GitHub Actions workflow runs pull-request code as the runner user on the shared build host with a shared writable cache (accepted for this private repository with trusted authors only).
+- AWS proof runs use throwaway probe installations torn down immediately afterward; every AWS apply requires explicit owner approval, and OpenTofu state and KMS keys are never deleted.
+- See [`AGENTS.md`](AGENTS.md) for the full engineering and safety rules.
 
-## Open from the hardening handover
+## Known Operational Trade-offs
 
-The starting material came with a handover of hardening work (`docs/origin.md`). What of it applies to an installation
-of this repository and is still open:
+Carried forward from the hardening handover ([`docs/origin.md`](docs/origin.md)):
 
-- Envelope encryption of Kubernetes Secrets with KMS is opt-in (`spec.eksSecretsEncryption`) and off by default;
-  turning it on for an existing cluster is one-way.
-- The system nodes are burstable `t4g`, and Argo CD polls Forgejo (`spec.argocd`, 60 s by default); no alarm watches
-  the nodes' CPU credit balance.
+- Envelope encryption of Kubernetes Secrets with KMS (`spec.eksSecretsEncryption`) is opt-in and off by default; enabling it on an existing cluster is one-way.
+- System nodes use burstable `t4g` instances and Argo CD polls Forgejo (`spec.argocd`, 60 s default); no alarm currently monitors node CPU credit balance.
 
-## Later
+## Future Scope
 
-- Reach without a tunnel: an internal load balancer and a private zone, when someone needs it. Today the entry is a
-  ClusterIP Service, reached through the tunnel and `kubectl port-forward` (runbook block "Issue #5").
-- No internet path: private endpoints in place of the internet gateway and the NAT instance, in another account.
+- **Direct private access without a tunnel:** internal load balancer and private hosted zone when required; today entry is a `ClusterIP` Service reached over SSM tunnel and `kubectl port-forward` (runbook block "Issue #5").
+- **Air-gapped VPC endpoints:** AWS PrivateLink endpoints replacing the Internet Gateway and NAT instance in a separate account.
