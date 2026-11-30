@@ -1081,6 +1081,68 @@ class InstallationRootTests(unittest.TestCase):
         self.assertEqual(jv_rc, 0, jv_out)
         self.assertNotIn("components", yaml.safe_load(rendered_dis)["installation"]["connect"])
 
+        # Option A hostServices (nexus-workspaces@16031f2, Issue #153): emitted strictly when spec.core + ready=true,
+        # omitted when ready=false, and validates against pinned installation.schema.json.
+        core_base = second_installation_manifest()
+        core_base["spec"]["eintritt"]["appDomain"] = "apps.suedsee.internal"
+        core_base["spec"]["core"] = {
+            "kernelReady": True,
+            "kernelAudience": "nexus-kernel",
+            "kernelPath": "core/kernel",
+            "controllerPath": "core/workspace-controller",
+            "tokenProxyPath": "/oidc/token",
+            "usageKinds": {
+                "cpu": {"name": "workspace-cpu", "unit": "mcpu-s"},
+                "memory": {"name": "workspace-memory", "unit": "mib-s"},
+                "storage": {"name": "workspace-storage", "unit": "gib-h"},
+                "ownNode": {"name": "workspace-own-node", "unit": "node-s"},
+            },
+            "kernelChart": {
+                "commit": "4b87c62d24df44d2def8cdbe96811c3697bd18d3",
+                "version": "0.2.14",
+                "digest": "sha256:" + "a" * 64,
+            },
+            "kernelImage": {"tag": "0.2.14-4b87c62", "digest": "sha256:e08d8998b240bbacd114f92595509c9ec4e35da36c25cdaabc65ba7e3190645b"},
+            "signer": {"kms": True, "key": "node-1"},
+        }
+        core_base["spec"]["components"] = {
+            "normen": {
+                "ready": False,
+                "stream": "versand",
+                "werkbankNamespace": "werkbank",
+                "chart": {"version": "0.1.0-b3e066f", "digest": "sha256:" + "b" * 64},
+                "images": {"api": {"tag": "0.1.0-b3e066f", "digest": "sha256:" + "c" * 64}},
+            }
+        }
+        rc, rendered_hs_off, err = render_with_tofu(self.tofu, self._render_manifest_inputs(core_base))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered_hs_off)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertNotIn("hostServices", yaml.safe_load(rendered_hs_off)["installation"]["core"])
+
+        core_base["spec"]["components"]["normen"]["ready"] = True
+        rc, rendered_hs_on, err = render_with_tofu(self.tofu, self._render_manifest_inputs(core_base))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered_hs_on)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertEqual(
+            yaml.safe_load(rendered_hs_on)["installation"]["core"]["hostServices"],
+            [
+                {
+                    "alias": "normen-api",
+                    "service": "rule-store/normen-api",
+                    "port": 8443,
+                    "podLabels": {
+                        "app.kubernetes.io/name": "normen-api",
+                        "app.kubernetes.io/instance": "normen",
+                    },
+                    "streams": ["versand"],
+                    "workloadNamespace": "werkbank",
+                    "audience": "nexus-normen-api",
+                }
+            ],
+        )
+
     def test_negative_removed_volume_snapshot_class_fails_naming_key(self):
         main_tf = (ROOT_DIR / "main.tf").read_text(encoding="utf-8")
         mutated = re.sub(r'(?m)^\s*volumeSnapshotClass\s*=\s*"ebs-delete"\s*\n', "", main_tf)

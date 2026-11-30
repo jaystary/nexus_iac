@@ -248,6 +248,11 @@
       "default": false,
       "description": "true when spec.kosten is set: admits the cost ledger's publisher (namespace kosten, app.kubernetes.io/name kosten-publisher) to Forgejo 8444 with grundlageNetz (docs/SPEC.md 6.12)."
     },
+    "normenForgejoEnabled": {
+      "type": "boolean",
+      "default": false,
+      "description": "true when spec.components.normen.governance.forgejo.enabled is true (ready: true): admits rule-store/normen-api (app.kubernetes.io/name normen-api, app.kubernetes.io/instance normen) to Forgejo 8444 with grundlageNetz (Issue #154)."
+    },
     "coreEnabled": {
       "type": "boolean",
       "default": false,

@@ -36,6 +36,9 @@ mcpEnabled: false
 # true when spec.kosten is set: admits the cost ledger's publisher (kosten/kosten-publisher) to Forgejo 8444 in an
 # installation with spec.grundlageVorForgejo (templates/grundlage-netz.yaml).
 kostenEnabled: false
+# true when spec.components.normen.governance.forgejo.enabled is true (ready: true): admits rule-store/normen-api
+# to Forgejo 8444 in an installation with spec.grundlageVorForgejo (templates/grundlage-netz.yaml, Issue #154).
+normenForgejoEnabled: false
 # The RDS instance of infra/datenbank, read back by the root; the Job datenbank-rollen writes databases and owner roles.
 datenbank:
   host: ""

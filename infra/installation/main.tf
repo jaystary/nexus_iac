@@ -24,6 +24,7 @@ locals {
   layer_supports_scheduler_read_bindings = try(local.layer_scheduler_props.readBindings, null) != null
   layer_supports_scheduler_project_caps  = try(local.layer_scheduler_props.projectCapabilities, null) != null
   layer_supports_connect_components      = try(local.layer_schema.properties.installation.properties.connect.properties.components, null) != null
+  layer_supports_host_services           = try(local.layer_schema.properties.installation.properties.core.properties.hostServices, null) != null
 
   mirror_lines = [
     for raw in split("\n", file(local.images_txt_file)) : trimspace(raw)
@@ -275,7 +276,26 @@ locals {
     internalAccessLogCollector = "http://otel-collector.observability.svc.cluster.local:4321"
   } : {}
 
-  # Optional core block (SPEC.md 4.11, 5, 6.10, Issues #13, #49, #120): emitted only when spec.core is declared.
+  # Optional host-cluster Services replicated into matching Streams as workspace/<alias> with boundary egress NP and
+  # dedicated D19 single-audience RFC 8693 exchange client stream-<name>-host-<alias> (nexus-workspaces@16031f2, Issue #153).
+  installation_core_host_services = var.core != null && local.layer_supports_host_services && local.normen_connect_cfg != null && local.normen_connect_ready ? {
+    hostServices = [
+      {
+        alias   = "normen-api"
+        service = "rule-store/normen-api"
+        port    = 8443
+        podLabels = {
+          "app.kubernetes.io/name"     = "normen-api"
+          "app.kubernetes.io/instance" = "normen"
+        }
+        streams           = [local.normen_connect_cfg.stream]
+        workloadNamespace = local.normen_connect_cfg.werkbankNamespace
+        audience          = coalesce(try(local.normen_connect_cfg.audience, null), "nexus-normen-api")
+      }
+    ]
+  } : {}
+
+  # Optional core block (SPEC.md 4.11, 5, 6.10, Issues #13, #49, #120, #153): emitted only when spec.core is declared.
   # workspace-controller queries core.metricsQuery directly with ?query=..., so /api/v1/query is appended to metrics_query_url.
   installation_core = var.core == null ? {} : {
     core = merge({
@@ -321,7 +341,7 @@ locals {
       spiffeTrustBundleConfigMap = var.spiffe_bundle_configmap
       metricsQuery               = "${trimsuffix(var.metrics_query_url, "/")}/api/v1/query"
       usageKinds                 = var.core.usageKinds
-    }, local.installation_core_adapters, local.installation_core_scheduler_runtime, local.installation_core_schedulers)
+    }, local.installation_core_adapters, local.installation_core_scheduler_runtime, local.installation_core_schedulers, local.installation_core_host_services)
   }
 
   # Optional monthly epic budget enforcement switch (SPEC.md 6.12, workspace layer SPEC.md 9.8, nexus-workspaces#137).

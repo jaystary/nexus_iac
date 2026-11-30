@@ -153,7 +153,7 @@ locals {
   layer_supports_schema_pg_rds     = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
   layer_supports_adapter_pgbouncer = contains(try(keys(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties), []), "usePgBouncer") || contains(try(keys(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties), []), "pgbouncer")
   layer_supports_host_services     = contains(try(keys(jsondecode(file("${path.module}/../installation/schema/installation.schema.json")).properties.installation.properties.core.properties), []), "hostServices")
-  installation_emits_host_services = can(regex("hostServices", file("${path.module}/../installation/main.tf")))
+  installation_emits_host_services = can(regex("installation_core_host_services", file("${path.module}/../installation/main.tf"))) && can(regex("rule-store/normen-api", file("${path.module}/../installation/main.tf")))
   enterprise_rds_adapter           = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
   enterprise_rds_ready             = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.ready, false)
   enterprise_rds_use_pgbouncer     = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.usePgBouncer, false)
@@ -289,13 +289,6 @@ data "aws_ecr_image" "normen_intake" {
   image_tag       = local.spec.components.normen.images.intake.tag
 }
 
-data "kubernetes_resources" "normen_stream_ns" {
-  count          = local.normen_ready ? 1 : 0
-  api_version    = "v1"
-  kind           = "Namespace"
-  field_selector = "metadata.name=stream-${local.spec.components.normen.stream}"
-}
-
 data "kubernetes_resources" "normen_jwks_cm" {
   count          = local.normen_ready ? 1 : 0
   api_version    = "v1"
@@ -326,6 +319,38 @@ data "kubernetes_resources" "normen_corpus_pvc" {
   kind           = "PersistentVolumeClaim"
   namespace      = "rule-store"
   field_selector = "metadata.name=${local.spec.components.normen.seed.corpusPvc}"
+}
+
+data "kubernetes_resources" "normen_intake_corpus_pvc" {
+  count          = local.normen_ready && try(local.spec.components.normen.intake.enabled, false) && try(local.spec.components.normen.intake.corpusPvc, null) != null ? 1 : 0
+  api_version    = "v1"
+  kind           = "PersistentVolumeClaim"
+  namespace      = "rule-store"
+  field_selector = "metadata.name=${local.spec.components.normen.intake.corpusPvc}"
+}
+
+data "kubernetes_resources" "normen_governance_corpus_pvc" {
+  count          = local.normen_ready && try(local.spec.components.normen.governance.enabled, false) && try(local.spec.components.normen.governance.corpusPvc, null) != null ? 1 : 0
+  api_version    = "v1"
+  kind           = "PersistentVolumeClaim"
+  namespace      = "rule-store"
+  field_selector = "metadata.name=${local.spec.components.normen.governance.corpusPvc}"
+}
+
+data "kubernetes_resources" "normen_governance_state_pvc" {
+  count          = local.normen_ready && try(local.spec.components.normen.governance.enabled, false) && try(local.spec.components.normen.governance.statePvc, null) != null ? 1 : 0
+  api_version    = "v1"
+  kind           = "PersistentVolumeClaim"
+  namespace      = "rule-store"
+  field_selector = "metadata.name=${local.spec.components.normen.governance.statePvc}"
+}
+
+data "kubernetes_resources" "normen_ast_trust_cm" {
+  count          = local.normen_ready && try(local.spec.components.normen.governance.enabled, false) ? 1 : 0
+  api_version    = "v1"
+  kind           = "ConfigMap"
+  namespace      = "rule-store"
+  field_selector = "metadata.name=${coalesce(try(local.spec.components.normen.governance.intakeAstTrustKeyConfigMapName, null), "normen-intake-ast-trust-key")}"
 }
 
 data "kubernetes_resources" "zertifikat" {
@@ -689,11 +714,7 @@ resource "helm_release" "host" {
     }
     precondition {
       condition     = !local.normen_ready || (local.layer_supports_host_services && local.installation_emits_host_services)
-      error_message = "spec.components.normen.ready is true, but the pinned workspace layer + infra/installation do not yet wire core.hostServices (vCluster workspace/normen-api DNS) and D19 stream-<stream>-kernel audience exchange."
-    }
-    precondition {
-      condition     = !local.normen_ready || length(try(data.kubernetes_resources.normen_stream_ns[0].objects, [])) == 1
-      error_message = "spec.components.normen.ready is true, but target Stream namespace stream-<stream> does not exist yet; reconcile Application/installation and the Stream before enabling normen."
+      error_message = "spec.components.normen.ready is true, but the pinned workspace layer + infra/installation do not yet wire core.hostServices (vCluster workspace/normen-api DNS) and D19 stream-<stream>-host-normen-api audience exchange."
     }
     precondition {
       condition     = !local.normen_ready || contains(keys(try(data.kubernetes_resources.normen_jwks_cm[0].objects[0].data, {})), coalesce(try(local.spec.components.normen.jwksConfigMapKey, null), "jwks.json"))
@@ -710,6 +731,22 @@ resource "helm_release" "host" {
     precondition {
       condition     = !(local.normen_ready && try(local.spec.components.normen.seed.enabled, false) && try(local.spec.components.normen.seed.corpusPvc, null) != null) || length(try(data.kubernetes_resources.normen_corpus_pvc[0].objects, [])) == 1
       error_message = "spec.components.normen.seed.corpusPvc is set, but PersistentVolumeClaim rule-store/<corpusPvc> is missing; stage the signed corpus PVC before enabling normen-seed."
+    }
+    precondition {
+      condition     = !(local.normen_ready && try(local.spec.components.normen.intake.enabled, false) && try(local.spec.components.normen.intake.corpusPvc, null) != null) || length(try(data.kubernetes_resources.normen_intake_corpus_pvc[0].objects, [])) == 1
+      error_message = "spec.components.normen.intake.corpusPvc is set, but PersistentVolumeClaim rule-store/<intake.corpusPvc> is missing."
+    }
+    precondition {
+      condition     = !(local.normen_ready && try(local.spec.components.normen.governance.enabled, false) && try(local.spec.components.normen.governance.corpusPvc, null) != null) || length(try(data.kubernetes_resources.normen_governance_corpus_pvc[0].objects, [])) == 1
+      error_message = "spec.components.normen.governance.corpusPvc is set, but PersistentVolumeClaim rule-store/<governance.corpusPvc> is missing."
+    }
+    precondition {
+      condition     = !(local.normen_ready && try(local.spec.components.normen.governance.enabled, false)) || length(try(data.kubernetes_resources.normen_governance_state_pvc[0].objects, [])) == 1
+      error_message = "spec.components.normen.governance.enabled is true, but durable PersistentVolumeClaim rule-store/<statePvc> is missing; stage the governance state PVC first."
+    }
+    precondition {
+      condition     = !(local.normen_ready && try(local.spec.components.normen.governance.enabled, false)) || contains(keys(try(data.kubernetes_resources.normen_ast_trust_cm[0].objects[0].data, {})), "ast-trust-key.json")
+      error_message = "spec.components.normen.governance.enabled is true, but ConfigMap rule-store/<intakeAstTrustKeyConfigMapName> or its ast-trust-key.json entry is missing."
     }
     precondition {
       condition     = !local.kernel_ready || local.spec.typ != "prod" || local.kernel_supports_trust_keys
@@ -962,7 +999,7 @@ resource "terraform_data" "karpenter_drain" {
       while IFS= read -r ns || [ -n "$ns" ]; do
         case "$ns" in
           adapter-*|scheduler-*) k -n "$ns" delete deployments.apps --all --ignore-not-found --wait=true --timeout=300s ;;
-          rule-store) k -n "$ns" delete deployment.apps normen-api --ignore-not-found --wait=true --timeout=300s ;;
+          rule-store) k -n "$ns" delete deployment.apps normen-api normen-intake --ignore-not-found --wait=true --timeout=300s ;;
         esac
       done <"$tmp/namespaces"
       gw_crd=$(k get crd gateways.gateway.networking.k8s.io --ignore-not-found -o name)

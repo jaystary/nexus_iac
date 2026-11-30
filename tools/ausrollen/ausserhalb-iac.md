@@ -4261,14 +4261,14 @@ A proxy that crash-looped before step 2a (step 6 run first, or a Stream that dec
 
 **7. Verify member, outsider, and application login end-to-end (`tools/ausrollen/person_check.py`, Issue #111)** *(unverified: not yet run live on this script version)*. Needs the people path of Issue #5 (`svc/entry` and `svc/keycloak` port-forwards, combined CA bundle of `entry-ca` and `<installation>-ca.pem`); for headless verification without `/etc/hosts` edits, render a temporary copy of `tools/ausrollen/person_check_app.yaml` with `<registry>` replaced by the installation's registry base (`cd infra/cell && INSTALLATION=<installation> terragrunt output -raw registry`) and run `tools/ausrollen/person_check.py` with `--app-domain <appDomain> --app-path / --app-roles admin --apply <filled-copy>` as shown in A6.6 step 3. Expected: `ok member/app-request` (`200`), `ok member/app-no-token` (`0 hits`), `ok outsider/app-callback` (`403` and no `__Host-ws_app` session cookie), `ok outsider/app-request` (`302`), and `ok all steps` (exit 0). When finished testing with `--apply`, clean up the synthetic `web/echo` workload inside the Stream's virtual API (`kubectl --kubeconfig <stream-kubeconfig> delete namespace web`).
 
-**Fixed fault:** with the layer at `e9a60f4`, `apps-login` did not start on an installation whose identity service has its own CA, as every installation of this repository has (`infra/installation` sets `identity.certificateAuthority`), because the CA was mounted inside a read-only mount; it is fixed from layer commit `7495077` on (current pin `b92c3d35` in `infra/installation/schema/PIN.json`), so an installation at `e9a60f4` first raises the layer ("Raising the workspace layer on a standing installation") before this step.
+**Fixed fault:** with the layer at `e9a60f4`, `apps-login` did not start on an installation whose identity service has its own CA, as every installation of this repository has (`infra/installation` sets `identity.certificateAuthority`), because the CA was mounted inside a read-only mount; it is fixed from layer commit `7495077` on (current pin `16031f27` in `infra/installation/schema/PIN.json`), so an installation at `e9a60f4` first raises the layer ("Raising the workspace layer on a standing installation") before this step.
 
 **Standing-installation upgrade notes (Stage-2 N11c subject HMAC keyring + host chart `0.1.45`):**
 - **Host chart `0.1.45` (`core/kern-subject-hmac-keys` for N11c `secrets.subjectHmacKeys`):** on every standing installation declaring `spec.core`, apply `infra/external-secrets` **before** `infra/cell-addons` so `fabrik/<factory>/<installation>/core/kern-subject-hmac-keys` (KMS-encrypted write-only `AssertionKeyring` JSON) and `DecryptKernSubjectHmacKeys` exist before `ExternalSecret/core/kern-subject-hmac-keys` and `Application/kernel` mount `secrets.subjectHmacKeys: kern-subject-hmac-keys` (`/var/run/nexus/subject-hmac/keys.json`); this updates `checksum/input`, rolls `Deployment/core/nexus-kernel-node`, and requires a refreshed step-4d `valuesObject` export for `bind` check 9 (unlocking capabilities with person-answered asks such as `zeit`).
 
-**Standing-installation upgrade notes (Stage-2 layer pin `b92c3d35` + optional `spec.components.normen` + host chart `0.1.47`, Issues `#152`, `#153`):**
-- **Layer pin `b92c3d35` (`charts/installation 0.1.6-b92c3d3` + `workspace-controller:0.1.6-b92c3d3`, host chart `0.1.47`):** raises the pinned `nexus-workspaces` schema to `b92c3d357e09b39c94d43cd9a82729623f787444` (`installation.connect.components[]` component discovery on Connect Portal; zero drift when `spec.components.normen` is omitted), includes AWS RDS PG18 `rds_superuser` in `rule-store-catalog-audit`'s `declared_admins` (`#152`), and adds optional `spec.components.normen` deployment of `spiegel/nexus-normen/charts/normen` (`normen-api` + optional `normen-seed` Job) into namespace `rule-store`, `ConfigMap/rule-store/normen-werkbank-module` (`werkbank-values-snippet.yaml`), and transitional `NetworkPolicy/stream-<stream>/allow-werkbank-to-normen-api`.
-  1. **Prerequisites:** complete `spec.core.ruleStore.ready: true` and PgBouncer Pass 2 (`rueck.pgbouncerRuleStoreCa` populated), ensure the target Stream namespace `stream-<stream>` is already reconciled, and ensure the pinned workspace layer + `infra/installation/main.tf` wire `installation.core.hostServices` (mapping `rule-store/normen-api` to `workspace/normen-api` inside the Stream vCluster, because `fallbackHostCluster: false` blocks `*.svc.cluster.local`) alongside single-audience RFC 8693 exchange on `stream-<stream>-kernel` (`infra/cell-addons/host.tf` refuses `ready: true` outright until both schema support and `infra/installation/main.tf` `hostServices` wiring are in place).
+**Standing-installation upgrade notes (Stage-2 layer pin `16031f27` + optional `spec.components.normen` Part A/B + host chart `0.1.48`, Issues `#152`, `#153`, `#154`):**
+- **Layer pin `16031f27` (`charts/installation 0.1.6-16031f2`, `charts/boundary 0.1.1-16031f2`, `workspace-controller:0.1.6-16031f2`, host chart `0.1.48`):** raises the pinned `nexus-workspaces` schema and boundary contract to `16031f2702d33f04348ec55f5250e9a9a98ee9bc` (adding `installation.core.hostServices[]` Stream-to-host Service replication, native `charts/boundary` `allow-workload-to-host-services[-<ns>]` egress NetworkPolicy retiring the transitional host-chart `allow-werkbank-to-normen-api`, and Option A dedicated D19 single-audience Keycloak exchange clients `stream-<stream>-host-<alias>` bound to `host-exchange-<alias>` ServiceAccounts alongside Connect Portal `installation.connect.components[]`; zero drift when `spec.components.normen` is omitted), includes AWS RDS PG18 `rds_superuser` in `rule-store-catalog-audit`'s `declared_admins` (`#152`), deploys optional `spec.components.normen` Part A (`normen-api` + optional `normen-seed` Job + `ConfigMap/rule-store/normen-werkbank-module` targeting `charts/werkbank >= 0.2.5`, `#153`), and adds optional `spec.typ: bau`-only Part B zero-egress `normen-intake` (`/normen-uploads/{ticket}` `<= 50 MiB` on `Gateway/entry` over SPIFFE TLS + `egressDeny: all`) and live `regelwerk-pflege` governance (`#154`, with receiving Forgejo `:8444` ingress owned by `infra/zentrale` `normenForgejoEnabled: true`).
+  1. **Prerequisites:** complete `spec.core.ruleStore.ready: true` and PgBouncer Pass 2 (`rueck.pgbouncerRuleStoreCa` populated), raise the workspace layer to `16031f27` (`workspace-controller:0.1.6-16031f2` + `charts/installation:0.1.6-16031f2` + `charts/boundary:0.1.1-16031f2`), and ensure the target Stream declaration in Forgejo sets `usesKernel: true` and does **not** use `pushBroker` (otherwise `charts/boundary` emits no `allow-workload-to-host-services-<ns>` egress policy and `workspace-controller` rejects the `hostServices` entry; `host.tf` verifies `installation.core.hostServices` schema + `infra/installation/main.tf` wiring before admitting `ready: true`).
   2. **ECR repositories, Keycloak audience client, and artifact push:** add `spec.components.normen` with `ready: false` and an explicit `werkbankNamespace` to `infra/installationen/<installation>.yaml`, apply `infra/cell` (creating immutable `spiegel/nexus-normen/{charts/normen,normen-api,normen-intake}`) and `infra/zentrale/keycloak` (creating the `BEARER-ONLY` client for `spec.components.normen.audience`), then build/package and push the digest-pinned artifacts to ECR and record the returned `@sha256:...` digests in `infra/installationen/<installation>.yaml`:
      ```sh
      REG=$(cd infra/cell && INSTALLATION="$I" terragrunt output -raw registry)
@@ -4278,14 +4278,14 @@ A proxy that crash-looped before step 2a (step 6 run first, or a Stream that dec
      # Package and push charts/normen from the pinned nexus-normen checkout ($NORMEN_DIR):
      helm package "$NORMEN_DIR/charts/normen" --version "$CHART_VER" -d /tmp/normen-pkg
      helm push "/tmp/normen-pkg/normen-${CHART_VER}.tgz" "oci://${REG}/spiegel/nexus-normen/charts"
-     # Build and push linux/arm64 normen-api (and normen-intake when seed.enabled: true):
+     # Build and push linux/arm64 normen-api (and normen-intake when seed.enabled or intake.enabled):
      docker buildx build --platform linux/arm64 -f "$NORMEN_DIR/containers/normen-api/Containerfile" \
        -t "${REG}/spiegel/nexus-normen/normen-api:${IMG_TAG}" --push "$NORMEN_DIR"
      docker buildx build --platform linux/arm64 -f "$NORMEN_DIR/containers/normen-intake/Containerfile" \
        -t "${REG}/spiegel/nexus-normen/normen-intake:${IMG_TAG}" --push "$NORMEN_DIR"
      ```
-  3. **Pass 1 (`ready: false`):** apply `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"` so `Application/host` emits `ConfigMap/rule-store/normen-werkbank-module` only (`infra/installation` omits `installation.connect.components[]` while `ready: false` so Connect Portal shows no dead link).
-  4. **Stage read-only JWKS and (when `seed.enabled: true`) seed inputs in namespace `rule-store`:** `normen-api` has zero egress to Keycloak, and OpenTofu intentionally never reads private signing Secrets into state (`host.tf` verifies only public ConfigMaps/PVCs and `Namespace/stream-<stream>`).
+  3. **Pass 1 (`ready: false`):** apply `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"` so `Application/host` emits `ConfigMap/rule-store/normen-werkbank-module` only (`infra/installation` omits `installation.core.hostServices[]` and `installation.connect.components[]` while `ready: false` so Connect Portal shows no dead link).
+  4. **Stage read-only JWKS and (when `seed.enabled: true`) Part A seed inputs in namespace `rule-store`:** `normen-api` has zero egress to Keycloak, and OpenTofu intentionally never reads private signing Secrets or large ConfigMaps (`corpusConfigMap`, `nutzungBaselineConfigMapName`) into state (`host.tf` verifies only small public ConfigMaps and configured PVCs).
      - **Stage (and rotate) Keycloak OIDC JWKS (`ConfigMap/rule-store/normen-keycloak-jwks`):** open the standard Keycloak port-forward (`kubectl --context "$I" -n zentrale port-forward svc/keycloak 18443:8443`), fetch the realm's public JWKS over verified TLS (`CA` = `<installation>-ca.pem`, `REALM` = `spec.identity.realm`), and apply the ConfigMap. **On every Keycloak realm signing key rotation**, re-run these two commands and restart `deploy/normen-api`:
        ```sh
        curl -fsS --cacert "$CA" --resolve keycloak.zentrale.svc.cluster.local:18443:127.0.0.1 \
@@ -4314,29 +4314,126 @@ A proxy that crash-looped before step 2a (step 6 run first, or a Stream that dec
        kubectl --context "$I" -n rule-store create secret generic normen-seed-witness-key \
          --from-file=key="$WITNESS_PRIVKEY_HEX_FILE"
        ```
-  5. **Pass 2 (`ready: true`), Connect Portal, and Werkbank upgrade:** flip `spec.components.normen.ready: true` and apply `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"` so `Application/normen` deploys `normen-api` (`allowedAzp: [stream-<stream>-kernel]`, SPIFFE TLS 1.3 mTLS) and `NetworkPolicy/stream-<stream>/allow-werkbank-to-normen-api`, wait for `Application/normen` `Synced/Healthy`, apply `TG_FILTER=./infra/installation make ausrollen INSTALLATION="$I"` and merge the Class-3 `installation.yaml` PR publishing `installation.connect.components[]`, then upgrade the Stream's Werkbank (`charts/werkbank >= 0.2.4`) with `werkbank-values-snippet.yaml` from `ConfigMap/rule-store/normen-werkbank-module`.
-  6. **Decommission (removing `spec.components.normen` — always run BEFORE deleting the target Stream while the transitional host `NetworkPolicy` exists):** because `Application/host` and `Application/normen` sync with `Prune=false` and permanent Argo CD (`rechte.json`) has no `delete` verb on Deployments, Services, PodDisruptionBudgets, or ConfigMaps, do **not** attach `resources-finalizer.argocd.argoproj.io` on permanent installations (cascade deletion would hang). Remove the component in this exact order:
+  5. **Part A Pass 2 (`ready: true`), Connect Portal, Option A `hostServices`, and Werkbank upgrade:** flip `spec.components.normen.ready: true` and apply `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"` so `Application/normen` deploys `normen-api` (`allowedAzp: [stream-<stream>-host-normen-api]`, SPIFFE TLS 1.3 mTLS), wait for `Application/normen` `Synced/Healthy`, apply `TG_FILTER=./infra/installation make ausrollen INSTALLATION="$I"` and merge the Class-3 `installation.yaml` PR publishing `installation.core.hostServices[]` (reconciling `workspace/normen-api`, `allow-workload-to-host-services-<werkbankNamespace>`, and Keycloak `stream-<stream>-host-normen-api`) and `installation.connect.components[]`, wait for `Application/stream-<stream>` `Synced/Healthy`, then upgrade the Stream's Werkbank (`charts/werkbank >= 0.2.5`) with `werkbank-values-snippet.yaml` from `ConfigMap/rule-store/normen-werkbank-module`.
+  6. **Optional Part B staging (`spec.typ: bau` only, Issues `#154` — zero-egress `normen-intake` + live `regelwerk-pflege` governance):** because AWS EBS `gp3` PVCs are `ReadWriteOnce`, every active pod (`normen-seed`, `normen-api`, `normen-intake`) MUST use a distinct corpus PVC (or a `ConfigMap`), and `governance.statePvc` MUST be a separate durable PVC. Stage the PVCs, two public ConfigMaps, and six private Secrets in namespace `rule-store` inside a `umask 077` temporary directory removed on exit (plain `kubectl create secret generic` — never `kubectl apply`):
+     ```sh
+     # 1. Create durable governance state PVC and disjoint corpus PVCs (using StorageClass gp3-wegwerf on throw-away bau or gp3-retain):
+     SC="gp3-wegwerf" # or gp3-retain on permanent installations
+     for pvc in normen-governance-state-pvc normen-gov-corpus-pvc normen-intake-corpus-pvc; do
+       kubectl --context "$I" -n rule-store apply -f - <<EOF
+     apiVersion: v1
+     kind: PersistentVolumeClaim
+     metadata:
+       name: ${pvc}
+     spec:
+       accessModes: [ReadWriteOnce]
+       storageClassName: ${SC}
+       resources:
+         requests:
+           storage: 1Gi
+     EOF
+     done
+     # Populate normen-gov-corpus-pvc (and normen-intake-corpus-pvc when intake.corpusPvc is set) with the verified regelwerke/ + herkunft/ tree via a short-lived Pod before enabling Part B.
+
+     # 2. Generate the 5 cryptographic Secrets (mode 0600, umask 077) + matching public AST trust-key ConfigMap:
+     (
+       umask 077
+       TMP=$(mktemp -d)
+       trap 'rm -rf "$TMP"' EXIT
+       openssl rand -hex 32 | tr -d '\n' > "$TMP/ticket.hex"
+       openssl rand -hex 32 | tr -d '\n' > "$TMP/principal-hmac.hex"
+       openssl rand -hex 32 | tr -d '\n' > "$TMP/signer-master.hex"
+       openssl rand -hex 32 | tr -d '\n' > "$TMP/hold4-confirm.hex"
+       # Ed25519 software AST signing keypair (32-byte raw private seed hex + public trust-key JSON for astSignerKeyId):
+       python3 - "$TMP" "${AST_KEY_ID:-bau-sw-ast-extractor-v1}" <<'PY'
+     import json, pathlib, subprocess, sys
+     d, kid = pathlib.Path(sys.argv[1]), sys.argv[2]
+     pem = d / "ast.pem"
+     subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(pem)], check=True)
+     priv_der = subprocess.check_output(["openssl", "pkey", "-in", str(pem), "-outform", "DER"])
+     pub_der = subprocess.check_output(["openssl", "pkey", "-in", str(pem), "-pubout", "-outform", "DER"])
+     (d / "ast-priv.hex").write_text(priv_der[-32:].hex(), encoding="utf-8")
+     (d / "ast-trust-key.json").write_text(
+         json.dumps({"key_id": kid, "algorithm": "ed25519", "public_key_hex": pub_der[-32:].hex()}, indent=2) + "\n",
+         encoding="utf-8",
+     )
+     PY
+       kubectl --context "$I" -n rule-store create secret generic normen-intake-ticket-key --from-file=key="$TMP/ticket.hex"
+       kubectl --context "$I" -n rule-store create secret generic normen-intake-ast-key --from-file=key="$TMP/ast-priv.hex"
+       kubectl --context "$I" -n rule-store create secret generic normen-principal-hmac-key --from-file=key="$TMP/principal-hmac.hex"
+       kubectl --context "$I" -n rule-store create secret generic normen-signer-master-key --from-file=key="$TMP/signer-master.hex"
+       kubectl --context "$I" -n rule-store create secret generic normen-hold4-confirm-key --from-file=key="$TMP/hold4-confirm.hex"
+       kubectl --context "$I" -n rule-store create configmap normen-intake-ast-trust-key \
+         --from-file=ast-trust-key.json="$TMP/ast-trust-key.json" --dry-run=client -o yaml \
+         | kubectl --context "$I" apply -f -
+     )
+
+     # 3. Stage the public Nutzung baseline ConfigMap (nutzung.json — required by charts/normen; host.tf deliberately omits
+     #    it so large payloads never enter OpenTofu state, so a missing ConfigMap leaves deploy/normen-api in ContainerCreating):
+     kubectl --context "$I" -n rule-store create configmap normen-nutzung-baseline \
+       --from-file=nutzung.json="$NUTZUNG_BASELINE_JSON" --dry-run=client -o yaml \
+       | kubectl --context "$I" apply -f -
+
+     # 4. When governance.forgejo.enabled: true, create a non-admin technical account as a repository WRITE COLLABORATOR
+     #    (NEVER a member of team `deklaration`, which is the main-branch merge whitelist!) and mint a scoped write:repository
+     #    token using the exact deploy/forgejo CLI invocation of infra/forgejo-bau/bootstrap.py:
+     (
+       umask 077
+       TMP=$(mktemp -d)
+       trap 'rm -rf "$TMP"' EXIT
+       # Create non-admin user (ignore exit if already present; verify is_admin=false before proceeding):
+       kubectl --context "$I" -n zentrale exec deploy/forgejo -c forgejo -- \
+         /app/gitea/forgejo-cli --config /etc/forgejo/app.ini admin user create \
+           --username normen-governance-bot --email normen-governance-bot@local.invalid \
+           --random-password --must-change-password=false || true
+       # Grant write collaborator permission on $DECL_REPO (with Forgejo port-forward on 127.0.0.1:8444, $CA = forgejo CA,
+       # $ADMIN_TOKEN = admin token from Forgejo bootstrap) — NOT team `deklaration`, so main branch protection blocks merge:
+       curl -fsS --cacert "$CA" --resolve forgejo.zentrale.svc.cluster.local:8444:127.0.0.1 \
+         -X PUT -H "Authorization: token ${ADMIN_TOKEN}" -H "Content-Type: application/json" \
+         -d '{"permission":"write"}' \
+         "https://forgejo.zentrale.svc.cluster.local:8444/api/v1/repos/${DECL_REPO}/collaborators/normen-governance-bot"
+       # Mint scoped write:repository token (zero admin, zero merge bypass):
+       kubectl --context "$I" -n zentrale exec deploy/forgejo -c forgejo -- \
+         /app/gitea/forgejo-cli --config /etc/forgejo/app.ini admin user generate-access-token \
+           --username normen-governance-bot --token-name "normen-pr-bot-$(date +%Y%m%d%H%M%S)" \
+           --scopes "write:repository" --raw | tr -d '\r\n' > "$TMP/forgejo-token"
+       kubectl --context "$I" -n rule-store create secret generic normen-forgejo-token \
+         --from-file=token="$TMP/forgejo-token"
+     )
+     ```
+     Set `spec.components.normen.replicas: 1`, `intake: {enabled: true, maxRequestBytes: 52428800, corpusPvc: normen-intake-corpus-pvc}`, and `governance: {enabled: true, statePvc: normen-governance-state-pvc, corpusPvc: normen-gov-corpus-pvc, apiMemoryLimit: 1Gi, forgejo: {enabled: true}}` in `infra/installationen/<installation>.yaml`, then apply `infra/zentrale/wurzel` **first** (so `NetworkPolicy/zentrale/zentrale-grundlage-forgejo` admits `rule-store/normen-api` on TCP `8444` via `normenForgejoEnabled: true`), then apply `infra/cell-addons` and sync `Application/host`, verify `Application/normen` `Synced/Healthy` and `HTTPRoute/agentgateway-system/entry-apps-normen-uploads-<stream>` `Accepted=True ResolvedRefs=True`, and re-upgrade the Stream's Werkbank with the refreshed `ConfigMap/rule-store/normen-werkbank-module` (`allowedMethods: [GET, POST, PUT]`, `runs.read`, `holds.sign`, `intake.write`). **Live Part B verification checklist:** (a) from inside `deploy/normen-intake`, verify outbound TCP/HTTPS, DNS (`kube-dns:53`), PgBouncer (`:6432`), and Forgejo (`:8444`) all fail closed (`CiliumNetworkPolicy/normen-intake-zero-egress`); (b) through `Gateway/entry`, confirm `POST /normen-uploads/<ticket>` `> 10 MiB` (`<= 50 MiB`) succeeds while `POST /uploads/<ticket>` `10 MiB + 1` and `apps-login` `10 MiB + 1` fail `413` and `GET /normen-uploads/x` fails `403`.
+  7. **Decommission (removing `spec.components.normen` Part A and/or Part B):** because `Application/host` and `Application/normen` sync with `Prune=false` and permanent Argo CD (`rechte.json`) has no `delete` verb on Deployments, Services, PodDisruptionBudgets, or ConfigMaps, do **not** attach `resources-finalizer.argocd.argoproj.io` on permanent installations (cascade deletion would hang). Remove the component in this exact order:
      ```sh
      # 1. Remove the normen module block from the Stream's Werkbank release values and upgrade Werkbank.
      # 2. Remove spec.components.normen from infra/installationen/<installation>.yaml, then re-apply
-     #    (host stops managing Application/normen and prunes NetworkPolicy/allow-werkbank-to-normen-api):
+     #    (removes installation.core.hostServices[] / Connect Portal card, closes Forgejo ingress in zentrale,
+     #    and prunes Prune=true host policies/routes/ReferenceGrant/CNPs):
      TG_FILTER=./infra/installation make ausrollen INSTALLATION="$I" KEYCLOAK_PROXY="http://127.0.0.1:${PROXY_PORT}"
-     #    (merge the Class-3 installation.yaml PR removing the Connect Portal component card)
+     #    (merge the Class-3 installation.yaml PR removing hostServices[] and the Connect Portal component card)
+     TG_FILTER=./infra/zentrale/wurzel make ausrollen INSTALLATION="$I"
      TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"
      TG_FILTER=./infra/zentrale/keycloak make ausrollen INSTALLATION="$I" KEYCLOAK_PROXY="http://127.0.0.1:${PROXY_PORT}"
-     # 3. Delete Application/normen (non-cascading on permanent installations), then delete every child object by name:
+     # 3. Delete Application/normen (non-cascading on permanent installations), then delete every leftover Part A + Part B object by name:
      kubectl --context "$I" -n argocd delete application normen --wait=true --timeout=120s --ignore-not-found
      kubectl --context "$I" -n rule-store delete --ignore-not-found \
-       deploy/normen-api svc/normen-api pdb/normen-api job/normen-seed \
-       cm/normen-spiffe-helper cm/normen-werkbank-module \
-       sa/normen-api sa/normen-seed \
-       networkpolicy/normen-api networkpolicy/normen-seed
-     kubectl --context "$I" delete clusterspiffeid/normen-normen-api --ignore-not-found
-     kubectl --context "$I" -n rule-store get pods -l 'app.kubernetes.io/name in (normen-api,normen-seed)'
-     # 4. Delete hand-staged ConfigMaps and signing Secrets in rule-store:
-     kubectl --context "$I" -n rule-store delete configmap normen-keycloak-jwks normen-writer-trust-keys --ignore-not-found
-     kubectl --context "$I" -n rule-store delete secret normen-seed-release-key normen-seed-witness-key normen-seed-scope-key --ignore-not-found
-     #    (also delete any hand-staged corpusConfigMap/corpusPvc and witnessAttestationsConfigMapName)
+       deploy/normen-api deploy/normen-intake svc/normen-api svc/normen-intake pdb/normen-api job/normen-seed \
+       cm/normen-spiffe-helper cm/normen-werkbank-module cm/normen-forgejo-ca \
+       sa/normen-api sa/normen-seed sa/normen-intake \
+       networkpolicy/normen-api networkpolicy/normen-seed networkpolicy/normen-intake-zero-egress
+     kubectl --context "$I" delete --ignore-not-found \
+       clusterspiffeid/normen-normen-api clusterspiffeid/rule-store-normen-intake
+     kubectl --context "$I" -n rule-store get pods -l 'app.kubernetes.io/name in (normen-api,normen-seed,normen-intake)'
+     # 4. Delete hand-staged Part A + Part B ConfigMaps, signing/Forgejo Secrets, and PVCs (to avoid leaking EBS volumes):
+     kubectl --context "$I" -n rule-store delete configmap --ignore-not-found \
+       normen-keycloak-jwks normen-writer-trust-keys normen-intake-ast-trust-key normen-nutzung-baseline
+     kubectl --context "$I" -n rule-store delete secret --ignore-not-found \
+       normen-seed-release-key normen-seed-witness-key normen-seed-scope-key \
+       normen-intake-ticket-key normen-intake-ast-key normen-principal-hmac-key \
+       normen-signer-master-key normen-hold4-confirm-key normen-forgejo-token
+     kubectl --context "$I" -n rule-store delete pvc --ignore-not-found \
+       normen-governance-state-pvc normen-gov-corpus-pvc normen-intake-corpus-pvc normen-corpus-pvc
+     #    (also delete any custom witnessAttestationsConfigMapName / corpusConfigMap, and delete the normen-governance-bot
+     #    Forgejo user via DELETE /api/v1/admin/users/normen-governance-bot to revoke all tokens cleanly)
      ```
 
 **Standing-installation upgrade notes (Stage-2 layer pin `309f68ff` + host chart `0.1.46`):**

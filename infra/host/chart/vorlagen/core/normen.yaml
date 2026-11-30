@@ -109,6 +109,101 @@
 {{- if and $seedEnabled (not $seedLocalWitness) (empty $witnessAttCm) }}
 {{- fail "spec.components.normen.seed.enabled: true without seed.allowLocalWitness requires seed.witnessAttestationsConfigMapName" }}
 {{- end }}
+{{- /* Optional Part B zero-egress normen-intake & live regelwerk-pflege governance (Issue #154). */ -}}
+{{- $intake := $normen.intake | default dict }}
+{{- $intakeEnabled := eq (dig "enabled" false $intake) true }}
+{{- $intakeCtrlPort := int (dig "controlPort" 8444 $intake) }}
+{{- $intakeUploadPort := int (dig "uploadPort" 8445 $intake) }}
+{{- $intakeMaxBytes := int (dig "maxRequestBytes" 52428800 $intake) }}
+{{- $intakeCorpusCm := dig "corpusConfigMap" "" $intake }}
+{{- $intakeCorpusPvc := dig "corpusPvc" "" $intake }}
+{{- if and (not (empty $intakeCorpusCm)) (not (empty $intakeCorpusPvc)) }}
+{{- fail "spec.components.normen.intake.corpusConfigMap and intake.corpusPvc are mutually exclusive" }}
+{{- end }}
+{{- $gov := $normen.governance | default dict }}
+{{- $govEnabled := eq (dig "enabled" false $gov) true }}
+{{- if $intakeEnabled }}
+{{- if ne $typ "bau" }}
+{{- fail (printf "spec.components.normen.intake.enabled: true is currently restricted to spec.typ: bau (got %q)" $typ) }}
+{{- end }}
+{{- if not $govEnabled }}
+{{- fail "spec.components.normen.intake.enabled: true requires spec.components.normen.governance.enabled: true (only governance mode wires ticket issuance in normen-api)" }}
+{{- end }}
+{{- if empty $intakeDigest }}
+{{- fail "spec.components.normen.intake.enabled: true requires spec.components.normen.images.intake" }}
+{{- end }}
+{{- if empty (dig "eintritt" "domain" "" .Values.spec) }}
+{{- fail "spec.components.normen.intake.enabled: true requires spec.eintritt.domain" }}
+{{- end }}
+{{- if empty (dig "eintritt" "appDomain" "" .Values.spec) }}
+{{- fail "spec.components.normen.intake.enabled: true requires spec.eintritt.appDomain" }}
+{{- end }}
+{{- if or (lt $intakeCtrlPort 1024) (gt $intakeCtrlPort 65535) (lt $intakeUploadPort 1024) (gt $intakeUploadPort 65535) (eq $intakeCtrlPort $intakeUploadPort) (eq $intakeCtrlPort 8081) (eq $intakeUploadPort 8081) }}
+{{- fail (printf "spec.components.normen.intake ports controlPort=%d uploadPort=%d must be distinct 1024..=65535 and != 8081" $intakeCtrlPort $intakeUploadPort) }}
+{{- end }}
+{{- if or (lt $intakeMaxBytes 1) (gt $intakeMaxBytes 52428800) }}
+{{- fail (printf "spec.components.normen.intake.maxRequestBytes (%d) must be in 1..=52428800 (<= 50 MiB)" $intakeMaxBytes) }}
+{{- end }}
+{{- end }}
+{{- $govCorpusCm := dig "corpusConfigMap" "" $gov }}
+{{- $govCorpusPvc := dig "corpusPvc" "" $gov }}
+{{- if and (not (empty $govCorpusCm)) (not (empty $govCorpusPvc)) }}
+{{- fail "spec.components.normen.governance.corpusConfigMap and governance.corpusPvc are mutually exclusive" }}
+{{- end }}
+{{- /* Prevent EBS ReadWriteOnce Multi-Attach or RW/RO conflicts across concurrently active pods (normen-api, normen-intake, normen-seed). */ -}}
+{{- $govStatePvc := dig "statePvc" "" $gov }}
+{{- if and $govEnabled $intakeEnabled (not (empty $govCorpusPvc)) (eq $govCorpusPvc $intakeCorpusPvc) }}
+{{- fail (printf "spec.components.normen.governance.corpusPvc and intake.corpusPvc must not name the same RWO PVC (%q)" $govCorpusPvc) }}
+{{- end }}
+{{- if and $govEnabled $seedEnabled (not (empty $govCorpusPvc)) (eq $govCorpusPvc $corpusPvc) }}
+{{- fail (printf "spec.components.normen.governance.corpusPvc and seed.corpusPvc must not name the same RWO PVC (%q)" $govCorpusPvc) }}
+{{- end }}
+{{- if and $intakeEnabled $seedEnabled (not (empty $intakeCorpusPvc)) (eq $intakeCorpusPvc $corpusPvc) }}
+{{- fail (printf "spec.components.normen.intake.corpusPvc and seed.corpusPvc must not name the same RWO PVC (%q)" $intakeCorpusPvc) }}
+{{- end }}
+{{- if and $govEnabled (not (empty $govStatePvc)) (or (and (not (empty $govCorpusPvc)) (eq $govStatePvc $govCorpusPvc)) (and $intakeEnabled (not (empty $intakeCorpusPvc)) (eq $govStatePvc $intakeCorpusPvc)) (and $seedEnabled (not (empty $corpusPvc)) (eq $govStatePvc $corpusPvc))) }}
+{{- fail (printf "spec.components.normen.governance.statePvc (%q) must be distinct from seed/intake/governance corpusPvc" $govStatePvc) }}
+{{- end }}
+{{- $govApiMemLimit := dig "apiMemoryLimit" "1Gi" $gov }}
+{{- $govForgejo := $gov.forgejo | default dict }}
+{{- $govForgejoEnabled := and $govEnabled (eq (dig "enabled" false $govForgejo) true) }}
+{{- $govForgejoRepo := dig "repo" "" $govForgejo }}
+{{- if and $govForgejoEnabled (empty $govForgejoRepo) }}
+  {{- $govForgejoRepo = dig "git" "declarationRepo" "" .Values.spec }}
+{{- end }}
+{{- $govForgejoOwner := "" }}
+{{- $govForgejoName := "" }}
+{{- if $govEnabled }}
+{{- if ne $typ "bau" }}
+{{- fail (printf "spec.components.normen.governance.enabled: true is currently restricted to spec.typ: bau (got %q)" $typ) }}
+{{- end }}
+{{- if ne $replicas 1 }}
+{{- fail (printf "spec.components.normen.governance.enabled: true requires spec.components.normen.replicas: 1 (got %d)" $replicas) }}
+{{- end }}
+{{- if and (empty $govCorpusCm) (empty $govCorpusPvc) }}
+{{- fail "spec.components.normen.governance.enabled: true requires explicit governance.corpusConfigMap or governance.corpusPvc" }}
+{{- end }}
+{{- if empty $govStatePvc }}
+{{- fail "spec.components.normen.governance.enabled: true requires durable spec.components.normen.governance.statePvc" }}
+{{- end }}
+{{- $govMemMi := 0 }}
+{{- if regexMatch "^[1-9][0-9]*Gi$" $govApiMemLimit }}
+  {{- $govMemMi = mul (int (trimSuffix "Gi" $govApiMemLimit)) 1024 }}
+{{- else if regexMatch "^[1-9][0-9]*Mi$" $govApiMemLimit }}
+  {{- $govMemMi = int (trimSuffix "Mi" $govApiMemLimit) }}
+{{- end }}
+{{- if lt $govMemMi 1024 }}
+{{- fail (printf "spec.components.normen.governance.apiMemoryLimit (%q) must be >= 1Gi (1024Mi)" $govApiMemLimit) }}
+{{- end }}
+{{- if $govForgejoEnabled }}
+  {{- $fgParts := splitList "/" $govForgejoRepo }}
+  {{- if or (ne (len $fgParts) 2) (empty (index $fgParts 0)) (empty (index $fgParts 1)) }}
+  {{- fail (printf "spec.components.normen.governance.forgejo repo (%q) must be owner/repo" $govForgejoRepo) }}
+  {{- end }}
+  {{- $govForgejoOwner = index $fgParts 0 }}
+  {{- $govForgejoName = index $fgParts 1 }}
+{{- end }}
+{{- end }}
 {{- $trustDomain := .Values.installation.trustDomain }}
 {{- $callerSpiffeIds := list (printf "spiffe://%s/stream/%s" $trustDomain $stream) }}
 {{- range $p := ($normen.extraCallerSpiffePaths | default list) }}
@@ -139,6 +234,17 @@
 {{- $modId := dig "connectComponent" "id" "normen" $normen }}
 {{- $modLabel := dig "connectComponent" "label" "Normen" $normen }}
 {{- $modHref := dig "connectComponent" "path" "/normen" $normen }}
+{{- $modCaps := list "catalog.read" "lens.read" "horizon.read" }}
+{{- $modMethods := list "GET" }}
+{{- if $govEnabled }}
+  {{- $modCaps = append (append $modCaps "runs.read") "holds.sign" }}
+  {{- $modMethods = list "GET" "POST" "PUT" }}
+{{- end }}
+{{- if $intakeEnabled }}
+  {{- $modCaps = append $modCaps "intake.write" }}
+{{- end }}
+{{- $exchangeClient := printf "stream-%s-host-normen-api" $stream }}
+{{- $exchangeSa := "host-exchange-normen-api" }}
 {{- $moduleEntry := dict
       "id" $modId
       "label" $modLabel
@@ -146,15 +252,17 @@
       "group" "factory"
       "kind" "route"
       "href" $modHref
-      "capabilities" (list "catalog.read" "lens.read" "horizon.read")
+      "capabilities" $modCaps
       "upstream" (dict
         "url" $upstreamUrl
         "audience" $audience
+        "exchangeClient" $exchangeClient
+        "exchangeServiceAccount" $exchangeSa
         "pathPrefix" "/v1/normen"
         "spiffePath" "ns/rule-store/sa/normen-api"
-        "allowedMethods" (list "GET")
+        "allowedMethods" $modMethods
       ) }}
-# Normen Werkbank values snippet for charts/werkbank >= 0.2.4 (Rule-1 clean, zero Secrets; deleted by decommission step because permanent Argo CD has no delete on ConfigMap).
+# Normen Werkbank values snippet for charts/werkbank >= 0.2.5 (Rule-1 clean, zero Secrets, dedicated Option A exchangeClient + exchangeServiceAccount).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -171,38 +279,8 @@ data:
 {{- if $ready }}
 # normen-guard: pgbouncer-ca={{ if contains "<<rueck:" $pgbCa }}{{ $pgbCa }}{{ else }}ready{{ end }}
 ---
-# Host-side egress allowlist letting Stream Werkbank BFF pods reach normen-api:8443 over SPIFFE TLS 1.3 mTLS.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-werkbank-to-normen-api
-  namespace: {{ printf "stream-%s" $stream | quote }}
-  annotations:
-    argocd.argoproj.io/sync-options: Prune=true
-  labels:
-    fabrik.example.org/installation: {{ .Values.installation.name }}
-    {{ printf "%s/stream" .Values.installation.labelPrefix | quote }}: {{ $stream | quote }}
-spec:
-  podSelector:
-    matchLabels:
-      vcluster.loft.sh/managed-by: {{ printf "vc-%s" $stream | quote }}
-      vcluster.loft.sh/namespace: {{ $wbNs | quote }}
-  policyTypes:
-    - Egress
-  egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: rule-store
-          podSelector:
-            matchLabels:
-              app.kubernetes.io/name: normen-api
-              app.kubernetes.io/instance: normen
-      ports:
-        - port: 8443
-          protocol: TCP
----
-# Argo CD Application deploying charts/normen (normen-api + optional normen-seed Job) into namespace rule-store.
+# Argo CD Application deploying charts/normen (normen-api + optional normen-seed Job / Part B intake & governance) into namespace rule-store.
+# Stream-side egress NetworkPolicy is owned natively by charts/boundary (>= 0.1.1-16031f2) via installation.core.hostServices[].
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -252,7 +330,7 @@ spec:
             audiences:
               - {{ $audience | quote }}
             allowedAzp:
-              - {{ printf "stream-%s-kernel" $stream | quote }}
+              - {{ $exchangeClient | quote }}
           assertion:
             enabled: false
         api:
@@ -264,6 +342,17 @@ spec:
             name: normen-api
           nodeSelector:
             {{ include "host.basis" . }}
+{{- if $govEnabled }}
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+              ephemeral-storage: "64Mi"
+            limits:
+              cpu: "500m"
+              memory: {{ $govApiMemLimit | quote }}
+              ephemeral-storage: "128Mi"
+{{- end }}
           pdb:
             enabled: {{ ge $replicas 2 }}
             minAvailable: 1
@@ -316,6 +405,82 @@ spec:
           witnessKeyId: {{ $witnessKeyId | quote }}
           demoEntities:
             enabled: {{ $seedDemo }}
+{{- if $intakeEnabled }}
+        intake:
+          enabled: true
+          replicas: 1
+          controlPort: {{ $intakeCtrlPort }}
+          uploadPort: {{ $intakeUploadPort }}
+          ticketKeySecret:
+            name: {{ (dig "ticketKeySecretName" "normen-intake-ticket-key" $intake) | quote }}
+            key: key
+          astSignerKeyId: {{ (dig "astSignerKeyId" "bau-sw-ast-extractor-v1" $intake) | quote }}
+          astSignerKeySecret:
+            name: {{ (dig "astSignerKeySecretName" "normen-intake-ast-key" $intake) | quote }}
+            key: key
+{{- if not (empty $intakeCorpusCm) }}
+          corpusVolume:
+            configMap:
+              name: {{ $intakeCorpusCm | quote }}
+              defaultMode: 292
+{{- else if not (empty $intakeCorpusPvc) }}
+          corpusVolume:
+            persistentVolumeClaim:
+              claimName: {{ $intakeCorpusPvc | quote }}
+              readOnly: true
+{{- end }}
+          allowedUploadPeers:
+            - namespaceLabels:
+                kubernetes.io/metadata.name: agentgateway-system
+              podLabels:
+                gateway.networking.k8s.io/gateway-name: entry
+{{- end }}
+{{- if $govEnabled }}
+        governance:
+          enabled: true
+          principalHmacKeySecret:
+            name: {{ (dig "principalHmacKeySecretName" "normen-principal-hmac-key" $gov) | quote }}
+            key: key
+          signerMasterKeySecret:
+            name: {{ (dig "signerMasterKeySecretName" "normen-signer-master-key" $gov) | quote }}
+            key: key
+          hold4ConfirmKeySecret:
+            name: {{ (dig "hold4ConfirmKeySecretName" "normen-hold4-confirm-key" $gov) | quote }}
+            key: key
+          intakeAstTrustKeyConfigMapName: {{ (dig "intakeAstTrustKeyConfigMapName" "normen-intake-ast-trust-key" $gov) | quote }}
+          nutzungBaselineConfigMapName: {{ (dig "nutzungBaselineConfigMapName" "normen-nutzung-baseline" $gov) | quote }}
+{{- if not (empty $govCorpusCm) }}
+          corpusVolume:
+            configMap:
+              name: {{ $govCorpusCm | quote }}
+              defaultMode: 292
+{{- else if not (empty $govCorpusPvc) }}
+          corpusVolume:
+            persistentVolumeClaim:
+              claimName: {{ $govCorpusPvc | quote }}
+              readOnly: true
+{{- end }}
+          stateVolume:
+            persistentVolumeClaim:
+              claimName: {{ $govStatePvc | quote }}
+{{- if $govForgejoEnabled }}
+          forgejo:
+            baseUrl: "https://forgejo.zentrale.svc.cluster.local:8444"
+            owner: {{ $govForgejoOwner | quote }}
+            repo: {{ $govForgejoName | quote }}
+            port: 8444
+            tokenSecret:
+              name: {{ (dig "tokenSecretName" "normen-forgejo-token" $govForgejo) | quote }}
+              key: token
+            caConfigMapName: normen-forgejo-ca
+            caConfigMapKey: ca.pem
+            networkPolicyPeer:
+              namespaceLabels:
+                kubernetes.io/metadata.name: zentrale
+              podLabels:
+                app.kubernetes.io/name: forgejo
+{{- end }}
+{{- end }}
   destination:
     server: https://kubernetes.default.svc
     namespace: rule-store
@@ -328,5 +493,101 @@ spec:
     retry:
       limit: 5
       backoff: { duration: 30s, factor: 2, maxDuration: 10m }
+{{- if $intakeEnabled }}
+---
+# Strict zero-egress CiliumNetworkPolicy on normen-intake (Issue #154): egressDeny all overrides every additive allow rule
+# (zero internet, zero DNS, zero DB, zero cluster-internal outbound connections; established inbound replies still flow via conntrack).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: normen-intake-zero-egress
+  namespace: rule-store
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    app.kubernetes.io/part-of: rule-store
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: normen-intake
+      app.kubernetes.io/instance: normen
+  egressDeny:
+    - toEntities:
+        - all
+---
+# Confine normen-api control-plane egress strictly to rule-store/normen-intake:{{ $intakeCtrlPort }} (L3/L4; zero internet TCP/UDP egress).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: normen-api-intake-egress
+  namespace: rule-store
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    app.kubernetes.io/part-of: rule-store
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: normen-api
+      app.kubernetes.io/instance: normen
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": rule-store
+            "k8s:app.kubernetes.io/name": normen-intake
+            "k8s:app.kubernetes.io/instance": normen
+      toPorts:
+        - ports:
+            - port: {{ $intakeCtrlPort | quote }}
+              protocol: TCP
+{{- end }}
+{{- if $govForgejoEnabled }}
+{{- $zentraleCa := (.Values.rueck | default dict).zentraleCa | default "<<rueck:zentraleCa>>" }}
+---
+# Internal Zentrale TLS CA bundle allowing normen-api governance PR publisher to verify Forgejo over TLS.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: normen-forgejo-ca
+  namespace: rule-store
+  labels:
+    app.kubernetes.io/part-of: rule-store
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+data:
+  ca.pem: |
+{{ $zentraleCa | indent 4 }}
+---
+# Confine normen-api governance publisher egress strictly to internal zentrale/forgejo:8444 (receiving ingress owned by infra/zentrale/templates/grundlage-netz.yaml, zero internet TCP/UDP egress).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: normen-api-forgejo-egress
+  namespace: rule-store
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    app.kubernetes.io/part-of: rule-store
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: normen-api
+      app.kubernetes.io/instance: normen
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": zentrale
+            "k8s:app.kubernetes.io/name": forgejo
+      toPorts:
+        - ports:
+            - port: "8444"
+              protocol: TCP
+{{- end }}
 {{- end }}
 {{- end }}

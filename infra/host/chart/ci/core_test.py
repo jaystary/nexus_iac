@@ -3981,7 +3981,7 @@ class CoreHostChartTest(unittest.TestCase):
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True},
                 ),
                 (
-                    "mcp-admitted-on-live-b92c3d35",
+                    "mcp-admitted-on-live-16031f27",
                     live_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
@@ -4606,7 +4606,7 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn(("Application", "argocd", "normen"), p1_docs)
             self.assertNotIn(("NetworkPolicy", "stream-alpha", "allow-werkbank-to-normen-api"), p1_docs)
 
-            # 2. Pass 2 (ready: true): ConfigMap + NetworkPolicy + Application/normen render cleanly.
+            # 2. Pass 2 (ready: true): ConfigMap + Application/normen render cleanly; transitional stream NP is retired (owned by charts/boundary via hostServices).
             p2_cfg = copy.deepcopy(base_cfg)
             p2_cfg["spec"]["components"]["normen"]["ready"] = True
             p2_file = pathlib.Path(tmp) / "p2.yaml"
@@ -4633,7 +4633,16 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertEqual(mod["href"], "/normen")
             self.assertEqual(mod["upstream"]["url"], "https://normen-api.workspace.svc:8443")
             self.assertEqual(mod["upstream"]["audience"], "nexus-normen-api")
+            self.assertEqual(mod["upstream"]["exchangeClient"], "stream-alpha-host-normen-api")
+            self.assertEqual(mod["upstream"]["exchangeServiceAccount"], "host-exchange-normen-api")
             self.assertEqual(mod["upstream"]["allowedMethods"], ["GET"])
+            self.assertEqual(mod["capabilities"], ["catalog.read", "lens.read", "horizon.read"])
+            self.assertNotIn(("NetworkPolicy", "stream-alpha", "allow-werkbank-to-normen-api"), p2_docs)
+            # L6: when intake.enabled is false, rule-store-pgbouncer-client-egress stays untouched (zero drift).
+            self.assertEqual(
+                p2_docs[("CiliumNetworkPolicy", "rule-store", "rule-store-pgbouncer-client-egress")]["spec"]["endpointSelector"],
+                {"matchLabels": {"app.kubernetes.io/part-of": "rule-store"}},
+            )
 
             # Verify every normen-rendered host object fits permanent Argo CD RBAC (rechte.json) including Prune/Force delete verbs.
             rights = json.loads((ROOT / "infra/cell-addons/rechte.json").read_text(encoding="utf-8"))
@@ -4646,7 +4655,6 @@ class CoreHostChartTest(unittest.TestCase):
             plural_map = {"ConfigMap": "configmaps", "NetworkPolicy": "networkpolicies", "Application": "applications"}
             for key in (
                 ("ConfigMap", "rule-store", "normen-werkbank-module"),
-                ("NetworkPolicy", "stream-alpha", "allow-werkbank-to-normen-api"),
                 ("Application", "argocd", "normen"),
             ):
                 obj = p2_docs[key]
@@ -4680,17 +4688,12 @@ class CoreHostChartTest(unittest.TestCase):
             custom_mod = yaml.safe_load(custom_docs[("ConfigMap", "rule-store", "normen-werkbank-module")]["data"]["werkbank-values-snippet.yaml"])["modules"][0]
             self.assertEqual((custom_mod["id"], custom_mod["label"], custom_mod["href"]), ("regelwerk", "Regelwerk-Linse", "/normen/katalog"))
 
-            np = p2_docs[("NetworkPolicy", "stream-alpha", "allow-werkbank-to-normen-api")]
-            self.assertEqual(np["spec"]["podSelector"]["matchLabels"]["vcluster.loft.sh/managed-by"], "vc-alpha")
-            self.assertEqual(np["spec"]["podSelector"]["matchLabels"]["vcluster.loft.sh/namespace"], "werkbank")
-            self.assertEqual(np["spec"]["egress"][0]["ports"], [{"port": 8443, "protocol": "TCP"}])
-
             app = p2_docs[("Application", "argocd", "normen")]
             self.assertEqual(app["spec"]["destination"]["namespace"], "rule-store")
             self.assertTrue(app["spec"]["source"]["repoURL"].endswith("/spiegel/nexus-normen/charts/normen"))
             self.assertEqual(app["spec"]["source"]["targetRevision"], "sha256:" + "b" * 64)
             vo = app["spec"]["source"]["helm"]["valuesObject"]
-            self.assertEqual(vo["auth"]["jwt"]["allowedAzp"], ["stream-alpha-kernel"])
+            self.assertEqual(vo["auth"]["jwt"]["allowedAzp"], ["stream-alpha-host-normen-api"])
             self.assertEqual(vo["auth"]["jwt"]["audiences"], ["nexus-normen-api"])
             self.assertEqual(vo["networkPolicy"]["allowedIngressPeers"][0]["podLabels"]["vcluster.loft.sh/namespace"], "werkbank")
             self.assertEqual(vo["seed"]["corpusVolume"], {"persistentVolumeClaim": {"claimName": "normen-corpus-pvc", "readOnly": True}})
@@ -4743,6 +4746,154 @@ class CoreHostChartTest(unittest.TestCase):
                 )
                 self.assertNotEqual(t_proc.returncode, 0, f"expected template refusal for {neg_label}")
                 self.assertIn(want_err, t_proc.stdout + t_proc.stderr, neg_label)
+
+    def test_normen_part_b_intake_governance_and_zero_egress(self):
+        """Issue #154: Part B normen-intake zero-egress CiliumNetworkPolicy, Forgejo internal egress, and governance wiring."""
+        base_cfg = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        base_cfg["spec"]["typ"] = "bau"
+        base_cfg["spec"].setdefault("eintritt", {})["appDomain"] = "apps.nordwind.example"
+        base_cfg["spec"]["core"]["allowStagingSyntheticKeys"] = True
+        base_cfg["spec"]["core"]["pgbouncer"] = {
+            "enabled": True,
+            "replicas": 1,
+            "defaultPoolSize": 6,
+            "minPoolSize": 0,
+            "reservePoolSize": 2,
+            "maxDbConnections": 12,
+            "maxClientConn": 100,
+        }
+        base_cfg["spec"]["core"]["ruleStore"] = {
+            "ready": True,
+            "image": {"tag": "0.1.0-445c431", "digest": "sha256:" + "a" * 64},
+        }
+        base_cfg["rueck"]["pgbouncerRuleStoreCa"] = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+        base_cfg["rueck"]["zentraleCa"] = "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n"
+        base_cfg["spec"]["components"] = {
+            "normen": {
+                "ready": True,
+                "chart": {"version": "0.1.0-b3e066f", "digest": "sha256:" + "b" * 64},
+                "images": {
+                    "api": {"tag": "0.1.0-b3e066f", "digest": "sha256:" + "c" * 64},
+                    "intake": {"tag": "0.1.0-b3e066f", "digest": "sha256:" + "d" * 64},
+                },
+                "stream": "alpha",
+                "werkbankNamespace": "default",
+                "replicas": 1,
+                "seed": {
+                    "enabled": True,
+                    "demoEntities": True,
+                    "allowLocalWitness": True,
+                    "corpusPvc": "normen-corpus-pvc",
+                },
+                "intake": {"enabled": True, "maxRequestBytes": 52428800, "corpusPvc": "normen-intake-corpus-pvc"},
+                "governance": {
+                    "enabled": True,
+                    "statePvc": "normen-governance-state-pvc",
+                    "corpusPvc": "normen-gov-corpus-pvc",
+                    "apiMemoryLimit": "1Gi",
+                    "forgejo": {"enabled": True},
+                },
+            }
+        }
+        with tempfile.TemporaryDirectory(prefix="normen-partb-") as tmp:
+            pf = pathlib.Path(tmp) / "partb.yaml"
+            pf.write_text(yaml.safe_dump(base_cfg), encoding="utf-8")
+            docs = render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, str(pf))
+            idx = by_id(docs)
+
+            # 1. rule-store-pgbouncer-client-egress MUST exclude zero-egress normen-intake when intake.enabled is true.
+            pgb_cnp = idx[("CiliumNetworkPolicy", "rule-store", "rule-store-pgbouncer-client-egress")]
+            self.assertEqual(
+                pgb_cnp["spec"]["endpointSelector"]["matchExpressions"],
+                [{"key": "app.kubernetes.io/name", "operator": "NotIn", "values": ["normen-intake"]}],
+            )
+
+            # 2. Zero-egress CiliumNetworkPolicy on normen-intake enforces egressDeny: toEntities: [all].
+            z_cnp = idx[("CiliumNetworkPolicy", "rule-store", "normen-intake-zero-egress")]
+            self.assertEqual(
+                z_cnp["spec"]["endpointSelector"]["matchLabels"],
+                {"app.kubernetes.io/name": "normen-intake", "app.kubernetes.io/instance": "normen"},
+            )
+            self.assertEqual(z_cnp["spec"]["egressDeny"], [{"toEntities": ["all"]}])
+            self.assertNotIn("egress", z_cnp["spec"])
+
+            # 3. normen-api egress policies strictly confine L3/L4 control-plane + internal Forgejo :8444 (H3: no host NP in zentrale; M3: no non-effective L7 DNS).
+            api_in_cnp = idx[("CiliumNetworkPolicy", "rule-store", "normen-api-intake-egress")]
+            self.assertEqual(len(api_in_cnp["spec"]["egress"]), 1)
+            self.assertEqual(api_in_cnp["spec"]["egress"][0]["toPorts"][0]["ports"], [{"port": "8444", "protocol": "TCP"}])
+            api_fg_cnp = idx[("CiliumNetworkPolicy", "rule-store", "normen-api-forgejo-egress")]
+            self.assertEqual(len(api_fg_cnp["spec"]["egress"]), 1)
+            self.assertEqual(
+                api_fg_cnp["spec"]["egress"][0]["toEndpoints"][0]["matchLabels"],
+                {"k8s:io.kubernetes.pod.namespace": "zentrale", "k8s:app.kubernetes.io/name": "forgejo"},
+            )
+            self.assertEqual(api_fg_cnp["spec"]["egress"][0]["toPorts"][0]["ports"], [{"port": "8444", "protocol": "TCP"}])
+            self.assertNotIn(("NetworkPolicy", "zentrale", "allow-normen-api-to-forgejo"), idx)
+            fg_ca = idx[("ConfigMap", "rule-store", "normen-forgejo-ca")]
+            self.assertIn("BEGIN CERTIFICATE", fg_ca["data"]["ca.pem"])
+
+            # 4. Application/normen valuesObject & Werkbank module snippet include Part B fields + strictly wired capabilities (M4, M6).
+            vo = idx[("Application", "argocd", "normen")]["spec"]["source"]["helm"]["valuesObject"]
+            self.assertIs(vo["intake"]["enabled"], True)
+            self.assertEqual(vo["intake"]["replicas"], 1)
+            self.assertEqual(vo["intake"]["uploadPort"], 8445)
+            self.assertEqual(vo["intake"]["corpusVolume"], {"persistentVolumeClaim": {"claimName": "normen-intake-corpus-pvc", "readOnly": True}})
+            self.assertEqual(vo["intake"]["allowedUploadPeers"][0]["namespaceLabels"]["kubernetes.io/metadata.name"], "agentgateway-system")
+            self.assertIs(vo["governance"]["enabled"], True)
+            self.assertEqual(vo["api"]["resources"]["limits"]["memory"], "1Gi")
+            self.assertEqual(vo["governance"]["corpusVolume"], {"persistentVolumeClaim": {"claimName": "normen-gov-corpus-pvc", "readOnly": True}})
+            self.assertEqual(vo["governance"]["stateVolume"], {"persistentVolumeClaim": {"claimName": "normen-governance-state-pvc"}})
+            self.assertEqual(vo["governance"]["forgejo"]["baseUrl"], "https://forgejo.zentrale.svc.cluster.local:8444")
+            self.assertEqual(vo["governance"]["forgejo"]["port"], 8444)
+
+            mod = yaml.safe_load(idx[("ConfigMap", "rule-store", "normen-werkbank-module")]["data"]["werkbank-values-snippet.yaml"])["modules"][0]
+            self.assertEqual(mod["upstream"]["allowedMethods"], ["GET", "POST", "PUT"])
+            self.assertEqual(mod["upstream"]["exchangeClient"], "stream-alpha-host-normen-api")
+            self.assertEqual(mod["upstream"]["exchangeServiceAccount"], "host-exchange-normen-api")
+            self.assertEqual(mod["capabilities"], ["catalog.read", "lens.read", "horizon.read", "runs.read", "holds.sign", "intake.write"])
+            self.assertNotIn("prover.dry_run", mod["capabilities"])
+
+            # 4b. Governance-only (intake.enabled: false): omits intake.write and keeps rule-store-pgbouncer-client-egress clean (M6, L6).
+            gov_only = copy.deepcopy(base_cfg)
+            gov_only["spec"]["components"]["normen"]["intake"] = {"enabled": False}
+            gf = pathlib.Path(tmp) / "gov-only.yaml"
+            gf.write_text(yaml.safe_dump(gov_only), encoding="utf-8")
+            g_idx = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, str(gf)))
+            g_mod = yaml.safe_load(g_idx[("ConfigMap", "rule-store", "normen-werkbank-module")]["data"]["werkbank-values-snippet.yaml"])["modules"][0]
+            self.assertEqual(g_mod["capabilities"], ["catalog.read", "lens.read", "horizon.read", "runs.read", "holds.sign"])
+            self.assertNotIn("intake.write", g_mod["capabilities"])
+            self.assertEqual(
+                g_idx[("CiliumNetworkPolicy", "rule-store", "rule-store-pgbouncer-client-egress")]["spec"]["endpointSelector"],
+                {"matchLabels": {"app.kubernetes.io/part-of": "rule-store"}},
+            )
+
+            # 5. Negative template/schema guards for Part B.
+            for label, mutate, want_err in (
+                ("intake-prod", lambda c: (c["spec"].update(typ="prod"), c["spec"]["core"].update(allowStagingSyntheticKeys=False), c["spec"]["components"]["normen"].update(replicas=2), c["spec"]["components"]["normen"]["seed"].update(demoEntities=False, allowLocalWitness=False, witnessAttestationsConfigMapName="w"), c["spec"]["components"]["normen"]["governance"].update(enabled=False)), "restricted to spec.typ: bau"),
+                ("intake-exp", lambda c: (c["spec"].update(typ="exp"), c["spec"]["components"]["normen"]["seed"].update(demoEntities=False)), "restricted to spec.typ: bau"),
+                ("gov-exp", lambda c: (c["spec"].update(typ="exp"), c["spec"]["components"]["normen"]["seed"].update(demoEntities=False), c["spec"]["components"]["normen"]["intake"].update(enabled=False)), "restricted to spec.typ: bau"),
+                ("intake-without-gov", lambda c: c["spec"]["components"]["normen"]["governance"].update(enabled=False), "requires spec.components.normen.governance.enabled: true"),
+                ("intake-over-50mib", lambda c: c["spec"]["components"]["normen"]["intake"].update(maxRequestBytes=52428801), "52428800"),
+                ("intake-same-ports", lambda c: c["spec"]["components"]["normen"]["intake"].update(controlPort=8445, uploadPort=8445), "distinct"),
+                ("gov-replicas-2", lambda c: c["spec"]["components"]["normen"].update(replicas=2), "replicas: 1"),
+                ("gov-missing-corpus", lambda c: c["spec"]["components"]["normen"]["governance"].pop("corpusPvc"), "explicit governance.corpusConfigMap or governance.corpusPvc"),
+                ("gov-missing-state-pvc", lambda c: c["spec"]["components"]["normen"]["governance"].pop("statePvc"), "statePvc"),
+                ("gov-low-memory", lambda c: c["spec"]["components"]["normen"]["governance"].update(apiMemoryLimit="512Mi"), "1Gi"),
+                ("rwo-pvc-gov-intake", lambda c: c["spec"]["components"]["normen"]["intake"].update(corpusPvc="normen-gov-corpus-pvc"), "same RWO PVC"),
+                ("rwo-pvc-gov-seed", lambda c: c["spec"]["components"]["normen"]["governance"].update(corpusPvc="normen-corpus-pvc"), "same RWO PVC"),
+                ("rwo-pvc-state-corpus", lambda c: c["spec"]["components"]["normen"]["governance"].update(statePvc="normen-gov-corpus-pvc"), "distinct from seed/intake/governance corpusPvc"),
+            ):
+                bad = copy.deepcopy(base_cfg)
+                mutate(bad)
+                bf = pathlib.Path(tmp) / f"bad-pb-{label}.yaml"
+                bf.write_text(yaml.safe_dump(bad), encoding="utf-8")
+                res = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(res.returncode, 0, f"expected template refusal for {label}")
+                self.assertIn(want_err, res.stdout + res.stderr, label)
 
 
 if __name__ == "__main__":

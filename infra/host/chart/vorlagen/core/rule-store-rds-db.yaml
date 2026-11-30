@@ -240,7 +240,8 @@ spec:
   ingress: []
 {{- if $pgbEnabled }}
 ---
-# When spec.core.pgbouncer.enabled is true, rule-store runtime workloads reach namespace-local pgbouncer-rule-store:6432.
+# When spec.core.pgbouncer.enabled is true, rule-store runtime workloads (strictly excluding zero-egress normen-intake)
+# reach namespace-local pgbouncer-rule-store:6432.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -258,6 +259,13 @@ spec:
   endpointSelector:
     matchLabels:
       app.kubernetes.io/part-of: rule-store
+{{- if eq (dig "components" "normen" "intake" "enabled" false .Values.spec) true }}
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: NotIn
+        values:
+          - normen-intake
+{{- end }}
   egress:
     - toEndpoints:
         - matchLabels:

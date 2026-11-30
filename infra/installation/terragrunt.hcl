@@ -93,9 +93,11 @@ inputs = {
   kosten_enabled     = try(local.spec.kosten, null) != null
   components = try(local.spec.components, null) != null ? {
     normen = try(local.spec.components.normen, null) != null ? {
-      ready            = try(local.spec.components.normen.ready, false)
-      stream           = local.spec.components.normen.stream
-      connectComponent = try(local.spec.components.normen.connectComponent, null)
+      ready             = try(local.spec.components.normen.ready, false)
+      stream            = local.spec.components.normen.stream
+      werkbankNamespace = local.spec.components.normen.werkbankNamespace
+      audience          = try(local.spec.components.normen.audience, null)
+      connectComponent  = try(local.spec.components.normen.connectComponent, null)
     } : null
   } : null
   core = try(local.spec.core, null) != null ? {

@@ -1255,6 +1255,46 @@
                     "releaseKeyId": {"type": "string", "pattern": "^key:[a-z0-9][a-z0-9._/-]{1,127}$"},
                     "witnessKeyId": {"type": "string", "pattern": "^key:[a-z0-9][a-z0-9._/-]{1,127}$"}
                   }
+                },
+                "intake": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {"type": "boolean"},
+                    "maxRequestBytes": {"type": "integer", "minimum": 1, "maximum": 52428800},
+                    "controlPort": {"type": "integer", "minimum": 1024, "maximum": 65535},
+                    "uploadPort": {"type": "integer", "minimum": 1024, "maximum": 65535},
+                    "corpusConfigMap": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "corpusPvc": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "ticketKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "astSignerKeyId": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{1,127}$"},
+                    "astSignerKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}
+                  }
+                },
+                "governance": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {"type": "boolean"},
+                    "corpusConfigMap": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "corpusPvc": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "statePvc": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "apiMemoryLimit": {"type": "string", "pattern": "^([1-9][0-9]*Gi|[1-9][0-9]{3,}Mi)$"},
+                    "principalHmacKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "signerMasterKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "hold4ConfirmKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "intakeAstTrustKeyConfigMapName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "nutzungBaselineConfigMapName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "forgejo": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "enabled": {"type": "boolean"},
+                        "repo": {"type": "string", "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"},
+                        "tokenSecretName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -1299,6 +1339,36 @@
                         "properties": {
                           "demoEntities": {"const": false},
                           "allowLocalWitness": {"const": false}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "typ": {"enum": ["exp", "prod"]}
+            },
+            "required": ["typ"]
+          },
+          "then": {
+            "properties": {
+              "components": {
+                "properties": {
+                  "normen": {
+                    "properties": {
+                      "intake": {
+                        "properties": {
+                          "enabled": {"const": false}
+                        }
+                      },
+                      "governance": {
+                        "properties": {
+                          "enabled": {"const": false}
                         }
                       }
                     }
