@@ -153,9 +153,14 @@ def _materialize_layer_chart(tmp):
     chart = pathlib.Path(tmp) / "boundary"
     (chart / "templates").mkdir(parents=True, exist_ok=True)
     for rel, sha in pin["files"].items():
-        raw = (CONTRACT / rel).read_bytes()
+        src = (CONTRACT / rel).resolve()
+        assert src.is_relative_to(CONTRACT.resolve()), f"layer-contract path escapes contract dir: {rel!r}"
+        raw = src.read_bytes()
         assert hashlib.sha256(raw).hexdigest() == sha, f"layer-contract {rel}: sha256 differs from PIN.json"
-        (chart / ("Chart.yaml" if rel == "Chart.yaml.pinned" else rel)).write_bytes(raw)
+        dst = (chart / ("Chart.yaml" if rel == "Chart.yaml.pinned" else rel)).resolve()
+        assert dst.is_relative_to(chart.resolve()), f"layer-contract path escapes chart dir: {rel!r}"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(raw)
     verify_pinned_stream_schema(pin)
     return pin, chart
 
@@ -353,7 +358,7 @@ class ApplicationPathContract(unittest.TestCase):
         self.assertIn("-> zentrale/keycloak:8443", dead[0])
 
     def test_stage2_mcp_receiving_contract_and_isolated_confirmation_origin(self):
-        """Pinned 16031f27 boundary chart renders isolated-confirmation-origin label, allow-app-mcp-ingress,
+        """Pinned 029273da boundary chart renders isolated-confirmation-origin label, allow-app-mcp-ingress,
         and ReferenceGrant/allow-entry-mcp-backend matching Gateway/entry HTTPRoute/entry-mcp-probe with zero dead hops."""
         with tempfile.TemporaryDirectory() as tmp:
             _, mcp_layer = layer_render(tmp, {
@@ -517,8 +522,11 @@ class TerminalWorkbenchContract(unittest.TestCase):
         ):
             self.assertIn(required_flag, args_only)
         self.assertEqual([a for a in args_only if a.startswith("--skip-auth")], ["--skip-auth-strip-headers=true"])
-        route_only_paths = [r["matches"][0]["path"]["value"] for r in idx_only[("HTTPRoute", "stream-probe", "apps-login")]["spec"]["rules"]]
-        self.assertEqual(route_only_paths, ["/oauth2/", "/terminal/"])
+        rules_only = idx_only[("HTTPRoute", "stream-probe", "apps-login")]["spec"]["rules"]
+        route_only_paths = [r["matches"][0]["path"]["value"] for r in rules_only]
+        self.assertEqual(route_only_paths, ["/oauth2/", "/terminal/", "/"])
+        self.assertEqual(rules_only[-1]["matches"][0]["path"], {"type": "Exact", "value": "/"})
+        self.assertEqual(rules_only[-1]["filters"][0]["type"], "RequestRedirect")
 
     def test_terminal_cross_namespace_hops_admitted_for_combined_and_terminal_only_streams(self):
         for label, layer_docs in (("combined", self.combined), ("terminal-only", self.terminal_only)):
@@ -874,9 +882,11 @@ class TerminalDesktopAndConnectPortalContract(unittest.TestCase):
         self.assertIn("--upstream=http://app-terminal-broker.stream-probe.svc.cluster.local.:7681/ide-desktop/", args_custom)
         self.assertEqual([a for a in args_custom if a.startswith("--skip-auth")], ["--skip-auth-strip-headers=true"])
         rules_custom = idx_custom[("HTTPRoute", "stream-probe", "apps-login")]["spec"]["rules"]
-        self.assertEqual([r["matches"][0]["path"]["value"] for r in rules_custom], ["/oauth2/", "/terminal/", "/ide-desktop/"])
-        for rule in rules_custom:
+        self.assertEqual([r["matches"][0]["path"]["value"] for r in rules_custom], ["/oauth2/", "/terminal/", "/ide-desktop/", "/"])
+        for rule in rules_custom[:-1]:
             self.assertEqual(rule["backendRefs"], [{"name": "apps-login", "port": 4180}])
+        self.assertEqual(rules_custom[-1]["matches"][0]["path"], {"type": "Exact", "value": "/"})
+        self.assertEqual(rules_custom[-1]["filters"][0]["type"], "RequestRedirect")
 
         # Both combined and terminal-only desktop Streams have zero dead cross-namespace hops and fail closed without applicationsEnabled.
         for label, layer_docs in (("desktop-combined", self.desktop_default), ("desktop-terminal-only", self.desktop_custom_core)):
@@ -1093,6 +1103,64 @@ class TerminalDesktopAndConnectPortalContract(unittest.TestCase):
                     proc = layer_render_result(tmp, bad)
                 self.assertNotEqual(proc.returncode, 0, f"{label}: expected helm template refusal")
                 self.assertIn(needle, proc.stderr, f"{label}: missing {needle!r} in {proc.stderr}")
+
+    def test_apps_login_mounts_custom_error_template_and_15m_csrf(self):
+        # Pin 029273d mounts the zero-JS dark Nexus error.html template at /etc/oauth2-proxy/templates,
+        # bumps --cookie-csrf-expire to 15m (never 5m), sets --approval-prompt=auto, and adds a loop-free
+        # Exact / RequestRedirect on non-root Streams (sub-path app or non-root terminal) so Keycloak baseUrl
+        # and error.html href="/" never 404 or redirect off-origin.
+        subpath_stream = copy.deepcopy(STREAM)
+        subpath_stream["applications"] = [{"namespace": "web", "service": "api", "port": 8080, "path": "/api/"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            _, docs = layer_render(tmp, STREAM)
+            _, term_docs = layer_render(tmp, TERMINAL_ONLY_STREAM)
+            _, subpath_docs = layer_render(tmp, subpath_stream)
+        idx = by_id(docs)
+        cm = idx[("ConfigMap", "stream-probe", "apps-login-templates")]
+        self.assertIn("error.html", cm.get("data") or {})
+        self.assertNotIn("<script", cm["data"]["error.html"].lower())
+        dep = idx[("Deployment", "stream-probe", "apps-login")]
+        pod_spec = dep["spec"]["template"]["spec"]
+        container = next(c for c in pod_spec["containers"] if c["name"] == "oauth2-proxy")
+        args = container.get("args") or []
+        self.assertIn("--custom-templates-dir=/etc/oauth2-proxy/templates", args)
+        self.assertIn("--cookie-csrf-expire=15m", args)
+        self.assertNotIn("--cookie-csrf-expire=5m", args)
+        self.assertIn("--approval-prompt=auto", args)
+        mounts = {m["name"]: m for m in container.get("volumeMounts") or []}
+        self.assertEqual(mounts["oauth2-templates"]["mountPath"], "/etc/oauth2-proxy/templates")
+        self.assertIs(mounts["oauth2-templates"].get("readOnly"), True)
+        vols = {v["name"]: v for v in pod_spec.get("volumes") or []}
+        self.assertEqual(vols["oauth2-templates"]["configMap"]["name"], "apps-login-templates")
+        self.assertEqual(vols["oauth2-templates"]["configMap"]["defaultMode"], 0o444)
+
+        # Root Stream serves "/" directly and must emit zero Exact / RequestRedirect rules.
+        root_route = idx[("HTTPRoute", "stream-probe", "apps-login")]
+        self.assertFalse(any(
+            any(f.get("type") == "RequestRedirect" for f in r.get("filters") or [])
+            for r in root_route["spec"]["rules"]
+        ))
+
+        # Non-root Streams emit one loop-free same-origin Exact / 302 redirect targeting their first path.
+        for label, rendered, want_target in (
+            ("terminal-only", term_docs, "/terminal/"),
+            ("subpath-app", subpath_docs, "/api/"),
+        ):
+            with self.subTest(non_root=label):
+                r_idx = by_id(rendered)
+                route = r_idx[("HTTPRoute", "stream-probe", "apps-login")]
+                root_redirects = [
+                    r for r in route["spec"]["rules"]
+                    if any((m.get("path") or {}) == {"type": "Exact", "value": "/"} for m in r.get("matches") or [])
+                    and any(f.get("type") == "RequestRedirect" for f in r.get("filters") or [])
+                ]
+                self.assertEqual(len(root_redirects), 1)
+                self.assertNotIn("backendRefs", root_redirects[0])
+                redir = next(f["requestRedirect"] for f in root_redirects[0]["filters"] if f.get("type") == "RequestRedirect")
+                self.assertEqual(redir.get("statusCode"), 302)
+                self.assertEqual(redir.get("path"), {"type": "ReplaceFullPath", "replaceFullPath": want_target})
+                for forbidden_key in ("hostname", "scheme", "port"):
+                    self.assertNotIn(forbidden_key, redir)
 
 
 if __name__ == "__main__":
