@@ -307,9 +307,11 @@ resource "keycloak_realm" "realm" {
   registration_allowed      = false
   reset_password_allowed    = false
   # The layer's API servers refuse a token that lives longer than 900 s.
-  access_token_lifespan    = "15m"
-  login_theme              = "nexus"
-  login_with_email_allowed = true
+  access_token_lifespan = "15m"
+  # Tighten login-session lifespan from Keycloak's 30m default to 15m to align with the 15m token and target oauth2-proxy CSRF window.
+  access_code_lifespan_login = "15m"
+  login_theme                = "nexus"
+  login_with_email_allowed   = true
   security_defenses {
     brute_force_detection {}
   }
@@ -601,6 +603,7 @@ resource "keycloak_openid_client" "connect" {
   full_scope_allowed              = false
   consent_required                = false
   pkce_code_challenge_method      = "S256"
+  base_url                        = "${local.connect_origin}/"
   valid_redirect_uris             = [local.connect_redirect_uri]
   valid_post_logout_redirect_uris = ["${local.connect_origin}/"]
   web_origins                     = [local.connect_origin]
