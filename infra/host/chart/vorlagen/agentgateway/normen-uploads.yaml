@@ -101,6 +101,30 @@ spec:
     - group: ""
       kind: Service
       name: normen-intake
+---
+# Route-level 10 MiB FailClosed request buffer on stream-{{ $sName }}/HTTPRoute/apps-login:
+# replaces the listener-level entry-apps-{{ $sName }}-buffer (which in agentgateway v1.7.0 overrides per-route
+# traffic.buffer policies and would otherwise cap POST /normen-uploads/* at 10 MiB instead of <= 50 MiB), keeping
+# apps-login strictly capped at 10 MiB alongside POST /uploads/* (10 MiB) while allowing POST /normen-uploads/* up to {{ $maxBytes }} B.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-login-%s-buffer" $sName | quote }}
+  namespace: {{ printf "stream-%s" $sName | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: apps-login
+  traffic:
+    buffer:
+      request:
+        maxBytes: 10485760
+        failureMode: FailClosed
 {{- if not $hasMcpAppsListener }}
 ---
 # PreRouting header sanitization on exact-hostname apps-{{ $sName }} listener when mcp/intakeBroker did not create one.
@@ -193,28 +217,6 @@ spec:
       policy:
         matchExpressions:
           - "!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') && (!request.path.matches('(?i)^/normen-uploads(/|$)') || (request.method == 'POST' && !('upgrade' in request.headers) && request.path.matches('^/normen-uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')))"
----
-# Default-inheritance 10 MiB FailClosed listener buffer on apps-{{ $sName }} (route policy overrides to <= 50 MiB strictly on /normen-uploads/*).
-apiVersion: agentgateway.dev/v1alpha1
-kind: AgentgatewayPolicy
-metadata:
-  name: {{ printf "entry-apps-%s-buffer" $sName | quote }}
-  namespace: agentgateway-system
-  annotations:
-    argocd.argoproj.io/sync-options: Prune=true
-  labels:
-    fabrik.example.org/installation: {{ .Values.installation.name }}
-spec:
-  targetRefs:
-    - group: gateway.networking.k8s.io
-      kind: Gateway
-      name: entry
-      sectionName: {{ printf "apps-%s" $sName | quote }}
-  traffic:
-    buffer:
-      request:
-        maxBytes: 10485760
-        failureMode: FailClosed
 {{- end }}
 {{- if not (and $mcp $hasZentraleCa) }}
 ---

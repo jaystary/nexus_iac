@@ -1049,6 +1049,14 @@ class McpEntryOfflineGuards(unittest.TestCase):
             for r in entry_np["spec"]["egress"]
         ))
         self.assertIn(("ReferenceGrant", "rule-store", "allow-entry-normen-uploads"), comb_idx)
+        self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer"), comb_idx)
+        comb_login_buf = comb_idx[("AgentgatewayPolicy", "stream-alpha", "entry-apps-login-alpha-buffer")]
+        self.assertEqual(comb_login_buf["metadata"]["annotations"]["argocd.argoproj.io/sync-options"], "Prune=true")
+        self.assertEqual(
+            comb_login_buf["spec"]["targetRefs"],
+            [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "apps-login"}],
+        )
+        self.assertEqual(comb_login_buf["spec"]["traffic"]["buffer"]["request"], {"maxBytes": 10485760, "failureMode": "FailClosed"})
 
         # 2. Standalone mode: normen.intake WITHOUT spec.eintritt.mcp still creates apps-alpha, SPIFFE identity, guards, and access-log redaction.
         st_ov = {"spec": copy.deepcopy(normen_base)}
@@ -1058,7 +1066,8 @@ class McpEntryOfflineGuards(unittest.TestCase):
         self.assertIn(("HTTPRoute", "agentgateway-system", "entry-apps-normen-uploads-alpha"), st_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-headers"), st_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-fail-closed"), st_idx)
-        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer"), st_idx)
+        self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer"), st_idx)
+        self.assertIn(("AgentgatewayPolicy", "stream-alpha", "entry-apps-login-alpha-buffer"), st_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-wildcard-fail-closed"), st_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-normen-access-log"), st_idx)
         self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log"), st_idx)
@@ -1071,7 +1080,8 @@ class McpEntryOfflineGuards(unittest.TestCase):
         self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-normen-access-log"), mnb_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-headers"), mnb_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-fail-closed"), mnb_idx)
-        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer"), mnb_idx)
+        self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer"), mnb_idx)
+        self.assertIn(("AgentgatewayPolicy", "stream-alpha", "entry-apps-login-alpha-buffer"), mnb_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-wildcard-fail-closed"), mnb_idx)
         self.assertIn("^/normen-uploads(/|$)", mnb_idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log")]["spec"]["frontend"]["accessLog"]["attributes"]["add"][0]["expression"])
 
@@ -1081,9 +1091,11 @@ class McpEntryOfflineGuards(unittest.TestCase):
         disjoint_ov["spec"]["identity"]["streams"] = ["alpha", "beta"]
         disj_idx = validate_docs_unique_and_crds(_render_with_overlay(disjoint_ov, host_values_override=hv_ov), "broker-disjoint-stream")
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-beta-headers"), disj_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-beta-buffer"), disj_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-headers"), disj_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-fail-closed"), disj_idx)
-        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer"), disj_idx)
+        self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer"), disj_idx)
+        self.assertIn(("AgentgatewayPolicy", "stream-alpha", "entry-apps-login-alpha-buffer"), disj_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-wildcard-fail-closed"), disj_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log"), disj_idx)
         self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-normen-access-log"), disj_idx)
@@ -1098,7 +1110,8 @@ class McpEntryOfflineGuards(unittest.TestCase):
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-normen-access-log"), p1_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-headers"), p1_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-fail-closed"), p1_idx)
-        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer"), p1_idx)
+        self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer"), p1_idx)
+        self.assertIn(("AgentgatewayPolicy", "stream-alpha", "entry-apps-login-alpha-buffer"), p1_idx)
         self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-wildcard-fail-closed"), p1_idx)
 
         # 6. L8: normen.intake with appDomain but missing spec.eintritt.domain fails closed.
