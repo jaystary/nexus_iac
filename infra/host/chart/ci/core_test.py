@@ -3981,7 +3981,7 @@ class CoreHostChartTest(unittest.TestCase):
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True},
                 ),
                 (
-                    "mcp-admitted-on-live-16031f27",
+                    "mcp-admitted-on-live-029273da",
                     live_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
