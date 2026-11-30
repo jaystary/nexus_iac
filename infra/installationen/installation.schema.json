@@ -2833,6 +2833,203 @@
                       "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                     }
                   }
+                },
+                "intake": {
+                  "description": "Optional Part B zero-egress normen-intake upload drop plane (<= 50 MiB POST /normen-uploads/{ticket} on Gateway/entry, CiliumNetworkPolicy egressDeny all; Issue #154). Currently bau-only while software AST signing is used.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "normen-intake pod in rule-store plus Gateway/entry /normen-uploads/{ticket} route", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "properties": {
+                    "enabled": {
+                      "description": "Enable zero-egress normen-intake pod and Gateway/entry POST /normen-uploads/{ticket} route (requires spec.typ: bau, images.intake, and spec.eintritt.appDomain).",
+                      "type": "boolean",
+                      "default": false,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "starts single-replica normen-intake pod and exposes /normen-uploads/{ticket} on Gateway/entry", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "maxRequestBytes": {
+                      "description": "Maximum request body size enforced FailClosed on Gateway/entry POST /normen-uploads/{ticket} (1..=52428800, default 52428800 = 50 MiB; strictly separate from operational /uploads/{ticket} <= 10 MiB).",
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 52428800,
+                      "default": 52428800,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "controlPort": {
+                      "description": "Internal SPIFFE HTTP/2 mTLS control port on Service/rule-store/normen-intake (default 8444, distinct from uploadPort and probePort 8081).",
+                      "type": "integer",
+                      "minimum": 1024,
+                      "maximum": 65535,
+                      "default": 8444,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "uploadPort": {
+                      "description": "Upload drop TLS 1.3 port on Service/rule-store/normen-intake reached exclusively by Gateway/entry (default 8445, distinct from controlPort and probePort 8081).",
+                      "type": "integer",
+                      "minimum": 1024,
+                      "maximum": 65535,
+                      "default": 8445,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "corpusConfigMap": {
+                      "description": "Optional read-only ConfigMap in namespace rule-store mounted as intake.corpusVolume (mutually exclusive with corpusPvc; omitted mounts no corpus volume on normen-intake).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "corpusPvc": {
+                      "description": "Optional read-only PersistentVolumeClaim in namespace rule-store mounted as intake.corpusVolume (mutually exclusive with corpusConfigMap and distinct from seed/governance/state PVCs; omitted mounts no corpus volume on normen-intake).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "ticketKeySecretName": {
+                      "description": "Kubernetes Secret in namespace rule-store holding the >= 32-byte HMAC ticket key (key: key, default normen-intake-ticket-key).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "default": "normen-intake-ticket-key",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "astSignerKeyId": {
+                      "description": "Ed25519 AST signer key identifier passed to normen-intake (default bau-sw-ast-extractor-v1).",
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{1,127}$",
+                      "default": "bau-sw-ast-extractor-v1",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "astSignerKeySecretName": {
+                      "description": "Kubernetes Secret in namespace rule-store holding the Ed25519 AST signing key (key: key, default normen-intake-ast-key).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "default": "normen-intake-ast-key",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    }
+                  }
+                },
+                "governance": {
+                  "description": "Optional Part B live regelwerk-pflege governance orchestration in normen-api (Hold 1-4, Mode C dry-run, Forgejo internal PR publisher; Issue #154). Requires spec.typ: bau, replicas: 1, durable statePvc, and apiMemoryLimit >= 1Gi.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "raises normen-api memory limit to >= 1Gi, mounts durable governance state PVC, and enables internal Forgejo egress", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "properties": {
+                    "enabled": {
+                      "description": "Enable live regelwerk-pflege governance routes and mutating Werkbank module proxy methods (requires spec.typ: bau, replicas: 1, corpus volume, and durable statePvc).",
+                      "type": "boolean",
+                      "default": false,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "enables mutating governance orchestration in normen-api", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "corpusConfigMap": {
+                      "description": "Read-only ConfigMap in namespace rule-store mounted as governance.corpusVolume (mutually exclusive with corpusPvc; explicit corpusConfigMap or corpusPvc is required when governance.enabled is true).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "corpusPvc": {
+                      "description": "Read-only PersistentVolumeClaim in namespace rule-store mounted as governance.corpusVolume (mutually exclusive with corpusConfigMap and distinct from seed/intake/state PVCs; explicit corpusConfigMap or corpusPvc is required when governance.enabled is true).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "statePvc": {
+                      "description": "Durable writable PersistentVolumeClaim in namespace rule-store persisting active governance runs and Forgejo outbox (required when governance.enabled is true).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "1Gi EBS gp3 PVC in rule-store", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "apiMemoryLimit": {
+                      "description": "Container memory limit for normen-api when governance.enabled is true (must be >= 1Gi / 1024Mi for concurrent dual-solver dry-runs, default 1Gi).",
+                      "type": "string",
+                      "pattern": "^([1-9][0-9]*Gi|[1-9][0-9]{3,}Mi)$",
+                      "default": "1Gi",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "principalHmacKeySecretName": {
+                      "description": "Kubernetes Secret in namespace rule-store holding the principal HMAC key (default normen-principal-hmac-key).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "default": "normen-principal-hmac-key",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "signerMasterKeySecretName": {
+                      "description": "Kubernetes Secret in namespace rule-store holding the bau software DSSE signer master key (default normen-signer-master-key).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "default": "normen-signer-master-key",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "hold4ConfirmKeySecretName": {
+                      "description": "Kubernetes Secret in namespace rule-store holding the Hold-4 confirmation HMAC key (default normen-hold4-confirm-key).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "default": "normen-hold4-confirm-key",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "intakeAstTrustKeyConfigMapName": {
+                      "description": "Read-only ConfigMap in namespace rule-store pinning normen-intake's Ed25519 AST public key (default normen-intake-ast-trust-key).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "default": "normen-intake-ast-trust-key",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "nutzungBaselineConfigMapName": {
+                      "description": "Read-only ConfigMap in namespace rule-store carrying the nutzung baseline JSON (default normen-nutzung-baseline).",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "default": "normen-nutzung-baseline",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "forgejo": {
+                      "description": "Optional internal-only Forgejo PR publisher wiring for normen-api (strictly https://forgejo.zentrale.svc.cluster.local:8444 with internal NetworkPolicy + CiliumNetworkPolicy, zero internet egress).",
+                      "type": "object",
+                      "additionalProperties": false,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "adds internal-only Forgejo :8444 egress/ingress policies for normen-api", "riskClass": 2, "aenderbar": "jederzeit"},
+                      "properties": {
+                        "enabled": {
+                          "description": "Enable internal Forgejo PR publishing from normen-api to spec.git.declarationRepo (or explicit repo).",
+                          "type": "boolean",
+                          "default": false,
+                          "x-optional": true,
+                          "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                        },
+                        "repo": {
+                          "description": "Optional explicit owner/repo path in internal Forgejo (defaults to spec.git.declarationRepo).",
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$",
+                          "x-optional": true,
+                          "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                        },
+                        "tokenSecretName": {
+                          "description": "Kubernetes Secret in namespace rule-store holding the scoped Forgejo API token (key: token, default normen-forgejo-token).",
+                          "type": "string",
+                          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                          "default": "normen-forgejo-token",
+                          "x-optional": true,
+                          "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -2882,6 +3079,36 @@
                         "properties": {
                           "demoEntities": {"const": false},
                           "allowLocalWitness": {"const": false}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "typ": {"enum": ["exp", "prod"]}
+            },
+            "required": ["typ"]
+          },
+          "then": {
+            "properties": {
+              "components": {
+                "properties": {
+                  "normen": {
+                    "properties": {
+                      "intake": {
+                        "properties": {
+                          "enabled": {"const": false}
+                        }
+                      },
+                      "governance": {
+                        "properties": {
+                          "enabled": {"const": false}
                         }
                       }
                     }

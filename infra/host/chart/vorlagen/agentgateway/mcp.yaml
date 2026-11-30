@@ -77,6 +77,7 @@
   {{- end }}
 {{- end }}
 {{- $broker := $mcp.intakeBroker }}
+{{- $normenIntakeStream := include "eintritt.normenIntakeStream" . }}
 {{- $brokerMaxBytes := 10485760 }}
 {{- $brokerManageNs := true }}
 {{- $brokerSpiffeId := "" }}
@@ -182,7 +183,7 @@ spec:
           - url.full
         add:
           - name: http.path_redacted
-            expression: "request.path.matches('(?i)^/uploads/') ? '/uploads/<redacted>' : (request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') ? '<noncanonical>' : request.path)"
+            expression: {{ if $normenIntakeStream }}"request.path.matches('(?i)^/uploads/') ? '/uploads/<redacted>' : (request.path.matches('(?i)^/normen-uploads(/|$)') ? '/normen-uploads/<redacted>' : (request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') ? '<noncanonical>' : request.path))"{{ else }}"request.path.matches('(?i)^/uploads/') ? '/uploads/<redacted>' : (request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') ? '<noncanonical>' : request.path)"{{ end }}
 {{- range $s := $streams }}
 {{- $sName := $s.name }}
 {{- $sSvc := $s.service | default "app-mcp" }}
@@ -691,7 +692,7 @@ spec:
     phase: PreRouting
     transformation:
       conditional:
-        - condition: "request.path.matches('(?i)(^/uploads/|//|(^|/)([.]|%2e){1,2}(/|$))')"
+        - condition: {{ if eq $sName $normenIntakeStream }}"request.path.matches('(?i)(^/uploads/|^/normen-uploads(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"{{ else }}"request.path.matches('(?i)(^/uploads/|//|(^|/)([.]|%2e){1,2}(/|$))')"{{ end }}
           policy:
             request:
               set:
@@ -762,7 +763,7 @@ spec:
       action: Require
       policy:
         matchExpressions:
-          - "!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') && (!request.path.matches('(?i)^/uploads/') || (request.method == 'POST' && !('upgrade' in request.headers) && request.path.matches('^/uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')))"
+          - {{ if eq $sName $normenIntakeStream }}"!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') && (!request.path.matches('(?i)^/uploads/') || (request.method == 'POST' && !('upgrade' in request.headers) && request.path.matches('^/uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$'))) && (!request.path.matches('(?i)^/normen-uploads(/|$)') || (request.method == 'POST' && !('upgrade' in request.headers) && request.path.matches('^/normen-uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')))"{{ else }}"!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') && (!request.path.matches('(?i)^/uploads/') || (request.method == 'POST' && !('upgrade' in request.headers) && request.path.matches('^/uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')))"{{ end }}
 ---
 # Default-inheritance 10 MiB FailClosed listener buffer on apps-{{ $sName }} (no Override): keeps the 10 MiB ceiling active
 # if the upload route policy is missing while letting entry-apps-uploads-{{ $sName }}-policy enforce smaller maxRequestBytes
@@ -851,7 +852,7 @@ spec:
       action: Require
       policy:
         matchExpressions:
-          - "!request.path.matches('(?i)(^/uploads/|//|(^|/)([.]|%2e){1,2}(/|$))')"
+          - {{ if $normenIntakeStream }}"!request.path.matches('(?i)(^/uploads/|^/normen-uploads(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"{{ else }}"!request.path.matches('(?i)(^/uploads/|//|(^|/)([.]|%2e){1,2}(/|$))')"{{ end }}
 {{- if $brokerManageNs }}
 ---
 apiVersion: v1

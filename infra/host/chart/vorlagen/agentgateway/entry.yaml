@@ -119,6 +119,9 @@ spec:
 {{- $mcp := (.Values.spec.eintritt | default dict).mcp }}
 {{- $broker := ($mcp | default dict).intakeBroker }}
 {{- $brokerSpiffeId := include "eintritt.intakeBrokerSpiffeId" . }}
+{{- $normenIntakeStream := include "eintritt.normenIntakeStream" . }}
+{{- $normenIntakeSpiffeId := include "eintritt.normenIntakeSpiffeId" . }}
+{{- $entryNeedsSpiffe := or (not (empty $brokerSpiffeId)) (not (empty $normenIntakeSpiffeId)) }}
 {{- /* Mirrors templates/host.yaml's pass-1 hold on <<rueck: / <<eingabe:: keeps apps-<stream> listeners and
        entry-apps-headers conditional rules aligned with vorlagen/agentgateway/mcp.yaml (which carries <<rueck:zentraleCa>>). */ -}}
 {{- $hasZentraleCa := not (contains "<<rueck:" ((.Values.rueck | default dict).zentraleCa | default "<<rueck:zentraleCa>>")) }}
@@ -139,7 +142,7 @@ spec:
   service:
     spec:
       type: ClusterIP
-{{- if $brokerSpiffeId }}
+{{- if $entryNeedsSpiffe }}
   spiffe:
     enabled: true
     source:
@@ -183,9 +186,9 @@ spec:
   podDisruptionBudget:
     spec:
       maxUnavailable: 1
-{{- if $brokerSpiffeId }}
+{{- if $entryNeedsSpiffe }}
 ---
-# SPIFFE workload identity for Gateway/entry proxy pods when originating SPIFFE TLS to the Non-Stream Intake Broker (C9).
+# SPIFFE workload identity for Gateway/entry proxy pods when originating SPIFFE TLS to intake backends (C9).
 apiVersion: spire.spiffe.io/v1alpha1
 kind: ClusterSPIFFEID
 metadata:
@@ -195,7 +198,7 @@ metadata:
   labels:
     fabrik.example.org/installation: {{ .Values.installation.name }}
 spec:
-  spiffeIDTemplate: {{ printf "spiffe://%s/entry/gateway" (required "installation.trustDomain is required with spec.eintritt.mcp.intakeBroker.spiffePath" .Values.installation.trustDomain) | quote }}
+  spiffeIDTemplate: {{ printf "spiffe://%s/entry/gateway" (required "installation.trustDomain is required with SPIFFE upload backends" .Values.installation.trustDomain) | quote }}
   namespaceSelector:
     matchLabels:
       kubernetes.io/metadata.name: agentgateway-system
@@ -277,6 +280,7 @@ spec:
               - key: {{ .Values.installation.labelPrefix }}/stream
                 operator: Exists
 {{- end }}
+{{- $emittedAppsListeners := dict }}
 {{- with (.Values.spec.eintritt | default dict).mcp }}
 {{- if not $appDomain }}
 {{- fail "spec.eintritt.mcp requires spec.eintritt.appDomain" }}
@@ -303,7 +307,7 @@ spec:
 {{- if and $broker $hasZentraleCa }}
     # Exact-hostname First-Party Werkbank listener for Stream {{ $s.name }} when intakeBroker is enabled (SPEC 4.4):
     # admits stream-{{ $s.name }}'s Argo-CD-owned HTTPRoute/apps-login (vcluster syncer and workspace-controller hold
-    # zero gateway.networking.k8s.io RBAC in stream-*) alongside agentgateway-system's HTTPRoute/entry-apps-uploads-{{ $s.name }}.
+    # zero gateway.networking.k8s.io RBAC in stream-*) alongside agentgateway-system's upload HTTPRoute(s).
     - name: {{ printf "apps-%s" $s.name | quote }}
       protocol: HTTPS
       port: 443
@@ -327,8 +331,38 @@ spec:
                 values:
                   - agentgateway-system
                   - {{ printf "stream-%s" $s.name | quote }}
+{{- $_ := set $emittedAppsListeners $s.name true }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- if and $normenIntakeStream (not (hasKey $emittedAppsListeners $normenIntakeStream)) }}
+{{- if not $appDomain }}
+{{- fail "spec.components.normen.intake.enabled: true requires spec.eintritt.appDomain" }}
+{{- end }}
+    # Exact-hostname First-Party Werkbank listener for Stream {{ $normenIntakeStream }} hosting POST /normen-uploads/{ticket} (Issue #154).
+    - name: {{ printf "apps-%s" $normenIntakeStream | quote }}
+      protocol: HTTPS
+      port: 443
+      hostname: {{ printf "%s.%s" $normenIntakeStream $appDomain | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: entry-apps-tls
+      allowedRoutes:
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - agentgateway-system
+                  - {{ printf "stream-%s" $normenIntakeStream | quote }}
 {{- end }}
 {{- range $h := $headers }}
 ---
@@ -347,9 +381,17 @@ spec:
   traffic:
     phase: PreRouting
     transformation:
-      {{- if and (eq $h.section "apps") $broker $hasZentraleCa }}
+      {{- $hasAppsBroker := and $broker $hasZentraleCa }}
+      {{- $hasAppsNormen := not (empty $normenIntakeStream) }}
+      {{- if and (eq $h.section "apps") (or $hasAppsBroker $hasAppsNormen) }}
+      {{- $stripPrefix := "^/uploads/" }}
+      {{- if and $hasAppsBroker $hasAppsNormen }}
+      {{- $stripPrefix = "^/uploads/|^/normen-uploads(/|$)" }}
+      {{- else if $hasAppsNormen }}
+      {{- $stripPrefix = "^/normen-uploads(/|$)" }}
+      {{- end }}
       conditional:
-        - condition: "request.path.matches('(?i)(^/uploads/|//|(^|/)([.]|%2e){1,2}(/|$))')"
+        - condition: {{ printf "request.path.matches('(?i)(%s|//|(^|/)([.]|%%2e){1,2}(/|$))')" $stripPrefix | quote }}
           policy:
             request:
               set:

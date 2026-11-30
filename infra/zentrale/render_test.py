@@ -215,6 +215,9 @@ class Render(unittest.TestCase):
             self.assertIn("app.kubernetes.io/name: kosten-publisher", forgejo({**v, "kostenEnabled": True}), name)
             self.assertIn("kubernetes.io/metadata.name: kosten}", forgejo({**v, "kostenEnabled": True}), name)
             self.assertNotIn("kosten-publisher", forgejo({k: x for k, x in v.items() if k != "kostenEnabled"}), name)
+            self.assertIn("app.kubernetes.io/name: normen-api", forgejo({**v, "normenForgejoEnabled": True}), name)
+            self.assertIn("kubernetes.io/metadata.name: rule-store}", forgejo({**v, "normenForgejoEnabled": True}), name)
+            self.assertNotIn("normen-api", forgejo({k: x for k, x in v.items() if k != "normenForgejoEnabled"}), name)
 
     def test_core_enabled_bootstraps_kernel_roles_in_zentrale_hooks(self):
         kern_sql = (ROOT / "infra" / "datenbank" / "bootstrap-kern.sql").read_text(encoding="utf-8")

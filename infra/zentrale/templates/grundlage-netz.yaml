@@ -30,6 +30,11 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kosten}}
           podSelector: {matchLabels: {app.kubernetes.io/name: kosten-publisher}}
         {{- end }}
+        {{- if .Values.normenForgejoEnabled }}
+        # Normen Part B governance PR publisher opens branch/PRs in the internal declarations repository (Issue #154).
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: rule-store}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: normen-api, app.kubernetes.io/instance: normen}}
+        {{- end }}
       ports: [{protocol: TCP, port: 8444}]
 {{- end }}
 {{- /* Keycloak in every installation, whatever grundlageNetz says: 8443 only from the namespaces that use the identity

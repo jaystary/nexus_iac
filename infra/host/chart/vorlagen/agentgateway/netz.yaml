@@ -112,6 +112,19 @@ spec:
       ports: [{protocol: TCP, port: {{ int .port }}}]
     {{- end }}
     {{- end }}
+    {{- $normenIntakeStream := include "eintritt.normenIntakeStream" . }}
+    {{- if $normenIntakeStream }}
+    # Zero-egress normen-intake upload plane handling ticketed POST /normen-uploads/{ticket} (<= 50 MiB, Issue #154).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: rule-store
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: normen-intake
+              app.kubernetes.io/instance: normen
+      ports: [{protocol: TCP, port: {{ include "eintritt.normenIntakeUploadPort" . }}}]
+    {{- end }}
     - to:
         - ipBlock: {cidr: {{ .Values.installation.kubeDns }}/32}
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}

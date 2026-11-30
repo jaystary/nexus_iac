@@ -48,15 +48,15 @@ spec:
     labelPrefix: workspaces.harbor.example
     installationReady: false
     installationChart:
-      commit: b92c3d357e09b39c94d43cd9a82729623f787444
-      version: 0.1.6-b92c3d3
+      commit: 16031f2702d33f04348ec55f5250e9a9a98ee9bc
+      version: 0.1.6-16031f2
       digest: sha256:3333333333333333333333333333333333333333333333333333333333333333
     controller:
       namespace: ws-ctrl
       serviceAccount: workspace-controller-sa
       webhookSecretName: git-webhook-hmac
       image:
-        tag: 0.1.6-b92c3d3
+        tag: 0.1.6-16031f2
         digest: sha256:4444444444444444444444444444444444444444444444444444444444444444
     catalogSources: []
     modelTokensPerDay: 10000000
@@ -82,7 +82,7 @@ spec:
       "0":
         vclusterVersion: 0.38.0
         boundaryChart:
-          version: 0.1.1-b92c3d3
+          version: 0.1.1-16031f2
           digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
         kubernetesVersion: 1.36.6
         corednsVersion: 1.15.0
@@ -126,7 +126,7 @@ spec:
   factory: harbor
   host:
     chart:
-      version: 0.1.47
+      version: 0.1.48
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     observability:
       version: 0.1.7

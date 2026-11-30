@@ -110,6 +110,8 @@ locals {
     try(local.spec.eintritt.mcp, null) != null ? [yamlencode({ mcpEnabled = true })] : [],
     # The cost ledger's publisher reads the declaration repository (templates/grundlage-netz.yaml, docs/SPEC.md 6.12).
     try(local.spec.kosten, null) != null ? [yamlencode({ kostenEnabled = true })] : [],
+    # Normen Part B governance PR publisher opens PRs in Forgejo 8444 (templates/grundlage-netz.yaml, Issue #154).
+    try(local.spec.components.normen.ready, false) && try(local.spec.components.normen.governance.enabled, false) && try(local.spec.components.normen.governance.forgejo.enabled, false) ? [yamlencode({ normenForgejoEnabled = true })] : [],
     # When spec.core is declared, open Keycloak 8443 to model-gateway and nexus-kernel, open Forgejo 8444 to nexus-kernel,
     # and bootstrap database kern + roles kern_owner/kern_node inside zentrale's existing datenbank-rollen Job.
     local.has_core ? [yamlencode({

@@ -376,8 +376,10 @@ variable "metrics_query_url" {
 variable "components" {
   type = object({
     normen = optional(object({
-      ready  = optional(bool)
-      stream = string
+      ready             = optional(bool)
+      stream            = string
+      werkbankNamespace = string
+      audience          = optional(string)
       connectComponent = optional(object({
         enabled     = optional(bool)
         id          = optional(string)
@@ -389,5 +391,5 @@ variable "components" {
     }))
   })
   default     = null
-  description = "Optional deployed installation-level components from spec.components surfaced on Connect Portal (Issue #153)."
+  description = "Optional deployed installation-level components from spec.components surfaced on Connect Portal and core.hostServices (Issue #153)."
 }

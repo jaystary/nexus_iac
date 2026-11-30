@@ -257,7 +257,7 @@ class WorkspacesKeys(unittest.TestCase):
                 "maxRequestBytes": 10485760,
             },
         }
-        # Live pinned b92c3d35 layer-contract renders both receiving-side MCP objects (allow-app-mcp-ingress + allow-entry-mcp-backend).
+        # Live pinned 16031f27 layer-contract renders both receiving-side MCP objects (allow-app-mcp-ingress + allow-entry-mcp-backend).
         self.assertTrue(check.layer_contract_supports_mcp_ingress())
         self.assertEqual(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp))), [])
         with mock.patch.object(check, "layer_contract_supports_mcp_ingress", return_value=False):
@@ -845,7 +845,7 @@ class CoreKeys(unittest.TestCase):
             redigest(spec["core"])
         self.assertEqual(findings(valid_disjoint_rule_release_and_sequential_rotation), [])
 
-        # Issue #136 / NC-0b: revokedAfter KRL and dedicated witness kind are admitted on pinned 0.2.14 + b92c3d35,
+        # Issue #136 / NC-0b: revokedAfter KRL and dedicated witness kind are admitted on pinned 0.2.14 + 16031f27,
         # while invalid revokedAfter (< from, null, bad calendar) and mixed witness kinds fail closed.
         def valid_revoked_after_witness_and_revoked_rotation(spec):
             spec["core"] = sample_core()
@@ -2074,7 +2074,7 @@ class CoreKeys(unittest.TestCase):
                 },
             }
 
-        # Pinned layer b92c3d35 (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
+        # Pinned layer 16031f27 (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
         # alongside installation.budgets, so auth.secretName is admitted directly against the pinned schema.
         self.assertTrue(check.layer_schema_supports_gateway_appproject())
         self.assertEqual(findings(valid_models), [])
@@ -2144,7 +2144,7 @@ class CoreKeys(unittest.TestCase):
             check.schema_findings(bad_one_of_schema),
         )
 
-        # Schema, TLS, and ESO dual-writer guards directly on the pinned b92c3d35 schema.
+        # Schema, TLS, and ESO dual-writer guards directly on the pinned 16031f27 schema.
         def hosted_missing_auth(spec):
             valid_models(spec)
             spec["core"]["models"]["hosted"].pop("auth")
@@ -2487,7 +2487,7 @@ class CoreKeys(unittest.TestCase):
         from unittest import mock
 
         self.assertEqual(check.schema_findings(SCHEMA), [])
-        # Pinned layer schema (b92c3d35) includes charts/adapter 0.2.0 + A9 + ResourceQuota for schema-pg-rds.
+        # Pinned layer schema (16031f27) includes charts/adapter 0.2.0 + A9 + ResourceQuota for schema-pg-rds.
         self.assertTrue(check.layer_schema_supports_schema_pg_rds())
         pin7 = check.layer_pin_commit()[:7]
 
@@ -2525,8 +2525,8 @@ class CoreKeys(unittest.TestCase):
                 self.assertFalse(check.layer_schema_supports_schema_pg_rds())
                 one(self, add_rds_adapter, "admits schema-pg-rds")
 
-            # Live pinned b92c3d35 layer schema admits kind: schema-pg-rds and enforces all positive & negative NIAC-1 checks.
-            with self.subTest(schema="live-b92c3d35"):
+            # Live pinned 16031f27 layer schema admits kind: schema-pg-rds and enforces all positive & negative NIAC-1 checks.
+            with self.subTest(schema="live-16031f27"):
                 self.assertTrue(check.layer_schema_supports_schema_pg_rds())
                 self.assertEqual(findings(add_rds_adapter), [])
 
@@ -2914,7 +2914,7 @@ class CoreKeys(unittest.TestCase):
                     spec["core"]["schedulers"][0]["startCapabilities"] = [f"c-{i}" for i in range(17)]
                 one(self, too_many_start_caps, "$.spec.core.schedulers[0].startCapabilities")
 
-                # Scheduler projectCapabilities + readBindings admitted on live b92c3d35 schema, refused when schema lacks them.
+                # Scheduler projectCapabilities + readBindings admitted on live 16031f27 schema, refused when schema lacks them.
                 self.assertTrue(check.layer_schema_supports_scheduler_project_capabilities())
                 def with_proj_and_read(spec):
                     add_scheduler(spec)
@@ -3775,6 +3775,115 @@ class HarborExample(unittest.TestCase):
             valid_bau_normen(spec)
             spec["components"]["normen"]["connectComponent"]["description"] = "token:leak-not-allowed"
         one(self, connect_secret_marker, "must not contain secret or token markers")
+
+        # Issue #154: Part B intake & governance validation and prod/exp/RWO guards.
+        def valid_bau_part_b(spec):
+            valid_bau_normen(spec)
+            spec["eintritt"]["appDomain"] = "apps.nordwind.example"
+            spec["components"]["normen"]["intake"] = {
+                "enabled": True,
+                "maxRequestBytes": 52428800,
+                "corpusPvc": "normen-intake-corpus-pvc",
+            }
+            spec["components"]["normen"]["governance"] = {
+                "enabled": True,
+                "statePvc": "normen-governance-state-pvc",
+                "corpusPvc": "normen-gov-corpus-pvc",
+                "apiMemoryLimit": "1Gi",
+                "forgejo": {"enabled": True},
+            }
+        self.assertEqual(findings(valid_bau_part_b), [])
+
+        def prod_intake_refused(spec):
+            valid_prod_normen(spec)
+            spec["eintritt"]["appDomain"] = "apps.nordwind.example"
+            spec["components"]["normen"]["intake"] = {"enabled": True}
+            spec["components"]["normen"]["governance"] = {"enabled": False}
+        fs_prod_in = findings(prod_intake_refused)
+        self.assertTrue(any("intake.enabled: true is currently restricted to spec.typ: bau" in f for f in fs_prod_in), fs_prod_in)
+
+        def prod_gov_refused(spec):
+            valid_prod_normen(spec)
+            spec["components"]["normen"]["replicas"] = 1
+            spec["components"]["normen"]["governance"] = {
+                "enabled": True,
+                "statePvc": "normen-state",
+                "corpusPvc": "normen-gov-corpus",
+            }
+        fs_prod_gov = findings(prod_gov_refused)
+        self.assertTrue(any("governance.enabled: true is currently restricted to spec.typ: bau" in f for f in fs_prod_gov), fs_prod_gov)
+
+        def exp_intake_refused(spec):
+            valid_bau_part_b(spec)
+            spec["typ"] = "exp"
+            spec["components"]["normen"]["seed"]["demoEntities"] = False
+            spec["components"]["normen"]["governance"]["enabled"] = False
+        fs_exp_in = findings(exp_intake_refused)
+        self.assertTrue(any("intake.enabled: true is currently restricted to spec.typ: bau" in f for f in fs_exp_in), fs_exp_in)
+
+        def exp_gov_refused(spec):
+            valid_bau_part_b(spec)
+            spec["typ"] = "exp"
+            spec["components"]["normen"]["seed"]["demoEntities"] = False
+            spec["components"]["normen"]["intake"]["enabled"] = False
+        fs_exp_gov = findings(exp_gov_refused)
+        self.assertTrue(any("governance.enabled: true is currently restricted to spec.typ: bau" in f for f in fs_exp_gov), fs_exp_gov)
+
+        def intake_without_governance(spec):
+            valid_bau_part_b(spec)
+            spec["components"]["normen"]["governance"]["enabled"] = False
+        one(self, intake_without_governance, "requires spec.components.normen.governance.enabled: true")
+
+        def intake_over_50mib(spec):
+            valid_bau_part_b(spec)
+            spec["components"]["normen"]["intake"]["maxRequestBytes"] = 52428801
+        self.assertTrue(any("52428800" in f for f in findings(intake_over_50mib)))
+
+        def intake_no_app_domain(spec):
+            valid_bau_part_b(spec)
+            spec["eintritt"].pop("appDomain", None)
+        one(self, intake_no_app_domain, "requires spec.eintritt.appDomain")
+
+        def intake_port_collision(spec):
+            valid_bau_part_b(spec)
+            spec["components"]["normen"]["intake"]["controlPort"] = 8445
+            spec["components"]["normen"]["intake"]["uploadPort"] = 8445
+        one(self, intake_port_collision, "must be distinct")
+
+        def gov_replicas_2(spec):
+            valid_bau_part_b(spec)
+            spec["components"]["normen"]["replicas"] = 2
+        one(self, gov_replicas_2, "requires spec.components.normen.replicas: 1")
+
+        def gov_missing_corpus(spec):
+            valid_bau_part_b(spec)
+            del spec["components"]["normen"]["governance"]["corpusPvc"]
+        one(self, gov_missing_corpus, "requires explicit governance.corpusConfigMap or governance.corpusPvc")
+
+        def gov_missing_state_pvc(spec):
+            valid_bau_part_b(spec)
+            del spec["components"]["normen"]["governance"]["statePvc"]
+        one(self, gov_missing_state_pvc, "statePvc")
+
+        def gov_low_memory(spec):
+            valid_bau_part_b(spec)
+            spec["components"]["normen"]["governance"]["apiMemoryLimit"] = "512Mi"
+        self.assertTrue(any("apiMemoryLimit" in f for f in findings(gov_low_memory)))
+
+        def gov_malformed_memory(spec):
+            valid_bau_part_b(spec)
+            spec["components"]["normen"]["governance"]["apiMemoryLimit"] = "notanintGi"
+        self.assertTrue(any("apiMemoryLimit" in f for f in findings(gov_malformed_memory)))
+
+        def rwo_gov_intake_pvc(spec):
+            valid_bau_part_b(spec)
+            spec["components"]["normen"]["intake"]["corpusPvc"] = "normen-gov-corpus-pvc"
+        one(self, rwo_gov_intake_pvc, "same RWO PVC")
+
+        def rwo_state_corpus_pvc(spec):
+            valid_bau_part_b(spec)
+            spec["components"]["normen"]["governance"]["statePvc"] = "normen-gov-corpus-pvc"
+        one(self, rwo_state_corpus_pvc, "distinct from seed/intake/governance corpusPvc")
 
 
 class EndWhileAsleep(unittest.TestCase):

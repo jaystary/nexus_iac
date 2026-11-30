@@ -1,17 +1,60 @@
-{{- /* Shared validation helpers for spec.eintritt.mcp (Gateway/entry listener budget and C9 intakeBroker SPIFFE identity). */ -}}
+{{- /* Shared validation helpers for spec.eintritt.mcp and Part B normen-intake (Gateway/entry listener budget and SPIFFE identity). */ -}}
+{{- define "eintritt.normenIntakeStream" -}}
+{{- $normen := dig "components" "normen" dict .Values.spec -}}
+{{- if and (eq (dig "ready" false $normen) true) (eq (dig "intake" "enabled" false $normen) true) -}}
+{{- toString (default "" $normen.stream) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "eintritt.normenIntakeUploadPort" -}}
+{{- $normen := dig "components" "normen" dict .Values.spec -}}
+{{- $p := int (dig "intake" "uploadPort" 8445 $normen) -}}
+{{- $cp := int (dig "intake" "controlPort" 8444 $normen) -}}
+{{- if or (lt $p 1024) (gt $p 65535) (eq $p $cp) (eq $p 8081) -}}
+{{- fail (printf "spec.components.normen.intake.uploadPort %d must be in 1024..=65535 and distinct from controlPort (%d) and probePort 8081" $p $cp) -}}
+{{- end -}}
+{{- $p -}}
+{{- end -}}
+
+{{- define "eintritt.normenIntakeMaxBytes" -}}
+{{- $normen := dig "components" "normen" dict .Values.spec -}}
+{{- $m := int (dig "intake" "maxRequestBytes" 52428800 $normen) -}}
+{{- if or (lt $m 1) (gt $m 52428800) -}}
+{{- fail (printf "spec.components.normen.intake.maxRequestBytes %d must be in 1..=52428800 (<= 50 MiB)" $m) -}}
+{{- end -}}
+{{- $m -}}
+{{- end -}}
+
+{{- define "eintritt.normenIntakeSpiffeId" -}}
+{{- $stream := include "eintritt.normenIntakeStream" . -}}
+{{- if $stream -}}
+{{- $td := required "installation.trustDomain is required with spec.components.normen.intake.enabled: true" .Values.installation.trustDomain -}}
+{{- printf "spiffe://%s/ns/rule-store/sa/normen-intake" $td -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "eintritt.checkListenerBudget" -}}
 {{- $eintritt := .Values.spec.eintritt | default dict -}}
 {{- $mcp := $eintritt.mcp -}}
-{{- if $mcp -}}
-{{- $streams := $mcp.streams | default list -}}
+{{- $normenStream := include "eintritt.normenIntakeStream" . -}}
+{{- if or $mcp $normenStream -}}
+{{- $streams := ($mcp | default dict).streams | default list -}}
 {{- $hasConnect := not (empty ((.Values.spec.workspaces | default dict).connect)) -}}
 {{- $hasAppDomain := not (empty $eintritt.appDomain) -}}
-{{- $hasBroker := not (empty $mcp.intakeBroker) -}}
+{{- $hasBroker := not (empty (($mcp | default dict).intakeBroker)) -}}
 {{- $base := add 1 (ternary 1 0 $hasConnect) (ternary 1 0 $hasAppDomain) -}}
 {{- $perStream := ternary 2 1 $hasBroker -}}
-{{- $total := add $base (mul $perStream (len $streams)) -}}
+{{- $mcpNames := list -}}
+{{- range $s := $streams -}}
+  {{- if $s.name -}}{{- $mcpNames = append $mcpNames $s.name -}}{{- end -}}
+{{- end -}}
+{{- $extraNormen := 0 -}}
+{{- if and $normenStream (not (and $hasBroker (has $normenStream $mcpNames))) -}}
+  {{- $extraNormen = 1 -}}
+{{- end -}}
+{{- $total := add $base (mul $perStream (len $streams)) $extraNormen -}}
 {{- if gt $total 64 -}}
-{{- $maxStreams := div (sub 64 $base) $perStream -}}
+{{- $maxStreams := div (sub (sub 64 $base) $extraNormen) $perStream -}}
 {{- fail (printf "Gateway/entry would render %d listeners (exceeds Gateway API maxItems 64); spec.eintritt.mcp.streams allows at most %d stream(s) with this configuration" $total $maxStreams) -}}
 {{- end -}}
 {{- end -}}

@@ -2161,6 +2161,108 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                             out.append(
                                 f"{name}: spec.components.normen.connectComponent.{field} must not contain secret or token markers"
                             )
+            n_intake = normen.get("intake")
+            n_gov = normen.get("governance")
+            in_enabled = isinstance(n_intake, dict) and n_intake.get("enabled") is True
+            gov_enabled = isinstance(n_gov, dict) and n_gov.get("enabled") is True
+            seed_enabled = isinstance(n_seed, dict) and n_seed.get("enabled") is True
+            seed_pvc = n_seed.get("corpusPvc") if isinstance(n_seed, dict) else None
+            in_pvc = n_intake.get("corpusPvc") if isinstance(n_intake, dict) else None
+            g_pvc = n_gov.get("corpusPvc") if isinstance(n_gov, dict) else None
+            if isinstance(n_intake, dict):
+                in_cm = n_intake.get("corpusConfigMap")
+                if in_cm and in_pvc:
+                    out.append(
+                        f"{name}: spec.components.normen.intake.corpusConfigMap and intake.corpusPvc are mutually exclusive"
+                    )
+                in_cport = n_intake.get("controlPort", 8444)
+                in_uport = n_intake.get("uploadPort", 8445)
+                if isinstance(in_cport, int) and isinstance(in_uport, int):
+                    if in_cport == in_uport:
+                        out.append(
+                            f"{name}: spec.components.normen.intake.controlPort ({in_cport}) and uploadPort ({in_uport}) must be distinct"
+                        )
+                    if in_cport == 8081 or in_uport == 8081:
+                        out.append(
+                            f"{name}: spec.components.normen.intake ports must not collide with probePort 8081"
+                        )
+                if in_enabled:
+                    if inst_typ != "bau":
+                        out.append(
+                            f"{name}: spec.components.normen.intake.enabled: true is currently restricted to spec.typ: bau (software AST signing)"
+                        )
+                    if not gov_enabled:
+                        out.append(
+                            f"{name}: spec.components.normen.intake.enabled: true requires spec.components.normen.governance.enabled: true"
+                        )
+                    if not isinstance(dig(normen, "images", "intake"), dict):
+                        out.append(
+                            f"{name}: spec.components.normen.intake.enabled: true requires spec.components.normen.images.intake"
+                        )
+                    if not dig(spec, "eintritt", "domain"):
+                        out.append(
+                            f"{name}: spec.components.normen.intake.enabled: true requires spec.eintritt.domain"
+                        )
+                    if not dig(spec, "eintritt", "appDomain"):
+                        out.append(
+                            f"{name}: spec.components.normen.intake.enabled: true requires spec.eintritt.appDomain"
+                        )
+                    in_max = n_intake.get("maxRequestBytes", 52428800)
+                    if isinstance(in_max, int) and not isinstance(in_max, bool) and (in_max < 1 or in_max > 52428800):
+                        out.append(
+                            f"{name}: spec.components.normen.intake.maxRequestBytes ({in_max}) must be in 1..=52428800 (<= 50 MiB)"
+                        )
+            if isinstance(n_gov, dict):
+                g_cm = n_gov.get("corpusConfigMap")
+                if g_cm and g_pvc:
+                    out.append(
+                        f"{name}: spec.components.normen.governance.corpusConfigMap and governance.corpusPvc are mutually exclusive"
+                    )
+                if gov_enabled:
+                    if inst_typ != "bau":
+                        out.append(
+                            f"{name}: spec.components.normen.governance.enabled: true is currently restricted to spec.typ: bau (software DSSE signing)"
+                        )
+                    if n_rep != 1:
+                        out.append(
+                            f"{name}: spec.components.normen.governance.enabled: true requires spec.components.normen.replicas: 1 (got {n_rep})"
+                        )
+                    if not (g_cm or g_pvc):
+                        out.append(
+                            f"{name}: spec.components.normen.governance.enabled: true requires explicit governance.corpusConfigMap or governance.corpusPvc"
+                        )
+                    if not n_gov.get("statePvc"):
+                        out.append(
+                            f"{name}: spec.components.normen.governance.enabled: true requires durable spec.components.normen.governance.statePvc"
+                        )
+                    mem_lim = n_gov.get("apiMemoryLimit", "1Gi")
+                    if isinstance(mem_lim, str):
+                        m_mem = re.fullmatch(r"([1-9][0-9]*)(Gi|Mi)", mem_lim)
+                        mem_mi = (int(m_mem.group(1)) * 1024 if m_mem.group(2) == "Gi" else int(m_mem.group(1))) if m_mem else 0
+                        if mem_mi < 1024:
+                            out.append(
+                                f"{name}: spec.components.normen.governance.apiMemoryLimit ({mem_lim!r}) must be >= 1Gi (1024Mi)"
+                            )
+                    g_fg = n_gov.get("forgejo")
+                    if isinstance(g_fg, dict) and g_fg.get("enabled") is True:
+                        fg_repo = g_fg.get("repo") or dig(spec, "git", "declarationRepo")
+                        if not isinstance(fg_repo, str) or "/" not in fg_repo:
+                            out.append(
+                                f"{name}: spec.components.normen.governance.forgejo.enabled: true requires owner/repo via governance.forgejo.repo or spec.git.declarationRepo"
+                            )
+            if gov_enabled and in_enabled and g_pvc and g_pvc == in_pvc:
+                out.append(f"{name}: spec.components.normen.governance.corpusPvc and intake.corpusPvc must not name the same RWO PVC ({g_pvc!r})")
+            if gov_enabled and seed_enabled and g_pvc and g_pvc == seed_pvc:
+                out.append(f"{name}: spec.components.normen.governance.corpusPvc and seed.corpusPvc must not name the same RWO PVC ({g_pvc!r})")
+            if in_enabled and seed_enabled and in_pvc and in_pvc == seed_pvc:
+                out.append(f"{name}: spec.components.normen.intake.corpusPvc and seed.corpusPvc must not name the same RWO PVC ({in_pvc!r})")
+            g_state_pvc = n_gov.get("statePvc") if isinstance(n_gov, dict) else None
+            if gov_enabled and g_state_pvc and (
+                (g_pvc and g_state_pvc == g_pvc)
+                or (in_enabled and in_pvc and g_state_pvc == in_pvc)
+                or (seed_enabled and seed_pvc and g_state_pvc == seed_pvc)
+            ):
+                out.append(f"{name}: spec.components.normen.governance.statePvc ({g_state_pvc!r}) must be distinct from seed/intake/governance corpusPvc")
     kosten = spec.get("kosten")
     if isinstance(kosten, dict):
         target_ccy = kosten.get("waehrung", "USD")

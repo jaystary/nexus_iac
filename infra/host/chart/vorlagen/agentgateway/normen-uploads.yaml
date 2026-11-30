@@ -1,0 +1,274 @@
+{{- /* Part B zero-egress normen-intake POST /normen-uploads/{ticket} (<= 50 MiB) PreRouting credential-stripped route
+     on Gateway/entry (Issue #154): strictly separate from operational /uploads/{ticket} (<= 10 MiB).
+     Rendered strictly when spec.components.normen.ready and spec.components.normen.intake.enabled are both true. */ -}}
+{{- $sName := include "eintritt.normenIntakeStream" . }}
+{{- if $sName }}
+{{- $eintritt := .Values.spec.eintritt | default dict }}
+{{- $_ := required "spec.eintritt.domain is required with spec.components.normen.intake.enabled: true" $eintritt.domain }}
+{{- $appDomain := required "spec.eintritt.appDomain is required with spec.components.normen.intake.enabled: true" $eintritt.appDomain }}
+{{- $uploadPort := include "eintritt.normenIntakeUploadPort" . }}
+{{- $maxBytes := include "eintritt.normenIntakeMaxBytes" . }}
+{{- $intakeSpiffeId := include "eintritt.normenIntakeSpiffeId" . }}
+{{- $mcp := $eintritt.mcp }}
+{{- $broker := ($mcp | default dict).intakeBroker }}
+{{- $hasZentraleCa := not (contains "<<rueck:" ((.Values.rueck | default dict).zentraleCa | default "<<rueck:zentraleCa>>")) }}
+{{- $mcpNames := list }}
+{{- range $s := (($mcp | default dict).streams | default list) }}
+  {{- if $s.name }}{{- $mcpNames = append $mcpNames $s.name }}{{- end }}
+{{- end }}
+{{- $hasMcpAppsListener := and $broker $hasZentraleCa (has $sName $mcpNames) }}
+# Same-origin First-Party Werkbank ticketed normative upload route on https://{{ $sName }}.{{ $appDomain }} (Issue #154):
+# routes ONLY credential-stripped POST /normen-uploads/<ticket> (<= 50 MiB) directly to zero-egress rule-store/normen-intake:{{ $uploadPort }}.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ printf "entry-apps-normen-uploads-%s" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    {{ printf "%s/stream" .Values.installation.labelPrefix | quote }}: {{ $sName | quote }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ printf "apps-%s" $sName | quote }}
+  hostnames:
+    - {{ printf "%s.%s" $sName $appDomain | quote }}
+  rules:
+    - name: normen-uploads
+      matches:
+        - path:
+            type: PathPrefix
+            value: /normen-uploads/
+          method: POST
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: normen-intake
+          namespace: rule-store
+          port: {{ $uploadPort }}
+---
+# Route-level defense-in-depth policy for POST /normen-uploads/<ticket> (<= 50 MiB FailClosed, credential strip, SPIFFE TLS).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-normen-uploads-%s-policy" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ printf "entry-apps-normen-uploads-%s" $sName | quote }}
+      sectionName: normen-uploads
+  traffic:
+    headerModifiers:
+      request:
+        remove:
+          - authorization
+          - proxy-authorization
+          - cookie
+    buffer:
+      request:
+        maxBytes: {{ $maxBytes }}
+        failureMode: FailClosed
+  backend:
+    tls:
+      certificateSource: SPIFFE
+      verifySubjectAltNames:
+        - {{ $intakeSpiffeId | quote }}
+---
+# Cross-namespace backendRef grant admitting HTTPRoutes in agentgateway-system strictly to Service/rule-store/normen-intake.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-entry-normen-uploads
+  namespace: rule-store
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: agentgateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: normen-intake
+{{- if not $hasMcpAppsListener }}
+---
+# PreRouting header sanitization on exact-hostname apps-{{ $sName }} listener when mcp/intakeBroker did not create one.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-%s-headers" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ printf "apps-%s" $sName | quote }}
+  traffic:
+    phase: PreRouting
+    transformation:
+      conditional:
+        - condition: "request.path.matches('(?i)(^/normen-uploads(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"
+          policy:
+            request:
+              set:
+                - name: x-forwarded-for
+                  value: "string(source.address)"
+                - name: x-forwarded-host
+                  value: "request.host"
+                - name: x-forwarded-proto
+                  value: '"https"'
+              remove:
+                - forwarded
+                - x-forwarded-uri
+                - x-forwarded-port
+                - x-real-ip
+                - x-forwarded-user
+                - x-forwarded-groups
+                - x-forwarded-email
+                - x-forwarded-preferred-username
+                - x-forwarded-client-cert
+                - x-forwarded-access-token
+                - authorization
+                - proxy-authorization
+                - cookie
+                - upgrade
+        - policy:
+            request:
+              set:
+                - name: x-forwarded-for
+                  value: "string(source.address)"
+                - name: x-forwarded-host
+                  value: "request.host"
+                - name: x-forwarded-proto
+                  value: '"https"'
+              remove:
+                - forwarded
+                - x-forwarded-uri
+                - x-forwarded-port
+                - x-real-ip
+                - x-forwarded-user
+                - x-forwarded-groups
+                - x-forwarded-email
+                - x-forwarded-preferred-username
+                - x-forwarded-client-cert
+                - x-forwarded-access-token
+---
+# Fail-closed Gateway-level /normen-uploads/ guard on apps-{{ $sName }} when mcp/intakeBroker did not create one.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-%s-fail-closed" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ printf "apps-%s" $sName | quote }}
+  strategy:
+    inheritance: Override
+  traffic:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+          - "!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') && (!request.path.matches('(?i)^/normen-uploads(/|$)') || (request.method == 'POST' && !('upgrade' in request.headers) && request.path.matches('^/normen-uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')))"
+---
+# Default-inheritance 10 MiB FailClosed listener buffer on apps-{{ $sName }} (route policy overrides to <= 50 MiB strictly on /normen-uploads/*).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-%s-buffer" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ printf "apps-%s" $sName | quote }}
+  traffic:
+    buffer:
+      request:
+        maxBytes: 10485760
+        failureMode: FailClosed
+{{- end }}
+{{- if not (and $mcp $hasZentraleCa) }}
+---
+# Gateway-wide stdout access-log redaction preventing raw /normen-uploads/<ticket> paths from leaking into logs when mcp.yaml is absent.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: entry-normen-access-log
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+  frontend:
+    accessLog:
+      attributes:
+        remove:
+          - http.path
+          - url.path
+          - url.full
+        add:
+          - name: http.path_redacted
+            expression: "request.path.matches('(?i)^/normen-uploads(/|$)') ? '/normen-uploads/<redacted>' : (request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') ? '<noncanonical>' : request.path)"
+{{- end }}
+{{- if not (and $broker $hasZentraleCa) }}
+---
+# Belt-and-suspenders guard on wildcard apps (*.{{ $appDomain }}) listener denying /normen-uploads/ before apps-login.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: entry-apps-wildcard-fail-closed
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: apps
+  strategy:
+    inheritance: Override
+  traffic:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+          - "!request.path.matches('(?i)(^/normen-uploads(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"
+{{- end }}
+{{- end }}

@@ -956,6 +956,158 @@ class McpEntryOfflineGuards(unittest.TestCase):
                 self.assertNotEqual(res.returncode, 0, f"{label} unexpectedly succeeded")
                 self.assertIn(expected, res.stdout + res.stderr)
 
+    def test_normen_uploads_route_combined_and_standalone_with_crd_validation(self):
+        """Issue #154: /normen-uploads/{ticket} (<= 50 MiB) on Gateway/entry validates against CRDs across all 5 ownership modes."""
+        crd_schemas = _load_crd_schemas()
+        core_ov = yaml.safe_load((HOST_CHART / "ci" / "core-values.yaml").read_text(encoding="utf-8"))
+        normen_base = {
+            "typ": "bau",
+            "identity": {"streams": ["alpha"]},
+            "core": {
+                **core_ov["spec"]["core"],
+                "allowStagingSyntheticKeys": True,
+                "pgbouncer": {"enabled": True, "replicas": 1, "defaultPoolSize": 6, "minPoolSize": 0, "reservePoolSize": 2, "maxDbConnections": 12, "maxClientConn": 100},
+                "ruleStore": {"ready": True, "image": {"tag": "0.1.0-445c431", "digest": "sha256:" + "a" * 64}},
+            },
+            "components": {
+                "normen": {
+                    "ready": True,
+                    "chart": {"version": "0.1.0-b3e066f", "digest": "sha256:" + "b" * 64},
+                    "images": {
+                        "api": {"tag": "0.1.0-b3e066f", "digest": "sha256:" + "c" * 64},
+                        "intake": {"tag": "0.1.0-b3e066f", "digest": "sha256:" + "d" * 64},
+                    },
+                    "stream": "alpha",
+                    "werkbankNamespace": "default",
+                    "replicas": 1,
+                    "intake": {"enabled": True, "maxRequestBytes": 52428800, "corpusPvc": "normen-intake-corpus-pvc"},
+                    "governance": {
+                        "enabled": True,
+                        "statePvc": "normen-governance-state-pvc",
+                        "corpusPvc": "normen-gov-corpus-pvc",
+                    },
+                }
+            },
+        }
+        hv_ov = {"rueck": {**core_ov["rueck"], "pgbouncerRuleStoreCa": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", "zentraleCa": "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n"}}
+        jv = tool_bin("jv")
+
+        def validate_docs_unique_and_crds(docs: list[dict], mode: str) -> dict:
+            seen = set()
+            for d in docs:
+                key = (d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"])
+                self.assertNotIn(key, seen, f"duplicate object {key} in mode {mode}")
+                seen.add(key)
+            gw = next(d for d in docs if d["kind"] == "Gateway" and d["metadata"]["name"] == "entry")
+            l_names = [l["name"] for l in gw["spec"]["listeners"]]
+            self.assertEqual(len(l_names), len(set(l_names)), f"duplicate Gateway listeners {l_names} in mode {mode}")
+            with tempfile.TemporaryDirectory() as tmp:
+                for i, doc in enumerate(docs):
+                    ck = (doc.get("apiVersion"), doc.get("kind"))
+                    if ck in crd_schemas and (doc["metadata"].get("name", "").startswith("entry-") or doc["kind"] == "ReferenceGrant"):
+                        sp = pathlib.Path(tmp) / f"s-{i}.json"
+                        dp = pathlib.Path(tmp) / f"d-{i}.json"
+                        sp.write_text(json.dumps(_strip_crd_extensions(crd_schemas[ck])), encoding="utf-8")
+                        dp.write_text(json.dumps(doc), encoding="utf-8")
+                        r = subprocess.run([jv, str(sp), str(dp)], capture_output=True, text=True, check=False)
+                        self.assertEqual(r.returncode, 0, f"[{mode}] {doc['kind']}/{doc['metadata']['name']}: {r.stdout}{r.stderr}")
+                        _assert_crd_cel_invariants(doc)
+            return by_id(docs)
+
+        # 1. Combined mode: BOTH operational intakeBroker (/uploads/ <= 10 MiB) AND normen-intake (/normen-uploads/ <= 50 MiB).
+        comb_ov = _sample_mcp_overlay(entry_port=8443, include_broker=True)
+        _deep_merge(comb_ov["spec"], copy.deepcopy(normen_base))
+        comb_docs = _render_with_overlay(comb_ov, host_values_override=hv_ov)
+        comb_idx = validate_docs_unique_and_crds(comb_docs, "combined-same-stream")
+        # /uploads/ stays strictly at 10 MiB while /normen-uploads/ gets 50 MiB + SPIFFE TLS to normen-intake.
+        up_pol = comb_idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-uploads-alpha-policy")]
+        self.assertEqual(up_pol["spec"]["traffic"]["buffer"]["request"], {"maxBytes": 10485760, "failureMode": "FailClosed"})
+        nu_pol = comb_idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-normen-uploads-alpha-policy")]
+        self.assertEqual(nu_pol["spec"]["traffic"]["buffer"]["request"], {"maxBytes": 52428800, "failureMode": "FailClosed"})
+        self.assertEqual(nu_pol["spec"]["backend"]["tls"], {
+            "certificateSource": "SPIFFE",
+            "verifySubjectAltNames": ["spiffe://nordwind.example.org/ns/rule-store/sa/normen-intake"],
+        })
+        # L1: PreRouting headers, fail-closed authz, wildcard fail-closed, and access-log redaction all harden ^/normen-uploads(/|$).
+        apps_hdr = comb_idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-headers")]
+        self.assertIn("^/normen-uploads(/|$)", apps_hdr["spec"]["traffic"]["transformation"]["conditional"][0]["condition"])
+        apps_fc = comb_idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-fail-closed")]
+        self.assertIn("^/normen-uploads(/|$)", apps_fc["spec"]["traffic"]["authorization"]["policy"]["matchExpressions"][0])
+        self.assertIn("^/normen-uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$", apps_fc["spec"]["traffic"]["authorization"]["policy"]["matchExpressions"][0])
+        wild_fc = comb_idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-wildcard-fail-closed")]
+        self.assertIn("^/normen-uploads(/|$)", wild_fc["spec"]["traffic"]["authorization"]["policy"]["matchExpressions"][0])
+        alog = comb_idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log")]
+        self.assertIn("^/normen-uploads(/|$)", alog["spec"]["frontend"]["accessLog"]["attributes"]["add"][0]["expression"])
+        self.assertIn("/normen-uploads/<redacted>", alog["spec"]["frontend"]["accessLog"]["attributes"]["add"][0]["expression"])
+        self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-normen-access-log"), comb_idx)
+        # Egress NetworkPolicy from Gateway/entry + ReferenceGrant in rule-store.
+        entry_np = comb_idx[("NetworkPolicy", "agentgateway-system", "entry-proxy")]
+        self.assertTrue(any(
+            r.get("ports") == [{"protocol": "TCP", "port": 8445}]
+            and r["to"][0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] == "rule-store"
+            and r["to"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/name"] == "normen-intake"
+            for r in entry_np["spec"]["egress"]
+        ))
+        self.assertIn(("ReferenceGrant", "rule-store", "allow-entry-normen-uploads"), comb_idx)
+
+        # 2. Standalone mode: normen.intake WITHOUT spec.eintritt.mcp still creates apps-alpha, SPIFFE identity, guards, and access-log redaction.
+        st_ov = {"spec": copy.deepcopy(normen_base)}
+        st_ov["spec"]["eintritt"] = {"appDomain": APP_DOMAIN}
+        st_idx = validate_docs_unique_and_crds(_render_with_overlay(st_ov, host_values_override=hv_ov), "standalone")
+        self.assertIn(("ClusterSPIFFEID", None, "entry-gateway"), st_idx)
+        self.assertIn(("HTTPRoute", "agentgateway-system", "entry-apps-normen-uploads-alpha"), st_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-headers"), st_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-fail-closed"), st_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer"), st_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-wildcard-fail-closed"), st_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-normen-access-log"), st_idx)
+        self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log"), st_idx)
+
+        # 3. L4 ownership-flip mode A: mcp WITHOUT intakeBroker + normen.intake.
+        mcp_no_broker = _sample_mcp_overlay(entry_port=8443, include_broker=False)
+        _deep_merge(mcp_no_broker["spec"], copy.deepcopy(normen_base))
+        mnb_idx = validate_docs_unique_and_crds(_render_with_overlay(mcp_no_broker, host_values_override=hv_ov), "mcp-no-broker-plus-intake")
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log"), mnb_idx)
+        self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-normen-access-log"), mnb_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-headers"), mnb_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-fail-closed"), mnb_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer"), mnb_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-wildcard-fail-closed"), mnb_idx)
+        self.assertIn("^/normen-uploads(/|$)", mnb_idx[("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log")]["spec"]["frontend"]["accessLog"]["attributes"]["add"][0]["expression"])
+
+        # 4. L4 ownership-flip mode B: mcp + intakeBroker on Stream beta, normen.intake on Stream alpha (disjoint streams).
+        disjoint_ov = _sample_mcp_overlay(entry_port=8443, include_broker=True, streams=[{"name": "beta", "namespace": "mcp"}])
+        _deep_merge(disjoint_ov["spec"], copy.deepcopy(normen_base))
+        disjoint_ov["spec"]["identity"]["streams"] = ["alpha", "beta"]
+        disj_idx = validate_docs_unique_and_crds(_render_with_overlay(disjoint_ov, host_values_override=hv_ov), "broker-disjoint-stream")
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-beta-headers"), disj_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-headers"), disj_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-fail-closed"), disj_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer"), disj_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-wildcard-fail-closed"), disj_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log"), disj_idx)
+        self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-normen-access-log"), disj_idx)
+        gw_disj_listeners = [l["name"] for l in disj_idx[("Gateway", "agentgateway-system", "entry")]["spec"]["listeners"]]
+        self.assertIn("apps-alpha", gw_disj_listeners)
+        self.assertIn("apps-beta", gw_disj_listeners)
+
+        # 5. L4 ownership-flip mode C: Pass 1 (zentraleCa placeholder) + mcp/intakeBroker + normen.intake.
+        hv_p1 = {"rueck": {**hv_ov["rueck"], "zentraleCa": "<<rueck:zentraleCa>>"}}
+        p1_idx = validate_docs_unique_and_crds(_render_with_overlay(comb_ov, host_values_override=hv_p1), "pass1-no-zentrale-ca")
+        self.assertNotIn(("AgentgatewayPolicy", "agentgateway-system", "entry-mcp-access-log"), p1_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-normen-access-log"), p1_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-headers"), p1_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-fail-closed"), p1_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-buffer"), p1_idx)
+        self.assertIn(("AgentgatewayPolicy", "agentgateway-system", "entry-apps-wildcard-fail-closed"), p1_idx)
+
+        # 6. L8: normen.intake with appDomain but missing spec.eintritt.domain fails closed.
+        no_dom = {"spec": copy.deepcopy(normen_base)}
+        no_dom["spec"]["eintritt"] = {"domain": _REMOVE, "appDomain": APP_DOMAIN}
+        res_no_dom = _helm_fail_check(no_dom)
+        self.assertNotEqual(res_no_dom.returncode, 0)
+        self.assertIn("domain", res_no_dom.stdout + res_no_dom.stderr)
+
 
 def _free_port() -> int:
     s = socket.socket()
