@@ -4697,8 +4697,73 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertEqual(vo["auth"]["jwt"]["audiences"], ["nexus-normen-api"])
             self.assertEqual(vo["networkPolicy"]["allowedIngressPeers"][0]["podLabels"]["vcluster.loft.sh/namespace"], "werkbank")
             self.assertEqual(vo["seed"]["corpusVolume"], {"persistentVolumeClaim": {"claimName": "normen-corpus-pvc", "readOnly": True}})
+            self.assertNotIn("enterpriseBinding", vo)
+            self.assertNotIn("primaryCorpusDir", vo["seed"])
+            self.assertNotIn("primaryManifestSha256", vo["seed"])
+            self.assertNotIn("baselineContractsFile", vo["seed"])
             self.assertIn("spiffe://nordwind.example.org/stream/alpha", vo["spiffe"]["allowedCallerSpiffeIds"])
             self.assertIn("spiffe://nordwind.example.org/ns/intake-broker/sa/intake-broker", vo["spiffe"]["allowedCallerSpiffeIds"])
+
+            # 2b. Host chart 0.1.50 Wave-1 pass-through: enterpriseBinding + primaryCorpusDir + primaryManifestSha256 + baselineContractsFile.
+            w1_cfg = copy.deepcopy(p2_cfg)
+            w1_cfg["spec"]["components"]["normen"]["enterpriseBinding"] = {"configMapName": "normen-enterprise-binding"}
+            w1_cfg["spec"]["components"]["normen"]["seed"].update(
+                primaryCorpusDir="/opt/normen-corpus/quelle",
+                primaryManifestSha256="e" * 64,
+                baselineContractsFile="/opt/normen-corpus/basis/contracts.yaml",
+            )
+            w1_file = pathlib.Path(tmp) / "w1-bau.yaml"
+            w1_file.write_text(yaml.safe_dump(w1_cfg), encoding="utf-8")
+            w1_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, str(w1_file)))
+            w1_vo = w1_docs[("Application", "argocd", "normen")]["spec"]["source"]["helm"]["valuesObject"]
+            self.assertEqual(
+                w1_vo["enterpriseBinding"],
+                {"configMapName": "normen-enterprise-binding", "configMapKey": "nexus-enterprise.yaml"},
+            )
+            self.assertEqual(w1_vo["seed"]["primaryCorpusDir"], "/opt/normen-corpus/quelle")
+            self.assertEqual(w1_vo["seed"]["primaryManifestSha256"], "e" * 64)
+            self.assertEqual(w1_vo["seed"]["baselineContractsFile"], "/opt/normen-corpus/basis/contracts.yaml")
+
+            # Custom enterpriseBinding.configMapKey and prod primaryCorpusDir + sha256: pinned manifest render cleanly.
+            w1_prod = copy.deepcopy(p2_cfg)
+            w1_prod["spec"]["typ"] = "prod"
+            w1_prod["spec"]["core"]["allowStagingSyntheticKeys"] = False
+            w1_prod["spec"]["components"]["normen"]["replicas"] = 2
+            w1_prod["spec"]["components"]["normen"]["enterpriseBinding"] = {
+                "configMapName": "normen-enterprise-binding",
+                "configMapKey": "custom-binding.yaml",
+            }
+            w1_prod["spec"]["components"]["normen"]["seed"].update(
+                demoEntities=False,
+                allowLocalWitness=False,
+                witnessAttestationsConfigMapName="normen-witness-att",
+                primaryCorpusDir="/opt/normen-corpus/quelle",
+                primaryManifestSha256="sha256:" + "f" * 64,
+            )
+            w1_prod_file = pathlib.Path(tmp) / "w1-prod.yaml"
+            w1_prod_file.write_text(yaml.safe_dump(w1_prod), encoding="utf-8")
+            w1_prod_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, str(w1_prod_file)))
+            w1_prod_vo = w1_prod_docs[("Application", "argocd", "normen")]["spec"]["source"]["helm"]["valuesObject"]
+            self.assertEqual(
+                w1_prod_vo["enterpriseBinding"],
+                {"configMapName": "normen-enterprise-binding", "configMapKey": "custom-binding.yaml"},
+            )
+            self.assertEqual(w1_prod_vo["seed"]["primaryCorpusDir"], "/opt/normen-corpus/quelle")
+            self.assertEqual(w1_prod_vo["seed"]["primaryManifestSha256"], "sha256:" + "f" * 64)
+            self.assertNotIn("baselineContractsFile", w1_prod_vo["seed"])
+
+            # exp installation with baselineContractsFile renders cleanly.
+            w1_exp = copy.deepcopy(p2_cfg)
+            w1_exp["spec"]["typ"] = "exp"
+            w1_exp["spec"]["components"]["normen"]["seed"].update(
+                demoEntities=False,
+                baselineContractsFile="/opt/normen-corpus/basis/contracts.yaml",
+            )
+            w1_exp_file = pathlib.Path(tmp) / "w1-exp.yaml"
+            w1_exp_file.write_text(yaml.safe_dump(w1_exp), encoding="utf-8")
+            w1_exp_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, str(w1_exp_file)))
+            w1_exp_vo = w1_exp_docs[("Application", "argocd", "normen")]["spec"]["source"]["helm"]["valuesObject"]
+            self.assertEqual(w1_exp_vo["seed"]["baselineContractsFile"], "/opt/normen-corpus/basis/contracts.yaml")
 
             # 3. Negative template + schema refusals (L5: assert exact normen schema message whenever also_schema is set).
             for neg_label, mutate, want_err, schema_err in (
@@ -4724,6 +4789,25 @@ class CoreHostChartTest(unittest.TestCase):
                 ("seed-both-corpus", lambda c: c["spec"]["components"]["normen"]["seed"].update(corpusConfigMap="normen-corpus-cm"), "mutually exclusive", None),
                 ("seed-no-witness-att", lambda c: c["spec"]["components"]["normen"]["seed"].update(allowLocalWitness=False), "witnessAttestationsConfigMapName", None),
                 ("seed-same-keys", lambda c: c["spec"]["components"]["normen"]["seed"].update(releaseKeyId="key:normen-seed/dup", witnessKeyId="key:normen-seed/dup"), "strictly disjoint", None),
+                ("prod-baseline-contracts", lambda c: (c["spec"].update(typ="prod"), c["spec"]["core"].update(allowStagingSyntheticKeys=False), c["spec"]["components"]["normen"].update(replicas=2), c["spec"]["components"]["normen"]["seed"].update(demoEntities=False, allowLocalWitness=False, witnessAttestationsConfigMapName="w-cm", baselineContractsFile="/opt/normen-corpus/basis.yaml")), "baselineContractsFile is unconditionally forbidden when spec.typ is prod", "'not' failed"),
+                ("prod-primary-without-sha", lambda c: (c["spec"].update(typ="prod"), c["spec"]["core"].update(allowStagingSyntheticKeys=False), c["spec"]["components"]["normen"].update(replicas=2), c["spec"]["components"]["normen"]["seed"].update(demoEntities=False, allowLocalWitness=False, witnessAttestationsConfigMapName="w-cm", primaryCorpusDir="/opt/normen-corpus/quelle")), "requires spec.components.normen.seed.primaryManifestSha256 when spec.typ is prod", "primaryManifestSha256"),
+                ("primary-sha-without-dir", lambda c: c["spec"]["components"]["normen"]["seed"].update(primaryManifestSha256="e" * 64), "requires spec.components.normen.seed.primaryCorpusDir", "primaryCorpusDir"),
+                ("primary-sha-zero", lambda c: c["spec"]["components"]["normen"]["seed"].update(primaryCorpusDir="/opt/normen-corpus/quelle", primaryManifestSha256="0" * 64), "non-zero 64-char lower-hex SHA-256", "primaryManifestSha256"),
+                ("primary-sha-prefixed-zero", lambda c: c["spec"]["components"]["normen"]["seed"].update(primaryCorpusDir="/opt/normen-corpus/quelle", primaryManifestSha256="sha256:" + "0" * 64), "non-zero 64-char lower-hex SHA-256", "primaryManifestSha256"),
+                ("primary-sha-uppercase", lambda c: c["spec"]["components"]["normen"]["seed"].update(primaryCorpusDir="/opt/normen-corpus/quelle", primaryManifestSha256="E" * 64), "non-zero 64-char lower-hex SHA-256", "primaryManifestSha256"),
+                ("primary-dir-traversal", lambda c: c["spec"]["components"]["normen"]["seed"].update(primaryCorpusDir="/opt/normen-corpus/../etc"), "clean absolute POSIX path", "primaryCorpusDir"),
+                ("primary-dir-relative", lambda c: c["spec"]["components"]["normen"]["seed"].update(primaryCorpusDir="opt/normen-corpus/quelle"), "clean absolute POSIX path", "primaryCorpusDir"),
+                ("primary-dir-trailing-slash", lambda c: c["spec"]["components"]["normen"]["seed"].update(primaryCorpusDir="/opt/normen-corpus/quelle/"), "clean absolute POSIX path", "primaryCorpusDir"),
+                ("primary-dir-double-slash", lambda c: c["spec"]["components"]["normen"]["seed"].update(primaryCorpusDir="/opt//normen-corpus/quelle"), "clean absolute POSIX path", "primaryCorpusDir"),
+                ("primary-dir-dot-segment", lambda c: c["spec"]["components"]["normen"]["seed"].update(primaryCorpusDir="/opt/./normen-corpus/quelle"), "clean absolute POSIX path", "primaryCorpusDir"),
+                ("baseline-file-relative", lambda c: c["spec"]["components"]["normen"]["seed"].update(baselineContractsFile="basis/contracts.yaml"), "clean absolute POSIX path", "baselineContractsFile"),
+                ("baseline-file-traversal", lambda c: c["spec"]["components"]["normen"]["seed"].update(baselineContractsFile="/opt/normen-corpus/../etc/passwd"), "clean absolute POSIX path", "baselineContractsFile"),
+                ("enterprise-binding-empty", lambda c: c["spec"]["components"]["normen"].update(enterpriseBinding={}), "configMapName", "enterpriseBinding"),
+                ("enterprise-binding-null", lambda c: c["spec"]["components"]["normen"].update(enterpriseBinding=None), "must be a mapping", "enterpriseBinding"),
+                ("enterprise-binding-key-dot", lambda c: c["spec"]["components"]["normen"].update(enterpriseBinding={"configMapName": "normen-eb", "configMapKey": "."}), "safe ConfigMap key", "configMapKey"),
+                ("enterprise-binding-key-dotdot", lambda c: c["spec"]["components"]["normen"].update(enterpriseBinding={"configMapName": "normen-eb", "configMapKey": ".."}), "safe ConfigMap key", "configMapKey"),
+                ("enterprise-binding-key-dotdotdata", lambda c: c["spec"]["components"]["normen"].update(enterpriseBinding={"configMapName": "normen-eb", "configMapKey": "..data"}), "safe ConfigMap key", "configMapKey"),
+                ("enterprise-binding-key-slash", lambda c: c["spec"]["components"]["normen"].update(enterpriseBinding={"configMapName": "normen-eb", "configMapKey": "a/b"}), "safe ConfigMap key", "configMapKey"),
             ):
                 bad = copy.deepcopy(p2_cfg)
                 mutate(bad)

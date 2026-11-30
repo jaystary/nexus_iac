@@ -1,9 +1,9 @@
 # Probe runs
 
-The record of the runs on AWS that prove this repository: each one a probe installation applied from `main` and
+The record of the runs on AWS that prove this repository: each one a probe or standing installation applied from `main` and
 checked by the steps of [`tools/ausrollen/ausserhalb-iac.md`](../tools/ausrollen/ausserhalb-iac.md). The coordinator
 adds a run from its logs. A run's place is written before it ends, and says so; its result is filled in only from its
-logs. No installation name, account number or resource id stands here.
+logs. No AWS account number, secret, or cloud resource id stands here.
 
 The runs from 25.11.2026 on are here. Earlier runs (24.11.2026, and runs 1 to 3 of 25.11.2026) are recorded only in the
 comments of issue #14 and in the pull requests that fixed what they found.
@@ -61,4 +61,20 @@ The installation stays up after its checks for subsequent enterprise acceptance;
 | Faults found and fixed on `main` during the run | none |
 | Issues closed by the run | #90 (fresh empty-mirror duration and zero-duplicate proof) |
 | Teardown | none: the installation stays up (temporary probe Streams removed through the Gate) |
+| Inventory after teardown | none |
+
+## 2026-11-30, from `main` `5ad4fdd`, clean zero-hand-patch standing installation cold-boot (Pass 1 → Pass 2 → 4-step `schema-pg-rds` Pass 3)
+
+The installation stays up after its checks as a standing installation; teardown and inventory are not part of this run.
+
+| | |
+|---|---|
+| Commit applied | `5ad4fdd` (docs-only `4252a75` / `6288483` afterward; pinned `nexus-workspaces` `029273d`, `nexus_v2` `4b87c62` chart `0.2.14`) |
+| Host chart | `0.1.49` (observability chart `0.1.7`) |
+| Cold-boot sequence | Clean zero-hand-patch cold-boot through Pass 1 → Pass 2 → documented 4-step `kind: schema-pg-rds` Pass 3 (`tools/ausrollen/ausserhalb-iac.md`, `B3.10`): `Namespace/adapter-<name>` created solely by `charts/adapter` with A9 labels, all 5 adapter ESO secrets synced with verified `sha256` assertion-key parity, RDS `enterprise` DB bootstrapped, and `<name>-schema-migrate` `Complete 1/1` |
+| After the bring-up | `15/15` Argo CD Applications `Synced` and `Healthy` (`0` unhealthy pods cluster-wide: `adapter-<name>`, `scheduler-<name>`, `normen` with `normen-seed Complete 1/1`, `installation`, `observability`, `spire`, `agentgateway`, `3` Streams — `1` enterprise + `2` desktop/Kata probes — and their gateways); `make installation-diff` exit `0` |
+| Auth & UI surfaces | Keycloak realm live with static dark Nexus `loginTheme` (`error.ftl`/`info.ftl`, `accessCodeLifespanLogin=900`, `connect` `baseUrl`), operators and `29` synthetic organization groups; Connect Portal (`3` workspaces + `Normen`), Werkbank `0.3.0-68b7f87` (`3/3`) including `/normen` (`27` norms, `56` edges, `145` OSCAL clauses), MCP (`0.2.3-029e8b9` + BFF `0.3.0-68b7f87`, `3/3`, PRM `200 OK`), `intake-parser` (`0.3.0-8bd413e`, `2/2`), and `intake-broker` (`0.2.3-029e8b9`, `2/2`) all live; all `3` entry `HTTPRoute`s `Accepted=True, ResolvedRefs=True` |
+| Sandboxed Kata microVM | `terminal-workbench` `Running 1/1` in both sandboxed probe vClusters (Kata microVM, `114.6 ms` warm claim) |
+| Pending follow-up | Declaration repository Enterprise Bind Gate PR pending upstream `nexus-enterprise` N63a bitemporal `unitAssignment` bind/lower fix |
+| Teardown | none: the installation stays up |
 | Inventory after teardown | none |

@@ -95,7 +95,7 @@ Every installation setting comes from a schema-validated input file; no installa
 | `zugang`\* | Cluster admins (`admins`, `breakGlassRole`) and local tunnel / Keycloak proxy ports. |
 | `workspaces`\* | Workspace layer: controller image and chart pins, `labelPrefix`, `installationReady`, Connect Portal, capacities, sizes, data classes, snapshots, budgets, and runtimes. |
 | `registry`, `ecrHistorie` | Own ECR repositories or another installation's registry mirror, path prefix, and image retention count. |
-| `host` | Version and digest of the host chart and observability chart in the installation's ECR. |
+| `host` | Version and digest of the host chart (`0.1.50`) and observability chart (`0.1.7`) in the installation's ECR. |
 | `datenbank` | Zentrale RDS PostgreSQL instance: class, version (`18+` required for `schema-pg-rds` and `rule_store`), storage, `gp3Iops`, `multiAz` (default `true` on `prod`), backup retention, and restore endpoint override. |
 | `identity` | Keycloak realm, group claim and scheme, controller client, stream declarations, and synthetic probe user. |
 | `eintritt`, `git` | Entry domains (`domain`, `appDomain`, `identityHost`), optional `mcp` entry/intake-broker routing, and Forgejo declaration repository and status context. |
@@ -105,7 +105,7 @@ Every installation setting comes from a schema-validated input file; no installa
 | `observability` | Optional Alertmanager receiver (`alertReceiver`, `alertReceiverTargetPort`) for Mimir's ruler. |
 | `argocd` | Argo CD reconciliation interval and jitter. |
 | `core` | Optional core stack: core gateway, kernel (`kernelChart`, `kernelImage`, `kernelReady`), signer, trust keys, W1 `schema-pg-rds` adapters, non-stream schedulers, PgBouncer, `ruleStore`, and witness metadata. Absent renders zero core objects. |
-| `components` | Optional deployable host components surfaced in Werkbank and Connect Portal (`components.normen` for API, seed, governance, and zero-egress intake). Absent renders zero objects. |
+| `components` | Optional deployable host components surfaced in Werkbank and Connect Portal (`components.normen` for API, `enterpriseBinding` ConfigMap, seed with optional primary corpus & baseline contracts, governance, and zero-egress intake). Absent renders zero objects. |
 | `kosten` | Optional per-installation daily CUR 2.0 cost ledger (`kosten-publisher` CronJob, Athena workgroup, Glue databases, and publisher Pod Identity). Absent renders none. |
 | `datenklasse`\*, `connectivity`\* | Maximum data classification the installation may hold and its external connectivity tier. |
 | `budgetDeckel`\* | Installation monthly cost cap. |
