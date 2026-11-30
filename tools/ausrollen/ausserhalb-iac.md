@@ -4261,10 +4261,83 @@ A proxy that crash-looped before step 2a (step 6 run first, or a Stream that dec
 
 **7. Verify member, outsider, and application login end-to-end (`tools/ausrollen/person_check.py`, Issue #111)** *(unverified: not yet run live on this script version)*. Needs the people path of Issue #5 (`svc/entry` and `svc/keycloak` port-forwards, combined CA bundle of `entry-ca` and `<installation>-ca.pem`); for headless verification without `/etc/hosts` edits, render a temporary copy of `tools/ausrollen/person_check_app.yaml` with `<registry>` replaced by the installation's registry base (`cd infra/cell && INSTALLATION=<installation> terragrunt output -raw registry`) and run `tools/ausrollen/person_check.py` with `--app-domain <appDomain> --app-path / --app-roles admin --apply <filled-copy>` as shown in A6.6 step 3. Expected: `ok member/app-request` (`200`), `ok member/app-no-token` (`0 hits`), `ok outsider/app-callback` (`403` and no `__Host-ws_app` session cookie), `ok outsider/app-request` (`302`), and `ok all steps` (exit 0). When finished testing with `--apply`, clean up the synthetic `web/echo` workload inside the Stream's virtual API (`kubectl --kubeconfig <stream-kubeconfig> delete namespace web`).
 
-**Fixed fault:** with the layer at `e9a60f4`, `apps-login` did not start on an installation whose identity service has its own CA, as every installation of this repository has (`infra/installation` sets `identity.certificateAuthority`), because the CA was mounted inside a read-only mount; it is fixed from layer commit `7495077` on (current pin `309f68ff` in `infra/installation/schema/PIN.json`), so an installation at `e9a60f4` first raises the layer ("Raising the workspace layer on a standing installation") before this step.
+**Fixed fault:** with the layer at `e9a60f4`, `apps-login` did not start on an installation whose identity service has its own CA, as every installation of this repository has (`infra/installation` sets `identity.certificateAuthority`), because the CA was mounted inside a read-only mount; it is fixed from layer commit `7495077` on (current pin `b92c3d35` in `infra/installation/schema/PIN.json`), so an installation at `e9a60f4` first raises the layer ("Raising the workspace layer on a standing installation") before this step.
 
 **Standing-installation upgrade notes (Stage-2 N11c subject HMAC keyring + host chart `0.1.45`):**
 - **Host chart `0.1.45` (`core/kern-subject-hmac-keys` for N11c `secrets.subjectHmacKeys`):** on every standing installation declaring `spec.core`, apply `infra/external-secrets` **before** `infra/cell-addons` so `fabrik/<factory>/<installation>/core/kern-subject-hmac-keys` (KMS-encrypted write-only `AssertionKeyring` JSON) and `DecryptKernSubjectHmacKeys` exist before `ExternalSecret/core/kern-subject-hmac-keys` and `Application/kernel` mount `secrets.subjectHmacKeys: kern-subject-hmac-keys` (`/var/run/nexus/subject-hmac/keys.json`); this updates `checksum/input`, rolls `Deployment/core/nexus-kernel-node`, and requires a refreshed step-4d `valuesObject` export for `bind` check 9 (unlocking capabilities with person-answered asks such as `zeit`).
+
+**Standing-installation upgrade notes (Stage-2 layer pin `b92c3d35` + optional `spec.components.normen` + host chart `0.1.47`, Issues `#152`, `#153`):**
+- **Layer pin `b92c3d35` (`charts/installation 0.1.6-b92c3d3` + `workspace-controller:0.1.6-b92c3d3`, host chart `0.1.47`):** raises the pinned `nexus-workspaces` schema to `b92c3d357e09b39c94d43cd9a82729623f787444` (`installation.connect.components[]` component discovery on Connect Portal; zero drift when `spec.components.normen` is omitted), includes AWS RDS PG18 `rds_superuser` in `rule-store-catalog-audit`'s `declared_admins` (`#152`), and adds optional `spec.components.normen` deployment of `spiegel/nexus-normen/charts/normen` (`normen-api` + optional `normen-seed` Job) into namespace `rule-store`, `ConfigMap/rule-store/normen-werkbank-module` (`werkbank-values-snippet.yaml`), and transitional `NetworkPolicy/stream-<stream>/allow-werkbank-to-normen-api`.
+  1. **Prerequisites:** complete `spec.core.ruleStore.ready: true` and PgBouncer Pass 2 (`rueck.pgbouncerRuleStoreCa` populated), ensure the target Stream namespace `stream-<stream>` is already reconciled, and ensure the pinned workspace layer + `infra/installation/main.tf` wire `installation.core.hostServices` (mapping `rule-store/normen-api` to `workspace/normen-api` inside the Stream vCluster, because `fallbackHostCluster: false` blocks `*.svc.cluster.local`) alongside single-audience RFC 8693 exchange on `stream-<stream>-kernel` (`infra/cell-addons/host.tf` refuses `ready: true` outright until both schema support and `infra/installation/main.tf` `hostServices` wiring are in place).
+  2. **ECR repositories, Keycloak audience client, and artifact push:** add `spec.components.normen` with `ready: false` and an explicit `werkbankNamespace` to `infra/installationen/<installation>.yaml`, apply `infra/cell` (creating immutable `spiegel/nexus-normen/{charts/normen,normen-api,normen-intake}`) and `infra/zentrale/keycloak` (creating the `BEARER-ONLY` client for `spec.components.normen.audience`), then build/package and push the digest-pinned artifacts to ECR and record the returned `@sha256:...` digests in `infra/installationen/<installation>.yaml`:
+     ```sh
+     REG=$(cd infra/cell && INSTALLATION="$I" terragrunt output -raw registry)
+     AWS_REGION=$(cd infra/cell && INSTALLATION="$I" terragrunt output -raw region)
+     aws ecr get-login-password --region "$AWS_REGION" | helm registry login --username AWS --password-stdin "$REG"
+     aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$REG"
+     # Package and push charts/normen from the pinned nexus-normen checkout ($NORMEN_DIR):
+     helm package "$NORMEN_DIR/charts/normen" --version "$CHART_VER" -d /tmp/normen-pkg
+     helm push "/tmp/normen-pkg/normen-${CHART_VER}.tgz" "oci://${REG}/spiegel/nexus-normen/charts"
+     # Build and push linux/arm64 normen-api (and normen-intake when seed.enabled: true):
+     docker buildx build --platform linux/arm64 -f "$NORMEN_DIR/containers/normen-api/Containerfile" \
+       -t "${REG}/spiegel/nexus-normen/normen-api:${IMG_TAG}" --push "$NORMEN_DIR"
+     docker buildx build --platform linux/arm64 -f "$NORMEN_DIR/containers/normen-intake/Containerfile" \
+       -t "${REG}/spiegel/nexus-normen/normen-intake:${IMG_TAG}" --push "$NORMEN_DIR"
+     ```
+  3. **Pass 1 (`ready: false`):** apply `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"` so `Application/host` emits `ConfigMap/rule-store/normen-werkbank-module` only (`infra/installation` omits `installation.connect.components[]` while `ready: false` so Connect Portal shows no dead link).
+  4. **Stage read-only JWKS and (when `seed.enabled: true`) seed inputs in namespace `rule-store`:** `normen-api` has zero egress to Keycloak, and OpenTofu intentionally never reads private signing Secrets into state (`host.tf` verifies only public ConfigMaps/PVCs and `Namespace/stream-<stream>`).
+     - **Stage (and rotate) Keycloak OIDC JWKS (`ConfigMap/rule-store/normen-keycloak-jwks`):** open the standard Keycloak port-forward (`kubectl --context "$I" -n zentrale port-forward svc/keycloak 18443:8443`), fetch the realm's public JWKS over verified TLS (`CA` = `<installation>-ca.pem`, `REALM` = `spec.identity.realm`), and apply the ConfigMap. **On every Keycloak realm signing key rotation**, re-run these two commands and restart `deploy/normen-api`:
+       ```sh
+       curl -fsS --cacert "$CA" --resolve keycloak.zentrale.svc.cluster.local:18443:127.0.0.1 \
+         "https://keycloak.zentrale.svc.cluster.local:18443/realms/${REALM}/protocol/openid-connect/certs" \
+         -o /tmp/normen-jwks.json
+       kubectl --context "$I" -n rule-store create configmap normen-keycloak-jwks \
+         --from-file=jwks.json=/tmp/normen-jwks.json --dry-run=client -o yaml \
+         | kubectl --context "$I" apply -f -
+       rm -f /tmp/normen-jwks.json
+       # After a key rotation on a running installation:
+       kubectl --context "$I" -n rule-store rollout restart deploy/normen-api && kubectl --context "$I" -n rule-store rollout status deploy/normen-api --timeout=300s
+       ```
+     - **Seed inputs (only when `seed.enabled: true`):** stage the public corpus (`corpusConfigMap` or `corpusPvc`), `writerTrustKeysConfigMapName` (`writer-trust-keys.json`), external `witnessAttestationsConfigMapName` (`witness-attestations.json`, required whenever `allowLocalWitness` is `false` and mandatory on `spec.typ: prod`), and the 64-hex (32-byte) signing Secrets (`normen-seed-release-key`, `normen-seed-scope-key`, and on non-`prod` with `allowLocalWitness: true`, `normen-seed-witness-key`) from mode-`0600` files inside a `umask 077` temporary directory removed on exit:
+       ```sh
+       kubectl --context "$I" -n rule-store create configmap normen-writer-trust-keys \
+         --from-file=writer-trust-keys.json="$WRITER_TRUST_JSON" --dry-run=client -o yaml | kubectl --context "$I" apply -f -
+       # When allowLocalWitness is false (always on prod):
+       kubectl --context "$I" -n rule-store create configmap "$WITNESS_ATTESTATIONS_CM" \
+         --from-file=witness-attestations.json="$WITNESS_ATTESTATIONS_JSON" --dry-run=client -o yaml | kubectl --context "$I" apply -f -
+       # Private 64-hex signing keys (mode 0600 local files; use plain create — never kubectl apply — so keys never land in last-applied-configuration):
+       kubectl --context "$I" -n rule-store create secret generic normen-seed-release-key \
+         --from-file=key="$RELEASE_PRIVKEY_HEX_FILE"
+       kubectl --context "$I" -n rule-store create secret generic normen-seed-scope-key \
+         --from-file=key="$SCOPE_KEY_HEX_FILE"
+       # Only on non-prod with allowLocalWitness: true:
+       kubectl --context "$I" -n rule-store create secret generic normen-seed-witness-key \
+         --from-file=key="$WITNESS_PRIVKEY_HEX_FILE"
+       ```
+  5. **Pass 2 (`ready: true`), Connect Portal, and Werkbank upgrade:** flip `spec.components.normen.ready: true` and apply `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"` so `Application/normen` deploys `normen-api` (`allowedAzp: [stream-<stream>-kernel]`, SPIFFE TLS 1.3 mTLS) and `NetworkPolicy/stream-<stream>/allow-werkbank-to-normen-api`, wait for `Application/normen` `Synced/Healthy`, apply `TG_FILTER=./infra/installation make ausrollen INSTALLATION="$I"` and merge the Class-3 `installation.yaml` PR publishing `installation.connect.components[]`, then upgrade the Stream's Werkbank (`charts/werkbank >= 0.2.4`) with `werkbank-values-snippet.yaml` from `ConfigMap/rule-store/normen-werkbank-module`.
+  6. **Decommission (removing `spec.components.normen` — always run BEFORE deleting the target Stream while the transitional host `NetworkPolicy` exists):** because `Application/host` and `Application/normen` sync with `Prune=false` and permanent Argo CD (`rechte.json`) has no `delete` verb on Deployments, Services, PodDisruptionBudgets, or ConfigMaps, do **not** attach `resources-finalizer.argocd.argoproj.io` on permanent installations (cascade deletion would hang). Remove the component in this exact order:
+     ```sh
+     # 1. Remove the normen module block from the Stream's Werkbank release values and upgrade Werkbank.
+     # 2. Remove spec.components.normen from infra/installationen/<installation>.yaml, then re-apply
+     #    (host stops managing Application/normen and prunes NetworkPolicy/allow-werkbank-to-normen-api):
+     TG_FILTER=./infra/installation make ausrollen INSTALLATION="$I" KEYCLOAK_PROXY="http://127.0.0.1:${PROXY_PORT}"
+     #    (merge the Class-3 installation.yaml PR removing the Connect Portal component card)
+     TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION="$I"
+     TG_FILTER=./infra/zentrale/keycloak make ausrollen INSTALLATION="$I" KEYCLOAK_PROXY="http://127.0.0.1:${PROXY_PORT}"
+     # 3. Delete Application/normen (non-cascading on permanent installations), then delete every child object by name:
+     kubectl --context "$I" -n argocd delete application normen --wait=true --timeout=120s --ignore-not-found
+     kubectl --context "$I" -n rule-store delete --ignore-not-found \
+       deploy/normen-api svc/normen-api pdb/normen-api job/normen-seed \
+       cm/normen-spiffe-helper cm/normen-werkbank-module \
+       sa/normen-api sa/normen-seed \
+       networkpolicy/normen-api networkpolicy/normen-seed
+     kubectl --context "$I" delete clusterspiffeid/normen-normen-api --ignore-not-found
+     kubectl --context "$I" -n rule-store get pods -l 'app.kubernetes.io/name in (normen-api,normen-seed)'
+     # 4. Delete hand-staged ConfigMaps and signing Secrets in rule-store:
+     kubectl --context "$I" -n rule-store delete configmap normen-keycloak-jwks normen-writer-trust-keys --ignore-not-found
+     kubectl --context "$I" -n rule-store delete secret normen-seed-release-key normen-seed-witness-key normen-seed-scope-key --ignore-not-found
+     #    (also delete any hand-staged corpusConfigMap/corpusPvc and witnessAttestationsConfigMapName)
+     ```
 
 **Standing-installation upgrade notes (Stage-2 layer pin `309f68ff` + host chart `0.1.46`):**
 - **Layer pin `309f68ff` (`charts/boundary 0.1.1-309f68f` BEFORE `charts/installation 0.1.6-309f68f`, `charts/adapter 0.2.0-309f68f`, `charts/scheduler 0.1.0-309f68f`, `charts/terminal-workbench 0.1.0-309f68f`, host chart `0.1.46`):** package and push the `309f68f` charts, `workspace-controller:0.1.6-309f68f` image, and optional multi-arch workbench images (`terminal-workbench:0.1.0-309f68f` and `desktop-workbench:0.1.0-309f68f`) via A6.1 to ECR; on every standing installation, raise **every** ring's `boundaryChart` to `0.1.1-309f68f` first via a ring-`boundaryChart`-only `installation.yaml` PR (delivering opt-in `stream.terminal.desktop` routing and TCP `18081` gateway-bridge `NetworkPolicy` isolation while omitting new scheduler `readBindings`/`projectCapabilities` until the new controller rolls) and wait for every `Application/stream-<name>` to reach `Synced/Healthy` **before** applying `infra/cell-addons` (`charts/installation 0.1.6-309f68f` + `charts/scheduler 0.1.0-309f68f` alongside `workspace-controller:0.1.6-309f68f` delivering unified sidebar Connect Portal + mobile issuer wrap, Stream-scoped `mcp-kernel-scoped-roles` Keycloak mapper, N11d `staging`/`staging-read` `declarations.calls` admission, Stage-2 `over: "object"` views, `call: "view"`, N11c `person:<cap>`, `binding.json` `batchMax`, layer-side scheduler `viewObjectTypes` / `"viewSource": "kernel"` config parity (not yet exposed through `spec.core.schedulers[]`, so rendered schedulers omit `viewObjectTypes` and default to `[]`), and the workspace-first Connect Portal — and host chart `0.1.46` admitting Factory-scoped N11d `staging`/`staging-read` `operatorCalls` alongside KMS-encrypted N11c `kern-subject-hmac-keys`, `UX-1a` receiving-side `allow-app-mcp-ingress` + `ReferenceGrant/allow-entry-mcp-backend`, `stream.isolatedConfirmationOrigin: true` required whenever a Stream combines `stream.mcp` + `stream.applications` + `stream.usesKernel: true` with distinct `stream.mcp.namespace`, scheduler `readBindings`/`projectCapabilities` -> `call: project`, `KeyList` `revokedAfter`/`witness` consumer parity, K6 kernel OIDC Forgejo auth, standing Kata synthesis, CUR 2.0 reconciler, and opt-in `stream.terminal` boundaries). Apply `infra/zentrale/keycloak` so the `realm-management` `client-administrators` client policy admits `oidc-usermodel-client-role-mapper`, apply `infra/zentrale/wurzel` (`mcpEnabled: true` when `spec.eintritt.mcp` is declared), apply `infra/external-secrets` (N11c `kern-subject-hmac-keys` note above), and apply `infra/cell-addons`.

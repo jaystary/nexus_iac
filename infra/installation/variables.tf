@@ -372,3 +372,22 @@ variable "metrics_query_url" {
   default     = null
   description = "Prometheus-compatible query base URL from infra/cell-addons output metrics_query_url (required when core is set)."
 }
+
+variable "components" {
+  type = object({
+    normen = optional(object({
+      ready  = optional(bool)
+      stream = string
+      connectComponent = optional(object({
+        enabled     = optional(bool)
+        id          = optional(string)
+        label       = optional(string)
+        description = optional(string)
+        category    = optional(string)
+        path        = optional(string)
+      }))
+    }))
+  })
+  default     = null
+  description = "Optional deployed installation-level components from spec.components surfaced on Connect Portal (Issue #153)."
+}

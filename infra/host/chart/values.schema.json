@@ -1159,6 +1159,106 @@
               }
             }
           ]
+        },
+        "components": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "normen": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["chart", "images", "stream", "werkbankNamespace"],
+              "properties": {
+                "ready": {"type": "boolean"},
+                "chart": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["version", "digest"],
+                  "properties": {
+                    "version": {"type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$"},
+                    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}}
+                  }
+                },
+                "images": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["api"],
+                  "properties": {
+                    "api": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["tag", "digest"],
+                      "properties": {
+                        "tag": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"},
+                        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}}
+                      }
+                    },
+                    "intake": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["tag", "digest"],
+                      "properties": {
+                        "tag": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"},
+                        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}}
+                      }
+                    }
+                  }
+                },
+                "stream": {"type": "string", "pattern": "^[a-z]([a-z0-9-]{0,33}[a-z0-9])?$"},
+                "werkbankNamespace": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                "upstreamUrl": {
+                  "type": "string",
+                  "pattern": "^https://[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(?::[1-9][0-9]{0,4})?$",
+                  "not": {"pattern": "(?i)\\.svc\\.cluster\\.local(?::|$)"}
+                },
+                "replicas": {"type": "integer", "minimum": 1, "maximum": 4},
+                "audience": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9._:@/-]{1,256}$", "not": {"pattern": "^(?:stream-|forgejo$)"}},
+                "jwksConfigMapName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                "jwksConfigMapKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"},
+                "activeEpoch": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                "announcedReclassEpoch": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                "extraCallerSpiffePaths": {
+                  "type": "array",
+                  "maxItems": 8,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$",
+                    "maxLength": 256,
+                    "not": {"pattern": "(?i)(?:^|/)stream(?:/|$)|(?:^|/)\\.{1,2}(?:/|$)|^ns/rule-store/sa/normen-api$"}
+                  }
+                },
+                "connectComponent": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {"type": "boolean"},
+                    "id": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$"},
+                    "label": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[!-~](?:[ -~]{0,62}[!-~])?$"},
+                    "description": {"type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[!-~](?:[ -~]{0,158}[!-~])?$"},
+                    "category": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[!-~](?:[ -~]{0,30}[!-~])?$"},
+                    "path": {"type": "string", "pattern": "^/[a-z0-9][a-z0-9/-]{0,63}$", "not": {"pattern": "//|\\.\\.|/$"}}
+                  }
+                },
+                "seed": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": {"type": "boolean"},
+                    "demoEntities": {"type": "boolean"},
+                    "allowLocalWitness": {"type": "boolean"},
+                    "minBundles": {"type": "integer", "minimum": 1, "maximum": 1000},
+                    "corpusConfigMap": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "corpusPvc": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "writerTrustKeysConfigMapName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "witnessAttestationsConfigMapName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "releaseKeyId": {"type": "string", "pattern": "^key:[a-z0-9][a-z0-9._/-]{1,127}$"},
+                    "witnessKeyId": {"type": "string", "pattern": "^key:[a-z0-9][a-z0-9._/-]{1,127}$"}
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "allOf": [
@@ -1185,6 +1285,21 @@
                     "items": {
                       "properties": {
                         "call": {"not": {"const": "sim-clock"}}
+                      }
+                    }
+                  }
+                }
+              },
+              "components": {
+                "properties": {
+                  "normen": {
+                    "properties": {
+                      "replicas": {"minimum": 2},
+                      "seed": {
+                        "properties": {
+                          "demoEntities": {"const": false},
+                          "allowLocalWitness": {"const": false}
+                        }
                       }
                     }
                   }

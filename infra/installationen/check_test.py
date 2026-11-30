@@ -257,7 +257,7 @@ class WorkspacesKeys(unittest.TestCase):
                 "maxRequestBytes": 10485760,
             },
         }
-        # Live pinned 309f68ff layer-contract renders both receiving-side MCP objects (allow-app-mcp-ingress + allow-entry-mcp-backend).
+        # Live pinned b92c3d35 layer-contract renders both receiving-side MCP objects (allow-app-mcp-ingress + allow-entry-mcp-backend).
         self.assertTrue(check.layer_contract_supports_mcp_ingress())
         self.assertEqual(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp))), [])
         with mock.patch.object(check, "layer_contract_supports_mcp_ingress", return_value=False):
@@ -845,7 +845,7 @@ class CoreKeys(unittest.TestCase):
             redigest(spec["core"])
         self.assertEqual(findings(valid_disjoint_rule_release_and_sequential_rotation), [])
 
-        # Issue #136 / NC-0b: revokedAfter KRL and dedicated witness kind are admitted on pinned 0.2.14 + 309f68ff,
+        # Issue #136 / NC-0b: revokedAfter KRL and dedicated witness kind are admitted on pinned 0.2.14 + b92c3d35,
         # while invalid revokedAfter (< from, null, bad calendar) and mixed witness kinds fail closed.
         def valid_revoked_after_witness_and_revoked_rotation(spec):
             spec["core"] = sample_core()
@@ -2074,7 +2074,7 @@ class CoreKeys(unittest.TestCase):
                 },
             }
 
-        # Pinned layer 309f68ff (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
+        # Pinned layer b92c3d35 (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
         # alongside installation.budgets, so auth.secretName is admitted directly against the pinned schema.
         self.assertTrue(check.layer_schema_supports_gateway_appproject())
         self.assertEqual(findings(valid_models), [])
@@ -2144,7 +2144,7 @@ class CoreKeys(unittest.TestCase):
             check.schema_findings(bad_one_of_schema),
         )
 
-        # Schema, TLS, and ESO dual-writer guards directly on the pinned 309f68ff schema.
+        # Schema, TLS, and ESO dual-writer guards directly on the pinned b92c3d35 schema.
         def hosted_missing_auth(spec):
             valid_models(spec)
             spec["core"]["models"]["hosted"].pop("auth")
@@ -2487,7 +2487,7 @@ class CoreKeys(unittest.TestCase):
         from unittest import mock
 
         self.assertEqual(check.schema_findings(SCHEMA), [])
-        # Pinned layer schema (309f68ff) includes charts/adapter 0.2.0 + A9 + ResourceQuota for schema-pg-rds.
+        # Pinned layer schema (b92c3d35) includes charts/adapter 0.2.0 + A9 + ResourceQuota for schema-pg-rds.
         self.assertTrue(check.layer_schema_supports_schema_pg_rds())
         pin7 = check.layer_pin_commit()[:7]
 
@@ -2525,8 +2525,8 @@ class CoreKeys(unittest.TestCase):
                 self.assertFalse(check.layer_schema_supports_schema_pg_rds())
                 one(self, add_rds_adapter, "admits schema-pg-rds")
 
-            # Live pinned 309f68ff layer schema admits kind: schema-pg-rds and enforces all positive & negative NIAC-1 checks.
-            with self.subTest(schema="live-309f68ff"):
+            # Live pinned b92c3d35 layer schema admits kind: schema-pg-rds and enforces all positive & negative NIAC-1 checks.
+            with self.subTest(schema="live-b92c3d35"):
                 self.assertTrue(check.layer_schema_supports_schema_pg_rds())
                 self.assertEqual(findings(add_rds_adapter), [])
 
@@ -2914,7 +2914,7 @@ class CoreKeys(unittest.TestCase):
                     spec["core"]["schedulers"][0]["startCapabilities"] = [f"c-{i}" for i in range(17)]
                 one(self, too_many_start_caps, "$.spec.core.schedulers[0].startCapabilities")
 
-                # Scheduler projectCapabilities + readBindings admitted on live 309f68ff schema, refused when schema lacks them.
+                # Scheduler projectCapabilities + readBindings admitted on live b92c3d35 schema, refused when schema lacks them.
                 self.assertTrue(check.layer_schema_supports_scheduler_project_capabilities())
                 def with_proj_and_read(spec):
                     add_scheduler(spec)
@@ -3555,6 +3555,226 @@ class HarborExample(unittest.TestCase):
             spec["core"]["witness"]["cadenceMinutes"] = 5
 
         self.assertTrue(findings(unexpected_extra_field), "closed spec.core.witness schema must refuse off-host-only fields")
+
+    def test_components_normen_validation_and_prod_guards(self):
+        """Issue #153: spec.components.normen schema + cross-field guards (prod fails closed, D19, zero-secret)."""
+        def valid_bau_normen(spec):
+            spec["typ"] = "bau"
+            spec["core"] = sample_core()
+            spec["core"]["kernelReady"] = True
+            spec["core"]["signer"] = {"kms": True, "key": "kms-node-1"}
+            spec["core"]["allowStagingSyntheticKeys"] = True
+            spec["core"]["pgbouncer"] = {
+                "enabled": True,
+                "replicas": 1,
+                "defaultPoolSize": 6,
+                "minPoolSize": 0,
+                "reservePoolSize": 2,
+                "maxDbConnections": 12,
+                "maxClientConn": 100,
+            }
+            spec["core"]["ruleStore"] = {
+                "ready": True,
+                "image": {"tag": "0.1.0-445c431", "digest": "sha256:" + "a" * 64},
+            }
+            spec["components"] = {
+                "normen": {
+                    "ready": True,
+                    "chart": {"version": "0.1.0-abc1234", "digest": "sha256:" + "b" * 64},
+                    "images": {
+                        "api": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "c" * 64},
+                        "intake": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "d" * 64},
+                    },
+                    "stream": spec["identity"]["streams"][0],
+                    "werkbankNamespace": "werkbank",
+                    "replicas": 1,
+                    "audience": "nexus-normen-api",
+                    "connectComponent": {
+                        "enabled": True,
+                        "id": "normen",
+                        "label": "Normen",
+                        "description": "Norm-Katalog und effektive Normen-Linse",
+                        "category": "Governance",
+                        "path": "/normen",
+                    },
+                    "seed": {
+                        "enabled": True,
+                        "demoEntities": True,
+                        "allowLocalWitness": True,
+                        "corpusConfigMap": "normen-corpus-v1",
+                    },
+                }
+            }
+
+        self.assertEqual(findings(valid_bau_normen), [])
+
+        # Prod valid with replicas >= 2, demoEntities: false, allowLocalWitness: false, external witness attestations.
+        def valid_prod_normen(spec):
+            valid_bau_normen(spec)
+            spec["typ"] = "prod"
+            spec["datenbank"]["klasse"] = "db.m7g.large"
+            spec["datenbank"]["multiAz"] = True
+            spec["core"]["allowStagingSyntheticKeys"] = False
+            spec["core"]["kernelReady"] = False
+            spec["core"]["ruleStore"]["ready"] = False
+            spec["components"]["normen"]["ready"] = False
+            spec["components"]["normen"]["replicas"] = 2
+            spec["components"]["normen"]["seed"] = {
+                "enabled": True,
+                "demoEntities": False,
+                "allowLocalWitness": False,
+                "corpusPvc": "normen-corpus-pvc",
+                "witnessAttestationsConfigMapName": "normen-witness-attestations",
+            }
+
+        self.assertEqual(findings(valid_prod_normen), [])
+
+        # M1: normen without spec.core must report a finding cleanly (never crash with UnboundLocalError).
+        def no_core_with_normen(spec):
+            valid_bau_normen(spec)
+            del spec["core"]
+        self.assertTrue(any("requires spec.core" in f for f in findings(no_core_with_normen)))
+
+        # L3: werkbankNamespace is required (never defaults to default).
+        def missing_werkbank_ns(spec):
+            valid_bau_normen(spec)
+            del spec["components"]["normen"]["werkbankNamespace"]
+        self.assertTrue(any("werkbankNamespace" in f for f in findings(missing_werkbank_ns)))
+
+        # H1: upstreamUrl accepts vCluster-mapped workspace service URL and refuses *.svc.cluster.local.
+        def valid_upstream_url(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["upstreamUrl"] = "https://normen-api.workspace.svc:8443"
+        self.assertEqual(findings(valid_upstream_url), [])
+
+        def host_local_upstream_url(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["upstreamUrl"] = "https://normen-api.rule-store.svc.cluster.local:8443"
+        self.assertTrue(any("svc.cluster.local" in f for f in findings(host_local_upstream_url)))
+
+        # Missing ruleStore or pgbouncer refused.
+        def no_rule_store(spec):
+            valid_bau_normen(spec)
+            del spec["core"]["ruleStore"]
+        self.assertTrue(any("requires spec.core.ruleStore" in f for f in findings(no_rule_store)))
+
+        def no_pgbouncer(spec):
+            valid_bau_normen(spec)
+            spec["core"]["pgbouncer"]["enabled"] = False
+        self.assertTrue(any("requires spec.core.pgbouncer.enabled: true" in f for f in findings(no_pgbouncer)))
+
+        def ready_without_rs_ready(spec):
+            valid_bau_normen(spec)
+            spec["core"]["ruleStore"]["ready"] = False
+        self.assertTrue(any("requires spec.core.ruleStore.ready: true" in f for f in findings(ready_without_rs_ready)))
+
+        # D19 + L2: audience must not equal kernelAudience, forgejo, controllerClientId, connect.clientId, or start with stream-.
+        def same_audience(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["audience"] = spec["core"]["kernelAudience"]
+        one(self, same_audience, "D19")
+
+        def forgejo_audience(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["audience"] = "forgejo"
+        self.assertTrue(any("forgejo" in f for f in findings(forgejo_audience)))
+
+        def controller_audience(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["audience"] = spec["identity"]["controllerClientId"]
+        one(self, controller_audience, "controllerClientId")
+
+        def connect_audience(spec):
+            valid_bau_normen(spec)
+            spec["workspaces"]["connect"] = {"clientId": "workspace-connect"}
+            spec["components"]["normen"]["audience"] = "workspace-connect"
+        one(self, connect_audience, "connect.clientId")
+
+        def stream_audience(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["audience"] = "stream-alpha"
+        self.assertTrue(any("stream-" in f for f in findings(stream_audience)))
+
+        # Undeclared stream refused.
+        def unknown_stream(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["stream"] = "ghost"
+        one(self, unknown_stream, "not declared in spec.identity.streams")
+
+        # Prod refuses replicas: 1, demoEntities: true, allowLocalWitness: true.
+        def prod_replicas_1(spec):
+            valid_prod_normen(spec)
+            spec["components"]["normen"]["replicas"] = 1
+        self.assertTrue(any("replicas (1) must be >= 2" in f for f in findings(prod_replicas_1)))
+
+        def prod_demo_entities(spec):
+            valid_prod_normen(spec)
+            spec["components"]["normen"]["seed"]["demoEntities"] = True
+        self.assertTrue(any("demoEntities: true requires spec.typ: bau" in f for f in findings(prod_demo_entities)))
+
+        def prod_local_witness(spec):
+            valid_prod_normen(spec)
+            spec["components"]["normen"]["seed"]["allowLocalWitness"] = True
+        self.assertTrue(any("allowLocalWitness: true is forbidden when spec.typ is 'prod'" in f for f in findings(prod_local_witness)))
+
+        # Seed fail-closed rules: intake image, corpus mutual exclusion / requirement, witness attestations, disjoint keys.
+        def seed_without_intake(spec):
+            valid_bau_normen(spec)
+            del spec["components"]["normen"]["images"]["intake"]
+        one(self, seed_without_intake, "requires spec.components.normen.images.intake")
+
+        def seed_without_corpus(spec):
+            valid_bau_normen(spec)
+            del spec["components"]["normen"]["seed"]["corpusConfigMap"]
+        one(self, seed_without_corpus, "requires seed.corpusConfigMap or seed.corpusPvc")
+
+        def seed_both_corpus(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["seed"]["corpusPvc"] = "normen-corpus-pvc"
+        one(self, seed_both_corpus, "mutually exclusive")
+
+        def seed_no_witness_att(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["seed"]["allowLocalWitness"] = False
+        one(self, seed_no_witness_att, "witnessAttestationsConfigMapName")
+
+        def seed_same_key_ids(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["seed"]["releaseKeyId"] = "key:normen-seed/same"
+            spec["components"]["normen"]["seed"]["witnessKeyId"] = "key:normen-seed/same"
+        one(self, seed_same_key_ids, "strictly disjoint")
+
+        # Epochs, SPIFFE paths, and zero-secret guard on connectComponent.
+        def bad_epoch(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["activeEpoch"] = 3
+            spec["components"]["normen"]["announcedReclassEpoch"] = 2
+        one(self, bad_epoch, "must be >= activeEpoch")
+
+        def bad_spiffe_dot(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["extraCallerSpiffePaths"] = ["ns/rule-store/../core"]
+        self.assertTrue(any("dot or empty segments" in f for f in findings(bad_spiffe_dot)))
+
+        def bad_spiffe_cross_stream(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["extraCallerSpiffePaths"] = ["stream/other"]
+        self.assertTrue(any("stream" in f.lower() for f in findings(bad_spiffe_cross_stream)))
+
+        def bad_spiffe_stream_mixed_case(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["extraCallerSpiffePaths"] = ["ns/Stream/sa/x"]
+        self.assertTrue(any("stream" in f.lower() for f in findings(bad_spiffe_stream_mixed_case)))
+
+        def bad_spiffe_self_identity(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["extraCallerSpiffePaths"] = ["ns/rule-store/sa/normen-api"]
+        self.assertTrue(any("normen-api" in f for f in findings(bad_spiffe_self_identity)))
+
+        def connect_secret_marker(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["connectComponent"]["description"] = "token:leak-not-allowed"
+        one(self, connect_secret_marker, "must not contain secret or token markers")
 
 
 class EndWhileAsleep(unittest.TestCase):

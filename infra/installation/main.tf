@@ -23,6 +23,7 @@ locals {
   layer_scheduler_props                  = try(local.layer_schema["$defs"].coreScheduler.properties, {})
   layer_supports_scheduler_read_bindings = try(local.layer_scheduler_props.readBindings, null) != null
   layer_supports_scheduler_project_caps  = try(local.layer_scheduler_props.projectCapabilities, null) != null
+  layer_supports_connect_components      = try(local.layer_schema.properties.installation.properties.connect.properties.components, null) != null
 
   mirror_lines = [
     for raw in split("\n", file(local.images_txt_file)) : trimspace(raw)
@@ -177,6 +178,22 @@ locals {
     declassifications = var.workspaces.declassifications
   }
 
+  # Optional deployed installation-level component links surfaced on Connect Portal (SPEC.md section 5, Issue #153).
+  # Gated on ready: true so Connect Portal never advertises a dead link before the component is deployed.
+  normen_connect_cfg        = try(var.components.normen, null)
+  normen_connect_ready      = coalesce(try(local.normen_connect_cfg.ready, null), false)
+  normen_connect_enabled    = local.layer_supports_connect_components && local.normen_connect_cfg != null && local.normen_connect_ready && var.workspaces.connect != null && var.entry_app_domain != null && coalesce(try(local.normen_connect_cfg.connectComponent.enabled, null), true)
+  connect_entry_port_suffix = try(var.workspaces.connect.entryPort, null) != null && try(var.workspaces.connect.entryPort, 443) != 443 ? ":${var.workspaces.connect.entryPort}" : ""
+  connect_components = local.normen_connect_enabled ? [
+    {
+      id          = coalesce(try(local.normen_connect_cfg.connectComponent.id, null), "normen")
+      label       = coalesce(try(local.normen_connect_cfg.connectComponent.label, null), "Normen")
+      url         = "https://${local.normen_connect_cfg.stream}.${var.entry_app_domain}${local.connect_entry_port_suffix}${coalesce(try(local.normen_connect_cfg.connectComponent.path, null), "/normen")}"
+      description = coalesce(try(local.normen_connect_cfg.connectComponent.description, null), "Norm-Katalog und effektive Normen-Linse")
+      category    = coalesce(try(local.normen_connect_cfg.connectComponent.category, null), "Governance")
+    }
+  ] : []
+
   # Optional self-service Stream connect page block (SPEC.md section 5, Issue #59); credentialsSecretName and
   # secretVersion remain AWS/IaC-side only and are not emitted into installation.yaml.
   installation_connect = var.workspaces.connect == null ? {} : {
@@ -186,6 +203,7 @@ locals {
       var.workspaces.connect.entryPort != null ? { entryPort = var.workspaces.connect.entryPort } : {},
       var.workspaces.connect.rightsFile != null ? { rightsFile = var.workspaces.connect.rightsFile } : {},
       var.workspaces.connect.identityGroupUrlTemplate != null ? { identityGroupUrlTemplate = var.workspaces.connect.identityGroupUrlTemplate } : {},
+      length(local.connect_components) > 0 ? { components = local.connect_components } : {},
     )
   }
 

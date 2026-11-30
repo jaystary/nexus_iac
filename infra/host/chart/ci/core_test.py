@@ -3981,7 +3981,7 @@ class CoreHostChartTest(unittest.TestCase):
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True},
                 ),
                 (
-                    "mcp-admitted-on-live-309f68ff",
+                    "mcp-admitted-on-live-b92c3d35",
                     live_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
@@ -4207,7 +4207,7 @@ class CoreHostChartTest(unittest.TestCase):
         for job_name, want_wave, want_secret, want_snippets in (
             ("rule-store-slice1-ddl", "1", "rule-store-migrator-db", ('seal_owner_role="siegel_rs_eigner"', 'owner_role="rule_store_owner"')),
             ("rule-store-t6-ddl", "2", "rule-store-migrator-db", ('enterprise_owner_role="vertrag_owner"', 'rule_store_owner_role="rule_store_t6_owner"', 'seal_owner_role="siegel_t6_eigner"')),
-            ("rule-store-catalog-audit", "3", "rule-store-auditor-db", ("audit_combined_live_database", 'declared_admins=("rdsadmin", "rdsrepladmin", "fabrik_admin", "rule_store_migrator")', 'seal_owner_role="siegel_t6_eigner"')),
+            ("rule-store-catalog-audit", "3", "rule-store-auditor-db", ("audit_combined_live_database", 'declared_admins=("rdsadmin", "rdsrepladmin", "rds_superuser", "fabrik_admin", "rule_store_migrator")', 'seal_owner_role="siegel_t6_eigner"')),
         ):
             job = m[("Job", "rule-store", job_name)]
             anns = job["metadata"]["annotations"]
@@ -4535,6 +4535,207 @@ class CoreHostChartTest(unittest.TestCase):
                         capture_output=True, text=True, check=False,
                     )
                     self.assertNotEqual(s_proc.returncode, 0, f"expected values.schema.json refusal for {neg_label}")
+                t_proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(t_proc.returncode, 0, f"expected template refusal for {neg_label}")
+                self.assertIn(want_err, t_proc.stdout + t_proc.stderr, neg_label)
+
+    def test_components_normen_rendering_pass1_pass2_and_guards(self):
+        """Issue #153: spec.components.normen renders zero objects when omitted, ConfigMap-only when ready=false,
+        full Application/normen + NetworkPolicy + ConfigMap when ready=true, and fails closed on every unsafe input."""
+        # 0. Omitted -> zero normen objects in core golden.
+        for d in self.core:
+            self.assertNotIn(d["metadata"].get("name"), ("normen", "normen-werkbank-module", "allow-werkbank-to-normen-api"))
+
+        base_cfg = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        base_cfg["spec"]["typ"] = "bau"
+        base_cfg["spec"]["core"]["allowStagingSyntheticKeys"] = True
+        base_cfg["spec"]["core"]["pgbouncer"] = {
+            "enabled": True,
+            "replicas": 1,
+            "defaultPoolSize": 6,
+            "minPoolSize": 0,
+            "reservePoolSize": 2,
+            "maxDbConnections": 12,
+            "maxClientConn": 100,
+        }
+        base_cfg["spec"]["core"]["ruleStore"] = {
+            "ready": True,
+            "image": {"tag": "0.1.0-445c431", "digest": "sha256:" + "a" * 64},
+        }
+        base_cfg["rueck"]["pgbouncerRuleStoreCa"] = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+        base_cfg["spec"]["components"] = {
+            "normen": {
+                "ready": False,
+                "chart": {"version": "0.1.0-abc1234", "digest": "sha256:" + "b" * 64},
+                "images": {
+                    "api": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "c" * 64},
+                    "intake": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "d" * 64},
+                },
+                "stream": "alpha",
+                "werkbankNamespace": "werkbank",
+                "replicas": 1,
+                "audience": "nexus-normen-api",
+                "extraCallerSpiffePaths": ["ns/intake-broker/sa/intake-broker"],
+                "seed": {
+                    "enabled": True,
+                    "demoEntities": True,
+                    "allowLocalWitness": True,
+                    "corpusPvc": "normen-corpus-pvc",
+                },
+            }
+        }
+
+        with tempfile.TemporaryDirectory(prefix="normen-test-") as tmp:
+            # 1. Pass 1 (ready: false): ONLY ConfigMap/rule-store/normen-werkbank-module renders.
+            p1_file = pathlib.Path(tmp) / "p1.yaml"
+            p1_file.write_text(yaml.safe_dump(base_cfg), encoding="utf-8")
+            p1_out = subprocess.check_output(
+                [helm_bin(), "template", "t", "--namespace", "argocd",
+                 str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(p1_file)],
+                text=True,
+            )
+            p1_docs = {
+                (d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]): d
+                for d in yaml.safe_load_all(p1_out) if isinstance(d, dict) and d.get("kind")
+            }
+            self.assertIn(("ConfigMap", "rule-store", "normen-werkbank-module"), p1_docs)
+            self.assertNotIn(("Application", "argocd", "normen"), p1_docs)
+            self.assertNotIn(("NetworkPolicy", "stream-alpha", "allow-werkbank-to-normen-api"), p1_docs)
+
+            # 2. Pass 2 (ready: true): ConfigMap + NetworkPolicy + Application/normen render cleanly.
+            p2_cfg = copy.deepcopy(base_cfg)
+            p2_cfg["spec"]["components"]["normen"]["ready"] = True
+            p2_file = pathlib.Path(tmp) / "p2.yaml"
+            p2_file.write_text(yaml.safe_dump(p2_cfg), encoding="utf-8")
+            p2_out = subprocess.check_output(
+                [helm_bin(), "template", "t", "--namespace", "argocd",
+                 str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(p2_file)],
+                text=True,
+            )
+            p2_docs = {
+                (d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]): d
+                for d in yaml.safe_load_all(p2_out) if isinstance(d, dict) and d.get("kind")
+            }
+            cm = p2_docs[("ConfigMap", "rule-store", "normen-werkbank-module")]
+            # Permanent Argo CD (rechte.json) has no delete verb on ConfigMap, so Prune=true must stay absent.
+            cm_sync_opts = (cm.get("metadata", {}).get("annotations") or {}).get("argocd.argoproj.io/sync-options", "")
+            self.assertNotIn("Prune=true", cm_sync_opts)
+            self.assertEqual(list(cm["data"].keys()), ["werkbank-values-snippet.yaml"])
+            snippet = yaml.safe_load(cm["data"]["werkbank-values-snippet.yaml"])
+            self.assertEqual(len(snippet["modules"]), 1)
+            mod = snippet["modules"][0]
+            self.assertEqual(mod["id"], "normen")
+            self.assertEqual(mod["label"], "Normen")
+            self.assertEqual(mod["href"], "/normen")
+            self.assertEqual(mod["upstream"]["url"], "https://normen-api.workspace.svc:8443")
+            self.assertEqual(mod["upstream"]["audience"], "nexus-normen-api")
+            self.assertEqual(mod["upstream"]["allowedMethods"], ["GET"])
+
+            # Verify every normen-rendered host object fits permanent Argo CD RBAC (rechte.json) including Prune/Force delete verbs.
+            rights = json.loads((ROOT / "infra/cell-addons/rechte.json").read_text(encoding="utf-8"))
+            granted_verbs = {}
+            for rule in rights["clusterRules"]:
+                for g in rule["apiGroups"]:
+                    for r in rule["resources"]:
+                        granted_verbs[(g, r)] = set(rule["verbs"])
+            ns_wl = {(e["group"], e["kind"]) for e in rights["namespaceResourceWhitelist"]}
+            plural_map = {"ConfigMap": "configmaps", "NetworkPolicy": "networkpolicies", "Application": "applications"}
+            for key in (
+                ("ConfigMap", "rule-store", "normen-werkbank-module"),
+                ("NetworkPolicy", "stream-alpha", "allow-werkbank-to-normen-api"),
+                ("Application", "argocd", "normen"),
+            ):
+                obj = p2_docs[key]
+                g, k = obj["apiVersion"].rpartition("/")[0], obj["kind"]
+                self.assertIn((g, k), ns_wl, f"normen object {key} missing from rechte.json namespaceResourceWhitelist")
+                verbs = granted_verbs.get((g, plural_map[k]), set())
+                self.assertTrue({"get", "list", "watch", "create", "update", "patch"}.issubset(verbs), f"missing write verbs for {key}")
+                anns = (obj.get("metadata") or {}).get("annotations") or {}
+                opts = {o.strip() for o in anns.get("argocd.argoproj.io/sync-options", "").split(",") if o.strip()}
+                if {"Prune=true", "Force=true"} & opts or (anns.get("argocd.argoproj.io/hook-delete-policy") or "").strip():
+                    self.assertIn("delete", verbs, f"normen object {key} requests prune/force/hook-delete without delete verb in rechte.json")
+
+            # L6: custom connectComponent.{id,label,path} stays synced in werkbank-values-snippet.yaml.
+            custom_cfg = copy.deepcopy(p2_cfg)
+            custom_cfg["spec"]["components"]["normen"]["connectComponent"] = {
+                "id": "regelwerk",
+                "label": "Regelwerk-Linse",
+                "path": "/normen/katalog",
+            }
+            cf = pathlib.Path(tmp) / "custom.yaml"
+            cf.write_text(yaml.safe_dump(custom_cfg), encoding="utf-8")
+            custom_out = subprocess.check_output(
+                [helm_bin(), "template", "t", "--namespace", "argocd",
+                 str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(cf)],
+                text=True,
+            )
+            custom_docs = {
+                (d["kind"], d["metadata"].get("namespace"), d["metadata"]["name"]): d
+                for d in yaml.safe_load_all(custom_out) if isinstance(d, dict) and d.get("kind")
+            }
+            custom_mod = yaml.safe_load(custom_docs[("ConfigMap", "rule-store", "normen-werkbank-module")]["data"]["werkbank-values-snippet.yaml"])["modules"][0]
+            self.assertEqual((custom_mod["id"], custom_mod["label"], custom_mod["href"]), ("regelwerk", "Regelwerk-Linse", "/normen/katalog"))
+
+            np = p2_docs[("NetworkPolicy", "stream-alpha", "allow-werkbank-to-normen-api")]
+            self.assertEqual(np["spec"]["podSelector"]["matchLabels"]["vcluster.loft.sh/managed-by"], "vc-alpha")
+            self.assertEqual(np["spec"]["podSelector"]["matchLabels"]["vcluster.loft.sh/namespace"], "werkbank")
+            self.assertEqual(np["spec"]["egress"][0]["ports"], [{"port": 8443, "protocol": "TCP"}])
+
+            app = p2_docs[("Application", "argocd", "normen")]
+            self.assertEqual(app["spec"]["destination"]["namespace"], "rule-store")
+            self.assertTrue(app["spec"]["source"]["repoURL"].endswith("/spiegel/nexus-normen/charts/normen"))
+            self.assertEqual(app["spec"]["source"]["targetRevision"], "sha256:" + "b" * 64)
+            vo = app["spec"]["source"]["helm"]["valuesObject"]
+            self.assertEqual(vo["auth"]["jwt"]["allowedAzp"], ["stream-alpha-kernel"])
+            self.assertEqual(vo["auth"]["jwt"]["audiences"], ["nexus-normen-api"])
+            self.assertEqual(vo["networkPolicy"]["allowedIngressPeers"][0]["podLabels"]["vcluster.loft.sh/namespace"], "werkbank")
+            self.assertEqual(vo["seed"]["corpusVolume"], {"persistentVolumeClaim": {"claimName": "normen-corpus-pvc", "readOnly": True}})
+            self.assertIn("spiffe://nordwind.example.org/stream/alpha", vo["spiffe"]["allowedCallerSpiffeIds"])
+            self.assertIn("spiffe://nordwind.example.org/ns/intake-broker/sa/intake-broker", vo["spiffe"]["allowedCallerSpiffeIds"])
+
+            # 3. Negative template + schema refusals (L5: assert exact normen schema message whenever also_schema is set).
+            for neg_label, mutate, want_err, schema_err in (
+                ("no-rule-store", lambda c: c["spec"]["core"].pop("ruleStore"), "requires spec.core.ruleStore", None),
+                ("no-pgbouncer", lambda c: c["spec"]["core"]["pgbouncer"].update(enabled=False), "requires spec.core.pgbouncer.enabled: true", None),
+                ("rs-not-ready", lambda c: c["spec"]["core"]["ruleStore"].update(ready=False), "requires spec.core.ruleStore.ready: true", None),
+                ("missing-werkbank-ns", lambda c: c["spec"]["components"]["normen"].pop("werkbankNamespace"), "werkbankNamespace is required", "werkbankNamespace"),
+                ("host-local-upstream", lambda c: c["spec"]["components"]["normen"].update(upstreamUrl="https://normen-api.rule-store.svc.cluster.local:8443"), "svc.cluster.local", "upstreamUrl"),
+                ("undeclared-stream", lambda c: c["spec"]["components"]["normen"].update(stream="ghost"), "not declared in spec.identity.streams", None),
+                ("d19-audience", lambda c: c["spec"]["components"]["normen"].update(audience="nexus-kernel"), "D19", None),
+                ("forgejo-audience", lambda c: c["spec"]["components"]["normen"].update(audience="forgejo"), "forgejo", "audience"),
+                ("controller-audience", lambda c: c["spec"]["components"]["normen"].update(audience="workspace-controller"), "controllerClientId", None),
+                ("connect-audience", lambda c: c["spec"]["components"]["normen"].update(audience="workspace-connect"), "connect.clientId", None),
+                ("stream-audience", lambda c: c["spec"]["components"]["normen"].update(audience="stream-alpha"), "must not start with stream-", "audience"),
+                ("spiffe-dot-segment", lambda c: c["spec"]["components"]["normen"].update(extraCallerSpiffePaths=["ns/rule-store/../core"]), "dot or empty segments", "extraCallerSpiffePaths"),
+                ("spiffe-cross-stream", lambda c: c["spec"]["components"]["normen"].update(extraCallerSpiffePaths=["stream/other"]), "cross-Stream", "extraCallerSpiffePaths"),
+                ("spiffe-stream-mixed-case", lambda c: c["spec"]["components"]["normen"].update(extraCallerSpiffePaths=["ns/Stream/sa/x"]), "cross-Stream", "extraCallerSpiffePaths"),
+                ("spiffe-self-identity", lambda c: c["spec"]["components"]["normen"].update(extraCallerSpiffePaths=["ns/rule-store/sa/normen-api"]), "normen-api", "extraCallerSpiffePaths"),
+                ("prod-replicas-1", lambda c: (c["spec"].update(typ="prod"), c["spec"]["core"].update(allowStagingSyntheticKeys=False), c["spec"]["components"]["normen"]["seed"].update(demoEntities=False, allowLocalWitness=False, witnessAttestationsConfigMapName="w-cm")), "must be >= 2 when spec.typ is prod", "replicas"),
+                ("prod-demo-entities", lambda c: (c["spec"].update(typ="prod"), c["spec"]["core"].update(allowStagingSyntheticKeys=False), c["spec"]["components"]["normen"].update(replicas=2), c["spec"]["components"]["normen"]["seed"].update(allowLocalWitness=False, witnessAttestationsConfigMapName="w-cm")), "demoEntities: true requires spec.typ: bau", "demoEntities"),
+                ("prod-local-witness", lambda c: (c["spec"].update(typ="prod"), c["spec"]["core"].update(allowStagingSyntheticKeys=False), c["spec"]["components"]["normen"].update(replicas=2), c["spec"]["components"]["normen"]["seed"].update(demoEntities=False)), "allowLocalWitness: true is forbidden when spec.typ is prod", "allowLocalWitness"),
+                ("seed-no-corpus", lambda c: c["spec"]["components"]["normen"]["seed"].pop("corpusPvc"), "requires seed.corpusConfigMap or seed.corpusPvc", None),
+                ("seed-both-corpus", lambda c: c["spec"]["components"]["normen"]["seed"].update(corpusConfigMap="normen-corpus-cm"), "mutually exclusive", None),
+                ("seed-no-witness-att", lambda c: c["spec"]["components"]["normen"]["seed"].update(allowLocalWitness=False), "witnessAttestationsConfigMapName", None),
+                ("seed-same-keys", lambda c: c["spec"]["components"]["normen"]["seed"].update(releaseKeyId="key:normen-seed/dup", witnessKeyId="key:normen-seed/dup"), "strictly disjoint", None),
+            ):
+                bad = copy.deepcopy(p2_cfg)
+                mutate(bad)
+                bf = pathlib.Path(tmp) / f"bad-{neg_label}.yaml"
+                bf.write_text(yaml.safe_dump(bad), encoding="utf-8")
+                if schema_err is not None:
+                    s_proc = subprocess.run(
+                        [helm_bin(), "template", "t", "--namespace", "argocd",
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(s_proc.returncode, 0, f"expected schema refusal for {neg_label}")
+                    s_out = s_proc.stdout + s_proc.stderr
+                    self.assertIn("normen", s_out, neg_label)
+                    self.assertIn(schema_err, s_out, neg_label)
                 t_proc = subprocess.run(
                     [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
                      str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
