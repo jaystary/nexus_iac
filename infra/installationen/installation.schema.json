@@ -2653,6 +2653,31 @@
                   "x-optional": true,
                   "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                 },
+                "enterpriseBinding": {
+                  "description": "Optional non-secret enterprise/v1 installation binding ConfigMap in namespace rule-store (units and unitBindings) mounted read-only into normen-api and normen-seed.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["configMapName"],
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "properties": {
+                    "configMapName": {
+                      "description": "Read-only ConfigMap name in namespace rule-store holding the enterprise/v1 installation binding.",
+                      "type": "string",
+                      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "configMapKey": {
+                      "description": "Key inside configMapName holding the enterprise/v1 installation binding YAML (default nexus-enterprise.yaml).",
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]{1,128}$",
+                      "not": {"pattern": "^(\\.|\\.\\..*)$"},
+                      "default": "nexus-enterprise.yaml",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    }
+                  }
+                },
                 "activeEpoch": {
                   "description": "Active rule_store recorded epoch passed to normen-api (default 1).",
                   "type": "integer",
@@ -2798,6 +2823,30 @@
                       "description": "Optional read-only PersistentVolumeClaim in namespace rule-store mounted as seed.corpusVolume (mutually exclusive with corpusConfigMap).",
                       "type": "string",
                       "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "primaryCorpusDir": {
+                      "description": "Optional clean absolute POSIX path inside the mounted corpus volume (use corpusPvc, as ConfigMap volumes are flat) pointing to verified primary reference texts (MANIFEST.json and primary XML/OSCAL sources); requires primaryManifestSha256 on spec.typ: prod.",
+                      "type": "string",
+                      "pattern": "^/[A-Za-z0-9._/-]{1,255}$",
+                      "not": {"pattern": "(?:^|/)\\.{1,2}(?:/|$)|//|/$"},
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "primaryManifestSha256": {
+                      "description": "Expected non-zero SHA-256 hex digest pinning primaryCorpusDir/MANIFEST.json (optional sha256: prefix; requires primaryCorpusDir and mandatory on spec.typ: prod when primaryCorpusDir is set).",
+                      "type": "string",
+                      "pattern": "^(sha256:)?[0-9a-f]{64}$",
+                      "not": {"pattern": "^(sha256:)?0{64}$"},
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    },
+                    "baselineContractsFile": {
+                      "description": "Optional clean absolute POSIX path inside the mounted corpus volume pointing to a validated Track-6 baseline contracts manifest (normen-basisvertraege/v1; bau/exp only, unconditionally forbidden on spec.typ: prod).",
+                      "type": "string",
+                      "pattern": "^/[A-Za-z0-9._/-]{1,255}$",
+                      "not": {"pattern": "(?:^|/)\\.{1,2}(?:/|$)|//|/$"},
                       "x-optional": true,
                       "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                     },
@@ -3079,7 +3128,79 @@
                         "properties": {
                           "demoEntities": {"const": false},
                           "allowLocalWitness": {"const": false}
-                        }
+                        },
+                        "not": {"required": ["baselineContractsFile"]}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "typ": {"const": "prod"},
+              "components": {
+                "properties": {
+                  "normen": {
+                    "properties": {
+                      "seed": {
+                        "required": ["primaryCorpusDir"]
+                      }
+                    },
+                    "required": ["seed"]
+                  }
+                },
+                "required": ["normen"]
+              }
+            },
+            "required": ["typ", "components"]
+          },
+          "then": {
+            "properties": {
+              "components": {
+                "properties": {
+                  "normen": {
+                    "properties": {
+                      "seed": {
+                        "required": ["primaryManifestSha256"]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "components": {
+                "properties": {
+                  "normen": {
+                    "properties": {
+                      "seed": {
+                        "required": ["primaryManifestSha256"]
+                      }
+                    },
+                    "required": ["seed"]
+                  }
+                },
+                "required": ["normen"]
+              }
+            },
+            "required": ["components"]
+          },
+          "then": {
+            "properties": {
+              "components": {
+                "properties": {
+                  "normen": {
+                    "properties": {
+                      "seed": {
+                        "required": ["primaryCorpusDir"]
                       }
                     }
                   }

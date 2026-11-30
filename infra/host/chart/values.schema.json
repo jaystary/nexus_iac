@@ -1215,6 +1215,15 @@
                 "audience": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9._:@/-]{1,256}$", "not": {"pattern": "^(?:stream-|forgejo$)"}},
                 "jwksConfigMapName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
                 "jwksConfigMapKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$"},
+                "enterpriseBinding": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["configMapName"],
+                  "properties": {
+                    "configMapName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "configMapKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$", "not": {"pattern": "^(\\.|\\.\\..*)$"}}
+                  }
+                },
                 "activeEpoch": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
                 "announcedReclassEpoch": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
                 "extraCallerSpiffePaths": {
@@ -1250,6 +1259,9 @@
                     "minBundles": {"type": "integer", "minimum": 1, "maximum": 1000},
                     "corpusConfigMap": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
                     "corpusPvc": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "primaryCorpusDir": {"type": "string", "pattern": "^/[A-Za-z0-9._/-]{1,255}$", "not": {"pattern": "(?:^|/)\\.{1,2}(?:/|$)|//|/$"}},
+                    "primaryManifestSha256": {"type": "string", "pattern": "^(sha256:)?[0-9a-f]{64}$", "not": {"pattern": "^(sha256:)?0{64}$"}},
+                    "baselineContractsFile": {"type": "string", "pattern": "^/[A-Za-z0-9._/-]{1,255}$", "not": {"pattern": "(?:^|/)\\.{1,2}(?:/|$)|//|/$"}},
                     "writerTrustKeysConfigMapName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
                     "witnessAttestationsConfigMapName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
                     "releaseKeyId": {"type": "string", "pattern": "^key:[a-z0-9][a-z0-9._/-]{1,127}$"},
@@ -1339,7 +1351,79 @@
                         "properties": {
                           "demoEntities": {"const": false},
                           "allowLocalWitness": {"const": false}
-                        }
+                        },
+                        "not": {"required": ["baselineContractsFile"]}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "typ": {"const": "prod"},
+              "components": {
+                "properties": {
+                  "normen": {
+                    "properties": {
+                      "seed": {
+                        "required": ["primaryCorpusDir"]
+                      }
+                    },
+                    "required": ["seed"]
+                  }
+                },
+                "required": ["normen"]
+              }
+            },
+            "required": ["typ", "components"]
+          },
+          "then": {
+            "properties": {
+              "components": {
+                "properties": {
+                  "normen": {
+                    "properties": {
+                      "seed": {
+                        "required": ["primaryManifestSha256"]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "components": {
+                "properties": {
+                  "normen": {
+                    "properties": {
+                      "seed": {
+                        "required": ["primaryManifestSha256"]
+                      }
+                    },
+                    "required": ["seed"]
+                  }
+                },
+                "required": ["normen"]
+              }
+            },
+            "required": ["components"]
+          },
+          "then": {
+            "properties": {
+              "components": {
+                "properties": {
+                  "normen": {
+                    "properties": {
+                      "seed": {
+                        "required": ["primaryCorpusDir"]
                       }
                     }
                   }

@@ -2139,6 +2139,52 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                             f"{name}: spec.components.normen.seed.enabled: true without seed.allowLocalWitness requires "
                             "spec.components.normen.seed.witnessAttestationsConfigMapName"
                         )
+                prim_dir = n_seed.get("primaryCorpusDir")
+                prim_sha = n_seed.get("primaryManifestSha256")
+                base_file = n_seed.get("baselineContractsFile")
+                if prim_dir is not None:
+                    if not isinstance(prim_dir, str) or not re.fullmatch(r"/[A-Za-z0-9._/-]{1,255}", prim_dir) or re.search(r"(?:^|/)\.{1,2}(?:/|$)|//|/$", prim_dir):
+                        out.append(
+                            f"{name}: spec.components.normen.seed.primaryCorpusDir ({prim_dir!r}) must be a clean absolute POSIX path"
+                        )
+                    if inst_typ == "prod" and not prim_sha:
+                        out.append(
+                            f"{name}: spec.components.normen.seed.primaryCorpusDir requires spec.components.normen.seed.primaryManifestSha256 when spec.typ is 'prod'"
+                        )
+                if prim_sha is not None:
+                    if not prim_dir:
+                        out.append(
+                            f"{name}: spec.components.normen.seed.primaryManifestSha256 requires spec.components.normen.seed.primaryCorpusDir"
+                        )
+                    if not isinstance(prim_sha, str) or not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", prim_sha) or re.fullmatch(r"(?:sha256:)?0{64}", prim_sha):
+                        out.append(
+                            f"{name}: spec.components.normen.seed.primaryManifestSha256 ({prim_sha!r}) must be a non-zero 64-char lower-hex SHA-256 digest"
+                        )
+                if base_file is not None:
+                    if inst_typ == "prod":
+                        out.append(
+                            f"{name}: spec.components.normen.seed.baselineContractsFile is unconditionally forbidden when spec.typ is 'prod'"
+                        )
+                    if not isinstance(base_file, str) or not re.fullmatch(r"/[A-Za-z0-9._/-]{1,255}", base_file) or re.search(r"(?:^|/)\.{1,2}(?:/|$)|//|/$", base_file):
+                        out.append(
+                            f"{name}: spec.components.normen.seed.baselineContractsFile ({base_file!r}) must be a clean absolute POSIX path"
+                        )
+            if "enterpriseBinding" in normen:
+                n_eb = normen.get("enterpriseBinding")
+                if not isinstance(n_eb, dict):
+                    out.append(f"{name}: spec.components.normen.enterpriseBinding must be a mapping")
+                else:
+                    eb_cm = n_eb.get("configMapName")
+                    if not isinstance(eb_cm, str) or not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", eb_cm):
+                        out.append(
+                            f"{name}: spec.components.normen.enterpriseBinding.configMapName ({eb_cm!r}) must be a valid DNS-1123 ConfigMap name"
+                        )
+                    if "configMapKey" in n_eb:
+                        eb_key = n_eb.get("configMapKey")
+                        if not isinstance(eb_key, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", eb_key) or eb_key == "." or eb_key.startswith(".."):
+                            out.append(
+                                f"{name}: spec.components.normen.enterpriseBinding.configMapKey ({eb_key!r}) must be a safe ConfigMap key"
+                            )
             n_conn = normen.get("connectComponent")
             if isinstance(n_conn, dict):
                 _secret_markers = (

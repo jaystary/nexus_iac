@@ -353,6 +353,14 @@ data "kubernetes_resources" "normen_ast_trust_cm" {
   field_selector = "metadata.name=${coalesce(try(local.spec.components.normen.governance.intakeAstTrustKeyConfigMapName, null), "normen-intake-ast-trust-key")}"
 }
 
+data "kubernetes_resources" "normen_enterprise_binding_cm" {
+  count          = local.normen_ready && try(local.spec.components.normen.enterpriseBinding.configMapName, null) != null ? 1 : 0
+  api_version    = "v1"
+  kind           = "ConfigMap"
+  namespace      = "rule-store"
+  field_selector = "metadata.name=${local.spec.components.normen.enterpriseBinding.configMapName}"
+}
+
 data "kubernetes_resources" "zertifikat" {
   for_each       = local.zertifikate
   api_version    = "cert-manager.io/v1"
@@ -747,6 +755,10 @@ resource "helm_release" "host" {
     precondition {
       condition     = !(local.normen_ready && try(local.spec.components.normen.governance.enabled, false)) || contains(keys(try(data.kubernetes_resources.normen_ast_trust_cm[0].objects[0].data, {})), "ast-trust-key.json")
       error_message = "spec.components.normen.governance.enabled is true, but ConfigMap rule-store/<intakeAstTrustKeyConfigMapName> or its ast-trust-key.json entry is missing."
+    }
+    precondition {
+      condition     = !(local.normen_ready && try(local.spec.components.normen.enterpriseBinding.configMapName, null) != null) || contains(keys(try(data.kubernetes_resources.normen_enterprise_binding_cm[0].objects[0].data, {})), coalesce(try(local.spec.components.normen.enterpriseBinding.configMapKey, null), "nexus-enterprise.yaml"))
+      error_message = "spec.components.normen.enterpriseBinding.configMapName is set, but ConfigMap rule-store/<configMapName> or its <configMapKey> entry is missing; stage the enterprise/v1 installation binding ConfigMap before enabling normen."
     }
     precondition {
       condition     = !local.kernel_ready || local.spec.typ != "prod" || local.kernel_supports_trust_keys

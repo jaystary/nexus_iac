@@ -109,6 +109,52 @@
 {{- if and $seedEnabled (not $seedLocalWitness) (empty $witnessAttCm) }}
 {{- fail "spec.components.normen.seed.enabled: true without seed.allowLocalWitness requires seed.witnessAttestationsConfigMapName" }}
 {{- end }}
+{{- /* Optional Wave-1 enterpriseBinding & seed primary-corpus / baseline-contract pass-through (host chart 0.1.50). */ -}}
+{{- $hasEb := hasKey $normen "enterpriseBinding" }}
+{{- $ebCm := "" }}
+{{- $ebKey := "nexus-enterprise.yaml" }}
+{{- if $hasEb }}
+{{- if not (kindIs "map" $normen.enterpriseBinding) }}
+{{- fail "spec.components.normen.enterpriseBinding must be a mapping" }}
+{{- end }}
+{{- $ebCm = dig "configMapName" "" $normen.enterpriseBinding }}
+{{- if or (empty $ebCm) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $ebCm)) }}
+{{- fail (printf "spec.components.normen.enterpriseBinding.configMapName %q must be a valid DNS-1123 ConfigMap name" $ebCm) }}
+{{- end }}
+{{- if hasKey $normen.enterpriseBinding "configMapKey" }}
+{{- $ebKey = toString $normen.enterpriseBinding.configMapKey }}
+{{- end }}
+{{- if or (not (regexMatch "^[A-Za-z0-9._-]{1,128}$" $ebKey)) (regexMatch "^(\\.|\\.\\..*)$" $ebKey) }}
+{{- fail (printf "spec.components.normen.enterpriseBinding.configMapKey %q must be a safe ConfigMap key without path traversal" $ebKey) }}
+{{- end }}
+{{- end }}
+{{- $primaryCorpusDir := dig "primaryCorpusDir" "" $seed }}
+{{- $primaryManifestSha := dig "primaryManifestSha256" "" $seed }}
+{{- $baselineContractsFile := dig "baselineContractsFile" "" $seed }}
+{{- if not (empty $primaryCorpusDir) }}
+{{- if or (not (regexMatch "^/[A-Za-z0-9._/-]{1,255}$" $primaryCorpusDir)) (regexMatch "(?:^|/)\\.{1,2}(?:/|$)|//|/$" $primaryCorpusDir) }}
+{{- fail (printf "spec.components.normen.seed.primaryCorpusDir %q must be a clean absolute POSIX path without dot segments or trailing slash" $primaryCorpusDir) }}
+{{- end }}
+{{- if and (eq $typ "prod") (empty $primaryManifestSha) }}
+{{- fail "spec.components.normen.seed.primaryCorpusDir requires spec.components.normen.seed.primaryManifestSha256 when spec.typ is prod" }}
+{{- end }}
+{{- end }}
+{{- if not (empty $primaryManifestSha) }}
+{{- if empty $primaryCorpusDir }}
+{{- fail "spec.components.normen.seed.primaryManifestSha256 requires spec.components.normen.seed.primaryCorpusDir" }}
+{{- end }}
+{{- if or (not (regexMatch "^(sha256:)?[0-9a-f]{64}$" $primaryManifestSha)) (regexMatch "^(sha256:)?0{64}$" $primaryManifestSha) }}
+{{- fail (printf "spec.components.normen.seed.primaryManifestSha256 %q must be a non-zero 64-char lower-hex SHA-256 digest (optional sha256: prefix)" $primaryManifestSha) }}
+{{- end }}
+{{- end }}
+{{- if not (empty $baselineContractsFile) }}
+{{- if eq $typ "prod" }}
+{{- fail "spec.components.normen.seed.baselineContractsFile is unconditionally forbidden when spec.typ is prod" }}
+{{- end }}
+{{- if or (not (regexMatch "^/[A-Za-z0-9._/-]{1,255}$" $baselineContractsFile)) (regexMatch "(?:^|/)\\.{1,2}(?:/|$)|//|/$" $baselineContractsFile) }}
+{{- fail (printf "spec.components.normen.seed.baselineContractsFile %q must be a clean absolute POSIX path without dot segments or trailing slash" $baselineContractsFile) }}
+{{- end }}
+{{- end }}
 {{- /* Optional Part B zero-egress normen-intake & live regelwerk-pflege governance (Issue #154). */ -}}
 {{- $intake := $normen.intake | default dict }}
 {{- $intakeEnabled := eq (dig "enabled" false $intake) true }}
@@ -307,6 +353,11 @@ spec:
         stream: {{ $stream | quote }}
         activeEpoch: {{ $activeEpoch }}
         announcedReclassEpoch: {{ $reclassEpoch }}
+{{- if $hasEb }}
+        enterpriseBinding:
+          configMapName: {{ $ebCm | quote }}
+          configMapKey: {{ $ebKey | quote }}
+{{- end }}
         imagePullPolicy: IfNotPresent
         images:
           api: {{ $apiImage | quote }}
@@ -387,6 +438,15 @@ spec:
         seed:
           enabled: {{ $seedEnabled }}
           minBundles: {{ int (dig "minBundles" 40 $seed) }}
+{{- if not (empty $primaryCorpusDir) }}
+          primaryCorpusDir: {{ $primaryCorpusDir | quote }}
+{{- end }}
+{{- if not (empty $primaryManifestSha) }}
+          primaryManifestSha256: {{ $primaryManifestSha | quote }}
+{{- end }}
+{{- if not (empty $baselineContractsFile) }}
+          baselineContractsFile: {{ $baselineContractsFile | quote }}
+{{- end }}
 {{- if not (empty $corpusCm) }}
           corpusVolume:
             configMap:

@@ -3885,6 +3885,129 @@ class HarborExample(unittest.TestCase):
             spec["components"]["normen"]["governance"]["statePvc"] = "normen-gov-corpus-pvc"
         one(self, rwo_state_corpus_pvc, "distinct from seed/intake/governance corpusPvc")
 
+        # Host chart 0.1.50 Wave-1 pass-through fields: enterpriseBinding + seed primaryCorpusDir/primaryManifestSha256/baselineContractsFile.
+        def valid_bau_w1_passthrough(spec):
+            valid_bau_normen(spec)
+            spec["components"]["normen"]["enterpriseBinding"] = {
+                "configMapName": "normen-enterprise-binding",
+                "configMapKey": "nexus-enterprise.yaml",
+            }
+            spec["components"]["normen"]["seed"]["primaryCorpusDir"] = "/opt/normen-corpus/quelle"
+            spec["components"]["normen"]["seed"]["primaryManifestSha256"] = "e" * 64
+            spec["components"]["normen"]["seed"]["baselineContractsFile"] = "/opt/normen-corpus/basis/contracts.yaml"
+        self.assertEqual(findings(valid_bau_w1_passthrough), [])
+
+        def valid_exp_baseline_contracts(spec):
+            valid_bau_normen(spec)
+            spec["typ"] = "exp"
+            spec["components"]["normen"]["seed"]["demoEntities"] = False
+            spec["components"]["normen"]["seed"]["baselineContractsFile"] = "/opt/normen-corpus/basis/contracts.yaml"
+        self.assertEqual(findings(valid_exp_baseline_contracts), [])
+
+        def valid_prod_w1_passthrough(spec):
+            valid_prod_normen(spec)
+            spec["components"]["normen"]["enterpriseBinding"] = {"configMapName": "normen-enterprise-binding"}
+            spec["components"]["normen"]["seed"]["primaryCorpusDir"] = "/opt/normen-corpus/quelle"
+            spec["components"]["normen"]["seed"]["primaryManifestSha256"] = "sha256:" + "f" * 64
+        self.assertEqual(findings(valid_prod_w1_passthrough), [])
+
+        # Assert check.py's own semantic diagnostics directly (not only jv schema messages).
+        for label, fn, want_semantic in (
+            (
+                "prod-baseline-contracts",
+                lambda s: (valid_prod_normen(s), s["components"]["normen"]["seed"].update(baselineContractsFile="/opt/normen-corpus/basis/contracts.yaml")),
+                "baselineContractsFile is unconditionally forbidden when spec.typ is 'prod'",
+            ),
+            (
+                "prod-primary-dir-without-sha",
+                lambda s: (valid_prod_normen(s), s["components"]["normen"]["seed"].update(primaryCorpusDir="/opt/normen-corpus/quelle")),
+                "primaryCorpusDir requires spec.components.normen.seed.primaryManifestSha256 when spec.typ is 'prod'",
+            ),
+            (
+                "orphan-primary-sha",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"]["seed"].update(primaryManifestSha256="e" * 64)),
+                "primaryManifestSha256 requires spec.components.normen.seed.primaryCorpusDir",
+            ),
+            (
+                "zero-primary-sha",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"]["seed"].update(primaryCorpusDir="/opt/normen-corpus/quelle", primaryManifestSha256="0" * 64)),
+                "must be a non-zero 64-char lower-hex SHA-256 digest",
+            ),
+            (
+                "prefixed-zero-primary-sha",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"]["seed"].update(primaryCorpusDir="/opt/normen-corpus/quelle", primaryManifestSha256="sha256:" + "0" * 64)),
+                "must be a non-zero 64-char lower-hex SHA-256 digest",
+            ),
+            (
+                "uppercase-primary-sha",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"]["seed"].update(primaryCorpusDir="/opt/normen-corpus/quelle", primaryManifestSha256="E" * 64)),
+                "must be a non-zero 64-char lower-hex SHA-256 digest",
+            ),
+            (
+                "traversal-primary-dir",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"]["seed"].update(primaryCorpusDir="/opt/normen-corpus/../etc")),
+                "primaryCorpusDir ('/opt/normen-corpus/../etc') must be a clean absolute POSIX path",
+            ),
+            (
+                "relative-primary-dir",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"]["seed"].update(primaryCorpusDir="opt/normen-corpus/quelle")),
+                "primaryCorpusDir ('opt/normen-corpus/quelle') must be a clean absolute POSIX path",
+            ),
+            (
+                "trailing-slash-primary-dir",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"]["seed"].update(primaryCorpusDir="/opt/normen-corpus/quelle/")),
+                "primaryCorpusDir ('/opt/normen-corpus/quelle/') must be a clean absolute POSIX path",
+            ),
+            (
+                "double-slash-primary-dir",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"]["seed"].update(primaryCorpusDir="/opt//normen-corpus/quelle")),
+                "primaryCorpusDir ('/opt//normen-corpus/quelle') must be a clean absolute POSIX path",
+            ),
+            (
+                "dot-segment-primary-dir",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"]["seed"].update(primaryCorpusDir="/opt/./normen-corpus/quelle")),
+                "primaryCorpusDir ('/opt/./normen-corpus/quelle') must be a clean absolute POSIX path",
+            ),
+            (
+                "traversal-baseline-file",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"]["seed"].update(baselineContractsFile="/opt/normen-corpus/../etc/passwd")),
+                "baselineContractsFile ('/opt/normen-corpus/../etc/passwd') must be a clean absolute POSIX path",
+            ),
+            (
+                "enterprise-binding-empty",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"].update(enterpriseBinding={})),
+                "enterpriseBinding.configMapName (None) must be a valid DNS-1123 ConfigMap name",
+            ),
+            (
+                "enterprise-binding-null",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"].update(enterpriseBinding=None)),
+                "spec.components.normen.enterpriseBinding must be a mapping",
+            ),
+            (
+                "enterprise-binding-key-dot",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"].update(enterpriseBinding={"configMapName": "normen-eb", "configMapKey": "."})),
+                "enterpriseBinding.configMapKey ('.') must be a safe ConfigMap key",
+            ),
+            (
+                "enterprise-binding-key-dotdot",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"].update(enterpriseBinding={"configMapName": "normen-eb", "configMapKey": ".."})),
+                "enterpriseBinding.configMapKey ('..') must be a safe ConfigMap key",
+            ),
+            (
+                "enterprise-binding-key-dotdotdata",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"].update(enterpriseBinding={"configMapName": "normen-eb", "configMapKey": "..data"})),
+                "enterpriseBinding.configMapKey ('..data') must be a safe ConfigMap key",
+            ),
+            (
+                "enterprise-binding-key-slash",
+                lambda s: (valid_bau_normen(s), s["components"]["normen"].update(enterpriseBinding={"configMapName": "normen-eb", "configMapKey": "a/b"})),
+                "enterpriseBinding.configMapKey ('a/b') must be a safe ConfigMap key",
+            ),
+        ):
+            with self.subTest(w1_neg=label):
+                fs = findings(fn)
+                self.assertTrue(any(want_semantic in f for f in fs), f"{label}: missing {want_semantic!r} in {fs}")
+
 
 class EndWhileAsleep(unittest.TestCase):
     """check.py --ende, the runbook's first teardown check, names the wake while an installation sleeps (docs/SPEC.md 7.1)."""
