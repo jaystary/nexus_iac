@@ -21,6 +21,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import ssl
 import subprocess
@@ -539,6 +540,186 @@ class KeycloakWaitReadyGuardTest(unittest.TestCase):
                 proxy.server_close()
                 httpd.shutdown()
                 httpd.server_close()
+
+
+def _extract_tf_block(text, header_re):
+    m = re.search(header_re, text, re.M)
+    if not m:
+        return None
+    depth, start = 0, m.end() - 1
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[m.start():i + 1]
+    return None
+
+
+class KeycloakFgapV2RootContractTest(unittest.TestCase):
+    """Contract guards for Keycloak 26.8.2 FGAP v2 least-privilege controller & Stream-lead permissions in main.tf."""
+
+    def _main_tf_code(self):
+        raw = (HERE / "main.tf").read_text(encoding="utf-8")
+        return "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("#"))
+
+    def test_controller_roles_and_negative_realm_management_invariants(self):
+        tf = self._main_tf_code()
+        # Positive: module "fgap" is wired and enforced by a fail-closed precondition on keycloak_realm.realm.
+        fgap_mod = _extract_tf_block(tf, r'module\s+"fgap"\s*\{')
+        self.assertIsNotNone(fgap_mod)
+        self.assertIn('source         = "./fgap"', fgap_mod)
+        realm = _extract_tf_block(tf, r'resource\s+"keycloak_realm"\s+"realm"\s*\{')
+        self.assertIsNotNone(realm)
+        self.assertIn("admin_permissions_enabled = true", realm)
+        self.assertIn("condition     = module.fgap.valid", realm)
+        # Rollout safety: keep oidc-usermodel-client-role-mapper until controller image rollout finishes moving MCP clients.
+        self.assertIn(
+            'allowedProtocolMapperTypesForClientAdministrators = '
+            '"oidc-audience-mapper,oidc-group-membership-mapper,oidc-hardcoded-claim-mapper,'
+            'oidc-usermodel-client-role-mapper,oidc-usermodel-property-mapper"',
+            realm,
+        )
+
+        # Positive: query-groups is attached to controller SA alongside manage-clients and manage-identity-providers,
+        # and mapped onto kc-admin-api via admin_api_lead (zero duplicate mapper on admin_api).
+        sa_role = _extract_tf_block(tf, r'resource\s+"keycloak_openid_client_service_account_role"\s+"controller"\s*\{')
+        self.assertIsNotNone(sa_role)
+        self.assertIn("module.fgap.controller_roles", sa_role)
+        self.assertIn('data.keycloak_role.query_groups[0].name', sa_role)
+        admin_api_role = _extract_tf_block(tf, r'data\s+"keycloak_role"\s+"admin_api"\s*\{')
+        self.assertIsNotNone(admin_api_role)
+        self.assertIn("module.fgap.controller_base_roles", admin_api_role)
+        admin_api_lead = _extract_tf_block(tf, r'resource\s+"keycloak_generic_role_mapper"\s+"admin_api_lead"\s*\{')
+        self.assertIsNotNone(admin_api_lead)
+        self.assertIn("data.keycloak_role.query_groups[0].id", admin_api_lead)
+
+        # Negative: zero forbidden realm-management roles or member-management scopes in main.tf.
+        for forbidden in (
+            "manage-groups", "manage-users", "manage-realm", "manage-authorization", "realm-admin",
+            "view-users", "query-users", "view-realm", "impersonation",
+            "manage-members", "manage-membership", "impersonate-members",
+        ):
+            self.assertNotIn(forbidden, tf)
+
+    def test_fgap_v2_policies_and_split_permissions(self):
+        tf = self._main_tf_code()
+
+        # Dedicated controller SA user policy on admin-permissions driven by module.fgap.
+        ctrl_sa = _extract_tf_block(tf, r'resource\s+"keycloak_openid_client_user_policy"\s+"controller_sa"\s*\{')
+        self.assertIsNotNone(ctrl_sa)
+        self.assertIn("name               = module.fgap.controller_sa_policy_name", ctrl_sa)
+        self.assertIn('logic              = "POSITIVE"', ctrl_sa)
+        self.assertIn('decision_strategy  = "UNANIMOUS"', ctrl_sa)
+        self.assertIn("users              = [keycloak_openid_client.controller.service_account_user_id]", ctrl_sa)
+        self.assertIn("resource_server_id = data.keycloak_saml_client.admin_permissions[0].id", ctrl_sa)
+
+        # Group policy names driven by module.fgap.
+        grp_lead = _extract_tf_block(tf, r'resource\s+"keycloak_openid_client_group_policy"\s+"stream_lead"\s*\{')
+        self.assertIsNotNone(grp_lead)
+        self.assertIn("name               = module.fgap.stream_lead_policy_names[each.key]", grp_lead)
+        grp_factory = _extract_tf_block(tf, r'resource\s+"keycloak_openid_client_group_policy"\s+"factory_leads"\s*\{')
+        self.assertIsNotNone(grp_factory)
+        self.assertIn("name               = module.fgap.factory_leads_policy_names[each.key]", grp_factory)
+
+        # AFFIRMATIVE aggregate policies combining leads + controller_sa on ebene1 and ebene2 view.
+        agg_factory = _extract_tf_block(tf, r'resource\s+"keycloak_openid_client_aggregate_policy"\s+"factory_view"\s*\{')
+        self.assertIsNotNone(agg_factory)
+        self.assertIn("name               = module.fgap.factory_view_agg_policy_names[each.key]", agg_factory)
+        self.assertIn('decision_strategy  = "AFFIRMATIVE"', agg_factory)
+        self.assertIn("keycloak_openid_client_group_policy.factory_leads[each.key].id", agg_factory)
+        self.assertIn("keycloak_openid_client_user_policy.controller_sa[0].id", agg_factory)
+
+        agg_stream = _extract_tf_block(tf, r'resource\s+"keycloak_openid_client_aggregate_policy"\s+"stream_ebene2_view"\s*\{')
+        self.assertIsNotNone(agg_stream)
+        self.assertIn("name               = module.fgap.stream_ebene2_view_agg_policy_names[each.key]", agg_stream)
+        self.assertIn('decision_strategy  = "AFFIRMATIVE"', agg_stream)
+        self.assertIn("keycloak_openid_client_group_policy.stream_lead[each.key].id", agg_stream)
+        self.assertIn("keycloak_openid_client_user_policy.controller_sa[0].id", agg_stream)
+
+        # All five keycloak_group_admin_permissions blocks: driven directly from module.fgap.permissions, zero /forgejo.
+        perm_names = re.findall(r'resource\s+"keycloak_group_admin_permissions"\s+"([a-z0-9_]+)"\s*\{', tf)
+        self.assertEqual(
+            set(perm_names),
+            {"factory_view", "stream_lead", "stream_ebene2_view", "stream_lead_members", "stream_controller_manage"},
+        )
+        for name in perm_names:
+            block = _extract_tf_block(tf, rf'resource\s+"keycloak_group_admin_permissions"\s+"{name}"\s*\{{')
+            self.assertIsNotNone(block, name)
+            key = f'module.fgap.permissions["{name}:${{each.key}}"]'
+            self.assertIn(f"name              = {key}.name", block, name)
+            self.assertIn(f"decision_strategy = {key}.decision_strategy", block, name)
+            self.assertIn(f"scopes            = {key}.scopes", block, name)
+            self.assertIn(f"for p in {key}.group_paths :", block, name)
+            self.assertNotIn("forgejo", block, name)
+
+        factory_view = _extract_tf_block(tf, r'resource\s+"keycloak_group_admin_permissions"\s+"factory_view"\s*\{')
+        self.assertIn("keycloak_openid_client_aggregate_policy.factory_view[each.key].id", factory_view)
+        self.assertIn("keycloak_group.ebene1[p].id", factory_view)
+        self.assertNotIn("ebene2", factory_view)
+        self.assertNotIn("blatt", factory_view)
+
+        stream_lead = _extract_tf_block(tf, r'resource\s+"keycloak_group_admin_permissions"\s+"stream_lead"\s*\{')
+        self.assertIn("keycloak_openid_client_group_policy.stream_lead[each.key].id", stream_lead)
+        self.assertIn("keycloak_group.blatt[p].id", stream_lead)
+        self.assertIn("depends_on        = [keycloak_openid_client_aggregate_policy.stream_ebene2_view]", stream_lead)
+        self.assertNotIn("keycloak_group.ebene2", stream_lead)
+        self.assertNotIn("controller_sa", stream_lead)
+
+        stream_view = _extract_tf_block(tf, r'resource\s+"keycloak_group_admin_permissions"\s+"stream_ebene2_view"\s*\{')
+        self.assertIn("keycloak_openid_client_aggregate_policy.stream_ebene2_view[each.key].id", stream_view)
+        self.assertIn("keycloak_group.ebene2[p].id", stream_view)
+        self.assertIn("depends_on = [keycloak_group_admin_permissions.stream_lead]", stream_view)
+        self.assertNotIn("blatt", stream_view)
+
+        stream_members = _extract_tf_block(tf, r'resource\s+"keycloak_group_admin_permissions"\s+"stream_lead_members"\s*\{')
+        self.assertIn("keycloak_openid_client_group_policy.stream_lead[each.key].id", stream_members)
+        self.assertIn("keycloak_group.ebene2[p].id", stream_members)
+        self.assertIn("depends_on = [keycloak_group_admin_permissions.stream_lead]", stream_members)
+        self.assertNotIn("controller_sa", stream_members)
+        self.assertNotIn("blatt", stream_members)
+
+        stream_manage = _extract_tf_block(tf, r'resource\s+"keycloak_group_admin_permissions"\s+"stream_controller_manage"\s*\{')
+        self.assertIn("keycloak_openid_client_user_policy.controller_sa[0].id", stream_manage)
+        self.assertIn("keycloak_group.ebene2[p].id", stream_manage)
+        self.assertNotIn("stream_lead", stream_manage)
+        self.assertNotIn("blatt", stream_manage)
+        self.assertNotIn("ebene1", stream_manage)
+
+    def test_terragrunt_permanent_prevent_destroy_covers_fgap_v2_resources(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AWS_")}
+        env.update(
+            INSTALLATION="nordwind",
+            KEYCLOAK_PROXY="http://127.0.0.1:18443",
+            KUBECONFIG="/dev/null",
+            TG_NO_COLOR="true",
+            AWS_EC2_METADATA_DISABLED="true",
+            AWS_ACCESS_KEY_ID="none",
+            AWS_SECRET_ACCESS_KEY="none",
+        )
+        run = subprocess.run(
+            ["terragrunt", "render", "--no-dependency-outputs", "--json", "--non-interactive", "--no-tips"],
+            cwd=HERE,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        bleibt = json.loads(run.stdout)["generate"]["keycloak_bleibt"]["contents"]
+        for expected in (
+            'resource "keycloak_openid_client_user_policy" "controller_sa"',
+            'resource "keycloak_openid_client_aggregate_policy" "factory_view"',
+            'resource "keycloak_openid_client_aggregate_policy" "stream_ebene2_view"',
+            'resource "keycloak_group_admin_permissions" "factory_view"',
+            'resource "keycloak_group_admin_permissions" "stream_lead"',
+            'resource "keycloak_group_admin_permissions" "stream_ebene2_view"',
+            'resource "keycloak_group_admin_permissions" "stream_lead_members"',
+            'resource "keycloak_group_admin_permissions" "stream_controller_manage"',
+            'resource "keycloak_generic_role_mapper" "admin_api_lead"',
+        ):
+            self.assertIn(expected, bleibt)
 
 
 if __name__ == "__main__":
