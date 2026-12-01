@@ -95,7 +95,7 @@ Every installation setting comes from a schema-validated input file; no installa
 | `zugang`\* | Cluster admins (`admins`, `breakGlassRole`) and local tunnel / Keycloak proxy ports. |
 | `workspaces`\* | Workspace layer: controller image and chart pins, `labelPrefix`, `installationReady`, Connect Portal, capacities, sizes, data classes, snapshots, budgets, and runtimes. |
 | `registry`, `ecrHistorie` | Own ECR repositories or another installation's registry mirror, path prefix, and image retention count. |
-| `host` | Version and digest of the host chart (`0.1.52`) and observability chart (`0.1.7`) in the installation's ECR. |
+| `host` | Version and digest of the host chart (`0.1.53`) and observability chart (`0.1.7`) in the installation's ECR. |
 | `datenbank` | Zentrale RDS PostgreSQL instance: class, version (`18+` required for `schema-pg-rds` and `rule_store`), storage, `gp3Iops`, `multiAz` (default `true` on `prod`), backup retention, and restore endpoint override. |
 | `identity` | Keycloak realm, group claim and scheme, controller client, stream declarations, and synthetic probe user. |
 | `eintritt`, `git` | Entry domains (`domain`, `appDomain`, `identityHost`), optional `mcp` entry/intake-broker routing, and Forgejo declaration repository and status context. |

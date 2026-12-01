@@ -46,6 +46,7 @@ locals {
       wurzelEintraege = local.wurzel_eintraege
     },
     local.kernel_supports_clock_mode ? { kernelSupportsClockMode = true } : {},
+    local.kernel_supports_generation ? { kernelSupportsGeneration = true } : {},
     local.layer_supports_adapter_pgbouncer ? { layerSupportsAdapterPgBouncer = true } : {},
     local.adapter_supports_sync_bundles ? { adapterSupportsSyncBundles = true } : {},
   )
@@ -120,6 +121,42 @@ locals {
   kernel_schema_clock_mode_is_object     = local.kernel_schema_has_clock_mode_key && can(keys(local.kernel_inst_props["clockMode"]))
   kernel_clock_mode_schema_consistent    = (local.kernel_schema_has_typ_key == local.kernel_schema_has_clock_mode_key) && (!local.kernel_schema_has_typ_key || (local.kernel_schema_typ_is_object && local.kernel_schema_clock_mode_is_object))
   kernel_supports_clock_mode             = local.kernel_schema_pin_valid && local.kernel_clock_mode_schema_consistent && local.kernel_schema_typ_is_object && local.kernel_schema_clock_mode_is_object
+  kernel_schema_has_generation_key       = try(contains(keys(local.kernel_inst_props), "generation"), false)
+  kernel_schema_generation_is_object     = local.kernel_schema_has_generation_key && can(keys(local.kernel_inst_props["generation"]))
+  kernel_pin_generation_type_valid       = !contains(keys(local.kernel_pin_doc), "kernelGeneration") || try(local.kernel_pin_doc.kernelGeneration != null && can(tobool(local.kernel_pin_doc.kernelGeneration)) && local.kernel_pin_doc.kernelGeneration == tobool(local.kernel_pin_doc.kernelGeneration), false)
+  kernel_pin_has_generation_flag         = local.kernel_pin_generation_type_valid && try(local.kernel_pin_doc.kernelGeneration == true, false)
+  kernel_generation_contract_consistent  = local.kernel_pin_generation_type_valid && (local.kernel_pin_has_generation_flag == local.kernel_schema_has_generation_key) && (!local.kernel_schema_has_generation_key || local.kernel_schema_generation_is_object)
+  kernel_supports_generation             = local.kernel_schema_pin_valid && local.kernel_generation_contract_consistent && local.kernel_pin_has_generation_flag && local.kernel_schema_generation_is_object
+  # Fail-closed triple-gated non-prod wall (default = prod; Issue #175).
+  spec_typ_is_nonprod = try(contains(["bau", "exp"], local.spec.typ) && local.spec.typ == tostring(local.spec.typ), false)
+  spec_is_synthetic   = try(local.spec.datenklasse == "synthetisch" && local.spec.datenklasse == tostring(local.spec.datenklasse), false)
+  has_nonprod_block   = contains(try(keys(local.spec), []), "nonprod")
+  nonprod_block_valid = !local.has_nonprod_block || (
+    local.standalone &&
+    local.spec_typ_is_nonprod &&
+    local.spec.nonprod != null &&
+    can(keys(local.spec.nonprod)) &&
+    length(setsubtract(keys(local.spec.nonprod), ["allowCellReset"])) == 0 &&
+    (
+      !contains(keys(local.spec.nonprod), "allowCellReset") ||
+      (
+        local.spec.nonprod.allowCellReset != null &&
+        can(tobool(local.spec.nonprod.allowCellReset)) &&
+        local.spec.nonprod.allowCellReset == tobool(local.spec.nonprod.allowCellReset) &&
+        (!local.spec.nonprod.allowCellReset || local.spec_is_synthetic)
+      )
+    )
+  )
+  has_core_generation = try(local.spec.core, null) != null && contains(try(keys(local.spec.core), []), "generation")
+  core_generation_valid = !local.has_core_generation || (
+    local.standalone &&
+    local.spec_typ_is_nonprod &&
+    local.spec_is_synthetic &&
+    local.spec.core.generation != null &&
+    try(local.spec.core.generation == tostring(local.spec.core.generation), false) &&
+    can(regex("^gen-[0-9]{4}$", local.spec.core.generation)) &&
+    local.spec.core.generation != "gen-0000"
+  )
   # 0.2.13+ proxy for S3 PutObject x-amz-checksum-sha256 (landed together with trustKeys in d3129b5); split if upstream ever separates them.
   kernel_supports_trust_keys = local.kernel_schema_pin_valid && try(can(keys(local.kernel_contract_schema.properties.trustKeys.properties.configMap)), false)
   core_sim_mode_valid = (
@@ -390,6 +427,21 @@ data "kubernetes_resources" "enterprise_catalog_cm" {
   field_selector = "metadata.name=${local.enterprise_catalog_cm}"
 }
 
+data "kubernetes_resources" "argocd_crd" {
+  count          = local.standalone ? 1 : 0
+  api_version    = "apiextensions.k8s.io/v1"
+  kind           = "CustomResourceDefinition"
+  field_selector = "metadata.name=applications.argoproj.io"
+}
+
+data "kubernetes_resources" "live_host_app" {
+  count          = local.standalone && length(coalesce(try(data.kubernetes_resources.argocd_crd[0].objects, []), [])) == 1 ? 1 : 0
+  api_version    = "argoproj.io/v1alpha1"
+  kind           = "Application"
+  namespace      = "argocd"
+  field_selector = "metadata.name=host"
+}
+
 data "kubernetes_resources" "zertifikat" {
   for_each       = local.zertifikate
   api_version    = "cert-manager.io/v1"
@@ -436,6 +488,21 @@ locals {
     local.enterprise_catalog_file != null ? [local.enterprise_catalog_file] : sort(keys(local.enterprise_catalog_data))
   )
   enterprise_schema_present = local.enterprise_rds_ready && contains(keys(local.enterprise_schema_data), local.enterprise_schema_file) && try(length(trimspace(local.enterprise_schema_data[local.enterprise_schema_file])) > 0, false)
+  # Durable live high-water mark for spec.core.generation (Issue #175): read whenever Argo CD CRDs exist on the cluster
+  # (even if kernelReady is toggled) and refuses lowering, removing, or skipping generations once set on live Application/argocd/host.
+  live_host_app_objs      = length(data.kubernetes_resources.live_host_app) == 1 ? coalesce(try(data.kubernetes_resources.live_host_app[0].objects, []), []) : []
+  live_host_app_present   = length(local.live_host_app_objs) == 1
+  live_host_app_vals_ok   = !local.live_host_app_present || try(can(keys(yamldecode(local.live_host_app_objs[0].spec.source.helm.values))), false)
+  live_host_app_vals      = local.live_host_app_present && local.live_host_app_vals_ok ? yamldecode(local.live_host_app_objs[0].spec.source.helm.values) : {}
+  live_host_generation    = try(local.live_host_app_vals.spec.core.generation, null)
+  live_host_gen_valid     = local.live_host_generation == null || local.live_host_generation == "" || (try(local.live_host_generation == tostring(local.live_host_generation), false) && can(regex("^gen-[0-9]{4}$", local.live_host_generation)) && local.live_host_generation != "gen-0000")
+  live_host_gen_ordinal   = (local.live_host_generation != null && local.live_host_generation != "" && local.live_host_gen_valid) ? tonumber(substr(local.live_host_generation, 4, 4)) : 0
+  target_core_gen_ordinal = local.has_core_generation && local.core_generation_valid ? tonumber(substr(local.spec.core.generation, 4, 4)) : 0
+  core_generation_monotonic = (
+    local.live_host_gen_ordinal == 0
+    ? (!local.has_core_generation || local.target_core_gen_ordinal == 1)
+    : (local.has_core_generation && (local.target_core_gen_ordinal == local.live_host_gen_ordinal || local.target_core_gen_ordinal == local.live_host_gen_ordinal + 1))
+  )
   enterprise_catalogs_present = !local.enterprise_rds_ready || local.enterprise_catalog_cm == null || (
     length(local.enterprise_catalog_objs) == 1 && (
       local.enterprise_catalog_file != null
@@ -717,6 +784,26 @@ resource "helm_release" "host" {
     precondition {
       condition     = !local.core_has_sim_clock_call || (local.core_sim_mode && local.kernel_supports_clock_mode)
       error_message = "spec.core.operatorCalls (sim-clock) requires spec.core.simMode: true on a non-prod installation (bau or exp) and a pinned nexus-kernel schema defining installation.typ and installation.clockMode."
+    }
+    precondition {
+      condition     = local.nonprod_block_valid
+      error_message = "spec.nonprod is forbidden on spec.typ: prod (or non-bau/exp / disposable rebuilds), accepts only boolean allowCellReset, and requires spec.datenklasse: synthetisch whenever allowCellReset is true (Issue #175)."
+    }
+    precondition {
+      condition     = local.core_generation_valid
+      error_message = "spec.core.generation must match ^gen-[0-9]{4}$ (excluding gen-0000) and is strictly restricted to non-prod (bau/exp) standalone installations with spec.datenklasse: synthetisch (Issue #175)."
+    }
+    precondition {
+      condition     = local.kernel_generation_contract_consistent
+      error_message = "infra/host/chart/ci/kernel-contract/PIN.json kernelGeneration flag and values.schema.json properties.installation.generation disagree or define a non-object schema (refused fail-closed; Issue #175)."
+    }
+    precondition {
+      condition     = !local.has_core_generation || local.kernel_supports_generation
+      error_message = "spec.core.generation is refused until infra/host/chart/ci/kernel-contract/PIN.json sets kernelGeneration: true and values.schema.json defines installation.generation (Issue #175)."
+    }
+    precondition {
+      condition     = local.live_host_app_vals_ok && local.live_host_gen_valid && local.core_generation_monotonic
+      error_message = "spec.core.generation must progress monotonically in single steps (unset -> gen-0001 -> gen-0002 -> ...) and cannot be lowered or removed once set on live Application/argocd/host (Issue #175)."
     }
     precondition {
       condition     = !local.has_enterprise_db || local.layer_supports_schema_pg_rds

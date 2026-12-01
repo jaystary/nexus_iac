@@ -36,6 +36,30 @@
 {{- if and $simMode $hasClockSupportFlag (not $kernelSupportsClockMode) }}
 {{- fail "spec.core.simMode: true is refused when derived.kernelSupportsClockMode is false (pinned kernel schema lacks installation.{typ,clockMode})" }}
 {{- end }}
+{{- $kernelSupportsGeneration := false }}
+{{- if hasKey $derived "kernelSupportsGeneration" }}
+{{- if not (kindIs "bool" $derived.kernelSupportsGeneration) }}
+{{- fail "derived.kernelSupportsGeneration must be a boolean" }}
+{{- end }}
+{{- $kernelSupportsGeneration = $derived.kernelSupportsGeneration }}
+{{- end }}
+{{- $generation := "" }}
+{{- if hasKey $core "generation" }}
+{{- if or (not (kindIs "string" $core.generation)) (not (regexMatch "^gen-[0-9]{4}$" $core.generation)) (eq $core.generation "gen-0000") }}
+{{- fail (printf "spec.core.generation %v must match ^gen-[0-9]{4}$ and must not be 'gen-0000'" $core.generation) }}
+{{- end }}
+{{- if not (has $instTyp (list "bau" "exp")) }}
+{{- fail (printf "spec.core.generation is forbidden when spec.typ is %q (Issue #175)" $instTyp) }}
+{{- end }}
+{{- $datenklasse := .Values.spec.datenklasse | default "" }}
+{{- if ne $datenklasse "synthetisch" }}
+{{- fail (printf "spec.core.generation requires spec.datenklasse: synthetisch (got %q)" (toString $datenklasse)) }}
+{{- end }}
+{{- if not $kernelSupportsGeneration }}
+{{- fail "spec.core.generation is refused until kernel-contract/PIN.json sets kernelGeneration: true (derived.kernelSupportsGeneration must be true; Issue #175)" }}
+{{- end }}
+{{- $generation = $core.generation }}
+{{- end }}
 {{- $ctrlNs := dig "workspaces" "controller" "namespace" "workspace-controller" .Values.spec }}
 {{- if or (eq $ctrlNs "core") (eq $ctrlNs "core-gateway") (eq $ctrlNs "rule-store") (hasPrefix "stream-" $ctrlNs) (hasPrefix "adapter-" $ctrlNs) (hasPrefix "scheduler-" $ctrlNs) }}
 {{- fail (printf "spec.workspaces.controller.namespace %q must not collide with reserved host/stream/adapter/scheduler namespaces" $ctrlNs) }}
@@ -727,6 +751,9 @@ spec:
             {{- if or $simMode $kernelSupportsClockMode }}
             typ: {{ $instTyp | quote }}
             clockMode: {{ if $simMode }}"sim"{{ else }}"system"{{ end }}
+            {{- end }}
+            {{- if $kernelSupportsGeneration }}
+            generation: {{ $generation | quote }}
             {{- end }}
 {{- $seenUsageNames := dict }}
 {{- range $ukKey := list "cpu" "memory" "storage" "ownNode" }}

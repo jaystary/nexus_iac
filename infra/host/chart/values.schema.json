@@ -365,6 +365,24 @@
           "type": "string",
           "enum": ["bau", "exp", "prod"]
         },
+        "datenklasse": {
+          "description": "Maximum data class permitted on the installation (e.g. synthetisch, betrieblich, personenbezogen-maskiert). Non-prod cell reset controls and spec.core.generation strictly require synthetisch (Issue #175).",
+          "type": "string",
+          "pattern": "^[a-z]+(-[a-z]+)*$"
+        },
+        "lebensdauer": {
+          "description": "dauerhaft or YYYY-MM-DD end date of the installation.",
+          "type": "string",
+          "pattern": "^(dauerhaft|[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))$"
+        },
+        "nonprod": {
+          "description": "Optional non-production cell lifecycle controls (Issue #175). Strictly forbidden on spec.typ: prod; allowCellReset: true additionally requires spec.datenklasse: synthetisch.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allowCellReset": {"type": "boolean"}
+          }
+        },
         "betrieb": {
           "description": "wach, or schlaf: asleep, NodePool shared is not rendered and Argo CD prunes it (docs/SPEC.md 7.1). Absent is wach.",
           "enum": ["wach", "schlaf"]
@@ -525,6 +543,12 @@
           "properties": {
             "kernelReady": {"type": "boolean"},
             "simMode": {"type": "boolean"},
+            "generation": {
+              "description": "Optional monotonic non-production cell generation identifier (^gen-[0-9]{4}$, excluding gen-0000) propagated as installation.generation to Application/kernel once kernel-contract/PIN.json enables kernelGeneration: true (Issue #175). Forbidden on prod or non-synthetisch.",
+              "type": "string",
+              "pattern": "^gen-[0-9]{4}$",
+              "not": {"const": "gen-0000"}
+            },
             "kernelAudience": {"type": "string", "minLength": 1},
             "kernelPath": {"type": "string", "minLength": 1},
             "controllerPath": {"type": "string", "minLength": 1},
@@ -1357,8 +1381,10 @@
             "required": ["typ"]
           },
           "then": {
+            "not": {"required": ["nonprod"]},
             "properties": {
               "core": {
+                "not": {"required": ["generation"]},
                 "properties": {
                   "simMode": {"const": false},
                   "allowStagingSyntheticKeys": {"const": false},
@@ -1496,6 +1522,28 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "not": {
+              "properties": {
+                "datenklasse": {"const": "synthetisch"}
+              },
+              "required": ["datenklasse"]
+            }
+          },
+          "then": {
+            "properties": {
+              "nonprod": {
+                "properties": {
+                  "allowCellReset": {"const": false}
+                }
+              },
+              "core": {
+                "not": {"required": ["generation"]}
+              }
+            }
+          }
         }
       ]
     },
@@ -1542,6 +1590,10 @@
         },
         "kernelSupportsClockMode": {
           "description": "Optional flag computed by infra/cell-addons/host.tf when the pinned nexus-kernel values.schema.json defines installation.typ and installation.clockMode; pins both fields in Layer-2 Application/kernel valuesObject unconditionally.",
+          "type": "boolean"
+        },
+        "kernelSupportsGeneration": {
+          "description": "Optional flag computed by infra/cell-addons/host.tf when infra/host/chart/ci/kernel-contract/PIN.json declares kernelGeneration: true; gates spec.core.generation propagation to Application/kernel installation.generation fail-closed and pins empty generation on prod/unset manifests to defeat Layer-1 overrides (Issue #175).",
           "type": "boolean"
         },
         "layerSupportsAdapterPgBouncer": {

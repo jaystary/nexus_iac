@@ -5612,6 +5612,305 @@ class CoreHostChartTest(unittest.TestCase):
                 self.assertNotEqual(t_proc.returncode, 0, f"expected template refusal for {neg_label}")
                 self.assertIn(want_err, t_proc.stdout + t_proc.stderr, neg_label)
 
+    def test_nonprod_cell_generation_triple_gate_and_zero_prod_reset_resources(self):
+        """Host chart 0.1.53 (Issue #175): fail-closed triple-gated Non-Prod Wall across JSON Schema,
+        --skip-schema-validation Helm templates, and real OpenTofu evaluation of infra/cell-addons/host.tf;
+        pin-gated installation.generation propagation and enterprise-rds-ca migration-revision drift on bau/exp;
+        Layer-2 empty generation pin on prod when kernelGeneration: true; and ZERO reset Jobs/manifests or
+        nonprod annotations on prod renders."""
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        layer_pin7 = json.loads((ROOT / "infra/installation/schema/PIN.json").read_text(encoding="utf-8"))["commit"][:7]
+        adapter_name = "store"
+        adapter_ns = f"adapter-{adapter_name}"
+
+        with tempfile.TemporaryDirectory(prefix="host-nonprod-gen-") as tmp:
+            tmp_path = pathlib.Path(tmp)
+
+            # 1) Full prod render (spec.core + schema-pg-rds): ZERO reset resources/Jobs, ZERO nonprod annotations,
+            #    ZERO generation key before PIN.json sets kernelGeneration: true.
+            prod_doc = copy.deepcopy(base_core)
+            prod_doc["spec"]["typ"] = "prod"
+            prod_doc["spec"]["datenklasse"] = "betrieblich"
+            prod_doc["spec"]["core"]["adapterChart"] = {"version": f"0.2.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
+            prod_doc["spec"]["core"]["adapters"] = [{
+                "name": adapter_name,
+                "port": 8443,
+                "kind": "schema-pg-rds",
+                "rds": {
+                    "ready": True,
+                    "image": {"tag": "0.2.15-e2883d0", "digest": "sha256:" + "e" * 64},
+                    "schemaConfigMap": "enterprise-schema-bundle",
+                    "catalogConfigMap": "enterprise-catalog-bundle",
+                    "catalogFile": "catalog.json",
+                },
+            }]
+            prod_file = tmp_path / "prod-full.yaml"
+            prod_file.write_text(yaml.safe_dump(prod_doc), encoding="utf-8")
+            prod_rendered = render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, prod_file)
+            prod_docs = by_id(prod_rendered)
+            prod_kvals = kernel_values(prod_docs[("Application", "argocd", "kernel")])
+            self.assertEqual(prod_kvals["installation"]["typ"], "prod")
+            self.assertNotIn("generation", prod_kvals["installation"])
+            for doc in prod_rendered:
+                meta = doc.get("metadata") or {}
+                dname = str(meta.get("name") or "").lower()
+                self.assertNotIn("reset", dname, f"prod render must emit zero reset resources: {dname}")
+                self.assertNotIn("nonprod", dname, f"prod render must emit zero nonprod resources: {dname}")
+                for k, v in (meta.get("annotations") or {}).items():
+                    self.assertNotIn("nonprod", str(k).lower(), f"prod render must emit zero nonprod annotations: {k}")
+                    self.assertNotIn("reset", str(k).lower(), f"prod render must emit zero reset annotations: {k}")
+                    self.assertNotIn("cell-generation", str(k).lower(), f"prod render must emit zero cell-generation annotations: {k}")
+                for k, v in (meta.get("labels") or {}).items():
+                    self.assertNotIn("nonprod", str(k).lower(), f"prod render must emit zero nonprod labels: {k}")
+                    self.assertNotIn("reset", str(k).lower(), f"prod render must emit zero reset labels: {k}")
+                if doc.get("kind") == "Job":
+                    self.assertIn(dname, (f"{adapter_name}-schema-migrate", f"{adapter_name}-catalog-sync"))
+
+            # 2) Once derived.kernelSupportsGeneration: true is set:
+            #    - prod still renders ZERO reset Jobs/nonprod annotations, and pins Layer-2 installation.generation: ""
+            #      so hostile Layer-1 enterprise.generated.yaml can never inject generation on prod!
+            prod_gen_pin = copy.deepcopy(prod_doc)
+            prod_gen_pin["derived"] = {"kernelSupportsClockMode": True, "kernelSupportsGeneration": True}
+            prod_gp_file = tmp_path / "prod-gen-pin.yaml"
+            prod_gp_file.write_text(yaml.safe_dump(prod_gen_pin), encoding="utf-8")
+            prod_gp_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, prod_gp_file))
+            self.assertEqual(kernel_values(prod_gp_docs[("Application", "argocd", "kernel")])["installation"]["generation"], "")
+            self.assertNotIn("fabrik.example.org/cell-generation", prod_gp_docs[("ConfigMap", adapter_ns, "enterprise-rds-ca")]["metadata"].get("annotations") or {})
+
+            #    - bau/exp + synthetisch + gen-0001 -> gen-0002 propagates installation.generation cleanly AND rolls
+            #      enterprise-rds-ca + schema-migrate + catalog-sync sha256 migration-revision + cell-generation!
+            revs = {}
+            for tier, gen in (("bau", "gen-0001"), ("exp", "gen-0002")):
+                np_doc = copy.deepcopy(prod_doc)
+                np_doc["spec"]["typ"] = tier
+                np_doc["spec"]["datenklasse"] = "synthetisch"
+                np_doc["spec"]["nonprod"] = {"allowCellReset": True}
+                np_doc["spec"]["core"]["generation"] = gen
+                np_doc["derived"] = {"kernelSupportsClockMode": True, "kernelSupportsGeneration": True}
+                np_file = tmp_path / f"{tier}-{gen}.yaml"
+                np_file.write_text(yaml.safe_dump(np_doc), encoding="utf-8")
+                np_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, np_file))
+                np_kvals = kernel_values(np_docs[("Application", "argocd", "kernel")])
+                self.assertEqual(np_kvals["installation"]["typ"], tier)
+                self.assertEqual(np_kvals["installation"]["generation"], gen)
+                ca_ann = np_docs[("ConfigMap", adapter_ns, "enterprise-rds-ca")]["metadata"]["annotations"]
+                mig_ann = np_docs[("Job", adapter_ns, f"{adapter_name}-schema-migrate")]["metadata"]["annotations"]
+                cat_ann = np_docs[("Job", adapter_ns, f"{adapter_name}-catalog-sync")]["metadata"]["annotations"]
+                ca_rev = ca_ann["fabrik.example.org/migration-revision"]
+                self.assertRegex(ca_rev, r"^sha256:[0-9a-f]{64}$")
+                self.assertEqual(mig_ann["fabrik.example.org/migration-revision"], ca_rev)
+                self.assertEqual(cat_ann["fabrik.example.org/migration-revision"], ca_rev)
+                self.assertEqual(ca_ann["fabrik.example.org/cell-generation"], gen)
+                self.assertEqual(mig_ann["fabrik.example.org/cell-generation"], gen)
+                self.assertEqual(cat_ann["fabrik.example.org/cell-generation"], gen)
+                revs[gen] = ca_rev
+            self.assertNotEqual(revs["gen-0001"], revs["gen-0002"])
+
+            # 3) Fail-closed pin gate: spec.core.generation MUST fail closed whenever derived.kernelSupportsGeneration
+            #    is absent OR false (both normal render AND --skip-schema-validation).
+            for gate_label, gate_val in (("unset", None), ("false", False)):
+                gated = copy.deepcopy(base_core)
+                gated["spec"]["typ"] = "bau"
+                gated["spec"]["datenklasse"] = "synthetisch"
+                gated["spec"]["core"]["generation"] = "gen-0001"
+                if gate_val is not None:
+                    gated["derived"] = {"kernelSupportsGeneration": gate_val}
+                gf = tmp_path / f"gen-gated-{gate_label}.yaml"
+                gf.write_text(yaml.safe_dump(gated), encoding="utf-8")
+                for extra_args in ([], ["--skip-schema-validation"]):
+                    proc = subprocess.run(
+                        [helm_bin(), "template", "t", "--namespace", "argocd", *extra_args,
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(gf)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(proc.returncode, 0, f"expected pin refusal ({gate_label}, {extra_args})")
+                    self.assertIn("kernelGeneration: true", proc.stdout + proc.stderr)
+
+            # 4) Fail-closed negative matrix (BOTH JSON Schema AND --skip-schema-validation template locks!).
+            neg_matrix = [
+                ("prod-nonprod-empty", "spec.nonprod is forbidden", lambda c: (c["spec"].update(typ="prod", datenklasse="synthetisch", nonprod={}))),
+                ("prod-nonprod-false", "spec.nonprod is forbidden", lambda c: (c["spec"].update(typ="prod", datenklasse="synthetisch", nonprod={"allowCellReset": False}))),
+                ("prod-nonprod-true", "spec.nonprod is forbidden", lambda c: (c["spec"].update(typ="prod", datenklasse="synthetisch", nonprod={"allowCellReset": True}))),
+                ("prod-generation", "spec.core.generation is forbidden", lambda c: (c["spec"].update(typ="prod", datenklasse="synthetisch"), c["spec"]["core"].update(generation="gen-0001"))),
+                ("betrieblich-allow-reset", "requires spec.datenklasse: synthetisch", lambda c: (c["spec"].update(typ="bau", datenklasse="betrieblich", nonprod={"allowCellReset": True}))),
+                ("maskiert-generation", "requires spec.datenklasse: synthetisch", lambda c: (c["spec"].update(typ="exp", datenklasse="personenbezogen-maskiert"), c["spec"]["core"].update(generation="gen-0001"))),
+                ("gen-0000", "must not be 'gen-0000'", lambda c: (c["spec"].update(typ="bau", datenklasse="synthetisch"), c["spec"]["core"].update(generation="gen-0000"))),
+                ("gen-bad-pattern", "must match ^gen-[0-9]{4}$", lambda c: (c["spec"].update(typ="bau", datenklasse="synthetisch"), c["spec"]["core"].update(generation="gen-99"))),
+                ("nonprod-unknown-key", "unsupported key", lambda c: (c["spec"].update(typ="bau", datenklasse="synthetisch", nonprod={"extra": True}))),
+            ]
+            for neg_label, want_tpl_err, mut in neg_matrix:
+                bad = copy.deepcopy(base_core)
+                bad["derived"] = {"kernelSupportsClockMode": True, "kernelSupportsGeneration": True}
+                mut(bad)
+                bf = tmp_path / f"neg-{neg_label}.yaml"
+                bf.write_text(yaml.safe_dump(bad), encoding="utf-8")
+                s_proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(s_proc.returncode, 0, f"expected JSON Schema refusal for {neg_label}")
+                t_proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(t_proc.returncode, 0, f"expected template refusal for {neg_label}")
+                self.assertIn(want_tpl_err, t_proc.stdout + t_proc.stderr, neg_label)
+
+            # 5) Real OpenTofu evaluation of infra/cell-addons/host.tf triple-gate, P1-4 lockstep pin/schema
+            #    consistency, and P1-3 durable live high-water mark monotonicity locals.
+            host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
+            for snippet in (
+                "kernel_generation_contract_consistent",
+                "kernel_supports_generation",
+                "local.kernel_supports_generation ? { kernelSupportsGeneration = true } : {}",
+                "local.nonprod_block_valid",
+                "local.core_generation_valid",
+                "!local.has_core_generation || local.kernel_supports_generation",
+                'data "kubernetes_resources" "argocd_crd"',
+                'data "kubernetes_resources" "live_host_app"',
+                "local.live_host_app_vals_ok && local.live_host_gen_valid && local.core_generation_monotonic",
+            ):
+                self.assertIn(snippet, host_tf)
+            tofu_bin = shutil.which("tofu")
+            if not tofu_bin:
+                tc_dir = subprocess.check_output(
+                    [sys.executable, str(ROOT / "tools/toolchain/fetch.py"), "--dir"],
+                    text=True,
+                ).strip()
+                tofu_bin = str(pathlib.Path(tc_dir) / "bin" / "tofu")
+            pin_block_m = re.search(
+                r"(^\s*kernel_schema_pin_valid\s*=.*?^\s*core_has_sim_clock_call\s*=.*?\]\)\))",
+                host_tf,
+                re.M | re.S,
+            )
+            self.assertIsNotNone(pin_block_m)
+            mono_block_m = re.search(
+                r"(^\s*live_host_app_present\s*=.*?^\s*core_generation_monotonic\s*=.*?\n\s*\))",
+                host_tf,
+                re.M | re.S,
+            )
+            self.assertIsNotNone(mono_block_m, "failed to extract live_host_app_present..core_generation_monotonic locals from host.tf")
+            hcl_dir = tmp_path / "hcl-nonprod"
+            hcl_dir.mkdir()
+            (hcl_dir / "main.tf").write_text(
+                'variable "standalone" { type = bool }\n'
+                'variable "schema_file" { type = string }\n'
+                'variable "pin_file" { type = string }\n'
+                'variable "spec_yaml" { type = string }\n'
+                'variable "live_host_objs_json" { type = string }\n'
+                "locals {\n"
+                "  standalone         = var.standalone\n"
+                "  spec               = yamldecode(var.spec_yaml)\n"
+                "  has_core           = local.standalone && try(local.spec.core, null) != null\n"
+                "  kernel_pin_doc     = jsondecode(file(var.pin_file))\n"
+                "  kernel_schema_file = var.schema_file\n"
+                "  live_host_app_objs = jsondecode(var.live_host_objs_json)\n"
+                f"{pin_block_m.group(1)}\n"
+                f"{mono_block_m.group(1)}\n"
+                "  derived = merge(\n"
+                '    { registry = "r" },\n'
+                "    local.kernel_supports_generation ? { kernelSupportsGeneration = true } : {},\n"
+                "  )\n"
+                "}\n"
+                'output "res" {\n'
+                "  value = {\n"
+                "    gen_consistent = local.kernel_generation_contract_consistent\n"
+                "    gen_supported  = local.kernel_supports_generation\n"
+                "    np_valid       = local.nonprod_block_valid\n"
+                "    gen_valid      = local.core_generation_valid\n"
+                "    has_gen        = local.has_core_generation\n"
+                "    derived_gen    = try(local.derived.kernelSupportsGeneration, false)\n"
+                "    live_vals_ok   = local.live_host_app_vals_ok\n"
+                "    live_gen_ok    = local.live_host_gen_valid\n"
+                "    monotonic      = local.core_generation_monotonic\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            tf_env = {**os.environ, "TF_IN_AUTOMATION": "1", "TF_CLI_ARGS": ""}
+            tf_env.pop("TF_WORKSPACE", None)
+            tf_env.pop("TF_DATA_DIR", None)
+            subprocess.run([tofu_bin, "init", "-input=false", "-no-color"], cwd=hcl_dir, env=tf_env, check=True, capture_output=True)
+            base_pin = json.loads((KERNEL_CONTRACT_DIR / "PIN.json").read_text(encoding="utf-8"))
+            base_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
+            schema_with_gen = copy.deepcopy(base_schema)
+            schema_with_gen["properties"]["installation"]["properties"]["generation"] = {
+                "type": "string", "pattern": "^$|^gen-[0-9]{4}$", "not": {"const": "gen-0000"},
+            }
+
+            def write_tf_pair(stem, schema_obj, pin_patch, *, bad_sha=False):
+                sp = hcl_dir / f"{stem}.schema.json"
+                raw = json.dumps(schema_obj).encode("utf-8")
+                sp.write_bytes(raw)
+                p = copy.deepcopy(base_pin)
+                p["files"]["values.schema.json"] = ("0" * 64) if bad_sha else hashlib.sha256(raw).hexdigest()
+                p.update(pin_patch)
+                pp = hcl_dir / f"{stem}.pin.json"
+                pp.write_text(json.dumps(p), encoding="utf-8")
+                return str(sp), str(pp)
+
+            sp_off, pp_off = write_tf_pair("off", base_schema, {})
+            sp_on, pp_on = write_tf_pair("on", schema_with_gen, {"kernelGeneration": True})
+            sp_flag_only, pp_flag_only = write_tf_pair("flag-only", base_schema, {"kernelGeneration": True})
+            sp_schema_only, pp_schema_only = write_tf_pair("schema-only", schema_with_gen, {})
+
+            def eval_host(spec_dict, sf, pf, *, standalone=True, live_objs=None):
+                subprocess.run(
+                    [tofu_bin, "apply", "-auto-approve", "-input=false", "-no-color",
+                     f"-var=standalone={'true' if standalone else 'false'}",
+                     f"-var=schema_file={sf}",
+                     f"-var=pin_file={pf}",
+                     f"-var=spec_yaml={yaml.safe_dump(spec_dict)}",
+                     f"-var=live_host_objs_json={json.dumps(live_objs or [])}"],
+                    cwd=hcl_dir, env=tf_env, check=True, capture_output=True,
+                )
+                return json.loads(subprocess.check_output([tofu_bin, "output", "-json", "res"], cwd=hcl_dir, env=tf_env, text=True))
+
+            # Consistent both-on + initial unset -> gen-0001 succeeds!
+            r_ok = eval_host({"typ": "bau", "datenklasse": "synthetisch", "nonprod": {"allowCellReset": True}, "core": {"generation": "gen-0001"}}, sp_on, pp_on)
+            self.assertEqual(
+                r_ok,
+                {"gen_consistent": True, "gen_supported": True, "np_valid": True, "gen_valid": True, "has_gen": True,
+                 "derived_gen": True, "live_vals_ok": True, "live_gen_ok": True, "monotonic": True},
+            )
+
+            # Both-off is consistent, gen_supported=False, derived omits kernelSupportsGeneration.
+            r_unpinned = eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0001"}}, sp_off, pp_off)
+            self.assertTrue(r_unpinned["gen_consistent"])
+            self.assertFalse(r_unpinned["gen_supported"])
+            self.assertFalse(r_unpinned["derived_gen"])
+
+            # P1-4: flag-only and schema-only mismatches BOTH fail closed (gen_consistent=False, gen_supported=False)!
+            r_flag_only = eval_host({"typ": "bau", "datenklasse": "synthetisch"}, sp_flag_only, pp_flag_only)
+            self.assertFalse(r_flag_only["gen_consistent"])
+            self.assertFalse(r_flag_only["gen_supported"])
+            r_schema_only = eval_host({"typ": "bau", "datenklasse": "synthetisch"}, sp_schema_only, pp_schema_only)
+            self.assertFalse(r_schema_only["gen_consistent"])
+            self.assertFalse(r_schema_only["gen_supported"])
+
+            # Prod, non-synthetisch, and gen-0000 refused fail-closed.
+            self.assertFalse(eval_host({"typ": "prod", "datenklasse": "synthetisch", "nonprod": {"allowCellReset": False}}, sp_on, pp_on)["np_valid"])
+            self.assertFalse(eval_host({"typ": "prod", "datenklasse": "synthetisch", "core": {"generation": "gen-0001"}}, sp_on, pp_on)["gen_valid"])
+            self.assertFalse(eval_host({"typ": "bau", "datenklasse": "betrieblich", "nonprod": {"allowCellReset": True}}, sp_on, pp_on)["np_valid"])
+            self.assertFalse(eval_host({"typ": "exp", "datenklasse": "betrieblich", "core": {"generation": "gen-0001"}}, sp_on, pp_on)["gen_valid"])
+            self.assertFalse(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0000"}}, sp_on, pp_on)["gen_valid"])
+
+            # P1-3: durable live high-water mark against live Application/argocd/host.
+            live_gen2 = [{"spec": {"source": {"helm": {"values": yaml.safe_dump({"spec": {"core": {"generation": "gen-0002"}}})}}}}]
+            # Unset -> gen-0002 jump refused!
+            self.assertFalse(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0002"}}, sp_on, pp_on)["monotonic"])
+            # Live gen-0002 -> removal refused, decrease refused, skip to gen-0004 refused; keep gen-0002 & step to gen-0003 allowed!
+            self.assertFalse(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {}}, sp_on, pp_on, live_objs=live_gen2)["monotonic"])
+            self.assertFalse(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0001"}}, sp_on, pp_on, live_objs=live_gen2)["monotonic"])
+            self.assertTrue(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0002"}}, sp_on, pp_on, live_objs=live_gen2)["monotonic"])
+            self.assertTrue(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0003"}}, sp_on, pp_on, live_objs=live_gen2)["monotonic"])
+            self.assertFalse(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0004"}}, sp_on, pp_on, live_objs=live_gen2)["monotonic"])
+            # Corrupted live Application/host YAML refused fail-closed!
+            live_bad_yaml = [{"spec": {"source": {"helm": {"values": "not: [valid"}}}}]
+            self.assertFalse(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0001"}}, sp_on, pp_on, live_objs=live_bad_yaml)["live_vals_ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
