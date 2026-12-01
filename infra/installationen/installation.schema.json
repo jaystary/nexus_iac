@@ -3047,6 +3047,62 @@
                       "x-optional": true,
                       "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                     },
+                    "proverTools": {
+                      "description": "Optional read-only PVC mounting pinned linux/x86_64 decl, pflichten, z3, and cvc5 prover binaries into normen-api (host chart 0.1.51). When set with governance.enabled: true, schedules normen-api on dedicated tainted Karpenter NodePool normen-prover-amd64 (4 vCPU ceiling counted in spec.kapazitaet.vcpuGesamt) and advertises prover.dry_run in normen-werkbank-module.",
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["pvcName"],
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "adds tainted on-demand amd64 Karpenter NodePool normen-prover-amd64 (max 4 vCPU / 16Gi, counted in spec.kapazitaet.vcpuGesamt) and read-only proverTools PVC mount when governance.enabled is true", "riskClass": 2, "aenderbar": "jederzeit"},
+                      "properties": {
+                        "pvcName": {
+                          "description": "Read-only PersistentVolumeClaim in namespace rule-store holding pinned linux/x86_64 decl, pflichten, z3, and cvc5 binaries (distinct from seed/intake/governance corpusPvc and governance.statePvc).",
+                          "type": "string",
+                          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                          "x-wirkung": {"kosten": "hand-staged EBS gp3 PVC in rule-store", "riskClass": 2, "aenderbar": "jederzeit"}
+                        },
+                        "mountPath": {
+                          "description": "Clean absolute POSIX mount path under /opt inside normen-api for the read-only proverTools PVC (default /opt/nexus-tools; must not shadow /opt/nexus-normen or /opt/normen-corpus).",
+                          "type": "string",
+                          "pattern": "^/opt/[A-Za-z0-9._/-]{1,195}$",
+                          "not": {"pattern": "(?:^|/)\\.{1,2}(?:/|$)|//|/$|^/opt/(?:nexus-normen|normen-corpus)(?:/|$)"},
+                          "default": "/opt/nexus-tools",
+                          "x-optional": true,
+                          "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                        },
+                        "kernelDir": {
+                          "description": "Clean absolute POSIX directory inside mountPath holding decl and pflichten binaries (default <mountPath>/kernel, i.e. /opt/nexus-tools/kernel).",
+                          "type": "string",
+                          "pattern": "^/opt/[A-Za-z0-9._/-]{1,250}$",
+                          "not": {"pattern": "(?:^|/)\\.{1,2}(?:/|$)|//|/$"},
+                          "x-optional": true,
+                          "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                        },
+                        "solverDir": {
+                          "description": "Clean absolute POSIX directory inside mountPath holding bin/z3 and bin/cvc5 binaries (default <mountPath>/solvers, i.e. /opt/nexus-tools/solvers).",
+                          "type": "string",
+                          "pattern": "^/opt/[A-Za-z0-9._/-]{1,250}$",
+                          "not": {"pattern": "(?:^|/)\\.{1,2}(?:/|$)|//|/$"},
+                          "x-optional": true,
+                          "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                        }
+                      }
+                    },
+                    "allowedHold4CallbackSpiffeIds": {
+                      "description": "Optional non-empty allowlist of SPIFFE IDs authorized to call POST /internal/normen/runs/{id}/hold4/{publish,gitops-retry} (host chart 0.1.51). Must match spec.trustDomain and name spec.core.kernelPath, adapter/<declared>, scheduler/<declared-active>, or dedicated non-reserved ns/<ns>/sa/<sa> (refusing general callers, stream/*, ns/stream-*, reserved host namespaces, controller.namespace, and ns/{adapter,scheduler}-*); derives least-privilege normen-api ingress NetworkPolicy peers and core kernel egress when spec.core.kernelPath is named (adapter/scheduler caller-side egress stays owned by charts/adapter and charts/scheduler).",
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 8,
+                      "uniqueItems": true,
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                      "items": {
+                        "type": "string",
+                        "maxLength": 256,
+                        "pattern": "^spiffe://[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?/[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*$",
+                        "not": {"pattern": "(?i)(?:^|/)\\.{1,2}(?:/|$)|^spiffe://[^/]+/.*//|/$|/stream(?:/|$)|/ns/(?:stream-|adapter-|scheduler-)|/ns/(?:agentgateway-system|argocd|cert-manager|core|core-gateway|default|external-secrets|karpenter|kata-system|kosten|kube-node-lease|kube-public|kube-system|observability|rule-store|spire|zentrale)/"}
+                      }
+                    },
                     "forgejo": {
                       "description": "Optional internal-only Forgejo PR publisher wiring for normen-api (strictly https://forgejo.zentrale.svc.cluster.local:8444 with internal NetworkPolicy + CiliumNetworkPolicy, zero internet egress).",
                       "type": "object",

@@ -241,6 +241,39 @@ class CapacityLimits(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn("must be a mapping", res.stderr)
 
+    def test_normen_prover_amd64_pool_counted_in_unified_capacity(self):
+        # Active governance.proverTools emits NodePool/normen-prover-amd64 (limits.cpu: "4") and must fit vcpuGesamt.
+        prover_block = (
+            "  components:\n"
+            "    normen:\n"
+            "      governance:\n"
+            "        enabled: true\n"
+            "        proverTools:\n"
+            "          pvcName: normen-prover-tools-pvc\n"
+        )
+        # 8 managed + 8 shared + 4 normen-prover-amd64 = 20 > vcpuGesamt 16 -> refused.
+        over = self.manifest + prover_block
+        res = run_check(self.account, over)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("exceeds spec.kapazitaet.vcpuGesamt", res.stderr)
+        self.assertIn("normen-prover-amd64=4", res.stderr)
+
+        # Lowering shared CPU to 4 (8 managed + 4 shared + 4 normen-prover-amd64 = 16 <= 16) passes.
+        fits = over.replace('cpu: "8"', 'cpu: "4"', 1)
+        self.assertEqual(run_check(self.account, fits).returncode, 0)
+
+        # Account with vcpuJeInstanz < 4 refuses active normen-prover-amd64 (allows xlarge = 4 vCPU).
+        low_per_inst = self.account.replace("vcpuJeInstanz: 4", "vcpuJeInstanz: 2", 1).replace("      m7i.xlarge: 4\n", "", 1)
+        fits_no_sb = fits.replace("    sandboxed:\n      nestedVirtualization: true\n      instanceFamilies:\n        - m7i\n", "", 1)
+        res_per_inst = run_check(low_per_inst, fits_no_sb)
+        self.assertEqual(res_per_inst.returncode, 1, res_per_inst.stdout + res_per_inst.stderr)
+        self.assertIn("normen-prover-amd64", res_per_inst.stderr)
+        self.assertIn("vcpuJeInstanz", res_per_inst.stderr)
+
+        # Dormant proverTools with governance.enabled: false does not reserve the 4 vCPU pool.
+        dormant = over.replace("enabled: true", "enabled: false", 1)
+        self.assertEqual(run_check(self.account, dormant).returncode, 0)
+
     def test_other_account_installation_does_not_affect_this_account(self):
         other = self.manifest.replace('999988887777', '1' * 12, 1).replace('cpu: "8"', 'cpu: "64"', 1)
         res = run_check(self.account, self.manifest, extra_manifests={"other.yaml": other})

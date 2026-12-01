@@ -55,10 +55,11 @@ output "cluster" {
 }
 
 module "kapazitaet" {
-  source     = "./kapazitaet"
-  kapazitaet = local.konto.spec.kapazitaet
-  rechner    = local.rechner
-  pools      = local.karpenter_pools
+  source               = "./kapazitaet"
+  kapazitaet           = local.konto.spec.kapazitaet
+  rechner              = local.rechner
+  pools                = local.karpenter_pools
+  pool_vcpu_je_instanz = local.karpenter_pool_vcpu_je_instanz
 }
 
 locals {
@@ -66,11 +67,16 @@ locals {
     [for g in [aws_eks_node_group.system, aws_eks_node_group.steuerung] : { typen = g.instance_types, anzahl = g.scaling_config[0].max_size }],
     [{ typen = [aws_instance.nat.instance_type], anzahl = 1 }],
   )
-  karpenter_pools = {
-    for name in try(keys(local.spec.knoten), []) :
-    name => (try(local.spec.knoten[name].limits.cpu, null) != null ? try(tostring(local.spec.knoten[name].limits.cpu), "") : "")
-    if try(contains(keys(local.spec.knoten[name]), "limits"), false)
-  }
+  normen_prover_amd64_active = try(local.spec.components.normen.governance.enabled, false) && try(local.spec.components.normen.governance.proverTools, null) != null
+  karpenter_pools = merge(
+    {
+      for name in try(keys(local.spec.knoten), []) :
+      name => (try(local.spec.knoten[name].limits.cpu, null) != null ? try(tostring(local.spec.knoten[name].limits.cpu), "") : "")
+      if try(contains(keys(local.spec.knoten[name]), "limits"), false)
+    },
+    local.normen_prover_amd64_active ? { "normen-prover-amd64" = "4" } : {},
+  )
+  karpenter_pool_vcpu_je_instanz = local.normen_prover_amd64_active ? { "normen-prover-amd64" = 4 } : {}
 }
 
 # The subnet of the node groups; the CI nodes of Karpenter start in the same one.

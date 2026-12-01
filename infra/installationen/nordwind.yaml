@@ -127,7 +127,7 @@ spec:
     zeitplan: "15 6 * * *"
   host:
     chart:
-      version: 0.1.50
+      version: 0.1.51
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     observability:
       version: 0.1.7

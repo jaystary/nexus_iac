@@ -2309,6 +2309,157 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                 or (seed_enabled and seed_pvc and g_state_pvc == seed_pvc)
             ):
                 out.append(f"{name}: spec.components.normen.governance.statePvc ({g_state_pvc!r}) must be distinct from seed/intake/governance corpusPvc")
+            if isinstance(n_gov, dict) and "proverTools" in n_gov:
+                pt = n_gov.get("proverTools")
+                if not isinstance(pt, dict):
+                    out.append(f"{name}: spec.components.normen.governance.proverTools must be a mapping")
+                else:
+                    for pt_k in pt:
+                        if pt_k not in ("pvcName", "mountPath", "kernelDir", "solverDir"):
+                            out.append(f"{name}: spec.components.normen.governance.proverTools contains unsupported key {pt_k!r}")
+                    pt_pvc = pt.get("pvcName")
+                    if not isinstance(pt_pvc, str) or not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", pt_pvc):
+                        out.append(
+                            f"{name}: spec.components.normen.governance.proverTools.pvcName ({pt_pvc!r}) must be a valid DNS-1123 PVC name"
+                        )
+                    pt_mount = pt.get("mountPath", "/opt/nexus-tools")
+                    mount_ok = (
+                        isinstance(pt_mount, str)
+                        and bool(re.fullmatch(r"/opt/[A-Za-z0-9._/-]{1,195}", pt_mount))
+                        and not re.search(r"(?:^|/)\.{1,2}(?:/|$)|//|/$|^/opt/(?:nexus-normen|normen-corpus)(?:/|$)", pt_mount)
+                    )
+                    if not mount_ok:
+                        out.append(
+                            f"{name}: spec.components.normen.governance.proverTools.mountPath ({pt_mount!r}) must be a clean absolute path under /opt that does not shadow /opt/nexus-normen or /opt/normen-corpus"
+                        )
+                    for dir_field, default_sub in (("kernelDir", "kernel"), ("solverDir", "solvers")):
+                        if dir_field in pt:
+                            d_val = pt.get(dir_field)
+                        else:
+                            d_val = f"{pt_mount}/{default_sub}" if mount_ok else None
+                        if d_val is not None:
+                            d_ok = (
+                                isinstance(d_val, str)
+                                and bool(re.fullmatch(r"/opt/[A-Za-z0-9._/-]{1,250}", d_val))
+                                and not re.search(r"(?:^|/)\.{1,2}(?:/|$)|//|/$", d_val)
+                                and (not mount_ok or d_val == pt_mount or d_val.startswith(pt_mount + "/"))
+                            )
+                            if not d_ok:
+                                out.append(
+                                    f"{name}: spec.components.normen.governance.proverTools.{dir_field} ({d_val!r}) must be a clean absolute path inside mountPath ({pt_mount!r})"
+                                )
+                    if gov_enabled and isinstance(pt_pvc, str) and (
+                        (g_state_pvc and pt_pvc == g_state_pvc)
+                        or (g_pvc and pt_pvc == g_pvc)
+                        or (in_enabled and in_pvc and pt_pvc == in_pvc)
+                        or (seed_enabled and seed_pvc and pt_pvc == seed_pvc)
+                    ):
+                        out.append(
+                            f"{name}: spec.components.normen.governance.proverTools.pvcName ({pt_pvc!r}) must be distinct from seed/intake/governance corpusPvc and governance.statePvc"
+                        )
+            if isinstance(n_gov, dict) and "allowedHold4CallbackSpiffeIds" in n_gov:
+                cb_list = n_gov.get("allowedHold4CallbackSpiffeIds")
+                if not isinstance(cb_list, list) or len(cb_list) == 0 or len(cb_list) > 8:
+                    out.append(
+                        f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds must be a non-empty list of 1..8 unique SPIFFE IDs"
+                    )
+                else:
+                    general_callers = set()
+                    if td_str and isinstance(n_stream, str):
+                        general_callers.add(f"spiffe://{td_str}/stream/{n_stream}")
+                    for sp in normen.get("extraCallerSpiffePaths") or []:
+                        if td_str and isinstance(sp, str):
+                            general_callers.add(f"spiffe://{td_str}/{sp}")
+                    declared_adapters = {
+                        a.get("name")
+                        for a in (core.get("adapters") or [] if isinstance(core, dict) else [])
+                        if isinstance(a, dict) and isinstance(a.get("name"), str)
+                    }
+                    active_schedulers = {
+                        s.get("name")
+                        for s in (core.get("schedulers") or [] if isinstance(core, dict) else [])
+                        if isinstance(s, dict) and isinstance(s.get("name"), str) and s.get("lifecycle", "active") != "disabled"
+                    }
+                    k_path = core.get("kernelPath") if isinstance(core, dict) and isinstance(core.get("kernelPath"), str) else ""
+                    expected_prefix = f"spiffe://{td_str}/" if td_str else ""
+                    seen_cb = set()
+                    for idx, sid in enumerate(cb_list):
+                        if not isinstance(sid, str) or len(sid) > 256:
+                            out.append(
+                                f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds[{idx}] must be a string <= 256 characters"
+                            )
+                            continue
+                        if sid in seen_cb:
+                            out.append(
+                                f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds[{idx}] ({sid!r}) is duplicated"
+                            )
+                            continue
+                        seen_cb.add(sid)
+                        if expected_prefix and not sid.startswith(expected_prefix):
+                            out.append(
+                                f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds[{idx}] ({sid!r}) must match spec.trustDomain ({td_str!r})"
+                            )
+                            continue
+                        cb_path = sid[len(expected_prefix):] if expected_prefix else ""
+                        if (
+                            not cb_path
+                            or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*", cb_path)
+                            or re.search(r"(?:^|/)\.{1,2}(?:/|$)|//|/$", cb_path)
+                        ):
+                            out.append(
+                                f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds[{idx}] ({sid!r}) has an invalid SPIFFE path"
+                            )
+                            continue
+                        if re.search(r"(?i)(?:^|/)stream(?:/|$)", cb_path):
+                            out.append(
+                                f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds[{idx}] ({sid!r}) must not name a Stream SPIFFE identity (CRIT-14)"
+                            )
+                            continue
+                        if sid in general_callers:
+                            out.append(
+                                f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds[{idx}] ({sid!r}) must be strictly disjoint from general normen-api callers (CRIT-14)"
+                            )
+                            continue
+                        if k_path and cb_path == k_path:
+                            continue
+                        if cb_path.startswith("adapter/"):
+                            ad_name = cb_path[len("adapter/"):]
+                            if "/" in ad_name or ad_name not in declared_adapters:
+                                out.append(
+                                    f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds[{idx}] ({sid!r}) references undeclared adapter {ad_name!r}"
+                                )
+                            continue
+                        if cb_path.startswith("scheduler/"):
+                            sc_name = cb_path[len("scheduler/"):]
+                            if "/" in sc_name or sc_name not in active_schedulers:
+                                out.append(
+                                    f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds[{idx}] ({sid!r}) references undeclared or disabled scheduler {sc_name!r}"
+                                )
+                            continue
+                        m_ns = re.fullmatch(r"ns/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)/sa/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)", cb_path)
+                        if m_ns:
+                            cb_ns, _cb_sa = m_ns.group(1), m_ns.group(2)
+                            ctrl_ns_val = dig(spec, "workspaces", "controller", "namespace")
+                            if cb_ns.startswith("stream-"):
+                                out.append(
+                                    f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds[{idx}] ({sid!r}) must not target Stream namespace {cb_ns!r} (CRIT-14)"
+                                )
+                            elif cb_ns.startswith("adapter-"):
+                                out.append(
+                                    f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds[{idx}] ({sid!r}) must use adapter/<name> instead of ns/{cb_ns}/sa/... for adapter identities"
+                                )
+                            elif cb_ns.startswith("scheduler-"):
+                                out.append(
+                                    f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds[{idx}] ({sid!r}) must use scheduler/<name> instead of ns/{cb_ns}/sa/... for scheduler identities"
+                                )
+                            elif cb_ns in RESERVED_MODEL_NAMESPACES or (isinstance(ctrl_ns_val, str) and cb_ns == ctrl_ns_val):
+                                out.append(
+                                    f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds[{idx}] ({sid!r}) must not target reserved host namespace {cb_ns!r} (use spec.core.kernelPath for the kernel)"
+                                )
+                            continue
+                        out.append(
+                            f"{name}: spec.components.normen.governance.allowedHold4CallbackSpiffeIds[{idx}] ({sid!r}) must name spec.core.kernelPath, adapter/<declared>, scheduler/<declared-active>, or dedicated ns/<ns>/sa/<sa>"
+                        )
     kosten = spec.get("kosten")
     if isinstance(kosten, dict):
         target_ccy = kosten.get("waehrung", "USD")

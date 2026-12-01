@@ -156,6 +156,22 @@ class Vorher(unittest.TestCase):
         reasons, _ = vorher(asleep())
         self.assertEqual(kinds(reasons), ["pool"])
 
+    def test_allows_normen_prover_amd64_node_and_checks_its_grace(self):
+        answers = installation()
+        answers["describe-instances"]["Reservations"][0]["Instances"].append(karpenter("normen-prover-amd64"))
+        answers["nodepools.karpenter.sh"]["items"].append({"metadata": meta("normen-prover-amd64")})
+        answers["nodeclaims.karpenter.sh"]["items"].append({
+            "metadata": meta("prover-a1b2c", **{"karpenter.sh/nodepool": "normen-prover-amd64"}),
+            "spec": {"terminationGracePeriod": "10m"},
+        })
+        reasons, _ = vorher(answers)
+        self.assertEqual(reasons, [])
+
+        del answers["nodeclaims.karpenter.sh"]["items"][-1]["spec"]
+        reasons, _ = vorher(answers)
+        self.assertEqual(kinds(reasons), ["nodeclaim"])
+        self.assertIn("prover-a1b2c", reasons[0])
+
     def test_missing_instance_fails_the_read(self):
         with self.assertRaises(schlaf.Refused):
             vorher(installation(), f"{CELL}-zentrale-restored")
@@ -176,6 +192,23 @@ class Leer(unittest.TestCase):
 
     def test_empty_once_pruned_and_drained(self):
         self.assertEqual(schlaf.leer(reader(asleep(), []), CELL), [])
+
+    def test_waits_for_normen_prover_amd64_pool_claim_and_node(self):
+        answers = asleep()
+        answers["describe-instances"]["Reservations"][0]["Instances"].append(karpenter("normen-prover-amd64"))
+        answers["nodepools.karpenter.sh"]["items"].append({"metadata": meta("normen-prover-amd64")})
+        answers["nodeclaims.karpenter.sh"]["items"].append({
+            "metadata": meta("prover-a1b2c", **{"karpenter.sh/nodepool": "normen-prover-amd64"}),
+            "spec": {"terminationGracePeriod": "10m"},
+        })
+        out = schlaf.leer(reader(answers, []), CELL)
+        self.assertEqual(kinds(out), ["instanz", "pool", "nodeclaim"])
+        self.assertIn("normen-prover-amd64", out[0])
+        self.assertIn("NodePool normen-prover-amd64 besteht", out[1])
+        self.assertIn("prover-a1b2c", out[2])
+
+        answers["nodepools.karpenter.sh"]["items"][-1]["metadata"]["deletionTimestamp"] = "2026-12-01T00:00:00Z"
+        self.assertIn("wird gelöscht", schlaf.leer(reader(answers, []), CELL)[1])
 
     def test_waits_from_its_own_start_until_empty_or_the_deadline(self):
         # A second run long after the first still gets its full time: the clock starts at the call.

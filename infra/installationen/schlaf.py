@@ -4,9 +4,10 @@
 usage:
   schlaf.py vorher INSTALLATION STAND_JSON        before infra/cell-addons applies schlaf: exit 1 with named reasons,
                                                   else writes the stand to STAND_JSON
-  schlaf.py leer INSTALLATION                     before infra/cell applies schlaf: waits until NodePool shared, every
-                                                  NodeClaim and every Karpenter node are gone (exit 0), or 45 minutes after
-                                                  its own start (exit 1); run again, it starts its clock again. The
+  schlaf.py leer INSTALLATION                     before infra/cell applies schlaf: waits until host Karpenter NodePools
+                                                  (shared and optional normen-prover-amd64), every NodeClaim and every
+                                                  Karpenter node are gone (exit 0), or 45 minutes after its own start
+                                                  (exit 1); run again, it starts its clock again. The
                                                   45 minutes (Vorschlag) hold Argo CD's prune (a minute), the pool's
                                                   forced drain (terminationGracePeriod 10m) and the instances' end; the
                                                   system nodes come after it: EKS ends them at the latest 15 minutes
@@ -31,6 +32,8 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 BASE_GROUPS = {"system-ondemand", "steuerung-ondemand"}
 SHARED = "shared"  # the NodePool of the host chart (vorlagen/karpenter/pools.yaml)
+PROVER_AMD64 = "normen-prover-amd64"  # optional amd64 prover NodePool (vorlagen/core/normen.yaml)
+HOST_POOLS = frozenset({SHARED, PROVER_AMD64})
 QUIET = {"sleeping", "detached"}  # lifecycles of a Stream with no pod and no node (layer W33)
 TAKT, FRIST = 20, 45 * 60  # seconds (Vorschlag)
 
@@ -88,13 +91,14 @@ def name(item):
 
 
 def outside(fleet, cell, pool=None):
-    """Instances that are neither a node of the two groups, the NAT instance nor a Karpenter node of pool."""
+    """Instances that are neither a node of the two groups, the NAT instance nor a Karpenter node of pool(s)."""
+    allowed = {pool} if isinstance(pool, str) else (set(pool) if pool is not None else set())
     out = []
     for item in fleet:
         found = tags(item)
         if found.get("eks:nodegroup-name") in BASE_GROUPS or found.get("Name") == f"{cell}-nat":
             continue
-        if pool is not None and found.get("karpenter.sh/nodepool") == pool:
+        if allowed and found.get("karpenter.sh/nodepool") in allowed:
             continue
         what = (f"Karpenter-Knoten des Pools {found['karpenter.sh/nodepool']}" if "karpenter.sh/nodepool" in found
                 else found.get("Name") or found.get("eks:nodegroup-name") or "ohne Namen")
@@ -158,10 +162,11 @@ def snapshot(read, cell, fleet, apps, db, found_streams):
 
 def vorher(read, cell, db, prefix):
     """Reasons that refuse the sleep, and the stand to compare after waking; db is the RDS instance's identifier, prefix
-    the layer's labelPrefix. Awake, the base runs on the system nodes and only Streams' workloads on NodePool shared
-    (docs/SPEC.md 4.1), so a node of shared is allowed here and goes with the pool."""
+    the layer's labelPrefix. Awake, the base runs on the system nodes (plus optional normen-prover-amd64 when
+    governance.proverTools is active) and Streams' workloads on NodePool shared (docs/SPEC.md 4.1), so nodes of
+    HOST_POOLS are allowed here and go with their pruned pools."""
     fleet = instances(read, cell)
-    reasons = outside(fleet, cell, SHARED)
+    reasons = outside(fleet, cell, HOST_POOLS)
     found_streams = streams(read, prefix)
     for stream, (namespace, lifecycle) in sorted(found_streams.items()):
         if lifecycle not in QUIET:
@@ -176,7 +181,7 @@ def vorher(read, cell, db, prefix):
         reasons.append(f"pool: NodePool {SHARED} fehlt (schläft infra/cell-addons schon?)")
     # Karpenter copies terminationGracePeriod into a NodeClaim when it creates it; an older claim would drain without it.
     for claim in items(read, "nodeclaims.karpenter.sh"):
-        if ((claim["metadata"].get("labels") or {}).get("karpenter.sh/nodepool") == SHARED
+        if ((claim["metadata"].get("labels") or {}).get("karpenter.sh/nodepool") in HOST_POOLS
                 and not claim.get("spec", {}).get("terminationGracePeriod")):
             reasons.append(f"nodeclaim: {claim['metadata']['name']} ohne terminationGracePeriod: auf den Drift-Ersatz warten")
     apps = items(read, "applications.argoproj.io", "-n", "argocd")
@@ -193,9 +198,11 @@ def vorher(read, cell, db, prefix):
 def leer(read, cell):
     """What still stands of Karpenter's capacity; an empty list lets infra/cell take the node groups to 0."""
     out = outside(instances(read, cell), cell)
-    found = pools(read).get(SHARED)
-    if found is not None:
-        out.append(f"pool: NodePool {SHARED} " + ("wird gelöscht" if found["metadata"].get("deletionTimestamp") else "besteht"))
+    all_pools = pools(read)
+    for pool_name in sorted(HOST_POOLS):
+        found = all_pools.get(pool_name)
+        if found is not None:
+            out.append(f"pool: NodePool {pool_name} " + ("wird gelöscht" if found["metadata"].get("deletionTimestamp") else "besteht"))
     out += [f"nodeclaim: {claim['metadata']['name']} des Pools "
             f"{(claim['metadata'].get('labels') or {}).get('karpenter.sh/nodepool', '?')}"
             for claim in items(read, "nodeclaims.karpenter.sh")]
