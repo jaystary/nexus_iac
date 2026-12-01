@@ -4,10 +4,11 @@
      Namespace/adapter-<name> is owned solely by charts/adapter (NW-1, zero dual Namespace writer).
      Rendered strictly when spec.core.adapters[] contains a kind: schema-pg-rds entry (at most one per installation).
      Separate passwords for enterprise_owner (schema-migrate), enterprise_api (runtime adapter), and catalog_writer
-     (catalog-sync); siegel_eigner is strictly NOLOGIN with zero credentials. PushSecret IfNotExists preserves existing
-     passwords across rebuilds; RDS master credentials never leave namespace zentrale.
+     (catalog-sync); outbox_worker and siegel_eigner are strictly NOLOGIN with zero credentials. PushSecret IfNotExists
+     preserves existing passwords across rebuilds; RDS master credentials never leave namespace zentrale.
      ConfigMap/enterprise-rds-ca carries tracked non-hook annotation fabrik.example.org/migration-revision so image,
-     ConfigMap, bundleRevision, or sealKeyVersion updates always dirty Application/host and trigger Argo CD Sync hooks. */ -}}
+     ConfigMap, enterpriseBundleDigest, bundleRevision, or sealKeyVersion updates always dirty Application/host and
+     trigger Argo CD Sync hooks. */ -}}
 {{- if .Values.spec.core }}
 {{- $adapters := .Values.spec.core.adapters | default list }}
 {{- $rdsAdapters := list }}
@@ -89,13 +90,7 @@
 {{- $schemaFile = $rds.schemaFile }}
 {{- end }}
 {{- $catalogCm := $rds.catalogConfigMap | default "" }}
-{{- $catalogFile := "catalog.json" }}
-{{- if hasKey $rds "catalogFile" }}
-{{- if or (not (kindIs "string" $rds.catalogFile)) (not (regexMatch "^[A-Za-z0-9._-]{1,128}$" $rds.catalogFile)) (eq $rds.catalogFile ".") (hasPrefix ".." $rds.catalogFile) }}
-{{- fail (printf "spec.core.adapters[%s].rds.catalogFile %v must match ^[A-Za-z0-9._-]{1,128}$ and must not be '.' or start with '..'" $adapter.name $rds.catalogFile) }}
-{{- end }}
-{{- $catalogFile = $rds.catalogFile }}
-{{- end }}
+{{- $catalogFile := include "enterpriseRds.catalogFile" (dict "adapterName" $adapter.name "rds" $rds "derived" .Values.derived) }}
 {{- $ns := printf "adapter-%s" $adapter.name }}
 {{- if gt (len $ns) 40 }}
 {{- fail (printf "adapter namespace %q exceeds 40 characters required by infra/external-secrets" $ns) }}
@@ -108,10 +103,17 @@
 {{- $pgbCa := .Values.rueck.pgbouncerEnterpriseCa | default "" }}
 {{- $hasPgbCa := and (not (empty $pgbCa)) (not (contains "<<rueck:" $pgbCa)) }}
 {{- $bundleRev := $rds.bundleRevision | default "" }}
-{{- $migRev := "pending" }}
-{{- if $rdsReady }}
-{{- $migRev = printf "sha256:%s" (sha256sum (printf "img=%s|scm=%s|sf=%s|ccm=%s|cf=%s|rev=%s|skv=%d" $imgDigest $schemaCm $schemaFile $catalogCm $catalogFile $bundleRev $sealKeyVer)) }}
-{{- end }}
+{{- $bundleDigest := .Values.rueck.enterpriseBundleDigest | default "" }}
+{{- $migRev := include "enterpriseRds.migrationRevision" (dict
+      "rdsReady" $rdsReady
+      "imgDigest" $imgDigest
+      "schemaCm" $schemaCm
+      "schemaFile" $schemaFile
+      "catalogCm" $catalogCm
+      "catalogFile" $catalogFile
+      "bundleRev" $bundleRev
+      "sealKeyVer" $sealKeyVer
+      "bundleDigest" $bundleDigest) }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

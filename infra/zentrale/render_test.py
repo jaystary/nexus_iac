@@ -292,8 +292,10 @@ class Render(unittest.TestCase):
                 self.assertIn("creationPolicy: Owner", es[0])
                 self.assertIn("deletionPolicy: Delete", es[0])
                 self.assertIn(f"fabrik/{v_ent['factory']}/{name}/adapter-enterprise-store/{key_suffix}", es[0])
-            # siegel_eigner is strictly NOLOGIN: zero ExternalSecret or password volume exists for it.
-            self.assertNotIn("datenbank-rollen-siegel-eigner", "\n---\n".join(with_ent), name)
+            # outbox_worker and siegel_eigner are strictly NOLOGIN: zero ExternalSecret or password volume exists for them.
+            rendered_ent = "\n---\n".join(with_ent)
+            self.assertNotIn("datenbank-rollen-outbox-worker", rendered_ent, name)
+            self.assertNotIn("datenbank-rollen-siegel-eigner", rendered_ent, name)
             jobs = [d for d in with_ent if kind_name(d)[0] == "Job" and kind_name(d)[1].startswith("datenbank-rollen-")]
             self.assertEqual(len(jobs), 1, name)
             self.assertIn("bootstrap-enterprise.sql", jobs[0])
@@ -305,6 +307,7 @@ class Render(unittest.TestCase):
             self.assertEqual(len(cms), 1, name)
             self.assertIn("bootstrap-enterprise.sql:", cms[0])
             self.assertIn("CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;", cms[0])
+            self.assertIn("outbox_worker", cms[0])
 
             # Negative: enterpriseDbEnabled without coreEnabled or with non-adapter prefix fails closed.
             bad_no_core = dict(v_ent, coreEnabled=False)

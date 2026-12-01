@@ -1900,14 +1900,14 @@
                     "maximum": 65535
                   },
                   "kind": {
-                    "description": "Optional W1 adapter storage/runtime profile (reference-pg, schema-pg, or schema-pg-rds). Omitted keeps baseline W1 adapter egress only; schema-pg-rds provisions the fourth logical RDS database enterprise (with btree_gist and four least-privilege roles), ESO DB + KMS seal-key secrets under adapter-<name>, RDS 5432 CiliumNetworkPolicy egress, and ordered Sync schema-migrate/catalog-sync hook Jobs (Issue #119; refused by infra/installationen/check.py until the pinned workspace layer schema admits schema-pg-rds / NW-1).",
+                    "description": "Optional W1 adapter storage/runtime profile (reference-pg, schema-pg, or schema-pg-rds). Omitted keeps baseline W1 adapter egress only; schema-pg-rds provisions the fourth logical RDS database enterprise (with btree_gist and five least-privilege roles), ESO DB + KMS seal-key secrets under adapter-<name>, RDS 5432 CiliumNetworkPolicy egress, and ordered Sync schema-migrate/catalog-sync hook Jobs (Issues #119, #174; refused by infra/installationen/check.py until the pinned workspace layer schema admits schema-pg-rds / NW-1).",
                     "type": "string",
                     "enum": ["reference-pg", "schema-pg", "schema-pg-rds"],
                     "x-optional": true,
                     "x-wirkung": {"kosten": "schema-pg-rds adds four Secrets Manager entries (three DB roles plus one KMS-encrypted transaction seal key, ~1.60 USD/month) and shares the installation's RDS instance", "riskClass": 3, "aenderbar": "mit-neuaufbau"}
                   },
                   "rds": {
-                    "description": "RDS migration and catalog-sync configuration for kind: schema-pg-rds (required iff kind is schema-pg-rds, forbidden otherwise; Issue #119).",
+                    "description": "RDS migration and catalog-sync configuration for kind: schema-pg-rds (required iff kind is schema-pg-rds, forbidden otherwise; Issues #119, #174).",
                     "type": "object",
                     "additionalProperties": false,
                     "required": ["image", "schemaConfigMap"],
@@ -1915,7 +1915,7 @@
                     "x-wirkung": {"kosten": "runs ordered Argo CD Sync schema-migrate and optional catalog-sync hook Jobs on system-ondemand", "riskClass": 3, "aenderbar": "jederzeit"},
                     "properties": {
                       "ready": {
-                        "description": "Gates rendering of the schema-migrate and optional catalog-sync Argo CD Sync hook Jobs until infra/datenbank and infra/zentrale/wurzel have bootstrapped database enterprise and charts/adapter has delivered schemaConfigMap/catalogConfigMap (requires spec.core.kernelReady: true when true; prevents Day-2 rollout races).",
+                        "description": "Gates rendering of the schema-migrate and optional catalog-sync Argo CD Sync hook Jobs until infra/datenbank and infra/zentrale/wurzel have bootstrapped database enterprise and schemaConfigMap/catalogConfigMap have been staged in adapter-<name> (requires spec.core.kernelReady: true when true; verified pre-apply by infra/cell-addons/host.tf).",
                         "type": "boolean",
                         "default": false,
                         "x-wirkung": {"kosten": "none by itself; starts schema-migrate and optional catalog-sync Sync hook Jobs on system-ondemand", "riskClass": 3, "aenderbar": "jederzeit"}
@@ -1947,7 +1947,7 @@
                         "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                       },
                       "catalogConfigMap": {
-                        "description": "Optional ConfigMap name in adapter-<name> carrying the compiled versioned reference catalog bundle mounted read-only into the catalog-sync hook Job (omitted renders schema-migrate only).",
+                        "description": "Optional ConfigMap name in adapter-<name> carrying compiled versioned reference catalog and declarativeSync entity JSON bundle(s) mounted read-only at /etc/adapter-catalog in the wave-2 catalog-sync hook Job (omitted renders schema-migrate only and cleanly skips catalog-sync on minimal 0-dataset fixtures).",
                         "type": "string",
                         "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$",
                         "maxLength": 253,
@@ -1955,15 +1955,15 @@
                         "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                       },
                       "catalogFile": {
-                        "description": "Filename inside catalogConfigMap passed as the second positional argument to catalog-sync (default catalog.json; must not be '.' or start with '..').",
+                        "description": "Optional legacy single filename inside catalogConfigMap; when explicitly set, wave-2 catalog-sync invokes single-file `catalog-sync /etc/adapter-schema/<schemaFile> /etc/adapter-catalog/<catalogFile>`. When omitted with catalogConfigMap set, wave-2 catalog-sync invokes domain-neutral `sync-bundles /etc/adapter-schema/<schemaFile> /etc/adapter-catalog` across all staged catalogs and declarativeSync entities — refused fail-closed by check.py, host.tf, and host-chart until kernel-contract/PIN.json pins a sync-bundles-capable schema-pg-adapter image (`adapterSyncBundles: true`) and rds.image.tag matches `-<PIN commit[:7]>` (must not be '.' or start with '..'; Issue #174).",
                         "type": "string",
                         "pattern": "^[A-Za-z0-9._-]{1,128}$",
                         "not": {"anyOf": [{"const": "."}, {"pattern": "^\\.\\."}]},
-                        "default": "catalog.json",
+                        "x-optional": true,
                         "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                       },
                       "bundleRevision": {
-                        "description": "Optional revision token (e.g. content SHA or release tag) hashed into tracked ConfigMap/enterprise-rds-ca annotation fabrik.example.org/migration-revision; operators MUST bump bundleRevision (or use content-addressed ConfigMap names) on in-place schemaConfigMap/catalogConfigMap content updates so Application/host sees drift and triggers Argo CD Sync hooks.",
+                        "description": "Optional revision token (e.g. content SHA or release tag) hashed into tracked ConfigMap/enterprise-rds-ca annotation fabrik.example.org/migration-revision alongside automatic staged ConfigMap digest rueck.enterpriseBundleDigest; bumping bundleRevision or updating staged ConfigMap contents dirties Application/host and triggers ordered wave-1 schema-migrate and wave-2 catalog-sync Sync hooks.",
                         "type": "string",
                         "pattern": "^[A-Za-z0-9._:/-]{1,128}$",
                         "x-optional": true,
@@ -1994,7 +1994,7 @@
                         "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                       },
                       "catalogSyncDeadlineSeconds": {
-                        "description": "activeDeadlineSeconds of the catalog-sync Sync hook Job when catalogConfigMap is set (default 240, bounds 30..540; combined migrationDeadlineSeconds + catalogSyncDeadlineSeconds must stay <= 540 inside Argo CD's 600s sync timeout).",
+                        "description": "activeDeadlineSeconds of the wave-2 catalog-sync Sync hook Job when catalogConfigMap is set (default 240, bounds 30..540; combined migrationDeadlineSeconds + catalogSyncDeadlineSeconds must stay <= 540 inside Argo CD's 600s sync timeout).",
                         "type": "integer",
                         "minimum": 30,
                         "maximum": 540,

@@ -94,6 +94,7 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) tools/ausrollen/vergleich.py --check
 	$(PYTHON) tools/ausrollen/person_check.py --selftest
 	$(PYTHON) tools/ausrollen/person_check_test.py
+	$(PYTHON) tools/ausrollen/stage_enterprise_bundles_test.py
 	$(PYTHON) tools/ausrollen/runbook_test.py
 	$(PYTHON) tools/toolchain/fetch_test.py
 	$(PYTHON) infra/host/observability/render_test.py

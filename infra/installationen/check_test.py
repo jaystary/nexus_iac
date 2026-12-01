@@ -2629,6 +2629,68 @@ class CoreKeys(unittest.TestCase):
                     spec["core"]["adapters"][0]["rds"]["assertionKeyVersion"] = 0
                 one(self, zero_assertion_key_ver, "$.spec.core.adapters[0].rds.assertionKeyVersion")
 
+                # Issue #174: pin-gated domain-neutral wave-2 sync-bundles mode (catalogConfigMap without catalogFile),
+                # catalogConfigMap != schemaConfigMap guard, 0-dataset minimal fixture, and legacy catalogFile guards.
+                self.assertFalse(check.adapter_supports_sync_bundles())
+
+                def sync_bundles_refused_before_pin(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0]["rds"].pop("catalogFile")
+                one(self, sync_bundles_refused_before_pin, "pins a sync-bundles-capable schema-pg-adapter image")
+
+                # Legacy single-file mode keeps allowing catalogConfigMap == schemaConfigMap for backwards compatibility.
+                def legacy_same_schema_and_catalog_cm_ok(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0]["rds"]["catalogConfigMap"] = "enterprise-schema-bundle"
+                self.assertEqual(findings(legacy_same_schema_and_catalog_cm_ok), [])
+
+                def zero_dataset_minimal_ok(spec):
+                    add_rds_adapter(spec)
+                    rds = spec["core"]["adapters"][0]["rds"]
+                    rds.pop("catalogConfigMap")
+                    rds.pop("catalogFile")
+                self.assertEqual(findings(zero_dataset_minimal_ok), [])
+
+                def traversal_catalog_file(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0]["rds"]["catalogFile"] = "..data"
+                one(self, traversal_catalog_file, "$.spec.core.adapters[0].rds.catalogFile")
+
+                def unknown_catalog_files_refused(spec):
+                    add_rds_adapter(spec)
+                    spec["core"]["adapters"][0]["rds"]["catalogFiles"] = ["a.json"]
+                one(self, unknown_catalog_files_refused, "additional properties 'catalogFiles' not allowed")
+
+                # Once kernel-contract/PIN.json pins a sync-bundles-capable schema-pg-adapter image, directory mode
+                # passes iff rds.image.tag ends with -<PIN commit[:7]> and catalogConfigMap != schemaConfigMap.
+                pinned_sb_doc = json.loads(check.KERNEL_PIN.read_text(encoding="utf-8"))
+                pinned_sb_doc["adapterSyncBundles"] = True
+                k_pin7 = pinned_sb_doc["commit"][:7]
+                pinned_sb_path = pathlib.Path(schema_tmp) / "kernel-pin-sync-bundles.json"
+                pinned_sb_path.write_text(json.dumps(pinned_sb_doc), encoding="utf-8")
+                with mock.patch.object(check, "KERNEL_PIN", pinned_sb_path):
+                    self.assertTrue(check.adapter_supports_sync_bundles())
+
+                    def sync_bundles_directory_mode_ok_when_pinned(spec):
+                        add_rds_adapter(spec)
+                        rds = spec["core"]["adapters"][0]["rds"]
+                        rds.pop("catalogFile")
+                        rds["image"]["tag"] = f"0.2.16-{k_pin7}"
+                    self.assertEqual(findings(sync_bundles_directory_mode_ok_when_pinned), [])
+
+                    def sync_bundles_same_schema_and_catalog_cm_refused(spec):
+                        add_rds_adapter(spec)
+                        rds = spec["core"]["adapters"][0]["rds"]
+                        rds.pop("catalogFile")
+                        rds["image"]["tag"] = f"0.2.16-{k_pin7}"
+                        rds["catalogConfigMap"] = "enterprise-schema-bundle"
+                    one(self, sync_bundles_same_schema_and_catalog_cm_refused, "must differ from rds.schemaConfigMap in directory sync-bundles mode")
+
+                    def sync_bundles_stale_image_tag_refused(spec):
+                        add_rds_adapter(spec)
+                        spec["core"]["adapters"][0]["rds"].pop("catalogFile")
+                    one(self, sync_bundles_stale_image_tag_refused, f"must end with '-{k_pin7}'")
+
                 # M2: external-secrets/eingabe/<inst>.yaml must declare adapter-<name> in namensraeume, ALL three DB
                 # secrets in uebernahme (and never in namensraeume/erzeugen), and never declare enterprise-seal-key.
                 with tempfile.TemporaryDirectory(prefix="nw-rds-es-") as tmp:
@@ -3353,6 +3415,7 @@ class CoreKeys(unittest.TestCase):
                     "image": {"tag": "0.1.0-abc1234", "digest": "sha256:" + "e" * 64},
                     "schemaConfigMap": "enterprise-schema",
                     "catalogConfigMap": "enterprise-catalog",
+                    "catalogFile": "catalog.json",
                     "migrationDeadlineSeconds": 240,
                     "catalogSyncDeadlineSeconds": 240,
                 },

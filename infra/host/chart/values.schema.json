@@ -1547,6 +1547,10 @@
         "layerSupportsAdapterPgBouncer": {
           "description": "Optional flag computed by infra/cell-addons/host.tf when the pinned workspace-layer A9 admission policy admits pgbouncer-enterprise in adapter-<name>.",
           "type": "boolean"
+        },
+        "adapterSupportsSyncBundles": {
+          "description": "Optional flag computed by infra/cell-addons/host.tf when infra/host/chart/ci/kernel-contract/PIN.json declares adapterSyncBundles: true; gates wave-2 directory sync-bundles mode (catalogConfigMap without catalogFile) fail-closed until a sync-bundles-capable schema-pg-adapter image is pinned (Issue #174).",
+          "type": "boolean"
         }
       }
     },
@@ -1628,6 +1632,11 @@
         "pgbouncerJournalCa": {
           "description": "Public CA certificate of core/pgbouncer-journal-tls from CertificateRequest status (optional; populated when spec.core.pgbouncer.enabled and journalSessionPool are true).",
           "type": "string"
+        },
+        "enterpriseBundleDigest": {
+          "description": "Automatic SHA-256 content digest computed by infra/cell-addons/host.tf over the staged schemaConfigMap/<schemaFile> and all sorted keys of catalogConfigMap (or single legacy catalogFile when set) when rds.ready is true; hashed into fabrik.example.org/migration-revision so in-place bundle upgrades trigger wave-1 schema-migrate and wave-2 sync-bundles (Issue #174).",
+          "type": "string",
+          "pattern": "^(sha256:[0-9a-f]{64}|<<rueck:enterpriseBundleDigest>>)$"
         }
       }
     }

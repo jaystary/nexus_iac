@@ -113,8 +113,9 @@ class RuleStoreBootstrapOfflineTest(unittest.TestCase):
         self.assertLess(pw_pos, login_pos)
         self.assertLess(login_pos, post_verify_pos)
 
-        self.assertNotRegex(text, r"(?i)\b(CREATE|ALTER)\s+ROLE\s+(enterprise_owner|siegel_eigner)\b")
+        self.assertNotRegex(text, r"(?i)\b(CREATE|ALTER)\s+ROLE\s+(enterprise_owner|outbox_worker|siegel_eigner)\b")
         self.assertIn("WHERE rolname = 'enterprise_owner' AND NOT rolcanlogin", text)
+        self.assertIn("'enterprise_owner', 'enterprise_api', 'catalog_writer', 'outbox_worker', 'siegel_eigner'", text)
 
         ent_text = ENT_SQL_FILE.read_text(encoding="utf-8")
         self.assertIn("WHERE datname IN ('kern', 'keycloak', 'forgejo') \\gexec", ent_text)

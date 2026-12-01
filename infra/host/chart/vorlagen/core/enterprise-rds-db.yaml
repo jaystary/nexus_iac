@@ -3,7 +3,7 @@
      kind: schema-pg-rds W1 binding adapter (SPEC 4.11, 6.7, 6.11, Issue #119).
      Standing ExternalSecrets and NetworkPolicies wait cleanly via <<rueck:rdsHost>> until spec.core.kernelReady is true.
      Hook Jobs render strictly when rds.ready is true (preventing Day-2 races before infra/zentrale/wurzel bootstraps
-     database enterprise and before charts/adapter delivers schemaConfigMap/catalogConfigMap), and use Argo CD Sync hooks
+     database enterprise and before schemaConfigMap/catalogConfigMap are staged in adapter-<name>), and use Argo CD Sync hooks
      at waves "1" and "2" (never PreSync) strictly after wave -3 NetworkPolicies, wave -2 ConfigMap/CA (carrying tracked
      non-hook fabrik.example.org/migration-revision), wave -1 SecretStore, and wave 0 ExternalSecrets.
      Mirrors infra/host/chart/ci/kernel-contract/templates/migrate.yaml:33-95 + NW-1 A9 pod rules + NV2-3 CLI contract:
@@ -54,13 +54,7 @@
 {{- $schemaFile = $rds.schemaFile }}
 {{- end }}
 {{- $catalogCm := $rds.catalogConfigMap | default "" }}
-{{- $catalogFile := "catalog.json" }}
-{{- if hasKey $rds "catalogFile" }}
-{{- if or (not (kindIs "string" $rds.catalogFile)) (not (regexMatch "^[A-Za-z0-9._-]{1,128}$" $rds.catalogFile)) (eq $rds.catalogFile ".") (hasPrefix ".." $rds.catalogFile) }}
-{{- fail (printf "spec.core.adapters[%s].rds.catalogFile %v must match ^[A-Za-z0-9._-]{1,128}$ and must not be '.' or start with '..'" $adapter.name $rds.catalogFile) }}
-{{- end }}
-{{- $catalogFile = $rds.catalogFile }}
-{{- end }}
+{{- $catalogFile := include "enterpriseRds.catalogFile" (dict "adapterName" $adapter.name "rds" $rds "derived" .Values.derived) }}
 {{- $rdsReady := false }}
 {{- if hasKey $rds "ready" }}
 {{- if not (kindIs "bool" $rds.ready) }}
@@ -89,10 +83,17 @@
 {{- end }}
 {{- end }}
 {{- $bundleRev := $rds.bundleRevision | default "" }}
-{{- $migRev := "pending" }}
-{{- if $rdsReady }}
-{{- $migRev = printf "sha256:%s" (sha256sum (printf "img=%s|scm=%s|sf=%s|ccm=%s|cf=%s|rev=%s|skv=%d" $imgDigest $schemaCm $schemaFile $catalogCm $catalogFile $bundleRev $sealKeyVer)) }}
-{{- end }}
+{{- $bundleDigest := .Values.rueck.enterpriseBundleDigest | default "" }}
+{{- $migRev := include "enterpriseRds.migrationRevision" (dict
+      "rdsReady" $rdsReady
+      "imgDigest" $imgDigest
+      "schemaCm" $schemaCm
+      "schemaFile" $schemaFile
+      "catalogCm" $catalogCm
+      "catalogFile" $catalogFile
+      "bundleRev" $bundleRev
+      "sealKeyVer" $sealKeyVer
+      "bundleDigest" $bundleDigest) }}
 {{- $usePgBouncer := false }}
 {{- if hasKey $rds "usePgBouncer" }}
 {{- if not (kindIs "bool" $rds.usePgBouncer) }}
@@ -500,11 +501,19 @@ spec:
         - name: catalog-sync
           image: {{ $adapterImage | quote }}
           imagePullPolicy: IfNotPresent
+          {{- if $catalogFile }}
           command:
             - /usr/local/bin/schema-pg-adapter
             - catalog-sync
             - {{ printf "/etc/adapter-schema/%s" $schemaFile | quote }}
             - {{ printf "/etc/adapter-catalog/%s" $catalogFile | quote }}
+          {{- else }}
+          command:
+            - /usr/local/bin/schema-pg-adapter
+            - sync-bundles
+            - {{ printf "/etc/adapter-schema/%s" $schemaFile | quote }}
+            - /etc/adapter-catalog
+          {{- end }}
           env:
             - name: ADAPTER_PG
               valueFrom:
