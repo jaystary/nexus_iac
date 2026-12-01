@@ -845,7 +845,7 @@ class CoreKeys(unittest.TestCase):
             redigest(spec["core"])
         self.assertEqual(findings(valid_disjoint_rule_release_and_sequential_rotation), [])
 
-        # Issue #136 / NC-0b: revokedAfter KRL and dedicated witness kind are admitted on pinned 0.2.14 + 7ec2fd35,
+        # Issue #136 / NC-0b: revokedAfter KRL and dedicated witness kind are admitted on pinned 0.2.15 + 7ec2fd35,
         # while invalid revokedAfter (< from, null, bad calendar) and mixed witness kinds fail closed.
         def valid_revoked_after_witness_and_revoked_rotation(spec):
             spec["core"] = sample_core()
@@ -1206,6 +1206,23 @@ class CoreKeys(unittest.TestCase):
                 spec["core"]["signer"] = {"kms": True, "key": "node-kms-1", "kinds": ["gate", "checkpoint", "report", fk]}
             found = findings(kms_forbidden_kind)
             self.assertTrue(any(f"must not include {bad_kms_kind!r}" in f for f in found), found)
+
+        # nexus-kernel 0.2.15 parity: spec.typ: prod refuses the plain-HTTP stand-in signer (endpoint) in both
+        # installation.schema.json and check.py, while bau/exp signing-off probes stay admitted.
+        def prod_standin_signer(spec):
+            spec["typ"] = "prod"
+            spec["core"] = sample_core()
+            spec["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"}
+        found = findings(prod_standin_signer)
+        self.assertTrue(any("missing property 'kms'" in f for f in found), found)
+        self.assertTrue(any("refuses plain-HTTP stand-in endpoint when spec.typ is 'prod'" in f for f in found), found)
+
+        for non_prod_typ in ("bau", "exp"):
+            def non_prod_standin_signer(spec, t=non_prod_typ):
+                spec["typ"] = t
+                spec["core"] = sample_core()
+                spec["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"}
+            self.assertEqual(findings(non_prod_standin_signer), [], f"expected {non_prod_typ} stand-in signer to pass")
 
     def test_signer_key_port_and_kernel_ready_enforced(self):
         import hashlib
@@ -3143,7 +3160,7 @@ class CoreKeys(unittest.TestCase):
                     }
                 one(self, pub_mixed_stream, "must not bind a Stream")
 
-            # CLI acceptance proof against live pinned 0.2.14 contract:
+            # CLI acceptance proof against live pinned 0.2.15 contract:
             # 1) Subprocess `python3 infra/installationen/check.py` fails closed (exit 1) on prod + simMode: true.
             # 2) Subprocess `python3 infra/installationen/check.py` exits 0 on BOTH exp + simMode: false AND exp + simMode: true.
             self.assertTrue(check.kernel_schema_supports_clock_mode())

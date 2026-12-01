@@ -180,7 +180,7 @@ class BaseWorkloads(unittest.TestCase):
             rendered = render_helm(chart, "core", values)
         workloads = [d for d in rendered if d["kind"] in WORKLOADS]
         self.assertEqual(sorted(d["kind"] for d in workloads), ["Deployment", "Job"])
-        self.assert_placed(workloads, "nexus-kernel 0.2.14")
+        self.assert_placed(workloads, "nexus-kernel 0.2.15")
         node_doc = next(d for d in workloads if d["kind"] == "Deployment")
         node_spec = pod_spec(node_doc)
         self.assertTrue(hostname_spread(node_spec), "kernel node Deployment lacks hostname spread")

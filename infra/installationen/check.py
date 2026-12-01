@@ -1276,6 +1276,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
         signer = core.get("signer")
         signer_kms = isinstance(signer, dict) and signer.get("kms") is True
         signer_endpoint = isinstance(signer, dict) and isinstance(signer.get("endpoint"), str)
+        if inst_typ == "prod" and isinstance(signer, dict) and (signer_endpoint or not signer_kms):
+            out.append(f"{name}: spec.core.signer refuses plain-HTTP stand-in endpoint when spec.typ is 'prod'; configure kms: true")
         if isinstance(signer, dict) and isinstance(signer.get("key"), str):
             s_kid = signer["key"]
             if not s_kid.lower().startswith("example") and SYNTHETIC_KEY_ID_RE.search(s_kid):

@@ -781,6 +781,10 @@ resource "helm_release" "host" {
       error_message = "spec.core.kernelReady is true, but infra/datenbank outputs (kern_blobs, database.address) are missing; apply infra/datenbank first."
     }
     precondition {
+      condition     = !local.has_core || local.spec.typ != "prod" || try(local.spec.core.signer, null) == null || (try(local.spec.core.signer.kms, false) && try(local.spec.core.signer.endpoint, null) == null)
+      error_message = "spec.typ: prod refuses the plain-HTTP stand-in signer (spec.core.signer.endpoint); configure spec.core.signer.kms: true."
+    }
+    precondition {
       condition = !local.kernel_ready || (
         try(local.spec.core.signer.key, null) != null &&
         (

@@ -56,6 +56,9 @@ letters, digits, `.`, `-` and `_`, none empty, `.` or `..` (the SPIFFE ID specif
 {{- $_ := set $signer "service_key" .Values.signer.serviceKey -}}
 {{- $_ := set $signer "roots" "/etc/ssl/certs/ca-certificates.crt" -}}
 {{- else -}}
+{{- if eq (dig "typ" "prod" .Values.installation) "prod" -}}
+{{- fail "installation.typ=prod refuses the plain-HTTP stand-in signer (signer.endpoint / key_service): configure signer.region and signer.serviceKey, or set installation.typ to bau or exp" -}}
+{{- end -}}
 {{- $_ := set $signer "endpoint" (required "signer.endpoint names the key service" .Values.signer.endpoint) -}}
 {{- end -}}
 {{- toJson $signer -}}
@@ -196,9 +199,12 @@ the declarations never bring it, and empty none, so every such change closes. */
 {{- else if hasKey .Values.declarations "views" -}}
 {{- fail "declarations.views needs secrets.viewsKey, the Secret of the cursor key" -}}
 {{- end -}}
-{{- /* Feature: N11c. Optional versioned subject HMAC keyring from its Secret. */ -}}
+{{- /* Feature: N11c (#319). Versioned subject HMAC keyring from its Secret; required when
+installation.typ is prod (default). */ -}}
 {{- if .Values.secrets.subjectHmacKeys -}}
 {{- $_ := set $input "subject_hmac_keys" "/var/run/nexus/subject-hmac/keys.json" -}}
+{{- else if eq ($i.typ | default "prod") "prod" -}}
+{{- fail "installation.typ=prod requires secrets.subjectHmacKeys (subject_hmac_keys)" -}}
 {{- end -}}
 {{- /* Feature: N21b (C4). Optional adapter request-assertion HMAC keyring from its Secret;
 required whenever `declarations.views` declares an `over: "object"` view. */ -}}
