@@ -681,6 +681,7 @@ output "enterprise_database" {
     owner_role           = "enterprise_owner"
     api_role             = "enterprise_api"
     catalog_writer_role  = "catalog_writer"
+    outbox_worker_role   = "outbox_worker"
     seal_owner_role      = "siegel_eigner"
     address              = aws_db_instance.zentrale.address
     port                 = aws_db_instance.zentrale.port

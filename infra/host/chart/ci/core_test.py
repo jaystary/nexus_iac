@@ -3004,7 +3004,7 @@ class CoreHostChartTest(unittest.TestCase):
             )),
             ("deadline-sum-tpl", "exceeds 540s budget", True, lambda c: c["spec"]["core"].update(
                 adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
-                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": True, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "catalogConfigMap": "c", "migrationDeadlineSeconds": 300, "catalogSyncDeadlineSeconds": 300}}],
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": True, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "catalogConfigMap": "c", "catalogFile": "catalog.json", "migrationDeadlineSeconds": 300, "catalogSyncDeadlineSeconds": 300}}],
             )),
             ("ready-string-false-tpl", "rds.ready must be a boolean", True, lambda c: c["spec"]["core"].update(
                 adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
@@ -3021,7 +3021,7 @@ class CoreHostChartTest(unittest.TestCase):
             )),
             ("cat-deadline-zero-tpl", "catalogSyncDeadlineSeconds (0) must be in 30..540", True, lambda c: c["spec"]["core"].update(
                 adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
-                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": True, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "catalogConfigMap": "c", "catalogSyncDeadlineSeconds": 0}}],
+                adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": True, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "catalogConfigMap": "c", "catalogFile": "catalog.json", "catalogSyncDeadlineSeconds": 0}}],
             )),
             ("seal-key-ver-zero-tpl", "sealKeyVersion must be an integer in 1..9007199254740991", True, lambda c: c["spec"]["core"].update(
                 adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
@@ -4379,7 +4379,7 @@ class CoreHostChartTest(unittest.TestCase):
             ("adapter-pgb-without-a9", lambda c: c["derived"].update(layerSupportsAdapterPgBouncer=False), "A9 admission policy"),
             ("rule-store-ready-without-kernel", lambda c: c["spec"]["core"].update(kernelReady=False), "requires spec.core.kernelReady: true"),
             ("rule-store-deadline-budget", lambda c: c["spec"]["core"]["ruleStore"].update(migrationDeadlineSeconds=240, auditDeadlineSeconds=120), "exceeds 540s budget"),
-            ("combined-wave-budget", lambda c: (c["spec"]["core"]["adapters"][0]["rds"].update(catalogConfigMap="enterprise-catalog", migrationDeadlineSeconds=240, catalogSyncDeadlineSeconds=240), c["spec"]["core"]["ruleStore"].update(auditDeadlineSeconds=120)), "combined enterprise + ruleStore"),
+            ("combined-wave-budget", lambda c: (c["spec"]["core"]["adapters"][0]["rds"].update(catalogConfigMap="enterprise-catalog", catalogFile="catalog.json", migrationDeadlineSeconds=240, catalogSyncDeadlineSeconds=240), c["spec"]["core"]["ruleStore"].update(auditDeadlineSeconds=120)), "combined enterprise + ruleStore"),
         ):
             bad = copy.deepcopy(ov2)
             mutate(bad)
@@ -5357,6 +5357,253 @@ class CoreHostChartTest(unittest.TestCase):
                     s_out = s_proc.stdout + s_proc.stderr
                     self.assertIn("normen", s_out, neg_label)
                     self.assertIn(schema_err, s_out, neg_label)
+                t_proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(t_proc.returncode, 0, f"expected template refusal for {neg_label}")
+                self.assertIn(want_err, t_proc.stdout + t_proc.stderr, neg_label)
+
+    def test_schema_pg_rds_wave2_sync_bundles_and_bundle_digest(self):
+        """Host chart 0.1.52 (Issue #174): pin-gated domain-neutral wave-2 `sync-bundles` directory mode (single
+        distroless container, zero initContainers, zero domain filenames in manifests), collision-free
+        `migration-revision` hashing (`mode=dir` vs `catalogFile: sync-bundles`), legacy `catalogFile` backwards
+        compatibility without requiring the future pin, 0-dataset minimal fixture skip, automatic
+        `rueck.enterpriseBundleDigest` drift into `migration-revision`, A9 + restricted PSS compliance, host.tf
+        ConfigMap/pin preconditions, and fail-closed schema + --skip-schema-validation negative guards."""
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        layer_pin7 = json.loads((ROOT / "infra/installation/schema/PIN.json").read_text(encoding="utf-8"))["commit"][:7]
+        adapter_name = "enterprise-store"
+        adapter_ns = f"adapter-{adapter_name}"
+        img_digest = "sha256:" + "e" * 64
+        bundle_digest_v1 = "sha256:" + "1" * 64
+        bundle_digest_v2 = "sha256:" + "2" * 64
+
+        sync_dir_unpinned = copy.deepcopy(base_core)
+        sync_dir_unpinned["spec"]["core"]["adapterChart"] = {"version": f"0.2.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
+        sync_dir_unpinned["spec"]["core"]["adapters"] = [{
+            "name": adapter_name,
+            "port": 8443,
+            "kind": "schema-pg-rds",
+            "rds": {
+                "ready": True,
+                "image": {"tag": "0.2.15-e2883d0", "digest": img_digest},
+                "schemaConfigMap": "enterprise-schema-bundle",
+                "schemaFile": "schema-bundle.json",
+                "catalogConfigMap": "enterprise-catalog-bundle",
+                "bundleRevision": "2026-12-01-r1",
+                "migrationDeadlineSeconds": 240,
+                "catalogSyncDeadlineSeconds": 240,
+            },
+        }]
+        sync_dir_unpinned["rueck"]["enterpriseBundleDigest"] = bundle_digest_v1
+
+        sync_dir = copy.deepcopy(sync_dir_unpinned)
+        sync_dir["derived"] = {"adapterSupportsSyncBundles": True}
+
+        with tempfile.TemporaryDirectory(prefix="host-sync-bundles-") as tmp:
+            tmp_path = pathlib.Path(tmp)
+
+            # Fail-closed pin gate: before kernel-contract/PIN.json pins a sync-bundles-capable image
+            # (derived.adapterSupportsSyncBundles unset or false), omitting rds.catalogFile MUST fail closed.
+            for gate_label, gate_val in (("unset", None), ("false", False)):
+                gated = copy.deepcopy(sync_dir_unpinned)
+                if gate_val is not None:
+                    gated["derived"] = {"adapterSupportsSyncBundles": gate_val}
+                gf = tmp_path / f"gated-{gate_label}.yaml"
+                gf.write_text(yaml.safe_dump(gated), encoding="utf-8")
+                for extra_args in ([], ["--skip-schema-validation"]):
+                    g_proc = subprocess.run(
+                        [helm_bin(), "template", "t", "--namespace", "argocd", *extra_args,
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(gf)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(g_proc.returncode, 0, f"expected sync-bundles pin refusal ({gate_label}, {extra_args})")
+                    self.assertIn("pins a sync-bundles-capable schema-pg-adapter image", g_proc.stdout + g_proc.stderr)
+
+            sync_file = tmp_path / "sync-bundles.yaml"
+            sync_file.write_text(yaml.safe_dump(sync_dir), encoding="utf-8")
+            rendered = render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, sync_file)
+            docs = by_id(rendered)
+
+            # Passes render_check.py (registry/spiegel/...@sha256:...).
+            rpath = tmp_path / "sync-bundles-rendered.yaml"
+            rpath.write_text(yaml.safe_dump_all(rendered), encoding="utf-8")
+            rc_proc = subprocess.run(
+                [sys.executable, str(ROOT / "tools/ausrollen/render_check.py"), str(HOST_VALUES), str(rpath)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(rc_proc.returncode, 0, rc_proc.stdout + rc_proc.stderr)
+
+            ca_cm = docs[("ConfigMap", adapter_ns, "enterprise-rds-ca")]
+            mig_job = docs[("Job", adapter_ns, f"{adapter_name}-schema-migrate")]
+            cat_job = docs[("Job", adapter_ns, f"{adapter_name}-catalog-sync")]
+            rev_v1 = ca_cm["metadata"]["annotations"]["fabrik.example.org/migration-revision"]
+            self.assertRegex(rev_v1, r"^sha256:[0-9a-f]{64}$")
+            self.assertEqual(mig_job["metadata"]["annotations"]["fabrik.example.org/migration-revision"], rev_v1)
+            self.assertEqual(cat_job["metadata"]["annotations"]["fabrik.example.org/migration-revision"], rev_v1)
+            self.assertEqual(cat_job["metadata"]["annotations"]["argocd.argoproj.io/hook"], "Sync")
+            self.assertEqual(cat_job["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"], "2")
+
+            pod_spec = cat_job["spec"]["template"]["spec"]
+            self.assertEqual(pod_spec["serviceAccountName"], "catalog-sync")
+            self.assertEqual(pod_spec["priorityClassName"], "workspace-binding-adapter")
+            self.assertFalse(pod_spec["automountServiceAccountToken"])
+            self.assertFalse(pod_spec["enableServiceLinks"])
+            self.assertEqual(pod_spec["securityContext"]["runAsNonRoot"], True)
+            self.assertEqual(pod_spec["securityContext"]["runAsUser"], 65532)
+            self.assertEqual(pod_spec["securityContext"]["seccompProfile"], {"type": "RuntimeDefault"})
+            # Single container, zero initContainers in domain-neutral sync-bundles mode.
+            self.assertNotIn("initContainers", pod_spec)
+            self.assertEqual(len(pod_spec["containers"]), 1)
+
+            # A9 volume allowlist: configMap + -seal-key secret ONLY (zero projected/hostPath/PVC/CSI).
+            vols = pod_spec["volumes"]
+            self.assertEqual({v["name"] for v in vols}, {"database-ca", "seal-key", "schema-bundle", "catalog-bundle"})
+            for v in vols:
+                self.assertNotIn("projected", v)
+                self.assertNotIn("hostPath", v)
+                self.assertNotIn("csi", v)
+                self.assertNotIn("persistentVolumeClaim", v)
+                if "secret" in v:
+                    self.assertTrue(v["secret"]["secretName"].endswith("-seal-key"))
+
+            c = pod_spec["containers"][0]
+            self.assertEqual(c["name"], "catalog-sync")
+            self.assertTrue(c["image"].endswith(f"/spiegel/nexus-v2/schema-pg-adapter@{img_digest}"))
+            self.assertEqual(
+                c["command"],
+                [
+                    "/usr/local/bin/schema-pg-adapter",
+                    "sync-bundles",
+                    "/etc/adapter-schema/schema-bundle.json",
+                    "/etc/adapter-catalog",
+                ],
+            )
+            self.assertNotIn("envFrom", c)
+            env_by_name = {e["name"]: e for e in c["env"]}
+            self.assertEqual(env_by_name["ADAPTER_PG"]["valueFrom"], {"secretKeyRef": {"name": "catalog-writer-db", "key": "url"}})
+            self.assertEqual(env_by_name["PGSSLMODE"]["value"], "verify-full")
+            self.assertEqual(env_by_name["PGSSLROOTCERT"]["value"], "/etc/adapter-db-ca/ca.pem")
+            self.assertEqual(env_by_name["ADAPTER_SEAL_KEY_FILE"]["value"], "/etc/adapter-seal/key")
+            for e in c["env"]:
+                if "valueFrom" in e and "secretKeyRef" in e["valueFrom"]:
+                    self.assertEqual(e["valueFrom"]["secretKeyRef"]["name"], "catalog-writer-db")
+            sc = c["securityContext"]
+            self.assertFalse(sc["allowPrivilegeEscalation"])
+            self.assertTrue(sc["readOnlyRootFilesystem"])
+            self.assertEqual(sc["capabilities"], {"drop": ["ALL"]})
+            self.assertTrue(all(m.get("readOnly") is True for m in c["volumeMounts"]))
+
+            # Legacy single-file catalogFile works WITHOUT derived.adapterSupportsSyncBundles (even when sharing
+            # schemaConfigMap == catalogConfigMap) and preserves backward-compatible `catalog-sync <schema> <file>` CLI.
+            legacy = copy.deepcopy(sync_dir_unpinned)
+            legacy["spec"]["core"]["adapters"][0]["rds"]["catalogFile"] = "custom.json"
+            legacy["spec"]["core"]["adapters"][0]["rds"]["catalogConfigMap"] = "enterprise-schema-bundle"
+            legacy_file = tmp_path / "legacy-single.yaml"
+            legacy_file.write_text(yaml.safe_dump(legacy), encoding="utf-8")
+            legacy_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, legacy_file))
+            legacy_job = legacy_docs[("Job", adapter_ns, f"{adapter_name}-catalog-sync")]
+            self.assertNotIn("initContainers", legacy_job["spec"]["template"]["spec"])
+            self.assertEqual(
+                legacy_job["spec"]["template"]["spec"]["containers"][0]["command"],
+                [
+                    "/usr/local/bin/schema-pg-adapter",
+                    "catalog-sync",
+                    "/etc/adapter-schema/schema-bundle.json",
+                    "/etc/adapter-catalog/custom.json",
+                ],
+            )
+
+            # Collision-free migration-revision: directory sync-bundles mode (`mode=dir`) MUST NOT collide with
+            # a literal legacy filename `catalogFile: "sync-bundles"` under identical bundleRevision/bundleDigest.
+            literal_sb = copy.deepcopy(sync_dir)
+            literal_sb["spec"]["core"]["adapters"][0]["rds"]["catalogFile"] = "sync-bundles"
+            lsb_file = tmp_path / "literal-sync-bundles.yaml"
+            lsb_file.write_text(yaml.safe_dump(literal_sb), encoding="utf-8")
+            lsb_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, lsb_file))
+            lsb_rev = lsb_docs[("ConfigMap", adapter_ns, "enterprise-rds-ca")]["metadata"]["annotations"]["fabrik.example.org/migration-revision"]
+            self.assertNotEqual(lsb_rev, rev_v1)
+
+            # Pre-0.1.52 byte-identical legacy migration-revision when enterpriseBundleDigest is absent.
+            legacy_no_bd = copy.deepcopy(sync_dir_unpinned)
+            legacy_no_bd["spec"]["core"]["adapters"][0]["rds"]["catalogFile"] = "catalog.json"
+            legacy_no_bd["rueck"].pop("enterpriseBundleDigest")
+            lnb_file = tmp_path / "legacy-no-bd.yaml"
+            lnb_file.write_text(yaml.safe_dump(legacy_no_bd), encoding="utf-8")
+            lnb_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, lnb_file))
+            expected_legacy_input = (
+                f"img={img_digest}|scm=enterprise-schema-bundle|sf=schema-bundle.json"
+                "|ccm=enterprise-catalog-bundle|cf=catalog.json|rev=2026-12-01-r1|skv=1"
+            )
+            self.assertEqual(
+                lnb_docs[("ConfigMap", adapter_ns, "enterprise-rds-ca")]["metadata"]["annotations"]["fabrik.example.org/migration-revision"],
+                "sha256:" + hashlib.sha256(expected_legacy_input.encode("utf-8")).hexdigest(),
+            )
+
+            # Drift checks: switching legacy <-> sync-bundles OR changing/omitting enterpriseBundleDigest updates
+            # migration-revision identically across ConfigMap/enterprise-rds-ca AND both hook Jobs.
+            for drift_label, mut in (
+                ("switch-to-legacy-catalogFile", lambda c: c["spec"]["core"]["adapters"][0]["rds"].update(catalogFile="catalog.json")),
+                ("updated-enterpriseBundleDigest", lambda c: c["rueck"].update(enterpriseBundleDigest=bundle_digest_v2)),
+                ("omitted-enterpriseBundleDigest", lambda c: c["rueck"].pop("enterpriseBundleDigest")),
+            ):
+                mutated = copy.deepcopy(sync_dir)
+                mut(mutated)
+                mf = tmp_path / f"drift-{drift_label}.yaml"
+                mf.write_text(yaml.safe_dump(mutated), encoding="utf-8")
+                mdocs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, mf))
+                mrev = mdocs[("ConfigMap", adapter_ns, "enterprise-rds-ca")]["metadata"]["annotations"]["fabrik.example.org/migration-revision"]
+                self.assertNotEqual(mrev, rev_v1, f"expected migration-revision drift for {drift_label}")
+                self.assertEqual(mdocs[("Job", adapter_ns, f"{adapter_name}-schema-migrate")]["metadata"]["annotations"]["fabrik.example.org/migration-revision"], mrev)
+                self.assertEqual(mdocs[("Job", adapter_ns, f"{adapter_name}-catalog-sync")]["metadata"]["annotations"]["fabrik.example.org/migration-revision"], mrev)
+
+            # Minimal 0-dataset fixture (omit catalogConfigMap): works WITHOUT adapterSupportsSyncBundles and
+            # cleanly skips wave-2 catalog-sync Job + SA.
+            zero_cat = copy.deepcopy(sync_dir_unpinned)
+            zero_cat["spec"]["core"]["adapters"][0]["rds"].pop("catalogConfigMap")
+            zf = tmp_path / "zero-cat.yaml"
+            zf.write_text(yaml.safe_dump(zero_cat), encoding="utf-8")
+            zdocs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, zf))
+            self.assertIn(("Job", adapter_ns, f"{adapter_name}-schema-migrate"), zdocs)
+            self.assertNotIn(("Job", adapter_ns, f"{adapter_name}-catalog-sync"), zdocs)
+            self.assertNotIn(("ServiceAccount", adapter_ns, "catalog-sync"), zdocs)
+
+            # Verify infra/cell-addons/host.tf stages domain-neutral ConfigMap + pin-gate preconditions & sorted-key digest.
+            host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
+            for required in (
+                'data "kubernetes_resources" "enterprise_schema_cm"',
+                'data "kubernetes_resources" "enterprise_catalog_cm"',
+                "adapter_supports_sync_bundles",
+                "local.adapter_supports_sync_bundles ? { adapterSupportsSyncBundles = true } : {}",
+                "local.enterprise_catalog_cm != local.enterprise_rds_adapter.rds.schemaConfigMap",
+                "sort(keys(local.enterprise_catalog_data))",
+                "enterprise_schema_present",
+                "enterprise_catalogs_present",
+                "enterpriseBundleDigest = local.enterprise_bundle_digest",
+            ):
+                self.assertIn(required, host_tf, f"infra/cell-addons/host.tf missing {required!r}")
+
+            # Negative guards (both JSON Schema AND --skip-schema-validation template guards per SF1).
+            for neg_label, want_err, mutate in (
+                ("empty-catalog-file", "rds.catalogFile", lambda c: c["spec"]["core"]["adapters"][0]["rds"].update(catalogFile="")),
+                ("traversal-catalog-file", "must not be '.' or start with '..'", lambda c: c["spec"]["core"]["adapters"][0]["rds"].update(catalogFile="..evil.json")),
+                ("dot-catalog-file", "must not be '.' or start with '..'", lambda c: c["spec"]["core"]["adapters"][0]["rds"].update(catalogFile=".")),
+                ("slash-catalog-file", "must match", lambda c: c["spec"]["core"]["adapters"][0]["rds"].update(catalogFile="sub/cat.json")),
+                ("bad-bundle-digest", "rueck.enterpriseBundleDigest", lambda c: c["rueck"].update(enterpriseBundleDigest="not-a-digest")),
+                ("same-schema-and-catalog-cm", "must differ from rds.schemaConfigMap", lambda c: c["spec"]["core"]["adapters"][0]["rds"].update(catalogConfigMap="enterprise-schema-bundle")),
+            ):
+                bad = copy.deepcopy(sync_dir)
+                mutate(bad)
+                bf = tmp_path / f"bad-sync-{neg_label}.yaml"
+                bf.write_text(yaml.safe_dump(bad), encoding="utf-8")
+                s_proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(s_proc.returncode, 0, f"expected refusal for {neg_label}")
                 t_proc = subprocess.run(
                     [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
                      str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],

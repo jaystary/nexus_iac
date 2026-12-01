@@ -271,7 +271,7 @@ SELECT format(
 SELECT format('REVOKE CONNECT ON DATABASE rule_store FROM %I', rolname)
   FROM pg_roles
   WHERE rolname IN (
-    'enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner',
+    'enterprise_owner', 'enterprise_api', 'catalog_writer', 'outbox_worker', 'siegel_eigner',
     'kern_owner', 'kern_node', 'keycloak', 'forgejo'
   ) \gexec
 
@@ -446,7 +446,7 @@ BEGIN
            SELECT 1
            FROM pg_roles r
            WHERE r.rolname IN (
-               'enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner',
+               'enterprise_owner', 'enterprise_api', 'catalog_writer', 'outbox_worker', 'siegel_eigner',
                'kern_owner', 'kern_node', 'keycloak', 'forgejo'
            )
              AND has_database_privilege(r.rolname, 'rule_store', 'CONNECT')

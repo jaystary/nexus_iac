@@ -47,6 +47,7 @@ locals {
     },
     local.kernel_supports_clock_mode ? { kernelSupportsClockMode = true } : {},
     local.layer_supports_adapter_pgbouncer ? { layerSupportsAdapterPgBouncer = true } : {},
+    local.adapter_supports_sync_bundles ? { adapterSupportsSyncBundles = true } : {},
   )
 }
 
@@ -154,9 +155,13 @@ locals {
   layer_supports_adapter_pgbouncer = contains(try(keys(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties), []), "usePgBouncer") || contains(try(keys(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties), []), "pgbouncer")
   layer_supports_host_services     = contains(try(keys(jsondecode(file("${path.module}/../installation/schema/installation.schema.json")).properties.installation.properties.core.properties), []), "hostServices")
   installation_emits_host_services = can(regex("installation_core_host_services", file("${path.module}/../installation/main.tf"))) && can(regex("rule-store/normen-api", file("${path.module}/../installation/main.tf")))
+  adapter_supports_sync_bundles    = try(local.kernel_pin_doc.adapterSyncBundles == true, false)
   enterprise_rds_adapter           = local.has_enterprise_db ? local.enterprise_rds_adapters[0] : null
   enterprise_rds_ready             = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.ready, false)
   enterprise_rds_use_pgbouncer     = local.has_enterprise_db && try(local.enterprise_rds_adapter.rds.usePgBouncer, false)
+  enterprise_schema_file           = local.has_enterprise_db ? coalesce(try(local.enterprise_rds_adapter.rds.schemaFile, null), "schema-bundle.json") : null
+  enterprise_catalog_cm            = local.has_enterprise_db ? try(local.enterprise_rds_adapter.rds.catalogConfigMap, null) : null
+  enterprise_catalog_file          = local.has_enterprise_db ? try(local.enterprise_rds_adapter.rds.catalogFile, null) : null
   enterprise_adapter_repo          = "${local.ecr_pfad}spiegel/nexus-v2/schema-pg-adapter"
   enterprise_adapter_pin_valid = !local.has_enterprise_db ? true : (
     try(local.enterprise_rds_adapter.rds.image.tag, null) != null &&
@@ -369,6 +374,22 @@ data "kubernetes_resources" "normen_enterprise_binding_cm" {
   field_selector = "metadata.name=${local.spec.components.normen.enterpriseBinding.configMapName}"
 }
 
+data "kubernetes_resources" "enterprise_schema_cm" {
+  count          = local.enterprise_rds_ready ? 1 : 0
+  api_version    = "v1"
+  kind           = "ConfigMap"
+  namespace      = "adapter-${local.enterprise_rds_adapter.name}"
+  field_selector = "metadata.name=${local.enterprise_rds_adapter.rds.schemaConfigMap}"
+}
+
+data "kubernetes_resources" "enterprise_catalog_cm" {
+  count          = local.enterprise_rds_ready && local.enterprise_catalog_cm != null ? 1 : 0
+  api_version    = "v1"
+  kind           = "ConfigMap"
+  namespace      = "adapter-${local.enterprise_rds_adapter.name}"
+  field_selector = "metadata.name=${local.enterprise_catalog_cm}"
+}
+
 data "kubernetes_resources" "zertifikat" {
   for_each       = local.zertifikate
   api_version    = "cert-manager.io/v1"
@@ -408,6 +429,30 @@ locals {
     karpenterSubnetz           = local.cell_out.karpenter_subnet_id
     zentraleCa                 = local.forgejo_ca
   } : {}
+  enterprise_schema_data  = local.enterprise_rds_ready ? try(data.kubernetes_resources.enterprise_schema_cm[0].objects[0].data, {}) : {}
+  enterprise_catalog_objs = local.enterprise_rds_ready && local.enterprise_catalog_cm != null ? try(data.kubernetes_resources.enterprise_catalog_cm[0].objects, []) : []
+  enterprise_catalog_data = length(local.enterprise_catalog_objs) == 1 ? try(local.enterprise_catalog_objs[0].data, {}) : {}
+  enterprise_catalog_keys = local.enterprise_catalog_cm == null ? [] : (
+    local.enterprise_catalog_file != null ? [local.enterprise_catalog_file] : sort(keys(local.enterprise_catalog_data))
+  )
+  enterprise_schema_present = local.enterprise_rds_ready && contains(keys(local.enterprise_schema_data), local.enterprise_schema_file) && try(length(trimspace(local.enterprise_schema_data[local.enterprise_schema_file])) > 0, false)
+  enterprise_catalogs_present = !local.enterprise_rds_ready || local.enterprise_catalog_cm == null || (
+    length(local.enterprise_catalog_objs) == 1 && (
+      local.enterprise_catalog_file != null
+      ? (contains(keys(local.enterprise_catalog_data), local.enterprise_catalog_file) && try(length(trimspace(local.enterprise_catalog_data[local.enterprise_catalog_file])) > 0, false))
+      : (length(local.enterprise_catalog_keys) > 0 && alltrue([for f in local.enterprise_catalog_keys : try(length(trimspace(local.enterprise_catalog_data[f])) > 0, false)]))
+    )
+  )
+  enterprise_bundle_digest = local.enterprise_schema_present && local.enterprise_catalogs_present ? (
+    "sha256:${sha256(jsonencode({
+      schemaFile   = local.enterprise_schema_file
+      schemaSha256 = sha256(local.enterprise_schema_data[local.enterprise_schema_file])
+      catalogs = [for f in local.enterprise_catalog_keys : {
+        file   = f
+        sha256 = sha256(local.enterprise_catalog_data[f])
+      }]
+    }))}"
+  ) : null
   rds_host = local.kernel_ready ? (try(local.spec.datenbank.endpunkt, null) != null ? data.aws_db_instance.zentrale[0].address : try(local.datenbank_out.database.address, null)) : null
   rueck_core = local.has_core ? merge(
     {
@@ -425,6 +470,7 @@ locals {
     local.has_enterprise_pgbouncer ? { pgbouncerEnterpriseCa = try(local.ca["pgbouncerEnterpriseCa"], null) } : {},
     local.has_rule_store_pgbouncer ? { pgbouncerRuleStoreCa = try(local.ca["pgbouncerRuleStoreCa"], null) } : {},
     local.has_journal_pgbouncer ? { pgbouncerJournalCa = try(local.ca["pgbouncerJournalCa"], null) } : {},
+    local.enterprise_bundle_digest != null ? { enterpriseBundleDigest = local.enterprise_bundle_digest } : {},
   ) : {}
   rueck = { for k, v in merge(local.rueck_base, local.rueck_core) : k => coalesce(v, "<<rueck:${k}>>") }
 
@@ -695,6 +741,22 @@ resource "helm_release" "host" {
     precondition {
       condition     = !local.enterprise_rds_use_pgbouncer || local.layer_supports_adapter_pgbouncer
       error_message = "spec.core.adapters[].rds.usePgBouncer: true is refused until the pinned workspace-layer A9 admission policy admits pgbouncer-enterprise in adapter-<name> (Issue #137)."
+    }
+    precondition {
+      condition     = !(local.has_enterprise_db && local.enterprise_catalog_cm != null && local.enterprise_catalog_file == null) || local.enterprise_catalog_cm != local.enterprise_rds_adapter.rds.schemaConfigMap
+      error_message = "spec.core.adapters[].rds.catalogConfigMap must differ from rds.schemaConfigMap in directory sync-bundles mode so wave-2 catalog-sync never reads schema-bundle.json as an orphan dataset."
+    }
+    precondition {
+      condition     = !(local.has_enterprise_db && local.enterprise_catalog_cm != null && local.enterprise_catalog_file == null) || (local.adapter_supports_sync_bundles && endswith(try(local.enterprise_rds_adapter.rds.image.tag, ""), "-${substr(local.kernel_pin_commit, 0, 7)}"))
+      error_message = "spec.core.adapters[].rds directory sync-bundles mode (catalogConfigMap without catalogFile) is refused until kernel-contract/PIN.json pins a sync-bundles-capable schema-pg-adapter image and rds.image.tag ends with -<PIN commit[:7]> (set rds.catalogFile explicitly for legacy single-file catalog-sync; Issue #174)."
+    }
+    precondition {
+      condition     = !local.enterprise_rds_ready || local.enterprise_schema_present
+      error_message = "spec.core.adapters[].rds.ready is true, but ConfigMap adapter-<name>/<schemaConfigMap> or its non-empty <schemaFile> entry is missing; stage the compiled schema bundle ConfigMap before enabling rds.ready."
+    }
+    precondition {
+      condition     = !(local.enterprise_rds_ready && local.enterprise_catalog_cm != null) || local.enterprise_catalogs_present
+      error_message = "spec.core.adapters[].rds.ready is true with catalogConfigMap, but ConfigMap adapter-<name>/<catalogConfigMap> is missing, empty, or holds an empty entry (or lacks legacy catalogFile when set); stage the compiled catalog/declarativeSync JSON bundles before enabling rds.ready (or omit catalogConfigMap on 0-dataset fixtures)."
     }
     precondition {
       condition     = !local.rule_store_ready || local.kernel_ready

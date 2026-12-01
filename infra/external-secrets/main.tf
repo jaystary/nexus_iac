@@ -341,9 +341,9 @@ resource "aws_iam_policy" "leser" {
     }] : [],
     local.has_enterprise_db && each.key == "zentrale" ? [{
       # When a kind: schema-pg-rds adapter is declared, the Job datenbank-rollen in namespace zentrale bootstraps
-      # enterprise_owner, enterprise_api, catalog_writer, and NOLOGIN siegel_eigner (bootstrap-enterprise.sql) using its
-      # RDS master access, so neither core nor adapter-<name> ever holds rds!db-*. Scoped strictly to those three DB role
-      # password entries (never adapter-<name>/*).
+      # enterprise_owner, enterprise_api, catalog_writer, and NOLOGIN outbox_worker / siegel_eigner
+      # (bootstrap-enterprise.sql) using its RDS master access, so neither core nor adapter-<name> ever holds rds!db-*.
+      # Scoped strictly to those three login DB role password entries (never adapter-<name>/*).
       Sid      = "ReadEnterpriseDbRoles"
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]

@@ -845,6 +845,10 @@ def kernel_pin_image_digest():
     return json.loads(KERNEL_PIN.read_text(encoding="utf-8"))["imageDigest"]
 
 
+def adapter_supports_sync_bundles():
+    return json.loads(KERNEL_PIN.read_text(encoding="utf-8")).get("adapterSyncBundles") is True
+
+
 # What the roots of the Zentrale (infra/datenbank, infra/zentrale/wurzel, infra/zentrale/keycloak) read from the manifest
 # of an installation with a Zentrale (its input, spec.identity or spec.git): optional in the schema, required here, so a gap stops the lint, not the plan.
 ZENTRALE_PFLICHT = [("datenbank",), ("eintritt", "identityHost"), ("eintritt", "domain"), ("identity", "realm"),
@@ -1742,11 +1746,36 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                             out.append(
                                 f"{name}: spec.core.adapters[{idx}].rds.ready requires spec.core.kernelReady: true"
                             )
+                        cat_cm = a_rds.get("catalogConfigMap")
+                        schema_cm = a_rds.get("schemaConfigMap")
+                        if isinstance(cat_cm, str) and cat_cm and "catalogFile" not in a_rds:
+                            if isinstance(schema_cm, str) and cat_cm == schema_cm:
+                                out.append(
+                                    f"{name}: spec.core.adapters[{idx}].rds.catalogConfigMap ({cat_cm!r}) "
+                                    "must differ from rds.schemaConfigMap in directory sync-bundles mode"
+                                )
+                            if not adapter_supports_sync_bundles():
+                                out.append(
+                                    f"{name}: spec.core.adapters[{idx}].rds directory sync-bundles mode "
+                                    "(catalogConfigMap without catalogFile) is refused until "
+                                    "infra/host/chart/ci/kernel-contract/PIN.json pins a sync-bundles-capable "
+                                    "schema-pg-adapter image (set rds.catalogFile explicitly for legacy single-file "
+                                    "catalog-sync, or advance kernel-contract/PIN.json; Issue #174)"
+                                )
+                            else:
+                                k_pin7 = kernel_pin_commit()[:7]
+                                img_tag = dig(a_rds, "image", "tag")
+                                if not (isinstance(img_tag, str) and img_tag.endswith(f"-{k_pin7}")):
+                                    out.append(
+                                        f"{name}: spec.core.adapters[{idx}].rds.image.tag ({img_tag!r}) must end "
+                                        f"with '-{k_pin7}' (from kernel-contract/PIN.json) when using directory "
+                                        "sync-bundles mode"
+                                    )
                         mig_d = a_rds.get("migrationDeadlineSeconds", 240)
                         cat_d = a_rds.get("catalogSyncDeadlineSeconds", 240)
                         if (
-                            isinstance(a_rds.get("catalogConfigMap"), str)
-                            and a_rds["catalogConfigMap"]
+                            isinstance(cat_cm, str)
+                            and cat_cm
                             and isinstance(mig_d, int)
                             and not isinstance(mig_d, bool)
                             and isinstance(cat_d, int)

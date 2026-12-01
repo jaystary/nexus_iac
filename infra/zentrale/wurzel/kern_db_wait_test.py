@@ -199,6 +199,8 @@ class KernDbWaitGuardTest(unittest.TestCase):
             self.assertIn('interpreter = ["/bin/sh", "-c"]', code, label)
 
         self.assertNotIn("siegel_eigner", strip_comments(self.ent_wait_block))
+        self.assertNotIn("outbox_worker", strip_comments(self.ent_wait_block))
+        self.assertNotIn("outbox-worker", strip_comments(self.ent_wait_block))
         rs_code = strip_comments(self.rs_wait_block)
         for rs_secret in (
             "rule-store-migrator-db",

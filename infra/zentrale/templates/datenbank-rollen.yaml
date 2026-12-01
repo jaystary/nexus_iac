@@ -74,7 +74,7 @@ done | psql -X -q -v ON_ERROR_STOP=1 -h "$host" -p 5432 -d postgres -U "$(cat "$
 {{- $enterpriseStep := "" }}
 {{- if .Values.enterpriseDbEnabled }}
 {{- $enterpriseStep = `
-# When a kind: schema-pg-rds adapter is declared, bootstrap database enterprise (with btree_gist) and its four
+# When a kind: schema-pg-rds adapter is declared, bootstrap database enterprise (with btree_gist) and its five
 # least-privilege roles in this same zentrale Job so neither core nor adapter-<name> ever holds the RDS master password.
 for rolle in enterprise-owner enterprise-api catalog-writer; do
   printf '%s\n%s\n' "$(cat "$r/$rolle/password")" "$(cat "$r/$rolle/password")"
@@ -200,7 +200,7 @@ spec:
 {{- range $entry := list (dict "name" "enterprise-owner" "leaf" "enterprise-owner-db") (dict "name" "enterprise-api" "leaf" "enterprise-api-db") (dict "name" "catalog-writer" "leaf" "catalog-writer-db") }}
 ---
 # Ephemeral hook Secret for {{ $entry.name }} password (read via ReadEnterpriseDbRoles in infra/external-secrets);
-# deleted on both hook-succeeded and hook-failed alongside datenbank-rollen-master (siegel_eigner is NOLOGIN).
+# deleted on both hook-succeeded and hook-failed alongside datenbank-rollen-master (outbox_worker and siegel_eigner are NOLOGIN).
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:

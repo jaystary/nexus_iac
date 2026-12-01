@@ -122,7 +122,7 @@ locals {
       }
     })] : [],
     # When a spec.core.adapters entry declares kind: schema-pg-rds, bootstrap logical database enterprise (with
-    # btree_gist) and its four least-privilege roles inside zentrale's existing datenbank-rollen Job (Issue #119).
+    # btree_gist) and its five least-privilege roles inside zentrale's existing datenbank-rollen Job (Issues #119, #174).
     local.has_enterprise_db ? [yamlencode({
       enterpriseDbEnabled = true
       datenbank = {

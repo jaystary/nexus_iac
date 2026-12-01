@@ -83,6 +83,7 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
         # Client-side SCRAM password prompts in exact deterministic order (never in SQL literals or logs).
         pw_lines = re.findall(r"(?m)^\\password\s+(\S+)\s*$", text)
         self.assertEqual(pw_lines, ["enterprise_owner", "enterprise_api", "catalog_writer"])
+        self.assertNotIn("\\password outbox_worker", text)
         self.assertNotIn("\\password siegel_eigner", text)
         self.assertNotRegex(text, r"(?i)\bPASSWORD\s+'")
 
@@ -98,7 +99,9 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
         # Hardening order after \connect enterprise: lock search_path and REVOKE CREATE BEFORE CREATE EXTENSION.
         conn_pos = text.index("\\connect enterprise")
         sp_pos = text.index("SET search_path = pg_catalog, public;")
-        revoke_pub_pos = text.index("REVOKE CREATE ON SCHEMA public FROM PUBLIC, enterprise_api, catalog_writer;")
+        revoke_pub_pos = text.index(
+            "REVOKE CREATE ON SCHEMA public FROM PUBLIC, enterprise_api, catalog_writer, outbox_worker, siegel_eigner;"
+        )
         ext_pos = text.index("CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;")
         self.assertLess(conn_pos, sp_pos)
         self.assertLess(sp_pos, revoke_pub_pos)
@@ -107,32 +110,43 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
 
         for required in (
             "\\set ON_ERROR_STOP on",
-            "ARRAY['enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner']",
+            "ARRAY['enterprise_owner', 'enterprise_api', 'catalog_writer', 'outbox_worker', 'siegel_eigner']",
             "ALTER ROLE enterprise_owner LOGIN NOCREATEDB NOCREATEROLE;",
             "ALTER ROLE enterprise_api LOGIN NOCREATEDB NOCREATEROLE;",
             "ALTER ROLE catalog_writer LOGIN NOCREATEDB NOCREATEROLE;",
+            "ALTER ROLE outbox_worker NOLOGIN PASSWORD NULL NOCREATEDB NOCREATEROLE NOINHERIT;",
             "ALTER ROLE siegel_eigner NOLOGIN PASSWORD NULL NOCREATEDB NOCREATEROLE;",
             "GRANT enterprise_owner TO CURRENT_USER;",
             "GRANT siegel_eigner TO enterprise_owner WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;",
-            "REVOKE enterprise_owner FROM enterprise_api, catalog_writer;",
-            "REVOKE siegel_eigner FROM enterprise_api, catalog_writer;",
-            "REVOKE enterprise_api FROM catalog_writer;",
-            "REVOKE catalog_writer FROM enterprise_api;",
+            "REVOKE enterprise_owner FROM enterprise_api, catalog_writer, outbox_worker, siegel_eigner;",
+            "REVOKE siegel_eigner FROM enterprise_api, catalog_writer, outbox_worker;",
+            "REVOKE enterprise_api FROM catalog_writer, outbox_worker, siegel_eigner;",
+            "REVOKE catalog_writer FROM enterprise_api, outbox_worker, siegel_eigner;",
+            "REVOKE outbox_worker FROM enterprise_owner, enterprise_api, catalog_writer, siegel_eigner;",
             "SELECT 'CREATE DATABASE enterprise OWNER enterprise_owner'",
             "REVOKE ALL ON DATABASE enterprise FROM PUBLIC;",
+            "REVOKE CONNECT ON DATABASE enterprise FROM outbox_worker, siegel_eigner;",
             "GRANT CONNECT ON DATABASE enterprise TO enterprise_api, catalog_writer;",
-            "REVOKE CONNECT ON DATABASE %I FROM enterprise_owner, enterprise_api, catalog_writer, siegel_eigner",
+            "REVOKE CONNECT ON DATABASE %I FROM enterprise_owner, enterprise_api, catalog_writer, outbox_worker, siegel_eigner",
             "\\connect enterprise",
             "SET search_path = pg_catalog, public;",
-            "REVOKE CREATE ON SCHEMA public FROM PUBLIC, enterprise_api, catalog_writer;",
+            "REVOKE CREATE ON SCHEMA public FROM PUBLIC, enterprise_api, catalog_writer, outbox_worker, siegel_eigner;",
             "CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;",
+            "WHERE rolname = 'outbox_worker'",
+            "AND NOT rolbypassrls AND NOT rolinherit",
             "AND NOT rolbypassrls",
             "has_database_privilege('public', 'enterprise', 'CONNECT')",
+            "has_database_privilege('outbox_worker', 'enterprise', 'CONNECT')",
+            "has_database_privilege('siegel_eigner', 'enterprise', 'CONNECT')",
+            "has_schema_privilege('outbox_worker', 'public', 'CREATE')",
+            "has_schema_privilege('siegel_eigner', 'public', 'CREATE')",
             "WHERE e.extname = 'btree_gist' AND n.nspname = 'public'",
             "FROM pg_default_acl d",
-            "WHERE mem.rolname IN ('enterprise_api', 'catalog_writer', 'siegel_eigner')",
+            "g.rolname IN ('enterprise_api', 'catalog_writer', 'outbox_worker')",
+            "ARRAY['enterprise_api', 'catalog_writer', 'outbox_worker']",
+            "WHERE mem.rolname IN ('enterprise_api', 'catalog_writer', 'outbox_worker', 'siegel_eigner')",
             "WHERE mem.rolname = 'enterprise_owner' AND r.rolname <> 'siegel_eigner'",
-            "WHERE r.rolname IN ('enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner')",
+            "WHERE r.rolname IN ('enterprise_owner', 'enterprise_api', 'catalog_writer', 'outbox_worker', 'siegel_eigner')",
             "AND mem.rolname <> CURRENT_USER",
             "pg_has_role(u.oid, target.rolname, 'USAGE')",
             "pg_has_role(u.oid, target.rolname, 'SET')",
@@ -141,6 +155,13 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
             "AND m.admin_option",
         ):
             self.assertIn(required, text, f"bootstrap-enterprise.sql missing {required!r}")
+
+        # outbox_worker must be hardened to NOLOGIN PASSWORD NULL both before $verify$ and after \password.
+        self.assertEqual(
+            text.count("ALTER ROLE outbox_worker NOLOGIN PASSWORD NULL NOCREATEDB NOCREATEROLE NOINHERIT;"),
+            2,
+        )
+        self.assertEqual(text.count("WHERE rolname = 'outbox_worker'"), 2)
 
     def test_mixed_adapters_evaluate_and_validate_across_all_roots_without_coalesce_crash(self):
         """Evaluate heterogeneous spec.core.adapters[] ([{name, port}, {name, port, kind: schema-pg-rds, rds: ...}])
@@ -154,6 +175,7 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
             'owner_role           = "enterprise_owner"',
             'api_role             = "enterprise_api"',
             'catalog_writer_role  = "catalog_writer"',
+            'outbox_worker_role   = "outbox_worker"',
             'seal_owner_role      = "siegel_eigner"',
             'bootstrap-enterprise.sql',
         ):
@@ -224,6 +246,7 @@ class EnterpriseBootstrapOfflineTest(unittest.TestCase):
                 "            digest: sha256:" + "e" * 64 + "\n"
                 "          schemaConfigMap: enterprise-schema\n"
                 "          catalogConfigMap: enterprise-catalog\n"
+                "          catalogFile: catalog.json\n"
             )
             manifest_path.write_text(manifest_path.read_text(encoding="utf-8") + rds_core_block, encoding="utf-8")
 
@@ -489,6 +512,7 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
         ent_owner_url = _replace_db_and_creds(base_url, "enterprise", "enterprise_owner", "EntOwnerPass05")
         ent_api_url = _replace_db_and_creds(base_url, "enterprise", "enterprise_api", "EntApiPass06")
         cat_writer_url = _replace_db_and_creds(base_url, "enterprise", "catalog_writer", "CatWriterPass07")
+        outbox_url = _replace_db_and_creds(base_url, "enterprise", "outbox_worker", "AnyPass")
         siegel_url = _replace_db_and_creds(base_url, "enterprise", "siegel_eigner", "AnyPass")
 
         # Always clean up probe schemas even if an assertion fails mid-test (M8).
@@ -509,14 +533,14 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
         self.assertEqual(ext.returncode, 0, ext.stderr)
         self.assertEqual(ext.stdout.strip(), "btree_gist")
 
-        # 2. Verify exact role flags on all 4 roles.
+        # 2. Verify exact role flags on all 5 roles (including NOLOGIN + NOINHERIT + NOBYPASSRLS on outbox_worker).
         roles = _run_psql(
             ent_admin_url,
             sql_cmd=(
                 "SELECT rolname || ':' || rolcanlogin || ':' || rolbypassrls || ':' || "
-                "rolsuper || ':' || rolcreatedb || ':' || rolcreaterole "
+                "rolsuper || ':' || rolcreatedb || ':' || rolcreaterole || ':' || rolinherit "
                 "FROM pg_roles "
-                "WHERE rolname IN ('enterprise_owner', 'enterprise_api', 'catalog_writer', 'siegel_eigner') "
+                "WHERE rolname IN ('enterprise_owner', 'enterprise_api', 'catalog_writer', 'outbox_worker', 'siegel_eigner') "
                 "ORDER BY rolname;"
             ),
         )
@@ -524,10 +548,11 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
         self.assertEqual(
             roles.stdout.strip().splitlines(),
             [
-                "catalog_writer:true:false:false:false:false",
-                "enterprise_api:true:false:false:false:false",
-                "enterprise_owner:true:false:false:false:false",
-                "siegel_eigner:false:false:false:false:false",
+                "catalog_writer:true:false:false:false:false:true",
+                "enterprise_api:true:false:false:false:false:true",
+                "enterprise_owner:true:false:false:false:false:true",
+                "outbox_worker:false:false:false:false:false:false",
+                "siegel_eigner:false:false:false:false:false:true",
             ],
         )
 
@@ -545,9 +570,23 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
         self.assertEqual(mem.returncode, 0, mem.stderr)
         self.assertEqual(mem.stdout.strip(), "false:true:false")
 
-        # 3. Verify siegel_eigner cannot log in.
+        # 3. Verify NOLOGIN roles outbox_worker and siegel_eigner cannot log in. Over TCP with
+        #    --auth-host=scram-sha-256 and PASSWORD NULL, PostgreSQL fails at SCRAM before checking rolcanlogin;
+        #    when NIAC1_PG18_CONTAINER is set (CI), also probe the container's local trust Unix socket (-h /tmp)
+        #    so PostgreSQL reaches rolcanlogin and explicitly reports "not permitted to log in".
+        outbox_login = _run_psql(outbox_url, sql_cmd="SELECT 1;")
+        self.assertNotEqual(outbox_login.returncode, 0, "NOLOGIN role outbox_worker must not be allowed to log in")
         siegel_login = _run_psql(siegel_url, sql_cmd="SELECT 1;")
         self.assertNotEqual(siegel_login.returncode, 0, "NOLOGIN role siegel_eigner must not be allowed to log in")
+        container = os.environ.get("NIAC1_PG18_CONTAINER")
+        if container:
+            for nologin_role in ("outbox_worker", "siegel_eigner"):
+                sock_res = subprocess.run(
+                    ["docker", "exec", container, "psql", "-X", "-h", "/tmp", "-U", nologin_role, "-d", "enterprise", "-c", "SELECT 1;"],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(sock_res.returncode, 0, f"local socket login unexpectedly succeeded for {nologin_role}")
+                self.assertIn("not permitted to log in", sock_res.stderr.lower(), f"{nologin_role}: {sock_res.stderr}")
 
         # 4. Verify enterprise_owner owns enterprise, can create a bitemporal btree_gist EXCLUDE table,
         #    a FORCE ROW LEVEL SECURITY table, and schema niac1_siegel owned by siegel_eigner + SECURITY DEFINER fn.
@@ -582,15 +621,24 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
         CREATE POLICY unit_isolation ON niac1_probe.scoped_records
             USING (unit_id = current_setting('app.unit_id', true))
             WITH CHECK (unit_id = current_setting('app.unit_id', true));
+        CREATE TABLE niac1_probe.outbox_event (
+            id bigint PRIMARY KEY,
+            payload jsonb NOT NULL
+        );
+        ALTER TABLE niac1_probe.outbox_event ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE niac1_probe.outbox_event FORCE ROW LEVEL SECURITY;
+        REVOKE ALL ON TABLE niac1_probe.outbox_event FROM PUBLIC, enterprise_api, catalog_writer, outbox_worker;
+        CREATE POLICY outbox_event_select ON niac1_probe.outbox_event FOR SELECT TO outbox_worker USING (true);
         CREATE SCHEMA IF NOT EXISTS niac1_siegel AUTHORIZATION siegel_eigner;
         SET LOCAL ROLE siegel_eigner;
         CREATE FUNCTION niac1_siegel.seal_probe() RETURNS boolean
             LANGUAGE sql SECURITY DEFINER AS $$ SELECT true; $$;
         RESET ROLE;
-        GRANT USAGE ON SCHEMA niac1_probe TO enterprise_api, catalog_writer;
+        GRANT USAGE ON SCHEMA niac1_probe TO enterprise_api, catalog_writer, outbox_worker;
         GRANT SELECT, INSERT, UPDATE ON niac1_probe.catalog_id, niac1_probe.catalog_item TO catalog_writer;
         GRANT SELECT ON niac1_probe.catalog_id, niac1_probe.catalog_item TO enterprise_api;
         GRANT SELECT, INSERT, UPDATE ON niac1_probe.scoped_records TO enterprise_api, catalog_writer;
+        GRANT SELECT ON TABLE niac1_probe.outbox_event TO outbox_worker;
         """
         ddl_res = _run_psql(ent_owner_url, sql_cmd=ddl_probe)
         self.assertEqual(ddl_res.returncode, 0, ddl_res.stderr)
@@ -652,12 +700,12 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
             self.assertNotEqual(rls_cross_write.returncode, 0, f"{role_name} must be denied cross-unit INSERT by RLS")
             self.assertIn("row-level security", rls_cross_write.stderr.lower())
 
-        # 7. Verify ZERO DELETE and ZERO TRUNCATE grants for enterprise_api and catalog_writer (metadata + live attempts).
+        # 7. Verify ZERO DELETE and ZERO TRUNCATE grants for enterprise_api, catalog_writer, and outbox_worker (metadata + live attempts).
         del_grants = _run_psql(
             ent_admin_url,
             sql_cmd=(
                 "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                "CROSS JOIN unnest(ARRAY['enterprise_api', 'catalog_writer']) AS r(rolname) "
+                "CROSS JOIN unnest(ARRAY['enterprise_api', 'catalog_writer', 'outbox_worker']) AS r(rolname) "
                 "WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') "
                 "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
                 "AND (has_table_privilege(r.rolname, c.oid, 'DELETE') OR has_table_privilege(r.rolname, c.oid, 'TRUNCATE'));"
@@ -673,22 +721,25 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
             trunc_try = _run_psql(url, sql_cmd="TRUNCATE TABLE niac1_probe.catalog_item;")
             self.assertNotEqual(trunc_try.returncode, 0, f"{role_name} must be denied TRUNCATE")
             self.assertIn("permission denied", trunc_try.stderr.lower())
-            for priv_role in ("enterprise_owner", "siegel_eigner"):
+            for priv_role in ("enterprise_owner", "outbox_worker", "siegel_eigner"):
                 esc = _run_psql(url, sql_cmd=f"SET ROLE {priv_role};")
                 self.assertNotEqual(esc.returncode, 0, f"{role_name} must not escalate to {priv_role}")
 
-        # 8. M7 drifted-privilege repair test: inject ADMIN TRUE, role-to-role membership, cross-DB CONNECT on kern,
-        #    and public schema CREATE, then confirm bootstrap-enterprise.sql strips every drift cleanly on rerun.
+        # 8. M7 drifted-privilege repair test: inject ADMIN TRUE, role-to-role membership, outbox_worker LOGIN/INHERIT/CONNECT,
+        #    cross-DB CONNECT on kern, and public schema CREATE, then confirm bootstrap-enterprise.sql strips every drift cleanly on rerun.
         drift_res = _run_psql(
             base_url,
             sql_cmd=(
                 "GRANT siegel_eigner TO enterprise_owner WITH ADMIN TRUE; "
                 "GRANT enterprise_api TO catalog_writer; "
-                "GRANT CONNECT ON DATABASE kern TO enterprise_api; "
+                "GRANT outbox_worker TO enterprise_api; "
+                "ALTER ROLE outbox_worker LOGIN INHERIT; "
+                "GRANT CONNECT ON DATABASE enterprise TO outbox_worker; "
+                "GRANT CONNECT ON DATABASE kern TO enterprise_api, outbox_worker; "
             ),
         )
         self.assertEqual(drift_res.returncode, 0, drift_res.stderr)
-        pub_drift = _run_psql(ent_admin_url, sql_cmd="GRANT CREATE ON SCHEMA public TO enterprise_api;")
+        pub_drift = _run_psql(ent_admin_url, sql_cmd="GRANT CREATE ON SCHEMA public TO enterprise_api, outbox_worker;")
         self.assertEqual(pub_drift.returncode, 0, pub_drift.stderr)
 
         repaired = _run_psql(base_url, sql_file=SQL_FILE, stdin_text=pw_ent)
@@ -696,7 +747,12 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
 
         # 9. M7 fail-closed pre-login verification test: drifted DELETE or TRUNCATE grant must raise EXCEPTION in
         #    DO $verify$ BEFORE \password executes (proving original password stays active and alt password is NOT set).
-        for grant_priv, target_role in (("DELETE", "enterprise_api"), ("TRUNCATE", "catalog_writer")):
+        for grant_priv, target_role in (
+            ("DELETE", "enterprise_api"),
+            ("TRUNCATE", "catalog_writer"),
+            ("DELETE", "outbox_worker"),
+            ("TRUNCATE", "outbox_worker"),
+        ):
             g_res = _run_psql(
                 ent_owner_url,
                 sql_cmd=f"GRANT {grant_priv} ON niac1_probe.catalog_item TO {target_role};",
@@ -719,22 +775,23 @@ class EnterpriseBootstrapLivePg18Test(unittest.TestCase):
                 )
 
         # 10. M4 fail-closed pre-login verification for drifted ALTER DEFAULT PRIVILEGES (pg_default_acl) and
-        #     unexpected external role membership on enterprise_api.
-        dacl_res = _run_psql(
-            ent_owner_url,
-            sql_cmd="ALTER DEFAULT PRIVILEGES FOR ROLE enterprise_owner GRANT DELETE ON TABLES TO enterprise_api;",
-        )
-        self.assertEqual(dacl_res.returncode, 0, dacl_res.stderr)
-        try:
-            fail_dacl = _run_psql(base_url, sql_file=SQL_FILE, stdin_text=pw_ent_alt)
-            self.assertNotEqual(fail_dacl.returncode, 0, "drifted pg_default_acl DELETE grant must fail bootstrap-enterprise.sql")
-            self.assertIn("not as declared", fail_dacl.stderr)
-            self.assertEqual(_run_psql(ent_owner_url, sql_cmd="SELECT 1;").returncode, 0)
-        finally:
-            _run_psql(
+        #     unexpected external role membership on enterprise_api and outbox_worker.
+        for dacl_role in ("enterprise_api", "outbox_worker"):
+            dacl_res = _run_psql(
                 ent_owner_url,
-                sql_cmd="ALTER DEFAULT PRIVILEGES FOR ROLE enterprise_owner REVOKE DELETE ON TABLES FROM enterprise_api;",
+                sql_cmd=f"ALTER DEFAULT PRIVILEGES FOR ROLE enterprise_owner GRANT DELETE ON TABLES TO {dacl_role};",
             )
+            self.assertEqual(dacl_res.returncode, 0, dacl_res.stderr)
+            try:
+                fail_dacl = _run_psql(base_url, sql_file=SQL_FILE, stdin_text=pw_ent_alt)
+                self.assertNotEqual(fail_dacl.returncode, 0, f"drifted pg_default_acl DELETE grant on {dacl_role} must fail bootstrap-enterprise.sql")
+                self.assertIn("not as declared", fail_dacl.stderr)
+                self.assertEqual(_run_psql(ent_owner_url, sql_cmd="SELECT 1;").returncode, 0)
+            finally:
+                _run_psql(
+                    ent_owner_url,
+                    sql_cmd=f"ALTER DEFAULT PRIVILEGES FOR ROLE enterprise_owner REVOKE DELETE ON TABLES FROM {dacl_role};",
+                )
 
         ext_role_res = _run_psql(
             base_url,
