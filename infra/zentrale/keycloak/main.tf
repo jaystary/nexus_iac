@@ -1,12 +1,14 @@
 # The realm of the installation's identity service (SPEC 4.7), its own root after infra/zentrale/wurzel: what the workspace
 # layer needs before its controller starts, and nothing wider. The controller itself registers each Stream: one identity
 # provider, the workload client stream-<name>, the login client stream-<name>-login (with its audience, group and human
-# mappers), and (with spec.core) the token-exchange client stream-<name>-kernel targeting the bearerOnly kernelAudience
-# client declared here. This root writes no per-Stream login client; it writes the group tree of every Stream listed in
-# spec.identity.streams or read from the Stream namespaces (with per-Stream read-only FGAP v2 permissions for each Stream's
-# lead group), the controller client, the optional installation-wide connect page OIDC client (when spec.workspaces.connect
-# is set), and the optional bearerOnly kernelAudience client (when spec.core is set). Every secret stays write-only or
-# ephemeral: zero secret values enter OpenTofu state.
+# mappers), (with spec.core) the token-exchange client stream-<name>-kernel targeting the bearerOnly kernelAudience
+# client declared here, and non-platform enterprise role leaf groups under /<factory>/<stream> via Keycloak 26.8.2 FGAP v2.
+# This root writes no per-Stream login client; it writes the base group tree (/<factory>, /<factory>/<stream>, platform
+# leaves admin/gitops/lead, and /forgejo) of every Stream listed in spec.identity.streams or read from the Stream namespaces
+# (with per-Stream read-only FGAP v2 permissions for each Stream's lead group and strictly ebene2-scoped group
+# permissions for the controller), the controller client, the optional installation-wide connect page OIDC client (when
+# spec.workspaces.connect is set), and the optional bearerOnly kernelAudience client (when spec.core is set). Every secret
+# stays write-only or ephemeral: zero secret values enter OpenTofu state.
 # Keycloak is reached by its Service name through the port-forward and the proxy of ../wurzel/keycloak_proxy.py (README).
 terraform {
   required_version = ">= 1.11.0"
@@ -55,32 +57,15 @@ locals {
   label_prefix = local.spec.workspaces.labelPrefix
   listed       = toset(try(local.identity.streams, []))
   streams      = module.streams.streams
-  # The groups of the listed and declared Streams by spec.identity.groupScheme, as paths without the leading slash.
-  blaetter = toset(flatten([for s in local.streams : [for r in local.rollen : trimprefix(
-    replace(replace(replace(local.identity.groupScheme, "{factory}", local.spec.factory), "{stream}", s), "{role}", r), "/"
-  )]]))
   # shortcut: three levels /{factory}/{stream}/{role}, matching the layer's example and FGAP v2 hierarchy (ebene1 = factory
   # root, ebene2 = per-Stream group, blatt = role); another depth or layout is refused by the precondition below.
   schema_segments = split("/", trimprefix(local.identity.groupScheme, "/"))
-  ebene1          = toset([for p in local.blaetter : split("/", p)[0]])
-  ebene2          = toset([for p in local.blaetter : join("/", slice(split("/", p), 0, 2))])
-
-  stream_leaf_paths = {
-    for s in local.streams : s => [for r in local.rollen : trimprefix(
-      replace(replace(replace(local.identity.groupScheme, "{factory}", local.spec.factory), "{stream}", s), "{role}", r), "/"
-    )]
-  }
-  stream_lead_path = {
-    for s in local.streams : s => trimprefix(
-      replace(replace(replace(local.identity.groupScheme, "{factory}", local.spec.factory), "{stream}", s), "{role}", "lead"), "/"
-    )
-  }
-  stream_ebene1_path = {
-    for s in local.streams : s => split("/", local.stream_lead_path[s])[0]
-  }
-  stream_ebene2_path = {
-    for s in local.streams : s => join("/", slice(split("/", local.stream_lead_path[s]), 0, 2))
-  }
+  # Base group hierarchy paths computed and invariant-checked offline by ./fgap (fgap/fgap.tftest.hcl).
+  blaetter           = module.fgap.blaetter
+  ebene1             = module.fgap.ebene1
+  ebene2             = module.fgap.ebene2
+  stream_lead_path   = module.fgap.stream_lead_path
+  stream_ebene1_path = module.fgap.stream_ebene1_path
 
   # Optional self-service Stream connect page client (SPEC 4.7, Issue #59).
   connect                = try(local.spec.workspaces.connect, null)
@@ -210,6 +195,14 @@ module "streams" {
   label_prefix = local.label_prefix
 }
 
+module "fgap" {
+  source         = "./fgap"
+  factory        = local.spec.factory
+  streams        = local.streams
+  group_scheme   = local.identity.groupScheme
+  platform_roles = local.rollen
+}
+
 # The public CA of the Certificate keycloak-tls is status.ca of the one CertificateRequest it owns at its current revision:
 # never a Secret with a private key. It verifies the provider's TLS and is the output issuer_ca_pem.
 data "kubernetes_resources" "zertifikat" {
@@ -319,7 +312,9 @@ resource "keycloak_realm" "realm" {
   # The controller holds manage-clients only; this realm attribute restricts client administrators to the five mapper
   # types used by stream-<name>-{login,apps,kernel,mcp*} clients (ProtocolMappersResource.requireManageProtocolMappers,
   # adding oidc-usermodel-property-mapper for stream-<name>-apps app-preferred-username while keeping
-  # edit_username_allowed = false). The provider sends and reads back only the attribute keys named here.
+  # edit_username_allowed = false). oidc-usermodel-client-role-mapper stays enabled during controller rollout until all
+  # MCP clients switch onto oidc-group-membership-mapper, after which a follow-up narrows this attribute to four types.
+  # The provider sends and reads back only the attribute keys named here.
   attributes = {
     allowedProtocolMapperTypesForClientAdministrators = "oidc-audience-mapper,oidc-group-membership-mapper,oidc-hardcoded-claim-mapper,oidc-usermodel-client-role-mapper,oidc-usermodel-property-mapper"
   }
@@ -330,12 +325,19 @@ resource "keycloak_realm" "realm" {
       condition     = !var.abbau
       error_message = "abbau=true is allowed only on throw-away teardown (destroy), never on apply."
     }
+    precondition {
+      condition     = module.fgap.valid
+      error_message = "FGAP v2 group and role invariants failed: ${join("; ", module.fgap.findings)}"
+    }
   }
 }
 
-# The group tree of spec.identity.groupScheme for the listed and declared Streams: this root is its one writer (the layer's
-# SPEC 5.7). Memberships belong to a realm admin; the controller's scope reaches no group. A Stream's groups go, with their
-# members, only once it is off spec.identity.streams and its namespace is gone (README, "Removing a Stream's groups").
+# The base group tree of spec.identity.groupScheme (/<factory>, /<factory>/<stream>, and platform leaves admin, gitops,
+# lead) for the listed and declared Streams: this root owns these base groups (the layer's SPEC 5.7), while the
+# controller additively creates non-platform enterprise role leaf groups strictly under /<factory>/<stream> via the
+# FGAP v2 permissions below. Memberships belong to a realm admin; the controller holds zero membership or user roles.
+# A Stream's base groups go, with their members, only once it is off spec.identity.streams and its namespace is gone
+# (README, "Removing a Stream's groups").
 resource "keycloak_group" "ebene1" {
   for_each = local.ebene1
   realm_id = keycloak_realm.realm.id
@@ -405,9 +407,9 @@ resource "keycloak_openid_client" "controller" {
 # 26.8.2 refuses an admin REST call without it. It is shared, and its role mappings decide whose tokens carry it: a scope
 # with role mappings stays out of the token of a user who holds none of the mapped roles. manage-clients and
 # manage-identity-providers let it into the controller's token (asked for with this scope; a token of the same client
-# without it, as the Git service receives one, carries neither role). query-groups lets it into the admin console token
-# of a Stream's lead, the only holder of that role, so the lead's read of its Stream's groups reaches the permissions
-# below (SPEC 4.7). A mapping grants no role.
+# without it, as the Git service receives one, carries neither role). When Streams exist, query-groups is mapped onto
+# kc-admin-api (admin_api_lead below) and assigned both to each Stream's lead group and to the controller's service
+# account so admin REST group calls reach the FGAP v2 permissions below (SPEC 4.7). A mapping grants no role.
 data "keycloak_openid_client_scope" "admin_api" {
   realm_id = keycloak_realm.realm.id
   name     = "kc-admin-api"
@@ -419,7 +421,7 @@ data "keycloak_openid_client" "realm_management" {
 }
 
 data "keycloak_role" "admin_api" {
-  for_each  = toset(["manage-clients", "manage-identity-providers"])
+  for_each  = module.fgap.controller_base_roles
   realm_id  = keycloak_realm.realm.id
   client_id = data.keycloak_openid_client.realm_management.id
   name      = each.key
@@ -433,11 +435,15 @@ resource "keycloak_generic_role_mapper" "admin_api" {
 }
 
 resource "keycloak_openid_client_service_account_role" "controller" {
-  for_each                = data.keycloak_role.admin_api
+  # Values resolve through the role data sources so OpenTofu verifies every role exists in realm-management before binding it.
+  for_each = {
+    for role in module.fgap.controller_roles :
+    role => (role == "query-groups" ? data.keycloak_role.query_groups[0].name : data.keycloak_role.admin_api[role].name)
+  }
   realm_id                = keycloak_realm.realm.id
   service_account_user_id = keycloak_openid_client.controller.service_account_user_id
   client_id               = data.keycloak_openid_client.realm_management.id
-  role                    = each.key
+  role                    = each.value
 }
 
 # Exhaustive: the realm's other optional scopes leave the client.
@@ -454,10 +460,17 @@ resource "keycloak_openid_client_default_scopes" "controller" {
   default_scopes = ["basic", "roles"]
 }
 
-# Per-Stream lead-group read-only permissions (Keycloak 26.8.2 FGAP v2, SPEC 4.7, Issue #59).
-# Nobody except the installation's identity admin can create groups (comma-free group path invariant for oauth2-proxy);
-# each Stream's lead group receives strictly query-groups plus FGAP v2 view + view-members on its own Stream groups only,
-# never manage/manage-members/view-users/query-users, and view-only (never view-members) on the shared factory parent.
+# Per-Stream lead-group read-only permissions and controller ebene2 group permissions (Keycloak 26.8.2 FGAP v2,
+# SPEC 4.7, Issue #59). Each Stream's lead group receives strictly query-groups plus FGAP v2 view + view-members on its
+# own Stream group (ebene2) and platform leaf groups (admin, gitops, lead), and view-only on the shared factory parent
+# (ebene1), never manage or any user/member-management scope. The controller service account receives strictly
+# query-groups plus FGAP v2 view on ebene1 and view + manage strictly on ebene2: Keycloak 26.8.2 FGAP v2 never cascades
+# manage on ebene2 to /forgejo, ebene1, platform leaves (admin/gitops/lead), /members, or /users, and GroupResource.addChild
+# enforces requireManage(child) on move-by-id (blocking moving /forgejo or platform leaves). Residual scope: Keycloak 26.8.2
+# has no finer create-child scope beneath manage, so manage on ebene2 also authorizes PUT/DELETE on ebene2 itself (where
+# DELETE would also remove its platform leaves and memberships) and reparenting one ebene2 under another ebene2
+# (GroupResource.java at tag 26.8.2); additive create-only behavior and comma-free RFC 1123 leaf names are enforced by
+# workspace-controller as a trusted host component.
 data "keycloak_role" "query_groups" {
   count     = length(local.streams) > 0 ? 1 : 0
   realm_id  = keycloak_realm.realm.id
@@ -482,6 +495,16 @@ resource "keycloak_generic_role_mapper" "admin_api_lead" {
   role_id         = data.keycloak_role.query_groups[0].id
 }
 
+resource "keycloak_openid_client_user_policy" "controller_sa" {
+  count              = length(local.streams) > 0 ? 1 : 0
+  realm_id           = keycloak_realm.realm.id
+  resource_server_id = data.keycloak_saml_client.admin_permissions[0].id
+  name               = module.fgap.controller_sa_policy_name
+  logic              = "POSITIVE"
+  decision_strategy  = "UNANIMOUS"
+  users              = [keycloak_openid_client.controller.service_account_user_id]
+}
+
 resource "keycloak_group_roles" "stream_lead" {
   for_each   = local.streams
   realm_id   = keycloak_realm.realm.id
@@ -494,7 +517,7 @@ resource "keycloak_openid_client_group_policy" "stream_lead" {
   for_each           = local.streams
   realm_id           = keycloak_realm.realm.id
   resource_server_id = data.keycloak_saml_client.admin_permissions[0].id
-  name               = "stream-lead-${each.key}"
+  name               = module.fgap.stream_lead_policy_names[each.key]
   logic              = "POSITIVE"
   decision_strategy  = "UNANIMOUS"
 
@@ -505,28 +528,81 @@ resource "keycloak_openid_client_group_policy" "stream_lead" {
   }
 }
 
+# Combines a Stream's lead group policy with the controller service account policy via AFFIRMATIVE so one UNANIMOUS
+# FGAP v2 view permission can serve both principals on /<factory>/<stream> without colliding on (ebene2, view).
+resource "keycloak_openid_client_aggregate_policy" "stream_ebene2_view" {
+  for_each           = local.streams
+  realm_id           = keycloak_realm.realm.id
+  resource_server_id = data.keycloak_saml_client.admin_permissions[0].id
+  name               = module.fgap.stream_ebene2_view_agg_policy_names[each.key]
+  logic              = "POSITIVE"
+  decision_strategy  = "AFFIRMATIVE"
+  policies = [
+    keycloak_openid_client_group_policy.stream_lead[each.key].id,
+    keycloak_openid_client_user_policy.controller_sa[0].id,
+  ]
+}
+
+# Stream-lead-only read access to platform leaf groups (admin, gitops, lead). Narrowed in place off ebene2 so
+# standing installations update without destroy and keep controller_sa excluded from all platform leaves.
+# Depends on the aggregate policy first so a rejected aggregate fails before Stream leads lose ebene2 access.
 resource "keycloak_group_admin_permissions" "stream_lead" {
   for_each          = local.streams
   realm_id          = keycloak_realm.realm.id
-  name              = "stream-lead-read-${each.key}"
-  decision_strategy = "UNANIMOUS"
-  scopes            = ["view", "view-members"]
+  name              = module.fgap.permissions["stream_lead:${each.key}"].name
+  decision_strategy = module.fgap.permissions["stream_lead:${each.key}"].decision_strategy
+  scopes            = module.fgap.permissions["stream_lead:${each.key}"].scopes
   policies          = [keycloak_openid_client_group_policy.stream_lead[each.key].id]
-  group_ids = concat(
-    [keycloak_group.ebene2[local.stream_ebene2_path[each.key]].id],
-    [for p in local.stream_leaf_paths[each.key] : keycloak_group.blatt[p].id],
-  )
+  group_ids         = [for p in module.fgap.permissions["stream_lead:${each.key}"].group_paths : keycloak_group.blatt[p].id]
+  depends_on        = [keycloak_openid_client_aggregate_policy.stream_ebene2_view]
 }
 
-# One view-only permission per factory root: each lead can traverse /<factory> in Keycloak's Groups console without
-# seeing /<factory>/members or a sibling Stream. Keycloak 26.8.2 allows one permission per group and scope (a second is
-# refused with 409 "Duplicate resource error") and only the decision strategy UNANIMOUS for admin permissions, so the
-# permission takes one policy that names every Stream's lead group.
+# Shared view permission on /<factory>/<stream> (ebene2) for that Stream's lead group OR workspace-controller.
+resource "keycloak_group_admin_permissions" "stream_ebene2_view" {
+  for_each          = local.streams
+  realm_id          = keycloak_realm.realm.id
+  name              = module.fgap.permissions["stream_ebene2_view:${each.key}"].name
+  decision_strategy = module.fgap.permissions["stream_ebene2_view:${each.key}"].decision_strategy
+  scopes            = module.fgap.permissions["stream_ebene2_view:${each.key}"].scopes
+  policies          = [keycloak_openid_client_aggregate_policy.stream_ebene2_view[each.key].id]
+  group_ids         = [for p in module.fgap.permissions["stream_ebene2_view:${each.key}"].group_paths : keycloak_group.ebene2[p].id]
+  # Narrow stream_lead off ebene2 first on standing installations so Keycloak 26.8.2 never returns 409 Duplicate resource error.
+  depends_on = [keycloak_group_admin_permissions.stream_lead]
+}
+
+# Stream-lead-only view-members permission on /<factory>/<stream> (ebene2); controller_sa is never granted view-members.
+resource "keycloak_group_admin_permissions" "stream_lead_members" {
+  for_each          = local.streams
+  realm_id          = keycloak_realm.realm.id
+  name              = module.fgap.permissions["stream_lead_members:${each.key}"].name
+  decision_strategy = module.fgap.permissions["stream_lead_members:${each.key}"].decision_strategy
+  scopes            = module.fgap.permissions["stream_lead_members:${each.key}"].scopes
+  policies          = [keycloak_openid_client_group_policy.stream_lead[each.key].id]
+  group_ids         = [for p in module.fgap.permissions["stream_lead_members:${each.key}"].group_paths : keycloak_group.ebene2[p].id]
+  # Narrow stream_lead off ebene2 first on standing installations so Keycloak 26.8.2 never returns 409 Duplicate resource error.
+  depends_on = [keycloak_group_admin_permissions.stream_lead]
+}
+
+# Controller-only manage permission strictly on /<factory>/<stream> (ebene2); see comment above for residual scope.
+resource "keycloak_group_admin_permissions" "stream_controller_manage" {
+  for_each          = local.streams
+  realm_id          = keycloak_realm.realm.id
+  name              = module.fgap.permissions["stream_controller_manage:${each.key}"].name
+  decision_strategy = module.fgap.permissions["stream_controller_manage:${each.key}"].decision_strategy
+  scopes            = module.fgap.permissions["stream_controller_manage:${each.key}"].scopes
+  policies          = [keycloak_openid_client_user_policy.controller_sa[0].id]
+  group_ids         = [for p in module.fgap.permissions["stream_controller_manage:${each.key}"].group_paths : keycloak_group.ebene2[p].id]
+}
+
+# One view-only permission per factory root: each lead and the controller can traverse /<factory> without seeing
+# /<factory>/members, managing /<factory>, or accessing a sibling Stream or /forgejo. Keycloak 26.8.2 allows one
+# permission per group and scope (a second is refused with 409 "Duplicate resource error") and requires UNANIMOUS on
+# admin permissions, so factory_leads and controller_sa are combined through an AFFIRMATIVE aggregate policy.
 resource "keycloak_openid_client_group_policy" "factory_leads" {
-  for_each           = toset(distinct(values(local.stream_ebene1_path)))
+  for_each           = module.fgap.factory_roots
   realm_id           = keycloak_realm.realm.id
   resource_server_id = data.keycloak_saml_client.admin_permissions[0].id
-  name               = "factory-leads-${each.key}"
+  name               = module.fgap.factory_leads_policy_names[each.key]
   logic              = "POSITIVE"
   decision_strategy  = "UNANIMOUS"
 
@@ -541,14 +617,27 @@ resource "keycloak_openid_client_group_policy" "factory_leads" {
   }
 }
 
+resource "keycloak_openid_client_aggregate_policy" "factory_view" {
+  for_each           = module.fgap.factory_roots
+  realm_id           = keycloak_realm.realm.id
+  resource_server_id = data.keycloak_saml_client.admin_permissions[0].id
+  name               = module.fgap.factory_view_agg_policy_names[each.key]
+  logic              = "POSITIVE"
+  decision_strategy  = "AFFIRMATIVE"
+  policies = [
+    keycloak_openid_client_group_policy.factory_leads[each.key].id,
+    keycloak_openid_client_user_policy.controller_sa[0].id,
+  ]
+}
+
 resource "keycloak_group_admin_permissions" "factory_view" {
-  for_each          = toset(distinct(values(local.stream_ebene1_path)))
+  for_each          = module.fgap.factory_roots
   realm_id          = keycloak_realm.realm.id
-  name              = "factory-view-${each.key}"
-  decision_strategy = "UNANIMOUS"
-  scopes            = ["view"]
-  policies          = [keycloak_openid_client_group_policy.factory_leads[each.key].id]
-  group_ids         = [keycloak_group.ebene1[each.key].id]
+  name              = module.fgap.permissions["factory_view:${each.key}"].name
+  decision_strategy = module.fgap.permissions["factory_view:${each.key}"].decision_strategy
+  scopes            = module.fgap.permissions["factory_view:${each.key}"].scopes
+  policies          = [keycloak_openid_client_aggregate_policy.factory_view[each.key].id]
+  group_ids         = [for p in module.fgap.permissions["factory_view:${each.key}"].group_paths : keycloak_group.ebene1[p].id]
 }
 
 # Optional self-service Stream connect page confidential OIDC client (SPEC 4.7, Issue #59).
