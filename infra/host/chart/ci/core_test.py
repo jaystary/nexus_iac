@@ -4979,6 +4979,289 @@ class CoreHostChartTest(unittest.TestCase):
                 self.assertNotEqual(res.returncode, 0, f"expected template refusal for {label}")
                 self.assertIn(want_err, res.stdout + res.stderr, label)
 
+    def test_normen_0151_prover_tools_amd64_and_hold4_callbacks(self):
+        """Host chart 0.1.51: proverTools PVC + tainted amd64 NodePool + prover.dry_run + allowedHold4CallbackSpiffeIds + least-privilege peers."""
+        base_cfg = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        base_cfg["spec"]["typ"] = "bau"
+        base_cfg["spec"].setdefault("eintritt", {})["appDomain"] = "apps.nordwind.example"
+        base_cfg["spec"]["core"]["allowStagingSyntheticKeys"] = True
+        base_cfg["spec"]["core"]["adapterChart"] = {"version": "0.2.0-08f6784", "digest": "sha256:" + "5" * 64}
+        base_cfg["spec"]["core"]["adapters"] = [{"name": "bestand", "port": 8443}]
+        base_cfg["spec"]["core"]["schedulerChart"] = {"version": "0.1.0-08f6784", "digest": "sha256:" + "6" * 64}
+        base_cfg["spec"]["core"]["schedulers"] = [
+            {"name": "ticker", "lifecycle": "active", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
+            {"name": "paused", "lifecycle": "disabled", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
+        ]
+        base_cfg["spec"]["core"]["pgbouncer"] = {
+            "enabled": True,
+            "replicas": 1,
+            "defaultPoolSize": 6,
+            "minPoolSize": 0,
+            "reservePoolSize": 2,
+            "maxDbConnections": 12,
+            "maxClientConn": 100,
+        }
+        base_cfg["spec"]["core"]["ruleStore"] = {
+            "ready": True,
+            "image": {"tag": "0.1.0-445c431", "digest": "sha256:" + "a" * 64},
+        }
+        base_cfg["rueck"]["pgbouncerRuleStoreCa"] = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+        base_cfg["rueck"]["zentraleCa"] = "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n"
+        base_cfg["spec"]["components"] = {
+            "normen": {
+                "ready": True,
+                "chart": {"version": "0.1.0-b3e066f", "digest": "sha256:" + "b" * 64},
+                "images": {
+                    "api": {"tag": "0.1.0-b3e066f", "digest": "sha256:" + "c" * 64},
+                    "intake": {"tag": "0.1.0-b3e066f", "digest": "sha256:" + "d" * 64},
+                },
+                "stream": "alpha",
+                "werkbankNamespace": "default",
+                "replicas": 1,
+                "seed": {
+                    "enabled": True,
+                    "demoEntities": True,
+                    "allowLocalWitness": True,
+                    "corpusPvc": "normen-corpus-pvc",
+                },
+                "intake": {"enabled": True, "maxRequestBytes": 52428800, "corpusPvc": "normen-intake-corpus-pvc"},
+                "governance": {
+                    "enabled": True,
+                    "statePvc": "normen-governance-state-pvc",
+                    "corpusPvc": "normen-gov-corpus-pvc",
+                    "apiMemoryLimit": "1Gi",
+                    "forgejo": {"enabled": True},
+                },
+            }
+        }
+        td = "nordwind.example.org"
+        with tempfile.TemporaryDirectory(prefix="normen-0151-") as tmp:
+            # 1. Baseline omitted: zero drift (no NodePool, no kernel egress NP, no prover.dry_run, system-ondemand selector).
+            omitted_f = pathlib.Path(tmp) / "omitted.yaml"
+            omitted_f.write_text(yaml.safe_dump(base_cfg), encoding="utf-8")
+            o_idx = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, str(omitted_f)))
+            self.assertNotIn(("NodePool", None, "normen-prover-amd64"), o_idx)
+            self.assertNotIn(("NetworkPolicy", "core", "allow-kernel-to-normen-api"), o_idx)
+            o_vo = o_idx[("Application", "argocd", "normen")]["spec"]["source"]["helm"]["valuesObject"]
+            self.assertEqual(o_vo["api"]["nodeSelector"], {"eks.amazonaws.com/nodegroup": "system-ondemand"})
+            self.assertNotIn("tolerations", o_vo["api"])
+            self.assertEqual(o_vo["api"]["resources"]["requests"]["cpu"], "100m")
+            self.assertEqual(o_vo["api"]["resources"]["limits"]["cpu"], "500m")
+            self.assertNotIn("proverTools", o_vo["governance"])
+            self.assertNotIn("allowedHold4CallbackSpiffeIds", o_vo["governance"])
+            self.assertEqual(len(o_vo["networkPolicy"]["allowedIngressPeers"]), 1)
+
+            # 2. Wired proverTools (defaults) + all 4 Hold-4 callback SPIFFE identity forms.
+            wired = copy.deepcopy(base_cfg)
+            wired["spec"]["components"]["normen"]["governance"]["proverTools"] = {"pvcName": "normen-prover-tools-pvc"}
+            wired["spec"]["components"]["normen"]["governance"]["allowedHold4CallbackSpiffeIds"] = [
+                f"spiffe://{td}/core/kernel",
+                f"spiffe://{td}/adapter/bestand",
+                f"spiffe://{td}/scheduler/ticker",
+                f"spiffe://{td}/ns/hold4-cb/sa/confirm-service",
+            ]
+            wf = pathlib.Path(tmp) / "wired.yaml"
+            wf.write_text(yaml.safe_dump(wired), encoding="utf-8")
+            w_idx = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, str(wf)))
+
+            # 2a. prover.dry_run advertised in ConfigMap/rule-store/normen-werkbank-module.
+            w_mod = yaml.safe_load(w_idx[("ConfigMap", "rule-store", "normen-werkbank-module")]["data"]["werkbank-values-snippet.yaml"])["modules"][0]
+            self.assertIn("prover.dry_run", w_mod["capabilities"])
+            self.assertEqual(
+                w_mod["capabilities"],
+                ["catalog.read", "lens.read", "horizon.read", "runs.read", "holds.sign", "prover.dry_run", "intake.write"],
+            )
+
+            # 2b. Application/normen valuesObject wires proverTools, amd64 nodeSelector/tolerations, raised CPU headroom, and Hold-4 callbacks + peers.
+            w_vo = w_idx[("Application", "argocd", "normen")]["spec"]["source"]["helm"]["valuesObject"]
+            self.assertEqual(w_vo["api"]["resources"]["requests"]["cpu"], "250m")
+            self.assertEqual(w_vo["api"]["resources"]["limits"]["cpu"], "2")
+            self.assertEqual(
+                w_vo["governance"]["proverTools"],
+                {
+                    "kernelDir": "/opt/nexus-tools/kernel",
+                    "solverDir": "/opt/nexus-tools/solvers",
+                    "mountPath": "/opt/nexus-tools",
+                    "volume": {"persistentVolumeClaim": {"claimName": "normen-prover-tools-pvc", "readOnly": True}},
+                },
+            )
+            self.assertEqual(
+                w_vo["api"]["nodeSelector"],
+                {"karpenter.sh/nodepool": "normen-prover-amd64", "kubernetes.io/arch": "amd64"},
+            )
+            self.assertEqual(
+                w_vo["api"]["tolerations"],
+                [{"key": "fabrik.example.org/normen-prover", "operator": "Equal", "value": "true", "effect": "NoSchedule"}],
+            )
+            self.assertEqual(
+                w_vo["governance"]["allowedHold4CallbackSpiffeIds"],
+                wired["spec"]["components"]["normen"]["governance"]["allowedHold4CallbackSpiffeIds"],
+            )
+            peers = w_vo["networkPolicy"]["allowedIngressPeers"]
+            # 1 Stream + 4 distinct derived peers (kernel, adapter, scheduler, dedicated callback ns)
+            self.assertEqual(len(peers), 5)
+            self.assertEqual(
+                peers[1],
+                {
+                    "namespaceLabels": {"kubernetes.io/metadata.name": "core"},
+                    "podLabels": {"app.kubernetes.io/component": "node", "app.kubernetes.io/name": "nexus-kernel"},
+                },
+            )
+            self.assertEqual(peers[2]["namespaceLabels"]["kubernetes.io/metadata.name"], "adapter-bestand")
+            self.assertEqual(peers[2]["podLabels"]["app.kubernetes.io/name"], "binding-adapter")
+            self.assertEqual(peers[2]["podLabels"]["app.kubernetes.io/instance"], "bestand")
+            self.assertEqual(peers[3]["namespaceLabels"]["kubernetes.io/metadata.name"], "scheduler-ticker")
+            self.assertEqual(peers[3]["podLabels"]["app.kubernetes.io/name"], "scheduler")
+            self.assertEqual(peers[3]["podLabels"]["app.kubernetes.io/instance"], "ticker")
+            self.assertEqual(
+                peers[4],
+                {
+                    "namespaceLabels": {"kubernetes.io/metadata.name": "hold4-cb"},
+                    "podLabels": {"app.kubernetes.io/name": "confirm-service"},
+                },
+            )
+
+            # 2c. Dedicated tainted amd64 Karpenter NodePool rendered cleanly without Stream pool label.
+            np_amd64 = w_idx[("NodePool", None, "normen-prover-amd64")]
+            self.assertEqual(np_amd64["metadata"]["annotations"]["argocd.argoproj.io/sync-options"], "Prune=true")
+            self.assertEqual(np_amd64["spec"]["limits"], {"cpu": "4", "memory": "16Gi"})
+            self.assertEqual(np_amd64["spec"]["template"]["spec"]["nodeClassRef"]["name"], "default")
+            self.assertNotIn("metadata", np_amd64["spec"]["template"])
+            self.assertEqual(
+                np_amd64["spec"]["template"]["spec"]["taints"],
+                [{"key": "fabrik.example.org/normen-prover", "value": "true", "effect": "NoSchedule"}],
+            )
+            self.assertEqual(
+                np_amd64["spec"]["template"]["spec"]["startupTaints"],
+                [{"key": "node.cilium.io/agent-not-ready", "value": "true", "effect": "NoSchedule"}],
+            )
+            reqs = {r["key"]: r["values"] for r in np_amd64["spec"]["template"]["spec"]["requirements"]}
+            self.assertEqual(reqs["kubernetes.io/arch"], ["amd64"])
+            self.assertEqual(reqs["karpenter.k8s.aws/instance-family"], ["t3", "m6i"])
+            self.assertEqual(reqs["karpenter.k8s.aws/instance-size"], ["large", "xlarge"])
+
+            # 2d. Core kernel egress NetworkPolicy rendered strictly to rule-store/normen-api:8443.
+            k_np = w_idx[("NetworkPolicy", "core", "allow-kernel-to-normen-api")]
+            self.assertEqual(k_np["metadata"]["annotations"]["argocd.argoproj.io/sync-options"], "Prune=true")
+            self.assertEqual(k_np["spec"]["policyTypes"], ["Egress"])
+            self.assertEqual(
+                k_np["spec"]["podSelector"]["matchLabels"],
+                {"app.kubernetes.io/name": "nexus-kernel", "app.kubernetes.io/component": "node"},
+            )
+            self.assertEqual(k_np["spec"]["egress"][0]["ports"], [{"protocol": "TCP", "port": 8443}])
+
+            # 2e. Asleep (spec.betrieb: schlaf) prunes NodePool/normen-prover-amd64 cleanly.
+            asleep = copy.deepcopy(wired)
+            asleep["spec"]["betrieb"] = "schlaf"
+            af = pathlib.Path(tmp) / "asleep.yaml"
+            af.write_text(yaml.safe_dump(asleep), encoding="utf-8")
+            a_idx = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, str(af)))
+            self.assertNotIn(("NodePool", None, "normen-prover-amd64"), a_idx)
+
+            # 2f. Non-kernel Hold-4 callback omits NetworkPolicy/core/allow-kernel-to-normen-api; custom proverTools paths forward cleanly.
+            non_k = copy.deepcopy(wired)
+            non_k["spec"]["components"]["normen"]["governance"]["proverTools"] = {
+                "pvcName": "normen-prover-tools-pvc",
+                "mountPath": "/opt/prover-bin",
+                "kernelDir": "/opt/prover-bin/k",
+                "solverDir": "/opt/prover-bin/s",
+            }
+            non_k["spec"]["components"]["normen"]["governance"]["allowedHold4CallbackSpiffeIds"] = [
+                f"spiffe://{td}/ns/hold4-cb/sa/confirm-service",
+            ]
+            nkf = pathlib.Path(tmp) / "non-k.yaml"
+            nkf.write_text(yaml.safe_dump(non_k), encoding="utf-8")
+            nk_idx = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, str(nkf)))
+            self.assertNotIn(("NetworkPolicy", "core", "allow-kernel-to-normen-api"), nk_idx)
+            nk_vo = nk_idx[("Application", "argocd", "normen")]["spec"]["source"]["helm"]["valuesObject"]
+            self.assertEqual(nk_vo["governance"]["proverTools"]["mountPath"], "/opt/prover-bin")
+            self.assertEqual(nk_vo["governance"]["proverTools"]["kernelDir"], "/opt/prover-bin/k")
+            self.assertEqual(nk_vo["governance"]["proverTools"]["solverDir"], "/opt/prover-bin/s")
+            self.assertEqual(len(nk_vo["networkPolicy"]["allowedIngressPeers"]), 2)
+
+            # 2g. Governance disabled with dormant proverTools/allowedHold4CallbackSpiffeIds emits zero governance/amd64/callback resources across bau, exp, and prod.
+            for tier in ("bau", "exp", "prod"):
+                dormant = copy.deepcopy(wired)
+                dormant["spec"]["typ"] = tier
+                dormant["spec"]["core"]["allowStagingSyntheticKeys"] = False
+                dormant["spec"]["components"]["normen"]["replicas"] = 2 if tier == "prod" else 1
+                dormant["spec"]["components"]["normen"]["seed"]["demoEntities"] = False
+                dormant["spec"]["components"]["normen"]["seed"]["allowLocalWitness"] = False
+                dormant["spec"]["components"]["normen"]["seed"]["witnessAttestationsConfigMapName"] = "normen-witness-att"
+                dormant["spec"]["components"]["normen"]["intake"]["enabled"] = False
+                dormant["spec"]["components"]["normen"]["governance"]["enabled"] = False
+                df = pathlib.Path(tmp) / f"dormant-{tier}.yaml"
+                df.write_text(yaml.safe_dump(dormant), encoding="utf-8")
+                d_idx = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, str(df)))
+                self.assertNotIn(("NodePool", None, "normen-prover-amd64"), d_idx, tier)
+                self.assertNotIn(("NetworkPolicy", "core", "allow-kernel-to-normen-api"), d_idx, tier)
+                d_vo = d_idx[("Application", "argocd", "normen")]["spec"]["source"]["helm"]["valuesObject"]
+                self.assertEqual(d_vo["api"]["nodeSelector"], {"eks.amazonaws.com/nodegroup": "system-ondemand"}, tier)
+                self.assertNotIn("tolerations", d_vo["api"], tier)
+                self.assertNotIn("resources", d_vo["api"], tier)
+                self.assertNotIn("governance", d_vo, tier)
+                self.assertEqual(len(d_vo["networkPolicy"]["allowedIngressPeers"]), 1, tier)
+                d_mod = yaml.safe_load(d_idx[("ConfigMap", "rule-store", "normen-werkbank-module")]["data"]["werkbank-values-snippet.yaml"])["modules"][0]
+                self.assertNotIn("prover.dry_run", d_mod["capabilities"], tier)
+
+            # 3. Negative schema + --skip-schema-validation template refusals for 0.1.51 wires.
+            for neg_label, mutate, want_err, schema_err in (
+                ("pt-null", lambda c: c["spec"]["components"]["normen"]["governance"].update(proverTools=None), "proverTools must be a mapping", "proverTools"),
+                ("pt-empty", lambda c: c["spec"]["components"]["normen"]["governance"].update(proverTools={}), "proverTools.pvcName", "proverTools"),
+                ("pt-unknown-key", lambda c: c["spec"]["components"]["normen"]["governance"]["proverTools"].update(extra="x"), "unsupported key", "proverTools"),
+                ("pt-pvc-collides-state", lambda c: c["spec"]["components"]["normen"]["governance"]["proverTools"].update(pvcName="normen-governance-state-pvc"), "proverTools.pvcName", None),
+                ("pt-pvc-collides-gov-corpus", lambda c: c["spec"]["components"]["normen"]["governance"]["proverTools"].update(pvcName="normen-gov-corpus-pvc"), "proverTools.pvcName", None),
+                ("pt-mount-shadow-app", lambda c: c["spec"]["components"]["normen"]["governance"]["proverTools"].update(mountPath="/opt/nexus-normen"), "does not shadow", "mountPath"),
+                ("pt-mount-shadow-corpus", lambda c: c["spec"]["components"]["normen"]["governance"]["proverTools"].update(mountPath="/opt/normen-corpus"), "does not shadow", "mountPath"),
+                ("pt-mount-outside-opt", lambda c: c["spec"]["components"]["normen"]["governance"]["proverTools"].update(mountPath="/usr/local/tools"), "under /opt", "mountPath"),
+                ("pt-kernel-outside-mount", lambda c: c["spec"]["components"]["normen"]["governance"]["proverTools"].update(kernelDir="/opt/nexus-kernel/bin"), "inside mountPath", None),
+                ("pt-kernel-prefix-spoof", lambda c: c["spec"]["components"]["normen"]["governance"]["proverTools"].update(kernelDir="/opt/nexus-tools-evil/kernel"), "inside mountPath", None),
+                ("pt-solver-outside-mount", lambda c: c["spec"]["components"]["normen"]["governance"]["proverTools"].update(solverDir="/opt/nexus-solvers/bin"), "inside mountPath", None),
+                ("h4-empty", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[]), "1..8", "allowedHold4CallbackSpiffeIds"),
+                ("h4-null", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=None), "non-empty list", "allowedHold4CallbackSpiffeIds"),
+                ("h4-duplicate", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/core/kernel", f"spiffe://{td}/core/kernel"]), "duplicate", "allowedHold4CallbackSpiffeIds"),
+                ("h4-foreign-td", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=["spiffe://other.example/core/kernel"]), "trustDomain", None),
+                ("h4-spoof-td", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}.evil/core/kernel"]), "trustDomain", None),
+                ("h4-wildcard", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/ns/*/sa/*"]), "invalid SPIFFE path", "allowedHold4CallbackSpiffeIds"),
+                ("h4-stream-self", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/stream/alpha"]), "Stream SPIFFE identity", "allowedHold4CallbackSpiffeIds"),
+                ("h4-ns-same-stream", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/ns/stream-alpha/sa/hold4-confirm"]), "must not target Stream namespace", "allowedHold4CallbackSpiffeIds"),
+                ("h4-ns-cross-stream", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/ns/stream-beta/sa/confirm"]), "must not target Stream namespace", "allowedHold4CallbackSpiffeIds"),
+                ("h4-caller-overlap", lambda c: c["spec"]["components"]["normen"].update(extraCallerSpiffePaths=["ns/hold4-cb/sa/confirm-service"]), "strictly disjoint", None),
+                ("h4-reserved-core", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/ns/core/sa/nexus-kernel-node"]), "reserved host namespace", "allowedHold4CallbackSpiffeIds"),
+                ("h4-reserved-rule-store-api", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/ns/rule-store/sa/normen-api"]), "reserved host namespace", "allowedHold4CallbackSpiffeIds"),
+                ("h4-reserved-rule-store-other", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/ns/rule-store/sa/other"]), "reserved host namespace", "allowedHold4CallbackSpiffeIds"),
+                ("h4-reserved-kube-system", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/ns/kube-system/sa/coredns"]), "reserved host namespace", "allowedHold4CallbackSpiffeIds"),
+                ("h4-reserved-argocd", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/ns/argocd/sa/argocd-server"]), "reserved host namespace", "allowedHold4CallbackSpiffeIds"),
+                ("h4-reserved-kosten", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/ns/kosten/sa/ledger"]), "reserved host namespace", "allowedHold4CallbackSpiffeIds"),
+                ("h4-reserved-ctrl-ns", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/ns/ws-ctrl/sa/ctrl"]), "reserved host namespace", None),
+                ("h4-undeclared-adapter", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/adapter/ghost"]), "undeclared adapter", None),
+                ("h4-ns-adapter-refused", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/ns/adapter-bestand/sa/binding-adapter"]), "must use adapter/<name>", "allowedHold4CallbackSpiffeIds"),
+                ("h4-disabled-scheduler", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/scheduler/paused"]), "undeclared or disabled scheduler", None),
+                ("h4-ns-scheduler-refused", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/ns/scheduler-ticker/sa/scheduler"]), "must use scheduler/<name>", "allowedHold4CallbackSpiffeIds"),
+                ("h4-arbitrary-path", lambda c: c["spec"]["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{td}/entry/gateway"]), "must name spec.core.kernelPath", None),
+            ):
+                bad = copy.deepcopy(wired)
+                mutate(bad)
+                bf = pathlib.Path(tmp) / f"bad-0151-{neg_label}.yaml"
+                bf.write_text(yaml.safe_dump(bad), encoding="utf-8")
+                if schema_err is not None:
+                    s_proc = subprocess.run(
+                        [helm_bin(), "template", "t", "--namespace", "argocd",
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(s_proc.returncode, 0, f"expected schema refusal for {neg_label}")
+                    s_out = s_proc.stdout + s_proc.stderr
+                    self.assertIn("normen", s_out, neg_label)
+                    self.assertIn(schema_err, s_out, neg_label)
+                t_proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(t_proc.returncode, 0, f"expected template refusal for {neg_label}")
+                self.assertIn(want_err, t_proc.stdout + t_proc.stderr, neg_label)
+
 
 if __name__ == "__main__":
     unittest.main()

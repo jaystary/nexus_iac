@@ -4008,6 +4008,96 @@ class HarborExample(unittest.TestCase):
                 fs = findings(fn)
                 self.assertTrue(any(want_semantic in f for f in fs), f"{label}: missing {want_semantic!r} in {fs}")
 
+        # Host chart 0.1.51 Part B proverTools & allowedHold4CallbackSpiffeIds positive and fail-closed negative tests.
+        def valid_bau_0151(spec):
+            valid_bau_part_b(spec)
+            spec["core"]["adapterChart"] = {"version": "0.2.0-08f6784", "digest": "sha256:" + "5" * 64}
+            spec["core"]["adapters"] = [{"name": "bestand", "port": 8443}]
+            spec["core"]["schedulerChart"] = {"version": "0.1.0-08f6784", "digest": "sha256:" + "6" * 64}
+            spec["core"]["schedulers"] = [
+                {"name": "ticker", "lifecycle": "active", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
+                {"name": "paused", "lifecycle": "disabled", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
+            ]
+            spec["components"]["normen"]["governance"]["proverTools"] = {"pvcName": "normen-prover-tools-pvc"}
+            spec["components"]["normen"]["governance"]["allowedHold4CallbackSpiffeIds"] = [
+                f"spiffe://{spec['trustDomain']}/{spec['core']['kernelPath']}",
+                f"spiffe://{spec['trustDomain']}/adapter/bestand",
+                f"spiffe://{spec['trustDomain']}/scheduler/ticker",
+                f"spiffe://{spec['trustDomain']}/ns/hold4-cb/sa/confirm-service",
+            ]
+        self.assertEqual(findings(valid_bau_0151), [])
+
+        def valid_bau_0151_custom_paths(spec):
+            valid_bau_0151(spec)
+            spec["components"]["normen"]["governance"]["proverTools"] = {
+                "pvcName": "normen-prover-tools-pvc",
+                "mountPath": "/opt/prover-bin",
+                "kernelDir": "/opt/prover-bin/k",
+                "solverDir": "/opt/prover-bin/s",
+            }
+        self.assertEqual(findings(valid_bau_0151_custom_paths), [])
+
+        # Dormant proverTools + allowedHold4CallbackSpiffeIds with governance.enabled: false pass on prod and exp cleanly.
+        def valid_dormant_on_tier(tier):
+            def _fn(spec):
+                valid_bau_0151(spec)
+                spec["typ"] = tier
+                spec["core"]["allowStagingSyntheticKeys"] = False
+                spec["components"]["normen"]["replicas"] = 2
+                spec["components"]["normen"]["seed"]["demoEntities"] = False
+                spec["components"]["normen"]["seed"]["allowLocalWitness"] = False
+                spec["components"]["normen"]["seed"]["witnessAttestationsConfigMapName"] = "normen-witness-att"
+                spec["components"]["normen"]["intake"]["enabled"] = False
+                spec["components"]["normen"]["governance"]["enabled"] = False
+                if tier == "prod":
+                    spec["datenbank"]["multiAz"] = True
+            return _fn
+        self.assertEqual(findings(valid_dormant_on_tier("prod")), [])
+        self.assertEqual(findings(valid_dormant_on_tier("exp")), [])
+
+        for label, fn, want_semantic in (
+            ("pt-null", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(proverTools=None)), "proverTools must be a mapping"),
+            ("pt-empty", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(proverTools={})), "proverTools.pvcName"),
+            ("pt-unknown-key", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"]["proverTools"].update(extra="x")), "unsupported key"),
+            ("pt-pvc-collides-state", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"]["proverTools"].update(pvcName="normen-governance-state-pvc")), "proverTools.pvcName"),
+            ("pt-pvc-collides-gov-corpus", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"]["proverTools"].update(pvcName="normen-gov-corpus-pvc")), "proverTools.pvcName"),
+            ("pt-pvc-collides-intake-corpus", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"]["proverTools"].update(pvcName="normen-intake-corpus-pvc")), "proverTools.pvcName"),
+            ("pt-mount-shadow-app", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"]["proverTools"].update(mountPath="/opt/nexus-normen")), "does not shadow /opt/nexus-normen"),
+            ("pt-mount-shadow-corpus", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"]["proverTools"].update(mountPath="/opt/normen-corpus/sub")), "does not shadow /opt/nexus-normen"),
+            ("pt-mount-outside-opt", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"]["proverTools"].update(mountPath="/usr/local/tools")), "clean absolute path under /opt"),
+            ("pt-mount-traversal", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"]["proverTools"].update(mountPath="/opt/nexus-tools/../etc")), "clean absolute path under /opt"),
+            ("pt-kernel-outside-mount", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"]["proverTools"].update(kernelDir="/opt/nexus-kernel/bin")), "inside mountPath"),
+            ("pt-kernel-prefix-spoof", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"]["proverTools"].update(kernelDir="/opt/nexus-tools-evil/kernel")), "inside mountPath"),
+            ("pt-solver-outside-mount", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"]["proverTools"].update(solverDir="/opt/nexus-solvers/bin")), "inside mountPath"),
+            ("pt-solver-traversal", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"]["proverTools"].update(solverDir="/opt/nexus-tools/../solvers")), "inside mountPath"),
+            ("h4-empty", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[])), "non-empty list of 1..8"),
+            ("h4-null", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=None)), "non-empty list of 1..8"),
+            ("h4-duplicate", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/core/kernel", f"spiffe://{s['trustDomain']}/core/kernel"])), "is duplicated"),
+            ("h4-foreign-td", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=["spiffe://other.example/core/kernel"])), "must match spec.trustDomain"),
+            ("h4-spoof-td", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}.evil/core/kernel"])), "must match spec.trustDomain"),
+            ("h4-wildcard", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/ns/*/sa/*"])), "invalid SPIFFE path"),
+            ("h4-stream-self", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/stream/alpha"])), "Stream SPIFFE identity"),
+            ("h4-stream-cross", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/stream/beta"])), "Stream SPIFFE identity"),
+            ("h4-ns-same-stream", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/ns/stream-alpha/sa/hold4-confirm"])), "must not target Stream namespace"),
+            ("h4-ns-cross-stream", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/ns/stream-beta/sa/confirm"])), "must not target Stream namespace"),
+            ("h4-caller-overlap", lambda s: (valid_bau_0151(s), s["components"]["normen"].update(extraCallerSpiffePaths=["ns/hold4-cb/sa/confirm-service"])), "strictly disjoint from general normen-api callers"),
+            ("h4-reserved-core", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/ns/core/sa/nexus-kernel-node"])), "reserved host namespace"),
+            ("h4-reserved-rule-store-api", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/ns/rule-store/sa/normen-api"])), "reserved host namespace"),
+            ("h4-reserved-rule-store-other", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/ns/rule-store/sa/other"])), "reserved host namespace"),
+            ("h4-reserved-kube-system", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/ns/kube-system/sa/coredns"])), "reserved host namespace"),
+            ("h4-reserved-argocd", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/ns/argocd/sa/argocd-server"])), "reserved host namespace"),
+            ("h4-reserved-kosten", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/ns/kosten/sa/ledger"])), "reserved host namespace"),
+            ("h4-reserved-ctrl-ns", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/ns/{s['workspaces']['controller']['namespace']}/sa/ctrl"])), "reserved host namespace"),
+            ("h4-undeclared-adapter", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/adapter/ghost"])), "undeclared adapter"),
+            ("h4-ns-adapter-refused", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/ns/adapter-bestand/sa/binding-adapter"])), "must use adapter/<name>"),
+            ("h4-disabled-scheduler", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/scheduler/paused"])), "undeclared or disabled scheduler"),
+            ("h4-ns-scheduler-refused", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/ns/scheduler-ticker/sa/scheduler"])), "must use scheduler/<name>"),
+            ("h4-arbitrary-path", lambda s: (valid_bau_0151(s), s["components"]["normen"]["governance"].update(allowedHold4CallbackSpiffeIds=[f"spiffe://{s['trustDomain']}/entry/gateway"])), "must name spec.core.kernelPath"),
+        ):
+            with self.subTest(gov0151_neg=label):
+                fs = findings(fn)
+                self.assertTrue(any(want_semantic in f for f in fs), f"{label}: missing {want_semantic!r} in {fs}")
+
 
 class EndWhileAsleep(unittest.TestCase):
     """check.py --ende, the runbook's first teardown check, names the wake while an installation sleeps (docs/SPEC.md 7.1)."""

@@ -1,7 +1,7 @@
 # The one capacity rule of spec.kapazitaet of the account file (docs/SPEC.md 4.1): managed node groups
-# at max_size, the NAT instance, and declared Karpenter pool CPU limits (shared, and sandboxed when it declares limits) are
-# checked as one sum against spec.kapazitaet.vcpuGesamt. Both infra/cell/main.tf and infra/konten/check.py call this module,
-# and kapazitaet.tftest.hcl checks it offline.
+# at max_size, the NAT instance, and declared Karpenter pool CPU limits (shared, sandboxed when it declares limits, and
+# normen-prover-amd64 when governance.proverTools is active) are checked as one sum against spec.kapazitaet.vcpuGesamt.
+# Both infra/cell/main.tf and infra/konten/check.py call this module, and kapazitaet.tftest.hcl checks it offline.
 
 variable "kapazitaet" {
   description = "spec.kapazitaet of the account file."
@@ -22,8 +22,14 @@ variable "rechner" {
 }
 
 variable "pools" {
-  description = "CPU limits of declared Karpenter pools (shared, and sandboxed when it declares limits.cpu), each a positive Kubernetes CPU quantity string."
+  description = "CPU limits of declared Karpenter pools (shared, sandboxed when it declares limits.cpu, and normen-prover-amd64 when governance.proverTools is active), each a positive Kubernetes CPU quantity string."
   type        = map(string)
+  default     = {}
+}
+
+variable "pool_vcpu_je_instanz" {
+  description = "Maximum vCPU per instance allowed by fixed-size Karpenter pools (e.g. normen-prover-amd64 allowing large/xlarge up to 4 vCPU), checked against spec.kapazitaet.vcpuJeInstanz."
+  type        = map(number)
   default     = {}
 }
 
@@ -69,8 +75,16 @@ locals {
   }
   pool_befunde = [
     for name in sort(keys(local.pool_raw)) :
-    "spec.knoten.${name}.limits.cpu (${local.pool_raw[name]}) is not a positive CPU quantity"
+    "Karpenter pool ${name} CPU limit (${local.pool_raw[name]}) is not a positive CPU quantity"
     if local.pool_vcpu[name] == null || local.pool_vcpu[name] <= 0
+  ]
+  pool_instanz_befunde = [
+    for name in sort(keys(var.pool_vcpu_je_instanz)) : (
+      var.pool_vcpu_je_instanz[name] <= 0
+      ? "Karpenter pool ${name} max vCPU per instance (${var.pool_vcpu_je_instanz[name]}) must be positive"
+      : "Karpenter pool ${name} (up to ${var.pool_vcpu_je_instanz[name]} vCPU per instance) exceeds spec.kapazitaet.vcpuJeInstanz (${var.kapazitaet.vcpuJeInstanz})"
+    )
+    if var.pool_vcpu_je_instanz[name] <= 0 || var.pool_vcpu_je_instanz[name] > var.kapazitaet.vcpuJeInstanz
   ]
 
   rechner_vcpu = (
@@ -99,7 +113,7 @@ locals {
     : []
   )
 
-  befunde = concat(local.rechner_befunde, local.instanzen_befunde, local.pool_befunde, local.vcpu_befunde)
+  befunde = concat(local.rechner_befunde, local.instanzen_befunde, local.pool_befunde, local.pool_instanz_befunde, local.vcpu_befunde)
   ergebnis = {
     passt   = length(local.befunde) == 0
     befunde = local.befunde

@@ -345,6 +345,14 @@ data "kubernetes_resources" "normen_governance_state_pvc" {
   field_selector = "metadata.name=${local.spec.components.normen.governance.statePvc}"
 }
 
+data "kubernetes_resources" "normen_governance_prover_tools_pvc" {
+  count          = local.normen_ready && try(local.spec.components.normen.governance.enabled, false) && try(local.spec.components.normen.governance.proverTools.pvcName, null) != null ? 1 : 0
+  api_version    = "v1"
+  kind           = "PersistentVolumeClaim"
+  namespace      = "rule-store"
+  field_selector = "metadata.name=${local.spec.components.normen.governance.proverTools.pvcName}"
+}
+
 data "kubernetes_resources" "normen_ast_trust_cm" {
   count          = local.normen_ready && try(local.spec.components.normen.governance.enabled, false) ? 1 : 0
   api_version    = "v1"
@@ -751,6 +759,10 @@ resource "helm_release" "host" {
     precondition {
       condition     = !(local.normen_ready && try(local.spec.components.normen.governance.enabled, false)) || length(try(data.kubernetes_resources.normen_governance_state_pvc[0].objects, [])) == 1
       error_message = "spec.components.normen.governance.enabled is true, but durable PersistentVolumeClaim rule-store/<statePvc> is missing; stage the governance state PVC first."
+    }
+    precondition {
+      condition     = !(local.normen_ready && try(local.spec.components.normen.governance.enabled, false) && try(local.spec.components.normen.governance.proverTools.pvcName, null) != null) || length(try(data.kubernetes_resources.normen_governance_prover_tools_pvc[0].objects, [])) == 1
+      error_message = "spec.components.normen.governance.proverTools.pvcName is set, but PersistentVolumeClaim rule-store/<pvcName> is missing; stage and populate the read-only proverTools PVC before enabling normen."
     }
     precondition {
       condition     = !(local.normen_ready && try(local.spec.components.normen.governance.enabled, false)) || contains(keys(try(data.kubernetes_resources.normen_ast_trust_cm[0].objects[0].data, {})), "ast-trust-key.json")

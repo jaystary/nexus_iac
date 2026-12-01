@@ -110,7 +110,7 @@ def _find_tofu():
     return None
 
 
-def _eval_kapazitaet(kap, rechner, pools):
+def _eval_kapazitaet(kap, rechner, pools, pool_vcpu_je_instanz=None):
     """Evaluate infra/cell/kapazitaet (the one capacity rule) offline via tofu console and return its findings."""
     tofu = _find_tofu()
     if not tofu:
@@ -118,7 +118,15 @@ def _eval_kapazitaet(kap, rechner, pools):
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = pathlib.Path(tmp)
         vars_file = tmp_path / "vars.tfvars.json"
-        vars_file.write_text(json.dumps({"kapazitaet": kap, "rechner": rechner, "pools": pools}), encoding="utf-8")
+        vars_file.write_text(
+            json.dumps({
+                "kapazitaet": kap,
+                "rechner": rechner,
+                "pools": pools,
+                "pool_vcpu_je_instanz": pool_vcpu_je_instanz or {},
+            }),
+            encoding="utf-8",
+        )
         env = {k: v for k, v in os.environ.items() if not k.startswith(("AWS_", "TF_"))}
         env.update(TF_DATA_DIR=str(tmp_path / "data"), TF_IN_AUTOMATION="1")
         res = subprocess.run(
@@ -199,7 +207,12 @@ def _manifest_compute(inst):
             pools[pool_name] = ""
         else:
             pools[pool_name] = str(raw)
-    return rechner, pools, errors
+    pool_vcpu_je_instanz = {}
+    normen_gov = installationen.dig(inst, "spec", "components", "normen", "governance")
+    if isinstance(normen_gov, dict) and normen_gov.get("enabled") is True and normen_gov.get("proverTools") is not None:
+        pools["normen-prover-amd64"] = "4"
+        pool_vcpu_je_instanz["normen-prover-amd64"] = 4
+    return rechner, pools, pool_vcpu_je_instanz, errors
 
 
 def _is_metal_size(size):
@@ -225,11 +238,14 @@ def capacity_findings(path, doc):
             continue
         if installationen.dig(inst, "spec", "account") != account:
             continue
-        rechner, pools, comp_errors = _manifest_compute(inst)
+        rechner, pools, pool_vcpu_je_instanz, comp_errors = _manifest_compute(inst)
         if comp_errors:
             out += [f"{path.name}: {manifest.name} {err}" for err in comp_errors]
         else:
-            out += [f"{path.name}: {manifest.name} {finding}" for finding in _eval_kapazitaet(kap, rechner, pools)]
+            out += [
+                f"{path.name}: {manifest.name} {finding}"
+                for finding in _eval_kapazitaet(kap, rechner, pools, pool_vcpu_je_instanz)
+            ]
         knoten = installationen.dig(inst, "spec", "knoten")
         if isinstance(knoten, dict) and "sandboxed" in knoten:
             nested, supported, fam_findings = installationen.sandboxed_family_check(

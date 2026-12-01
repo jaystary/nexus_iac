@@ -210,6 +210,62 @@
 {{- if and $govEnabled (not (empty $govStatePvc)) (or (and (not (empty $govCorpusPvc)) (eq $govStatePvc $govCorpusPvc)) (and $intakeEnabled (not (empty $intakeCorpusPvc)) (eq $govStatePvc $intakeCorpusPvc)) (and $seedEnabled (not (empty $corpusPvc)) (eq $govStatePvc $corpusPvc))) }}
 {{- fail (printf "spec.components.normen.governance.statePvc (%q) must be distinct from seed/intake/governance corpusPvc" $govStatePvc) }}
 {{- end }}
+{{- /* Optional Part B Mode-C proverTools read-only PVC & amd64 scheduling (host chart 0.1.51). */ -}}
+{{- $hasProverTools := hasKey $gov "proverTools" }}
+{{- $govProverPvc := "" }}
+{{- $govProverMountPath := "/opt/nexus-tools" }}
+{{- $govProverKernelDir := "" }}
+{{- $govProverSolverDir := "" }}
+{{- if $hasProverTools }}
+{{- if not (kindIs "map" $gov.proverTools) }}
+{{- fail "spec.components.normen.governance.proverTools must be a mapping" }}
+{{- end }}
+{{- $pt := $gov.proverTools }}
+{{- range $k, $_ := $pt }}
+{{- if not (has $k (list "pvcName" "mountPath" "kernelDir" "solverDir")) }}
+{{- fail (printf "spec.components.normen.governance.proverTools contains unsupported key %q" $k) }}
+{{- end }}
+{{- end }}
+{{- if not (and (hasKey $pt "pvcName") (kindIs "string" $pt.pvcName)) }}
+{{- fail "spec.components.normen.governance.proverTools.pvcName must be a valid DNS-1123 PVC name" }}
+{{- end }}
+{{- $govProverPvc = $pt.pvcName }}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $govProverPvc) }}
+{{- fail (printf "spec.components.normen.governance.proverTools.pvcName %q must be a valid DNS-1123 PVC name" $govProverPvc) }}
+{{- end }}
+{{- if hasKey $pt "mountPath" }}
+{{- if not (kindIs "string" $pt.mountPath) }}
+{{- fail "spec.components.normen.governance.proverTools.mountPath must be a string" }}
+{{- end }}
+{{- $govProverMountPath = $pt.mountPath }}
+{{- end }}
+{{- if or (not (regexMatch "^/opt/[A-Za-z0-9._/-]{1,195}$" $govProverMountPath)) (regexMatch "(?:^|/)\\.{1,2}(?:/|$)|//|/$|^/opt/(?:nexus-normen|normen-corpus)(?:/|$)" $govProverMountPath) }}
+{{- fail (printf "spec.components.normen.governance.proverTools.mountPath %q must be a clean absolute path under /opt that does not shadow /opt/nexus-normen or /opt/normen-corpus" $govProverMountPath) }}
+{{- end }}
+{{- $govProverKernelDir = printf "%s/kernel" $govProverMountPath }}
+{{- if hasKey $pt "kernelDir" }}
+{{- if not (kindIs "string" $pt.kernelDir) }}
+{{- fail "spec.components.normen.governance.proverTools.kernelDir must be a string" }}
+{{- end }}
+{{- $govProverKernelDir = $pt.kernelDir }}
+{{- end }}
+{{- if or (not (regexMatch "^/opt/[A-Za-z0-9._/-]{1,250}$" $govProverKernelDir)) (regexMatch "(?:^|/)\\.{1,2}(?:/|$)|//|/$" $govProverKernelDir) (not (or (eq $govProverKernelDir $govProverMountPath) (hasPrefix (printf "%s/" $govProverMountPath) $govProverKernelDir))) }}
+{{- fail (printf "spec.components.normen.governance.proverTools.kernelDir %q must be a clean absolute path inside mountPath %q" $govProverKernelDir $govProverMountPath) }}
+{{- end }}
+{{- $govProverSolverDir = printf "%s/solvers" $govProverMountPath }}
+{{- if hasKey $pt "solverDir" }}
+{{- if not (kindIs "string" $pt.solverDir) }}
+{{- fail "spec.components.normen.governance.proverTools.solverDir must be a string" }}
+{{- end }}
+{{- $govProverSolverDir = $pt.solverDir }}
+{{- end }}
+{{- if or (not (regexMatch "^/opt/[A-Za-z0-9._/-]{1,250}$" $govProverSolverDir)) (regexMatch "(?:^|/)\\.{1,2}(?:/|$)|//|/$" $govProverSolverDir) (not (or (eq $govProverSolverDir $govProverMountPath) (hasPrefix (printf "%s/" $govProverMountPath) $govProverSolverDir))) }}
+{{- fail (printf "spec.components.normen.governance.proverTools.solverDir %q must be a clean absolute path inside mountPath %q" $govProverSolverDir $govProverMountPath) }}
+{{- end }}
+{{- if and $govEnabled (or (and (not (empty $govStatePvc)) (eq $govProverPvc $govStatePvc)) (and (not (empty $govCorpusPvc)) (eq $govProverPvc $govCorpusPvc)) (and $intakeEnabled (not (empty $intakeCorpusPvc)) (eq $govProverPvc $intakeCorpusPvc)) (and $seedEnabled (not (empty $corpusPvc)) (eq $govProverPvc $corpusPvc))) }}
+{{- fail (printf "spec.components.normen.governance.proverTools.pvcName (%q) must be distinct from seed/intake/governance corpusPvc and governance.statePvc" $govProverPvc) }}
+{{- end }}
+{{- end }}
 {{- $govApiMemLimit := dig "apiMemoryLimit" "1Gi" $gov }}
 {{- $govForgejo := $gov.forgejo | default dict }}
 {{- $govForgejoEnabled := and $govEnabled (eq (dig "enabled" false $govForgejo) true) }}
@@ -265,6 +321,131 @@
 {{- $callerSpiffeIds = append $callerSpiffeIds (printf "spiffe://%s/%s" $trustDomain $p) }}
 {{- end }}
 {{- $callerSpiffeIds = uniq $callerSpiffeIds }}
+{{- /* Optional Part B Hold-4 callback SPIFFE IDs & least-privilege NetworkPolicy derivation (host chart 0.1.51). */ -}}
+{{- $hasHold4Callbacks := hasKey $gov "allowedHold4CallbackSpiffeIds" }}
+{{- $govHold4Callbacks := list }}
+{{- $hold4IngressPeers := list }}
+{{- $hold4NeedsKernelEgress := false }}
+{{- $declaredAdapterNames := list }}
+{{- range $ad := (dig "adapters" (list) $core) }}
+  {{- if and (kindIs "map" $ad) (hasKey $ad "name") }}
+    {{- $declaredAdapterNames = append $declaredAdapterNames (toString $ad.name) }}
+  {{- end }}
+{{- end }}
+{{- $activeSchedulerNames := list }}
+{{- range $sc := (dig "schedulers" (list) $core) }}
+  {{- if and (kindIs "map" $sc) (hasKey $sc "name") (ne (dig "lifecycle" "active" $sc) "disabled") }}
+    {{- $activeSchedulerNames = append $activeSchedulerNames (toString $sc.name) }}
+  {{- end }}
+{{- end }}
+{{- $kernelPath := dig "kernelPath" "" $core }}
+{{- $ctrlNs := dig "workspaces" "controller" "namespace" "" .Values.spec }}
+{{- $reservedHold4Namespaces := list "agentgateway-system" "argocd" "cert-manager" "core" "core-gateway" "default" "external-secrets" "karpenter" "kata-system" "kosten" "kube-node-lease" "kube-public" "kube-system" "observability" "rule-store" "spire" "zentrale" }}
+{{- if $hasHold4Callbacks }}
+  {{- if not (kindIs "slice" $gov.allowedHold4CallbackSpiffeIds) }}
+    {{- fail "spec.components.normen.governance.allowedHold4CallbackSpiffeIds must be a non-empty list of SPIFFE IDs" }}
+  {{- end }}
+  {{- if or (eq (len $gov.allowedHold4CallbackSpiffeIds) 0) (gt (len $gov.allowedHold4CallbackSpiffeIds) 8) }}
+    {{- fail "spec.components.normen.governance.allowedHold4CallbackSpiffeIds must contain 1..8 unique SPIFFE IDs" }}
+  {{- end }}
+  {{- $seenHold4 := dict }}
+  {{- $seenPeerKeys := dict }}
+  {{- $expectedPrefix := printf "spiffe://%s/" $trustDomain }}
+  {{- range $sid := $gov.allowedHold4CallbackSpiffeIds }}
+    {{- if or (not (kindIs "string" $sid)) (gt (len $sid) 256) }}
+      {{- fail "spec.components.normen.governance.allowedHold4CallbackSpiffeIds entries must be strings <= 256 characters" }}
+    {{- end }}
+    {{- if not (hasPrefix $expectedPrefix $sid) }}
+      {{- fail (printf "spec.components.normen.governance.allowedHold4CallbackSpiffeIds entry %q must match installation trustDomain %q" $sid $trustDomain) }}
+    {{- end }}
+    {{- if hasKey $seenHold4 $sid }}
+      {{- fail (printf "spec.components.normen.governance.allowedHold4CallbackSpiffeIds contains duplicate entry %q" $sid) }}
+    {{- end }}
+    {{- $_ := set $seenHold4 $sid true }}
+    {{- $cbPath := trimPrefix $expectedPrefix $sid }}
+    {{- if or (empty $cbPath) (not (regexMatch "^[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*$" $cbPath)) (regexMatch "(?:^|/)\\.{1,2}(?:/|$)|//|/$" $cbPath) }}
+      {{- fail (printf "spec.components.normen.governance.allowedHold4CallbackSpiffeIds entry %q has an invalid SPIFFE path" $sid) }}
+    {{- end }}
+    {{- if regexMatch "(?i)(?:^|/)stream(?:/|$)" $cbPath }}
+      {{- fail (printf "spec.components.normen.governance.allowedHold4CallbackSpiffeIds entry %q must not name a Stream SPIFFE identity (CRIT-14)" $sid) }}
+    {{- end }}
+    {{- if has $sid $callerSpiffeIds }}
+      {{- fail (printf "spec.components.normen.governance.allowedHold4CallbackSpiffeIds entry %q must be strictly disjoint from general normen-api callers (CRIT-14)" $sid) }}
+    {{- end }}
+    {{- if and (not (empty $kernelPath)) (eq $cbPath $kernelPath) }}
+      {{- $hold4NeedsKernelEgress = true }}
+      {{- if not (hasKey $seenPeerKeys "kernel") }}
+        {{- $_ := set $seenPeerKeys "kernel" true }}
+        {{- $hold4IngressPeers = append $hold4IngressPeers (dict
+              "namespaceLabels" (dict "kubernetes.io/metadata.name" "core")
+              "podLabels" (dict "app.kubernetes.io/name" "nexus-kernel" "app.kubernetes.io/component" "node")) }}
+      {{- end }}
+    {{- else if hasPrefix "adapter/" $cbPath }}
+      {{- $adName := trimPrefix "adapter/" $cbPath }}
+      {{- if or (contains "/" $adName) (not (has $adName $declaredAdapterNames)) }}
+        {{- fail (printf "spec.components.normen.governance.allowedHold4CallbackSpiffeIds entry %q references undeclared adapter %q" $sid $adName) }}
+      {{- end }}
+      {{- $pk := printf "adapter:%s" $adName }}
+      {{- if not (hasKey $seenPeerKeys $pk) }}
+        {{- $_ := set $seenPeerKeys $pk true }}
+        {{- $hold4IngressPeers = append $hold4IngressPeers (dict
+              "namespaceLabels" (dict
+                "kubernetes.io/metadata.name" (printf "adapter-%s" $adName)
+                (printf "%s/installation" $.Values.installation.labelPrefix) $.Values.installation.name
+                (printf "%s/adapter" $.Values.installation.labelPrefix) $adName)
+              "podLabels" (dict
+                "app.kubernetes.io/name" "binding-adapter"
+                "app.kubernetes.io/instance" $adName
+                (printf "%s/adapter" $.Values.installation.labelPrefix) $adName)) }}
+      {{- end }}
+    {{- else if hasPrefix "scheduler/" $cbPath }}
+      {{- $scName := trimPrefix "scheduler/" $cbPath }}
+      {{- if or (contains "/" $scName) (not (has $scName $activeSchedulerNames)) }}
+        {{- fail (printf "spec.components.normen.governance.allowedHold4CallbackSpiffeIds entry %q references undeclared or disabled scheduler %q" $sid $scName) }}
+      {{- end }}
+      {{- $pk := printf "scheduler:%s" $scName }}
+      {{- if not (hasKey $seenPeerKeys $pk) }}
+        {{- $_ := set $seenPeerKeys $pk true }}
+        {{- $hold4IngressPeers = append $hold4IngressPeers (dict
+              "namespaceLabels" (dict
+                "kubernetes.io/metadata.name" (printf "scheduler-%s" $scName)
+                (printf "%s/installation" $.Values.installation.labelPrefix) $.Values.installation.name
+                (printf "%s/scheduler" $.Values.installation.labelPrefix) $scName
+                (printf "%s/role" $.Values.installation.labelPrefix) "scheduler")
+              "podLabels" (dict
+                "app.kubernetes.io/name" "scheduler"
+                "app.kubernetes.io/instance" $scName
+                "app.kubernetes.io/component" "scheduler"
+                (printf "%s/installation" $.Values.installation.labelPrefix) $.Values.installation.name
+                (printf "%s/scheduler" $.Values.installation.labelPrefix) $scName)) }}
+      {{- end }}
+    {{- else if regexMatch "^ns/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?/sa/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" $cbPath }}
+      {{- $parts := splitList "/" $cbPath }}
+      {{- $cbNs := index $parts 1 }}
+      {{- $cbSa := index $parts 3 }}
+      {{- if hasPrefix "stream-" $cbNs }}
+        {{- fail (printf "spec.components.normen.governance.allowedHold4CallbackSpiffeIds entry %q must not target Stream namespace %q (CRIT-14)" $sid $cbNs) }}
+      {{- else if hasPrefix "adapter-" $cbNs }}
+        {{- fail (printf "spec.components.normen.governance.allowedHold4CallbackSpiffeIds entry %q must use adapter/<name> instead of ns/%s/sa/... for adapter identities" $sid $cbNs) }}
+      {{- else if hasPrefix "scheduler-" $cbNs }}
+        {{- fail (printf "spec.components.normen.governance.allowedHold4CallbackSpiffeIds entry %q must use scheduler/<name> instead of ns/%s/sa/... for scheduler identities" $sid $cbNs) }}
+      {{- else if or (has $cbNs $reservedHold4Namespaces) (and (not (empty $ctrlNs)) (eq $cbNs $ctrlNs)) }}
+        {{- fail (printf "spec.components.normen.governance.allowedHold4CallbackSpiffeIds entry %q must not target reserved host namespace %q (use spec.core.kernelPath for the kernel)" $sid $cbNs) }}
+      {{- else }}
+        {{- $pk := printf "ns:%s/sa:%s" $cbNs $cbSa }}
+        {{- if not (hasKey $seenPeerKeys $pk) }}
+          {{- $_ := set $seenPeerKeys $pk true }}
+          {{- $hold4IngressPeers = append $hold4IngressPeers (dict
+                "namespaceLabels" (dict "kubernetes.io/metadata.name" $cbNs)
+                "podLabels" (dict "app.kubernetes.io/name" $cbSa)) }}
+        {{- end }}
+      {{- end }}
+    {{- else }}
+      {{- fail (printf "spec.components.normen.governance.allowedHold4CallbackSpiffeIds entry %q must name spec.core.kernelPath, adapter/<declared>, scheduler/<declared-active>, or dedicated ns/<ns>/sa/<sa>" $sid) }}
+    {{- end }}
+    {{- $govHold4Callbacks = append $govHold4Callbacks $sid }}
+  {{- end }}
+{{- end }}
 {{- $jwksCm := $normen.jwksConfigMapName | default "normen-keycloak-jwks" }}
 {{- $jwksKey := $normen.jwksConfigMapKey | default "jwks.json" }}
 {{- $identityHost := dig "eintritt" "identityHost" "keycloak.zentrale.svc.cluster.local" .Values.spec }}
@@ -284,6 +465,9 @@
 {{- $modMethods := list "GET" }}
 {{- if $govEnabled }}
   {{- $modCaps = append (append $modCaps "runs.read") "holds.sign" }}
+  {{- if $hasProverTools }}
+    {{- $modCaps = append $modCaps "prover.dry_run" }}
+  {{- end }}
   {{- $modMethods = list "GET" "POST" "PUT" }}
 {{- end }}
 {{- if $intakeEnabled }}
@@ -391,16 +575,27 @@ spec:
           serviceAccount:
             create: true
             name: normen-api
+{{- if and $govEnabled $hasProverTools }}
+          nodeSelector:
+            karpenter.sh/nodepool: normen-prover-amd64
+            kubernetes.io/arch: amd64
+          tolerations:
+            - key: fabrik.example.org/normen-prover
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
+{{- else }}
           nodeSelector:
             {{ include "host.basis" . }}
+{{- end }}
 {{- if $govEnabled }}
           resources:
             requests:
-              cpu: "100m"
+              cpu: {{ if $hasProverTools }}"250m"{{ else }}"100m"{{ end }}
               memory: "128Mi"
               ephemeral-storage: "64Mi"
             limits:
-              cpu: "500m"
+              cpu: {{ if $hasProverTools }}"2"{{ else }}"500m"{{ end }}
               memory: {{ $govApiMemLimit | quote }}
               ephemeral-storage: "128Mi"
 {{- end }}
@@ -431,6 +626,18 @@ spec:
               podLabels:
                 vcluster.loft.sh/managed-by: {{ printf "vc-%s" $stream | quote }}
                 vcluster.loft.sh/namespace: {{ $wbNs | quote }}
+{{- if and $govEnabled (gt (len $hold4IngressPeers) 0) }}
+{{- range $peer := $hold4IngressPeers }}
+            - namespaceLabels:
+{{- range $k := keys $peer.namespaceLabels | sortAlpha }}
+                {{ $k | quote }}: {{ index $peer.namespaceLabels $k | quote }}
+{{- end }}
+              podLabels:
+{{- range $k := keys $peer.podLabels | sortAlpha }}
+                {{ $k | quote }}: {{ index $peer.podLabels $k | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
           dnsNamespaceLabels:
             kubernetes.io/metadata.name: kube-system
           dnsPodLabels:
@@ -523,6 +730,22 @@ spec:
           stateVolume:
             persistentVolumeClaim:
               claimName: {{ $govStatePvc | quote }}
+{{- if $hasProverTools }}
+          proverTools:
+            kernelDir: {{ $govProverKernelDir | quote }}
+            solverDir: {{ $govProverSolverDir | quote }}
+            mountPath: {{ $govProverMountPath | quote }}
+            volume:
+              persistentVolumeClaim:
+                claimName: {{ $govProverPvc | quote }}
+                readOnly: true
+{{- end }}
+{{- if gt (len $govHold4Callbacks) 0 }}
+          allowedHold4CallbackSpiffeIds:
+{{- range $sid := $govHold4Callbacks }}
+            - {{ $sid | quote }}
+{{- end }}
+{{- end }}
 {{- if $govForgejoEnabled }}
           forgejo:
             baseUrl: "https://forgejo.zentrale.svc.cluster.local:8444"
@@ -648,6 +871,93 @@ spec:
         - ports:
             - port: "8444"
               protocol: TCP
+{{- end }}
+{{- if and $govEnabled $hasProverTools (ne ($.Values.spec.betrieb | default "wach") "schlaf") }}
+---
+# Dedicated tainted on-demand amd64 Karpenter NodePool for normen-api Mode-C dual-solver RELEASE proofs (linux/x86_64 decl/pflichten/z3/cvc5; host chart 0.1.51).
+# Pruned automatically when spec.betrieb is schlaf or governance.proverTools is removed; carries no Stream pool label.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: normen-prover-amd64
+  labels:
+    app.kubernetes.io/part-of: rule-store
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+spec:
+  disruption:
+    consolidateAfter: 5m
+    consolidationPolicy: WhenEmpty
+  limits:
+    cpu: "4"
+    memory: 16Gi
+  template:
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: default
+      startupTaints:
+        - key: node.cilium.io/agent-not-ready
+          value: "true"
+          effect: NoSchedule
+      taints:
+        - key: fabrik.example.org/normen-prover
+          value: "true"
+          effect: NoSchedule
+      terminationGracePeriod: 10m
+      requirements:
+        - key: kubernetes.io/arch
+          operator: In
+          values: [amd64]
+        - key: kubernetes.io/os
+          operator: In
+          values: [linux]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: [on-demand]
+        - key: karpenter.k8s.aws/instance-family
+          operator: In
+          values: [t3, m6i]
+        - key: karpenter.k8s.aws/instance-size
+          operator: In
+          values: [large, xlarge]
+{{- end }}
+{{- if and $govEnabled $hold4NeedsKernelEgress }}
+---
+# Least-privilege egress opening core/nexus-kernel-node strictly to rule-store/normen-api:8443 when the kernel is declared in governance.allowedHold4CallbackSpiffeIds (host chart 0.1.51).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kernel-to-normen-api
+  namespace: core
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    app.kubernetes.io/part-of: rule-store
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: nexus-kernel
+      app.kubernetes.io/component: node
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: rule-store
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: normen-api
+              app.kubernetes.io/instance: normen
+      ports:
+        - protocol: TCP
+          port: 8443
 {{- end }}
 {{- end }}
 {{- end }}

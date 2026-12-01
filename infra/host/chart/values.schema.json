@@ -1297,6 +1297,41 @@
                     "hold4ConfirmKeySecretName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
                     "intakeAstTrustKeyConfigMapName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
                     "nutzungBaselineConfigMapName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                    "proverTools": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["pvcName"],
+                      "properties": {
+                        "pvcName": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                        "mountPath": {
+                          "type": "string",
+                          "pattern": "^/opt/[A-Za-z0-9._/-]{1,195}$",
+                          "not": {"pattern": "(?:^|/)\\.{1,2}(?:/|$)|//|/$|^/opt/(?:nexus-normen|normen-corpus)(?:/|$)"}
+                        },
+                        "kernelDir": {
+                          "type": "string",
+                          "pattern": "^/opt/[A-Za-z0-9._/-]{1,250}$",
+                          "not": {"pattern": "(?:^|/)\\.{1,2}(?:/|$)|//|/$"}
+                        },
+                        "solverDir": {
+                          "type": "string",
+                          "pattern": "^/opt/[A-Za-z0-9._/-]{1,250}$",
+                          "not": {"pattern": "(?:^|/)\\.{1,2}(?:/|$)|//|/$"}
+                        }
+                      }
+                    },
+                    "allowedHold4CallbackSpiffeIds": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 8,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 256,
+                        "pattern": "^spiffe://[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?/[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*$",
+                        "not": {"pattern": "(?i)(?:^|/)\\.{1,2}(?:/|$)|^spiffe://[^/]+/.*//|/$|/stream(?:/|$)|/ns/(?:stream-|adapter-|scheduler-)|/ns/(?:agentgateway-system|argocd|cert-manager|core|core-gateway|default|external-secrets|karpenter|kata-system|kosten|kube-node-lease|kube-public|kube-system|observability|rule-store|spire|zentrale)/"}
+                      }
+                    },
                     "forgejo": {
                       "type": "object",
                       "additionalProperties": false,

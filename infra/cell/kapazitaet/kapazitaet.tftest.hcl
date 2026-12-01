@@ -196,3 +196,77 @@ run "pool_null_cpu_refused" {
     error_message = "Null pool CPU limit is refused without crashing."
   }
 }
+
+run "managed_shared_and_normen_prover_amd64_within_limit" {
+  command = plan
+  variables {
+    kapazitaet = {
+      vcpuJeInstanz = 4
+      instanzen     = 6
+      vcpuGesamt    = 16
+      vcpu          = { "t4g.nano" = 2, "t4g.medium" = 2, "t4g.large" = 2, "m7i.xlarge" = 4 }
+    }
+    rechner = [{ typen = ["t4g.large"], anzahl = 1 }, { typen = ["t4g.medium"], anzahl = 1 }, { typen = ["t4g.nano"], anzahl = 1 }]
+    pools   = { shared = "6", "normen-prover-amd64" = "4" }
+  }
+  assert {
+    condition     = output.passt
+    error_message = "6 managed + 6 shared + 4 normen-prover-amd64 = 16 fits vcpuGesamt 16."
+  }
+}
+
+run "managed_shared_and_normen_prover_amd64_exceeds_limit" {
+  command = plan
+  variables {
+    kapazitaet = {
+      vcpuJeInstanz = 4
+      instanzen     = 6
+      vcpuGesamt    = 16
+      vcpu          = { "t4g.nano" = 2, "t4g.medium" = 2, "t4g.large" = 2, "m7i.xlarge" = 4 }
+    }
+    rechner = [{ typen = ["t4g.large"], anzahl = 1 }, { typen = ["t4g.medium"], anzahl = 1 }, { typen = ["t4g.nano"], anzahl = 1 }]
+    pools   = { shared = "7", "normen-prover-amd64" = "4" }
+  }
+  assert {
+    condition     = !output.passt
+    error_message = "6 managed + 7 shared + 4 normen-prover-amd64 = 17 exceeds vcpuGesamt 16."
+  }
+}
+
+run "pool_vcpu_je_instanz_within_limit" {
+  command = plan
+  variables {
+    kapazitaet = {
+      vcpuJeInstanz = 4
+      instanzen     = 6
+      vcpuGesamt    = 16
+      vcpu          = { "t4g.nano" = 2, "t4g.medium" = 2, "t4g.large" = 2, "m7i.xlarge" = 4 }
+    }
+    rechner              = [{ typen = ["t4g.large"], anzahl = 1 }]
+    pools                = { "normen-prover-amd64" = "4" }
+    pool_vcpu_je_instanz = { "normen-prover-amd64" = 4 }
+  }
+  assert {
+    condition     = output.passt
+    error_message = "4 vCPU per instance fits vcpuJeInstanz 4."
+  }
+}
+
+run "pool_vcpu_je_instanz_exceeds_limit" {
+  command = plan
+  variables {
+    kapazitaet = {
+      vcpuJeInstanz = 2
+      instanzen     = 6
+      vcpuGesamt    = 16
+      vcpu          = { "t4g.nano" = 2, "t4g.medium" = 2, "t4g.large" = 2 }
+    }
+    rechner              = [{ typen = ["t4g.large"], anzahl = 1 }]
+    pools                = { "normen-prover-amd64" = "4" }
+    pool_vcpu_je_instanz = { "normen-prover-amd64" = 4 }
+  }
+  assert {
+    condition     = !output.passt && length(output.befunde) > 0
+    error_message = "4 vCPU per instance exceeds vcpuJeInstanz 2."
+  }
+}
