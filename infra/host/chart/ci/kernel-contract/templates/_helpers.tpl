@@ -63,6 +63,14 @@ and stays within the allowed installation types, even when --set-file input=... 
 {{- if ne $fileTyp $wantTyp -}}
 {{- fail (printf "installation_typ of the input (%s) does not match installation.typ (%s)" $fileTyp $wantTyp) -}}
 {{- end -}}
+{{- /* Feature: N60 (#338), N11c (#319). Refuse plain-HTTP stand-in signer and absent
+subject_hmac_keys when installation.typ=prod, covering both rendered values and --set-file input. */ -}}
+{{- if and (eq $wantTyp "prod") (hasKey $in "key_service") (not (hasKey $ks "region")) -}}
+{{- fail "key_service of the input: installation.typ=prod refuses the plain-HTTP stand-in signer (requires region, service_key and roots)" -}}
+{{- end -}}
+{{- if and (eq $wantTyp "prod") (not (dig "subject_hmac_keys" "" $in)) -}}
+{{- fail "installation.typ=prod requires subject_hmac_keys (secrets.subjectHmacKeys)" -}}
+{{- end -}}
 {{- $clockMode := dig "clockMode" "system" .Values.installation -}}
 {{- if not (has $clockMode (list "system" "sim")) -}}
 {{- fail (printf "installation.clockMode %q is invalid: expected system or sim" $clockMode) -}}

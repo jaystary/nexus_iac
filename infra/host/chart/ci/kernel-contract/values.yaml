@@ -57,11 +57,12 @@ streams:
   reads: []
 
 # The key service the node signs through and the id of its key, a key of `declarations.keys`:
-# the stand-in of tools/key-stand-in at `endpoint` (`host:port`), or (N60) the key management
-# service itself in `region`, with the key as it names it in `serviceKey` (key id, key ARN, alias
-# name or alias ARN), never both. The node signs there under the pod's identity of
-# `serviceAccount`, over TLS against the CA bundle of the image; `egress.keyService` admits the
-# service's endpoint, and the chart the endpoint of the pod's identity. No Secret holds a key.
+# the stand-in of tools/key-stand-in at `endpoint` (`host:port`, `bau`/`exp` only; refused when
+# `installation.typ` is `prod`, #338), or (N60) the key management service itself in `region`,
+# with the key as it names it in `serviceKey` (key id, key ARN, alias name or alias ARN; required
+# for `prod`), never both. The node signs there under the pod's identity of `serviceAccount`, over
+# TLS against the CA bundle of the image; `egress.keyService` admits the service's endpoint, and
+# the chart the endpoint of the pod's identity. No Secret holds a key.
 signer:
   endpoint: ""
   key: ""
@@ -153,7 +154,8 @@ secrets:
   # Feature: N21a. Optional, key `key`: the cursor key of the views, 64 lower-case hex digits;
   # needed with `declarations.views`, the same for every replica.
   viewsKey: ""
-  # Feature: N11c. Optional, key `keys.json`: Secret holding the versioned HMAC keyring
+  # Feature: N11c (#319). Required when `installation.typ` is `prod` (default); optional on
+  # `bau`/`exp`. Key `keys.json`: Secret holding the versioned HMAC keyring
   # (`{ "active": { "kid": "<kid>", "key": "<64-hex>" }, "previous"?: [{ "kid": "<kid>", "key": "<64-hex>" }] }`)
   # for `pseudonym()` and `subject_digest()`.
   subjectHmacKeys: ""

@@ -3161,6 +3161,13 @@
                   "simMode": {"const": false},
                   "allowStagingSyntheticKeys": {"const": false},
                   "blobRetention": {"const": true},
+                  "signer": {
+                    "properties": {
+                      "kms": {"const": true}
+                    },
+                    "required": ["kms"],
+                    "not": {"required": ["endpoint"]}
+                  },
                   "witness": {
                     "properties": {
                       "allowSameAccountNonProd": {"const": false}
