@@ -306,6 +306,7 @@ resource "keycloak_realm" "realm" {
   ssl_required              = "all"
   registration_allowed      = false
   reset_password_allowed    = false
+  edit_username_allowed     = false
   # The layer's API servers refuse a token that lives longer than 900 s.
   access_token_lifespan = "15m"
   # Tighten login-session lifespan from Keycloak's 30m default to 15m to align with the 15m token and target oauth2-proxy CSRF window.
@@ -315,11 +316,12 @@ resource "keycloak_realm" "realm" {
   security_defenses {
     brute_force_detection {}
   }
-  # The controller holds manage-clients only; this realm attribute restricts client administrators to the four mapper
+  # The controller holds manage-clients only; this realm attribute restricts client administrators to the five mapper
   # types used by stream-<name>-{login,apps,kernel,mcp*} clients (ProtocolMappersResource.requireManageProtocolMappers,
-  # adding oidc-usermodel-client-role-mapper). The provider sends and reads back only the attribute keys named here.
+  # adding oidc-usermodel-property-mapper for stream-<name>-apps app-preferred-username while keeping
+  # edit_username_allowed = false). The provider sends and reads back only the attribute keys named here.
   attributes = {
-    allowedProtocolMapperTypesForClientAdministrators = "oidc-audience-mapper,oidc-group-membership-mapper,oidc-hardcoded-claim-mapper,oidc-usermodel-client-role-mapper"
+    allowedProtocolMapperTypesForClientAdministrators = "oidc-audience-mapper,oidc-group-membership-mapper,oidc-hardcoded-claim-mapper,oidc-usermodel-client-role-mapper,oidc-usermodel-property-mapper"
   }
   lifecycle {
     # The Keycloak version that created the realm sets these; the provider would send its own empty defaults instead.

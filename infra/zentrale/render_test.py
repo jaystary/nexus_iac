@@ -488,6 +488,38 @@ class Render(unittest.TestCase):
             assert_log_root(render(name, forgejoAdmin={"enabled": False, "netzCIDR": ""}), False, f"{name}:no-admin")
             assert_log_root(render(name, forgejoAdmin={"enabled": True, "netzCIDR": "10.0.0.0/16"}), True, f"{name}:with-admin")
 
+    def test_keycloak_realm_admits_controller_mappers_and_keeps_usernames_non_self_editable(self):
+        # Least-privilege manage-clients on Keycloak 26.8.2 requires exact mapper-type allowlisting for
+        # stream-<name>-{login,apps,kernel,mcp*} clients (including oidc-usermodel-property-mapper for
+        # app-preferred-username), while edit_username_allowed stays false so users cannot self-edit display/Git identity.
+        expected_mappers = (
+            "oidc-audience-mapper,"
+            "oidc-group-membership-mapper,"
+            "oidc-hardcoded-claim-mapper,"
+            "oidc-usermodel-client-role-mapper,"
+            "oidc-usermodel-property-mapper"
+        )
+        keycloak_tf = (CHART / "keycloak" / "main.tf").read_text(encoding="utf-8")
+        realm_block = re.search(r'(?s)resource\s+"keycloak_realm"\s+"realm"\s*\{.*?\n\}', keycloak_tf)
+        self.assertIsNotNone(realm_block)
+        body = realm_block.group(0)
+        self.assertRegex(body, r"(?m)^\s*edit_username_allowed\s*=\s*false\s*$")
+        attr = re.search(r'(?m)^\s*allowedProtocolMapperTypesForClientAdministrators\s*=\s*"([^"]+)"\s*$', body)
+        self.assertIsNotNone(attr)
+        self.assertEqual(attr.group(1), expected_mappers)
+        # Neither attributes nor edit_username_allowed may be hidden behind ignore_changes, so drift is always repaired.
+        ignore = re.search(r"(?s)\bignore_changes\s*=\s*\[([^\]]*)\]", body)
+        self.assertIsNotNone(ignore)
+        ignored = {item.strip() for item in ignore.group(1).split(",") if item.strip()}
+        self.assertNotIn("attributes", ignored)
+        self.assertNotIn("edit_username_allowed", ignored)
+
+        for name, docs in self.docs.items():
+            cm_docs = [yaml.safe_load(d) for d in docs if kind_name(d) == ("ConfigMap", "keycloak-realm")]
+            self.assertEqual(len(cm_docs), 1, name)
+            realm_json = json.loads(cm_docs[0]["data"]["realm.json"])
+            self.assertFalse(realm_json.get("editUsernameAllowed", False), name)
+
 
 if __name__ == "__main__":
     unittest.main()

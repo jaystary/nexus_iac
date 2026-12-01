@@ -257,7 +257,7 @@ class WorkspacesKeys(unittest.TestCase):
                 "maxRequestBytes": 10485760,
             },
         }
-        # Live pinned 736de4e2 layer-contract renders both receiving-side MCP objects (allow-app-mcp-ingress + allow-entry-mcp-backend).
+        # Live pinned 7ec2fd35 layer-contract renders both receiving-side MCP objects (allow-app-mcp-ingress + allow-entry-mcp-backend).
         self.assertTrue(check.layer_contract_supports_mcp_ingress())
         self.assertEqual(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp))), [])
         with mock.patch.object(check, "layer_contract_supports_mcp_ingress", return_value=False):
@@ -845,7 +845,7 @@ class CoreKeys(unittest.TestCase):
             redigest(spec["core"])
         self.assertEqual(findings(valid_disjoint_rule_release_and_sequential_rotation), [])
 
-        # Issue #136 / NC-0b: revokedAfter KRL and dedicated witness kind are admitted on pinned 0.2.14 + 736de4e2,
+        # Issue #136 / NC-0b: revokedAfter KRL and dedicated witness kind are admitted on pinned 0.2.14 + 7ec2fd35,
         # while invalid revokedAfter (< from, null, bad calendar) and mixed witness kinds fail closed.
         def valid_revoked_after_witness_and_revoked_rotation(spec):
             spec["core"] = sample_core()
@@ -2074,7 +2074,7 @@ class CoreKeys(unittest.TestCase):
                 },
             }
 
-        # Pinned layer 736de4e2 (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
+        # Pinned layer 7ec2fd35 (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
         # alongside installation.budgets, so auth.secretName is admitted directly against the pinned schema.
         self.assertTrue(check.layer_schema_supports_gateway_appproject())
         self.assertEqual(findings(valid_models), [])
@@ -2144,7 +2144,7 @@ class CoreKeys(unittest.TestCase):
             check.schema_findings(bad_one_of_schema),
         )
 
-        # Schema, TLS, and ESO dual-writer guards directly on the pinned 736de4e2 schema.
+        # Schema, TLS, and ESO dual-writer guards directly on the pinned 7ec2fd35 schema.
         def hosted_missing_auth(spec):
             valid_models(spec)
             spec["core"]["models"]["hosted"].pop("auth")
@@ -2487,7 +2487,7 @@ class CoreKeys(unittest.TestCase):
         from unittest import mock
 
         self.assertEqual(check.schema_findings(SCHEMA), [])
-        # Pinned layer schema (736de4e2) includes charts/adapter 0.2.0 + A9 + ResourceQuota for schema-pg-rds.
+        # Pinned layer schema (7ec2fd35) includes charts/adapter 0.2.0 + A9 + ResourceQuota for schema-pg-rds.
         self.assertTrue(check.layer_schema_supports_schema_pg_rds())
         pin7 = check.layer_pin_commit()[:7]
 
@@ -2525,8 +2525,8 @@ class CoreKeys(unittest.TestCase):
                 self.assertFalse(check.layer_schema_supports_schema_pg_rds())
                 one(self, add_rds_adapter, "admits schema-pg-rds")
 
-            # Live pinned 736de4e2 layer schema admits kind: schema-pg-rds and enforces all positive & negative NIAC-1 checks.
-            with self.subTest(schema="live-736de4e2"):
+            # Live pinned 7ec2fd35 layer schema admits kind: schema-pg-rds and enforces all positive & negative NIAC-1 checks.
+            with self.subTest(schema="live-7ec2fd35"):
                 self.assertTrue(check.layer_schema_supports_schema_pg_rds())
                 self.assertEqual(findings(add_rds_adapter), [])
 
@@ -2914,7 +2914,7 @@ class CoreKeys(unittest.TestCase):
                     spec["core"]["schedulers"][0]["startCapabilities"] = [f"c-{i}" for i in range(17)]
                 one(self, too_many_start_caps, "$.spec.core.schedulers[0].startCapabilities")
 
-                # Scheduler projectCapabilities + readBindings admitted on live 736de4e2 schema, refused when schema lacks them.
+                # Scheduler projectCapabilities + readBindings admitted on live 7ec2fd35 schema, refused when schema lacks them.
                 self.assertTrue(check.layer_schema_supports_scheduler_project_capabilities())
                 def with_proj_and_read(spec):
                     add_scheduler(spec)
@@ -4011,9 +4011,9 @@ class HarborExample(unittest.TestCase):
         # Host chart 0.1.51 Part B proverTools & allowedHold4CallbackSpiffeIds positive and fail-closed negative tests.
         def valid_bau_0151(spec):
             valid_bau_part_b(spec)
-            spec["core"]["adapterChart"] = {"version": "0.2.0-736de4e", "digest": "sha256:" + "5" * 64}
+            spec["core"]["adapterChart"] = {"version": "0.2.0-7ec2fd3", "digest": "sha256:" + "5" * 64}
             spec["core"]["adapters"] = [{"name": "bestand", "port": 8443}]
-            spec["core"]["schedulerChart"] = {"version": "0.1.0-736de4e", "digest": "sha256:" + "6" * 64}
+            spec["core"]["schedulerChart"] = {"version": "0.1.0-7ec2fd3", "digest": "sha256:" + "6" * 64}
             spec["core"]["schedulers"] = [
                 {"name": "ticker", "lifecycle": "active", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
                 {"name": "paused", "lifecycle": "disabled", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},

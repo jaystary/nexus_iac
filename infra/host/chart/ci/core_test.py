@@ -3981,7 +3981,7 @@ class CoreHostChartTest(unittest.TestCase):
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True},
                 ),
                 (
-                    "mcp-admitted-on-live-736de4e2",
+                    "mcp-admitted-on-live-7ec2fd35",
                     live_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
@@ -4985,9 +4985,9 @@ class CoreHostChartTest(unittest.TestCase):
         base_cfg["spec"]["typ"] = "bau"
         base_cfg["spec"].setdefault("eintritt", {})["appDomain"] = "apps.nordwind.example"
         base_cfg["spec"]["core"]["allowStagingSyntheticKeys"] = True
-        base_cfg["spec"]["core"]["adapterChart"] = {"version": "0.2.0-736de4e", "digest": "sha256:" + "5" * 64}
+        base_cfg["spec"]["core"]["adapterChart"] = {"version": "0.2.0-7ec2fd3", "digest": "sha256:" + "5" * 64}
         base_cfg["spec"]["core"]["adapters"] = [{"name": "bestand", "port": 8443}]
-        base_cfg["spec"]["core"]["schedulerChart"] = {"version": "0.1.0-736de4e", "digest": "sha256:" + "6" * 64}
+        base_cfg["spec"]["core"]["schedulerChart"] = {"version": "0.1.0-7ec2fd3", "digest": "sha256:" + "6" * 64}
         base_cfg["spec"]["core"]["schedulers"] = [
             {"name": "ticker", "lifecycle": "active", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
             {"name": "paused", "lifecycle": "disabled", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
