@@ -4178,6 +4178,142 @@ class HarborExample(unittest.TestCase):
                 fs = findings(fn)
                 self.assertTrue(any(want_semantic in f for f in fs), f"{label}: missing {want_semantic!r} in {fs}")
 
+    def test_nonprod_cell_generation_and_reset_triple_gate(self):
+        """Verify Issue #175 fail-closed triple-gated Non-Prod Wall across installation.schema.json, check.py,
+        PIN.json kernelGeneration gate, and CLI subprocess execution."""
+        import shutil
+        import subprocess
+        import sys
+        from unittest import mock
+
+        self.assertEqual(check.schema_findings(SCHEMA), [])
+        self.assertFalse(check.kernel_supports_generation())
+
+        def make_core(spec, *, typ="bau", datenklasse="synthetisch", nonprod=None, generation=None):
+            spec["typ"] = typ
+            spec["datenklasse"] = datenklasse
+            spec["core"] = sample_core()
+            if typ == "prod":
+                spec["datenbank"]["multiAz"] = True
+            if nonprod is not None:
+                spec["nonprod"] = nonprod
+            else:
+                spec.pop("nonprod", None)
+            if generation is not None:
+                spec["core"]["generation"] = generation
+            else:
+                spec["core"].pop("generation", None)
+
+        # Positive without generation (before PIN.json sets kernelGeneration: true): bau/exp + synthetisch + allowCellReset.
+        self.assertEqual(findings(lambda s: make_core(s, typ="bau", datenklasse="synthetisch", nonprod={"allowCellReset": True})), [])
+        self.assertEqual(findings(lambda s: make_core(s, typ="exp", datenklasse="synthetisch", nonprod={"allowCellReset": True})), [])
+        self.assertEqual(findings(lambda s: make_core(s, typ="bau", datenklasse="betrieblich", nonprod={"allowCellReset": False})), [])
+        self.assertEqual(findings(lambda s: make_core(s, typ="prod", datenklasse="betrieblich")), [])
+
+        # Pin gate: spec.core.generation is refused on bau/exp + synthetisch while PIN.json lacks kernelGeneration: true.
+        one(self, lambda s: make_core(s, typ="bau", datenklasse="synthetisch", generation="gen-0001"), "sets kernelGeneration: true")
+
+        # Prod refuses BOTH spec.nonprod (even empty or allowCellReset: false) AND spec.core.generation at schema + check.py!
+        for label, mut, want_schema, want_check in (
+            ("prod-nonprod-empty", lambda s: make_core(s, typ="prod", datenklasse="synthetisch", nonprod={}), "'allOf' failed", "spec.nonprod is forbidden when spec.typ is 'prod'"),
+            ("prod-nonprod-false", lambda s: make_core(s, typ="prod", datenklasse="synthetisch", nonprod={"allowCellReset": False}), "'allOf' failed", "spec.nonprod is forbidden when spec.typ is 'prod'"),
+            ("prod-nonprod-true", lambda s: make_core(s, typ="prod", datenklasse="synthetisch", nonprod={"allowCellReset": True}), "'allOf' failed", "spec.nonprod.allowCellReset: true is forbidden when spec.typ is 'prod'"),
+            ("prod-generation", lambda s: make_core(s, typ="prod", datenklasse="synthetisch", generation="gen-0001"), "'allOf' failed", "spec.core.generation is forbidden when spec.typ is 'prod'"),
+            ("betrieblich-allow-reset", lambda s: make_core(s, typ="bau", datenklasse="betrieblich", nonprod={"allowCellReset": True}), "'allOf' failed", "spec.nonprod.allowCellReset: true requires spec.datenklasse: 'synthetisch'"),
+            ("maskiert-generation", lambda s: make_core(s, typ="exp", datenklasse="personenbezogen-maskiert", generation="gen-0001"), "'allOf' failed", "spec.core.generation requires spec.datenklasse: 'synthetisch'"),
+            ("gen-0000-refused", lambda s: make_core(s, typ="bau", datenklasse="synthetisch", generation="gen-0000"), "'not' failed", "must not be 'gen-0000'"),
+            ("gen-bad-format", lambda s: make_core(s, typ="bau", datenklasse="synthetisch", generation="gen-12"), "does not match pattern", "must match ^gen-[0-9]{4}$"),
+            ("nonprod-unknown-key", lambda s: make_core(s, typ="bau", datenklasse="synthetisch", nonprod={"extra": True}), "additional properties 'extra' not allowed", "unsupported key 'extra'"),
+        ):
+            with self.subTest(neg=label):
+                fs = findings(mut)
+                self.assertTrue(any(want_schema in f for f in fs), f"{label}: missing schema finding {want_schema!r} in {fs}")
+                self.assertTrue(any(want_check in f for f in fs), f"{label}: missing check finding {want_check!r} in {fs}")
+
+        # P1-4 + P3-1 lockstep integrity: flag without schema, schema without flag, non-object schema,
+        # non-boolean flag, and tampered SHA-256 MUST ALL fail closed!
+        with tempfile.TemporaryDirectory(prefix="nw-gen-pin-") as tmp:
+            import hashlib
+            td = pathlib.Path(tmp)
+            base_pin = json.loads(check.KERNEL_PIN.read_text(encoding="utf-8"))
+            base_schema = json.loads(check.KERNEL_SCHEMA.read_text(encoding="utf-8"))
+
+            def write_contract(stem, schema_obj, pin_patch, *, corrupt_sha=False):
+                d = td / stem
+                d.mkdir()
+                sp = d / "values.schema.json"
+                raw = json.dumps(schema_obj).encode("utf-8")
+                sp.write_bytes(raw)
+                pin_copy = copy.deepcopy(base_pin)
+                pin_copy["files"]["values.schema.json"] = ("0" * 64) if corrupt_sha else hashlib.sha256(raw).hexdigest()
+                pin_copy.update(pin_patch)
+                pp = d / "PIN.json"
+                pp.write_text(json.dumps(pin_copy), encoding="utf-8")
+                return sp, pp
+
+            # (a) Flag true WITHOUT installation.generation in values.schema.json -> refused fail-closed!
+            sp_flag_only, pp_flag_only = write_contract("flag-only", base_schema, {"kernelGeneration": True})
+            self.assertTrue(any("disagree" in f for f in check.kernel_contract_integrity_findings(sp_flag_only, pp_flag_only)))
+            self.assertFalse(check.kernel_supports_generation(sp_flag_only, pp_flag_only))
+
+            # (b) installation.generation in values.schema.json WITHOUT kernelGeneration: true -> refused fail-closed!
+            schema_with_gen = copy.deepcopy(base_schema)
+            schema_with_gen["properties"]["installation"]["properties"]["generation"] = {
+                "type": "string", "pattern": "^$|^gen-[0-9]{4}$", "not": {"const": "gen-0000"},
+            }
+            sp_schema_only, pp_schema_only = write_contract("schema-only", schema_with_gen, {})
+            self.assertTrue(any("disagree" in f for f in check.kernel_contract_integrity_findings(sp_schema_only, pp_schema_only)))
+            self.assertFalse(check.kernel_supports_generation(sp_schema_only, pp_schema_only))
+
+            # (c) Non-object installation.generation in values.schema.json -> refused fail-closed!
+            schema_bad_gen = copy.deepcopy(base_schema)
+            schema_bad_gen["properties"]["installation"]["properties"]["generation"] = True
+            sp_bad_obj, pp_bad_obj = write_contract("bad-obj", schema_bad_gen, {"kernelGeneration": True})
+            self.assertTrue(any("JSON Schema object" in f for f in check.kernel_contract_integrity_findings(sp_bad_obj, pp_bad_obj)))
+            self.assertFalse(check.kernel_supports_generation(sp_bad_obj, pp_bad_obj))
+
+            # (d) Non-boolean kernelGeneration in PIN.json -> refused fail-closed!
+            sp_bad_flag, pp_bad_flag = write_contract("bad-flag", schema_with_gen, {"kernelGeneration": "true"})
+            self.assertTrue(any("must be a boolean" in f for f in check.kernel_contract_integrity_findings(sp_bad_flag, pp_bad_flag)))
+            self.assertFalse(check.kernel_supports_generation(sp_bad_flag, pp_bad_flag))
+
+            # (e) Tampered SHA-256 -> refused fail-closed!
+            sp_bad_sha, pp_bad_sha = write_contract("bad-sha", schema_with_gen, {"kernelGeneration": True}, corrupt_sha=True)
+            self.assertTrue(any("does not match PIN.json" in f for f in check.kernel_contract_integrity_findings(sp_bad_sha, pp_bad_sha)))
+            self.assertFalse(check.kernel_supports_generation(sp_bad_sha, pp_bad_sha))
+
+            # (f) Consistent lockstep pin + schema -> bau/exp + synthetisch passes; prod & non-synthetisch STILL fail closed!
+            sp_ok, pp_ok = write_contract("both-ok", schema_with_gen, {"kernelGeneration": True})
+            self.assertEqual(check.kernel_contract_integrity_findings(sp_ok, pp_ok), [])
+            with mock.patch.object(check, "KERNEL_PIN", pp_ok), mock.patch.object(check, "KERNEL_SCHEMA", sp_ok):
+                self.assertTrue(check.kernel_supports_generation())
+                self.assertEqual(findings(lambda s: make_core(s, typ="bau", datenklasse="synthetisch", nonprod={"allowCellReset": True}, generation="gen-0001")), [])
+                self.assertEqual(findings(lambda s: make_core(s, typ="exp", datenklasse="synthetisch", generation="gen-0002")), [])
+                prod_gen = findings(lambda s: make_core(s, typ="prod", datenklasse="synthetisch", generation="gen-0001"))
+                self.assertTrue(any("'allOf' failed" in f for f in prod_gen), prod_gen)
+                self.assertTrue(any("spec.core.generation is forbidden when spec.typ is 'prod'" in f for f in prod_gen), prod_gen)
+                non_syn_gen = findings(lambda s: make_core(s, typ="bau", datenklasse="betrieblich", generation="gen-0001"))
+                self.assertTrue(any("'allOf' failed" in f for f in non_syn_gen), non_syn_gen)
+                self.assertTrue(any("requires spec.datenklasse: 'synthetisch'" in f for f in non_syn_gen), non_syn_gen)
+
+            # CLI subprocess proof: prod + nonprod/generation exits 1 fail-closed.
+            cli_base = td / "cli-repo"
+            (cli_base / "infra" / "installationen").mkdir(parents=True)
+            (cli_base / "infra" / "konten").mkdir(parents=True)
+            shutil.copy2(HERE.parent / "konten" / "999988887777.yaml", cli_base / "infra" / "konten" / "999988887777.yaml")
+            harbor_raw = (HERE / "harbor.yaml").read_text(encoding="utf-8")
+            prod_fixture = cli_base / "infra" / "installationen" / "harbor.yaml"
+            prod_fixture.write_text(
+                harbor_raw
+                .replace("  typ: bau\n", "  typ: prod\n  nonprod:\n    allowCellReset: true\n", 1)
+                .replace("    kernelReady: false\n", "    kernelReady: false\n    generation: gen-0001\n", 1),
+                encoding="utf-8",
+            )
+            proc = subprocess.run([sys.executable, str(HERE / "check.py"), str(prod_fixture)], capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("spec.nonprod is forbidden when spec.typ is 'prod'", proc.stderr)
+            self.assertIn("spec.core.generation is forbidden when spec.typ is 'prod'", proc.stderr)
+
 
 class EndWhileAsleep(unittest.TestCase):
     """check.py --ende, the runbook's first teardown check, names the wake while an installation sleeps (docs/SPEC.md 7.1)."""

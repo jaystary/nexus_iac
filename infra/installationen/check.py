@@ -783,7 +783,7 @@ def kernel_schema_supports_installation_authority(schema_path=None):
 
 
 def kernel_contract_integrity_findings(schema_path=None, pin_path=None):
-    """Verify pinned nexus-kernel values.schema.json matches PIN.json SHA-256 and never defines a partial or non-object N61 clock contract."""
+    """Verify pinned nexus-kernel values.schema.json matches PIN.json SHA-256 and never defines a partial or mismatched clock/generation contract."""
     s_path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
     p_path = KERNEL_PIN if pin_path is None else pathlib.Path(pin_path)
     out = []
@@ -807,6 +807,22 @@ def kernel_contract_integrity_findings(schema_path=None, pin_path=None):
     elif has_typ_key and (not isinstance(inst_props["typ"], dict) or not isinstance(inst_props["clockMode"], dict)):
         out.append(
             "kernel-contract: values.schema.json installation.typ and installation.clockMode must be JSON Schema objects"
+        )
+    has_gen_key = isinstance(inst_props, dict) and "generation" in inst_props
+    raw_gen_flag = pin.get("kernelGeneration")
+    if "kernelGeneration" in pin and not isinstance(raw_gen_flag, bool):
+        out.append(
+            f"kernel-contract: PIN.json kernelGeneration must be a boolean when present (got {raw_gen_flag!r})"
+        )
+    pin_has_gen_flag = raw_gen_flag is True
+    if pin_has_gen_flag != has_gen_key:
+        out.append(
+            "kernel-contract: PIN.json kernelGeneration flag and values.schema.json installation.generation disagree "
+            "(both must be enabled together; refused fail-closed)"
+        )
+    elif has_gen_key and not isinstance(inst_props["generation"], dict):
+        out.append(
+            "kernel-contract: values.schema.json installation.generation must be a JSON Schema object"
         )
     return out
 
@@ -849,6 +865,26 @@ def adapter_supports_sync_bundles():
     return json.loads(KERNEL_PIN.read_text(encoding="utf-8")).get("adapterSyncBundles") is True
 
 
+GENERATION_RE = re.compile(r"^gen-[0-9]{4}$")
+
+
+def is_valid_generation(value):
+    """True when value is a strict non-zero generation identifier ^gen-[0-9]{4}$ (gen-0001..gen-9999)."""
+    return isinstance(value, str) and bool(GENERATION_RE.fullmatch(value)) and value != "gen-0000"
+
+
+def kernel_supports_generation(schema_path=None, pin_path=None):
+    """True once the verified pinned kernel-contract PIN.json sets kernelGeneration: true AND values.schema.json defines an object schema for installation.generation (Issue #175)."""
+    if kernel_contract_integrity_findings(schema_path=schema_path, pin_path=pin_path):
+        return False
+    s_path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    p_path = KERNEL_PIN if pin_path is None else pathlib.Path(pin_path)
+    pin = json.loads(p_path.read_text(encoding="utf-8"))
+    schema = json.loads(s_path.read_text(encoding="utf-8"))
+    inst_props = dig(schema, "properties", "installation", "properties")
+    return pin.get("kernelGeneration") is True and isinstance(dig(inst_props, "generation"), dict)
+
+
 # What the roots of the Zentrale (infra/datenbank, infra/zentrale/wurzel, infra/zentrale/keycloak) read from the manifest
 # of an installation with a Zentrale (its input, spec.identity or spec.git): optional in the schema, required here, so a gap stops the lint, not the plan.
 ZENTRALE_PFLICHT = [("datenbank",), ("eintritt", "identityHost"), ("eintritt", "domain"), ("identity", "realm"),
@@ -877,6 +913,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
     disposable = "wiederaufbauVon" in spec
     if disposable and "core" in spec:
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) has no spec.core")
+    if disposable and "nonprod" in spec:
+        out.append(f"{name}: a disposable Cell (wiederaufbauVon) has no spec.nonprod")
     if disposable and spec.get("betrieb") not in (None, "wach"):
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) stays wach, as infra/cell/identity.tf requires")
     if disposable and ("namen" in spec or "registry" in spec):
@@ -1207,6 +1245,30 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
     if "unzugeordnet" in (dig(spec, "identity", "streams") or []):
         out.append(f"{name}: spec.identity.streams must not use reserved ledger sentinel 'unzugeordnet'")
     inst_typ = spec.get("typ")
+    datenklasse = spec.get("datenklasse")
+    if "nonprod" in spec:
+        nonprod = spec.get("nonprod")
+        if inst_typ == "prod":
+            out.append(f"{name}: spec.nonprod is forbidden when spec.typ is 'prod' (Issue #175)")
+        elif inst_typ not in ("bau", "exp"):
+            out.append(f"{name}: spec.nonprod requires spec.typ in ('bau', 'exp') (got {inst_typ!r})")
+        if not isinstance(nonprod, dict):
+            out.append(f"{name}: spec.nonprod must be a mapping")
+        else:
+            for np_key in nonprod:
+                if np_key != "allowCellReset":
+                    out.append(f"{name}: spec.nonprod contains unsupported key {np_key!r}")
+            if "allowCellReset" in nonprod:
+                allow_reset = nonprod["allowCellReset"]
+                if not isinstance(allow_reset, bool):
+                    out.append(f"{name}: spec.nonprod.allowCellReset must be a boolean")
+                elif allow_reset is True:
+                    if inst_typ == "prod":
+                        out.append(f"{name}: spec.nonprod.allowCellReset: true is forbidden when spec.typ is 'prod' (Issue #175)")
+                    if datenklasse != "synthetisch":
+                        out.append(
+                            f"{name}: spec.nonprod.allowCellReset: true requires spec.datenklasse: 'synthetisch' (got {datenklasse!r})"
+                        )
     core = spec.get("core")
     if isinstance(core, dict):
         k_aud = core.get("kernelAudience")
@@ -1467,6 +1529,27 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                     f"{name}: spec.core.simMode: true is refused until the pinned nexus-kernel schema "
                     f"(infra/host/chart/ci/kernel-contract/values.schema.json, chart {k_ver} @ {k_commit[:7]}) "
                     "defines installation.typ and installation.clockMode"
+                )
+        if "generation" in core:
+            gen = core.get("generation")
+            if not is_valid_generation(gen):
+                out.append(
+                    f"{name}: spec.core.generation ({gen!r}) must match ^gen-[0-9]{{4}}$ and must not be 'gen-0000'"
+                )
+            if inst_typ == "prod":
+                out.append(f"{name}: spec.core.generation is forbidden when spec.typ is 'prod' (Issue #175)")
+            elif inst_typ not in ("bau", "exp"):
+                out.append(f"{name}: spec.core.generation requires spec.typ in ('bau', 'exp') (got {inst_typ!r})")
+            if datenklasse != "synthetisch":
+                out.append(
+                    f"{name}: spec.core.generation requires spec.datenklasse: 'synthetisch' (got {datenklasse!r})"
+                )
+            if not kernel_supports_generation():
+                k_commit = kernel_pin_commit()
+                k_ver = kernel_pin_version()
+                out.append(
+                    f"{name}: spec.core.generation is refused until infra/host/chart/ci/kernel-contract/PIN.json "
+                    f"sets kernelGeneration: true (pinned nexus-kernel {k_ver} @ {k_commit[:7]}; Issue #175)"
                 )
         td = spec.get("trustDomain")
         ctrl_spiffe = f"spiffe://{td}/{c_path}" if isinstance(td, str) and isinstance(c_path, str) else None

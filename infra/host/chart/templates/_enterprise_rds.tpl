@@ -30,6 +30,10 @@
 
 {{- define "enterpriseRds.migrationRevision" -}}
 {{- $bundleDigest := .bundleDigest | default "" -}}
+{{- $generation := .generation | default "" -}}
+{{- if and (not (empty $generation)) (or (not (kindIs "string" $generation)) (not (regexMatch "^gen-[0-9]{4}$" $generation)) (eq $generation "gen-0000")) -}}
+{{- fail (printf "spec.core.generation %v must match ^gen-[0-9]{4}$ and must not be 'gen-0000'" $generation) -}}
+{{- end -}}
 {{- if and (not (empty $bundleDigest)) (not (contains "<<rueck:" $bundleDigest)) -}}
 {{- if not (regexMatch "^sha256:[0-9a-f]{64}$" $bundleDigest) -}}
 {{- fail (printf "rueck.enterpriseBundleDigest %q must match ^sha256:[0-9a-f]{64}$" $bundleDigest) -}}
@@ -46,6 +50,9 @@
 {{- end -}}
 {{- if $bundleDigest -}}
 {{- $migInput = printf "%s|bd=%s" $migInput $bundleDigest -}}
+{{- end -}}
+{{- if $generation -}}
+{{- $migInput = printf "%s|gen=%s" $migInput $generation -}}
 {{- end -}}
 {{- printf "sha256:%s" (sha256sum $migInput) -}}
 {{- end -}}

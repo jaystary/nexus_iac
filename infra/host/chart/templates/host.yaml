@@ -5,6 +5,49 @@
 {{- if ne $pin .Chart.Version }}
 {{- fail (printf "spec.host.chart is required and its version must be %s, the version of this chart; the manifest names %q" .Chart.Version $pin) }}
 {{- end }}
+{{- /* Fail-closed triple-gated non-prod wall (default = prod; Issue #175): enforced before any template even under --skip-schema-validation. */ -}}
+{{- $instTyp := $s.typ | default "prod" -}}
+{{- if or (not (kindIs "string" $instTyp)) (not (has $instTyp (list "bau" "exp" "prod"))) -}}
+{{- fail (printf "spec.typ %q must be one of bau, exp, prod" (toString $instTyp)) -}}
+{{- end -}}
+{{- $datenklasse := $s.datenklasse | default "" -}}
+{{- $derived := .Values.derived | default dict -}}
+{{- if hasKey $s "nonprod" -}}
+{{- if not (has $instTyp (list "bau" "exp")) -}}
+{{- fail (printf "spec.nonprod is forbidden when spec.typ is %q (Issue #175)" $instTyp) -}}
+{{- end -}}
+{{- if not (kindIs "map" $s.nonprod) -}}
+{{- fail "spec.nonprod must be a mapping" -}}
+{{- end -}}
+{{- range $npKey, $_ := $s.nonprod -}}
+{{- if ne $npKey "allowCellReset" -}}
+{{- fail (printf "spec.nonprod contains unsupported key %q" $npKey) -}}
+{{- end -}}
+{{- end -}}
+{{- if hasKey $s.nonprod "allowCellReset" -}}
+{{- if not (kindIs "bool" $s.nonprod.allowCellReset) -}}
+{{- fail "spec.nonprod.allowCellReset must be a boolean" -}}
+{{- end -}}
+{{- if and $s.nonprod.allowCellReset (ne $datenklasse "synthetisch") -}}
+{{- fail (printf "spec.nonprod.allowCellReset: true requires spec.datenklasse: synthetisch (got %q)" (toString $datenklasse)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and (hasKey $s "core") (kindIs "map" $s.core) (hasKey $s.core "generation") -}}
+{{- $genVal := $s.core.generation -}}
+{{- if or (not (kindIs "string" $genVal)) (not (regexMatch "^gen-[0-9]{4}$" $genVal)) (eq $genVal "gen-0000") -}}
+{{- fail (printf "spec.core.generation %v must match ^gen-[0-9]{4}$ and must not be 'gen-0000'" $genVal) -}}
+{{- end -}}
+{{- if not (has $instTyp (list "bau" "exp")) -}}
+{{- fail (printf "spec.core.generation is forbidden when spec.typ is %q (Issue #175)" $instTyp) -}}
+{{- end -}}
+{{- if ne $datenklasse "synthetisch" -}}
+{{- fail (printf "spec.core.generation requires spec.datenklasse: synthetisch (got %q)" (toString $datenklasse)) -}}
+{{- end -}}
+{{- if ne (dig "kernelSupportsGeneration" false $derived) true -}}
+{{- fail "spec.core.generation is refused until kernel-contract/PIN.json sets kernelGeneration: true (derived.kernelSupportsGeneration must be true; Issue #175)" -}}
+{{- end -}}
+{{- end -}}
 {{- /* What the templates read as .Values.installation: the manifest under the names the templates always used, plus derived. */ -}}
 {{- $inst := merge (dict
       "name" .Values.metadata.name

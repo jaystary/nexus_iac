@@ -113,7 +113,8 @@
       "catalogFile" $catalogFile
       "bundleRev" $bundleRev
       "sealKeyVer" $sealKeyVer
-      "bundleDigest" $bundleDigest) }}
+      "bundleDigest" $bundleDigest
+      "generation" (.Values.spec.core.generation | default "")) }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -370,6 +371,9 @@ metadata:
   namespace: {{ $ns | quote }}
   annotations:
     fabrik.example.org/migration-revision: {{ $migRev | quote }}
+{{- with .Values.spec.core.generation }}
+    fabrik.example.org/cell-generation: {{ . | quote }}
+{{- end }}
   labels:
     fabrik.example.org/agent: bootstrap
     fabrik.example.org/factory: {{ .Values.installation.factory }}

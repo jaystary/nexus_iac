@@ -1404,6 +1404,29 @@
             }
           }
         },
+        "nonprod": {
+          "description": "Optional non-production cell lifecycle controls (docs/SPEC.md 4.11, Issue #175). Strictly forbidden whenever spec.typ is 'prod' (fail-closed across installation.schema.json, infra/installationen/check.py, host chart values.schema.json, templates/host.yaml, and infra/cell-addons/host.tf). Enabling allowCellReset additionally requires spec.datenklasse: 'synthetisch'. Absent renders zero objects and zero drift.",
+          "type": "object",
+          "additionalProperties": false,
+          "x-optional": true,
+          "x-wirkung": {
+            "kosten": "none",
+            "riskClass": 3,
+            "aenderbar": "jederzeit"
+          },
+          "properties": {
+            "allowCellReset": {
+              "description": "Explicit opt-in allowing tools/ausrollen/reset_nonprod_cell.py to execute a full-cell reset on a permanent (spec.lebensdauer: dauerhaft) synthetic non-prod (bau/exp) installation (Issue #175). Refused fail-closed on spec.typ: prod or whenever spec.datenklasse is not 'synthetisch'.",
+              "type": "boolean",
+              "default": false,
+              "x-wirkung": {
+                "kosten": "none; authorizes operator-initiated non-prod full-cell resets on permanent synthetic bau/exp installations",
+                "riskClass": 3,
+                "aenderbar": "jederzeit"
+              }
+            }
+          }
+        },
         "core": {
           "description": "Optional core gateway, kernel, and W1 binding-adapter settings (docs/SPEC.md 4.11, 6.11, Issues #13, #45, #46, #49). Absent: standalone workspace installation with zero core objects rendered and no core block in installation.yaml.",
           "type": "object",
@@ -1443,6 +1466,19 @@
                 "riskClass": 3,
                 "aenderbar": "mit-neuaufbau",
                 "text": "Enabling simMode persists a sim-clock row in the PostgreSQL journal; returning to system clock mode after simulation ran requires a fresh or pre-simulation journal."
+              }
+            },
+            "generation": {
+              "description": "Optional monotonic non-production cell generation identifier (^gen-[0-9]{4}$, excluding gen-0000; e.g. gen-0001, gen-0002) propagated as installation.generation to Application/kernel once kernel-contract/PIN.json sets kernelGeneration: true (Issue #175). Namespaces the kernel chain lineage across full-cell resets so re-initializing kern never collides with S3 WORM Object Lock or triggers D17 equivocation alerts. Strictly forbidden whenever spec.typ is 'prod' or spec.datenklasse is not 'synthetisch' (fail-closed across schema, check.py, host.tf, and Helm rendering).",
+              "type": "string",
+              "pattern": "^gen-[0-9]{4}$",
+              "not": {"const": "gen-0000"},
+              "x-optional": true,
+              "x-wirkung": {
+                "kosten": "none; advances the non-prod kernel chain namespace and rolls enterprise-rds-ca migration-revision on reset",
+                "riskClass": 3,
+                "aenderbar": "mit-neuaufbau",
+                "text": "Strictly monotonic across non-prod full-cell resets (gen-0001 -> gen-0002 -> ...); never decrement or reuse a prior generation."
               }
             },
             "kernelAudience": {
@@ -3150,6 +3186,7 @@
             "required": ["typ"]
           },
           "then": {
+            "not": {"required": ["nonprod"]},
             "properties": {
               "datenbank": {
                 "properties": {
@@ -3157,6 +3194,7 @@
                 }
               },
               "core": {
+                "not": {"required": ["generation"]},
                 "properties": {
                   "simMode": {"const": false},
                   "allowStagingSyntheticKeys": {"const": false},
@@ -3298,6 +3336,28 @@
                     }
                   }
                 }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "properties": {
+                "datenklasse": {"const": "synthetisch"}
+              },
+              "required": ["datenklasse"]
+            }
+          },
+          "then": {
+            "properties": {
+              "nonprod": {
+                "properties": {
+                  "allowCellReset": {"const": false}
+                }
+              },
+              "core": {
+                "not": {"required": ["generation"]}
               }
             }
           }

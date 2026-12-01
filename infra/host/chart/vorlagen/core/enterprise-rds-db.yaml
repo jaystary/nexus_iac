@@ -93,7 +93,8 @@
       "catalogFile" $catalogFile
       "bundleRev" $bundleRev
       "sealKeyVer" $sealKeyVer
-      "bundleDigest" $bundleDigest) }}
+      "bundleDigest" $bundleDigest
+      "generation" (.Values.spec.core.generation | default "")) }}
 {{- $usePgBouncer := false }}
 {{- if hasKey $rds "usePgBouncer" }}
 {{- if not (kindIs "bool" $rds.usePgBouncer) }}
@@ -367,6 +368,9 @@ metadata:
     argocd.argoproj.io/sync-wave: "1"
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
     fabrik.example.org/migration-revision: {{ $migRev | quote }}
+{{- with .Values.spec.core.generation }}
+    fabrik.example.org/cell-generation: {{ . | quote }}
+{{- end }}
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: {{ $migDeadline }}
@@ -465,6 +469,9 @@ metadata:
     argocd.argoproj.io/sync-wave: "2"
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
     fabrik.example.org/migration-revision: {{ $migRev | quote }}
+{{- with .Values.spec.core.generation }}
+    fabrik.example.org/cell-generation: {{ . | quote }}
+{{- end }}
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: {{ $catDeadline }}
