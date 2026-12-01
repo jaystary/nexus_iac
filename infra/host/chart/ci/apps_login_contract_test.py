@@ -358,7 +358,7 @@ class ApplicationPathContract(unittest.TestCase):
         self.assertIn("-> zentrale/keycloak:8443", dead[0])
 
     def test_stage2_mcp_receiving_contract_and_isolated_confirmation_origin(self):
-        """Pinned 029273da boundary chart renders isolated-confirmation-origin label, allow-app-mcp-ingress,
+        """Pinned 08f6784a boundary chart renders isolated-confirmation-origin label, allow-app-mcp-ingress,
         and ReferenceGrant/allow-entry-mcp-backend matching Gateway/entry HTTPRoute/entry-mcp-probe with zero dead hops."""
         with tempfile.TemporaryDirectory() as tmp:
             _, mcp_layer = layer_render(tmp, {
@@ -1105,7 +1105,7 @@ class TerminalDesktopAndConnectPortalContract(unittest.TestCase):
                 self.assertIn(needle, proc.stderr, f"{label}: missing {needle!r} in {proc.stderr}")
 
     def test_apps_login_mounts_custom_error_template_and_15m_csrf(self):
-        # Pin 029273d mounts the zero-JS dark Nexus error.html template at /etc/oauth2-proxy/templates,
+        # Pin 08f6784 (since 029273d) mounts the zero-JS dark Nexus error.html template at /etc/oauth2-proxy/templates,
         # bumps --cookie-csrf-expire to 15m (never 5m), sets --approval-prompt=auto, and adds a loop-free
         # Exact / RequestRedirect on non-root Streams (sub-path app or non-root terminal) so Keycloak baseUrl
         # and error.html href="/" never 404 or redirect off-origin.
