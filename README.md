@@ -49,11 +49,11 @@ Hard isolation between tenants or environments is a second installation.
   | PyYAML | 6.0.4 |
   | pip | 26.3 |
 
-- A checkout of `nexus-workspaces` at the commit pinned in [`infra/installation/schema/PIN.json`](infra/installation/schema/PIN.json); with `spec.core`, a checkout of `nexus_v2` at the commit pinned in [`infra/host/chart/ci/kernel-contract/PIN.json`](infra/host/chart/ci/kernel-contract/PIN.json) (runbook block B6.1).
+- A checkout of `nexus-workspaces` at the commit pinned in [`infra/installation/schema/PIN.json`](infra/installation/schema/PIN.json) (`08fe31d`); with `spec.core`, a checkout of `nexus_v2` at the commit pinned in [`infra/host/chart/ci/kernel-contract/PIN.json`](infra/host/chart/ci/kernel-contract/PIN.json) (`0.2.16-965184c`, runbook block B6.1).
 
 ## Rollout and Teardown
 
-Every manual step lives in one runbook: [`tools/ausrollen/ausserhalb-iac.md`](tools/ausrollen/ausserhalb-iac.md). Its table **Order of an installation** takes an empty account to a ready installation ([`docs/SPEC.md` section 3](docs/SPEC.md#3-target-picture)) in ordered steps (`infra/cell` -> `make spiegel` -> Pass 1 base units and Zentrale -> Pass 2 workspace layer and optional kernel -> Streams, plus optional Day-2/Pass 3 4-step `schema-pg-rds` adapter enablement with `charts/adapter` as sole namespace writer, runbook `B3.10`), each with its exact command and verification check. Its table **Teardown of an installation** takes a disposable installation back down to an empty inventory. Everything else is declared in `infra/` and applied by `make ausrollen`.
+Every manual step lives in one runbook: [`tools/ausrollen/ausserhalb-iac.md`](tools/ausrollen/ausserhalb-iac.md). Its table **Order of an installation** takes an empty account to a ready installation ([`docs/SPEC.md` section 3](docs/SPEC.md#3-target-picture)) in ordered steps (`infra/cell` -> `make spiegel` -> Pass 1 base units and Zentrale -> Pass 2 workspace layer and optional kernel -> Streams, plus optional Day-2/Pass 3 5-step `schema-pg-rds` adapter enablement with `charts/adapter` as sole namespace writer, runbook `B3.10`), each with its exact command and verification check. Its table **Teardown of an installation** takes a disposable installation back down to an empty inventory. Everything else is declared in `infra/` and applied by `make ausrollen`.
 
 | Command | What it does |
 |---|---|
@@ -104,7 +104,8 @@ Every installation setting comes from a schema-validated input file; no installa
 | `verschluesselung`, `eksSecretsEncryption` | Shared or per-root KMS keys; opt-in KMS envelope encryption for Kubernetes Secrets. |
 | `observability` | Optional Alertmanager receiver (`alertReceiver`, `alertReceiverTargetPort`) for Mimir's ruler. |
 | `argocd` | Argo CD reconciliation interval and jitter. |
-| `core` | Optional core stack: core gateway, kernel (`kernelChart`, `kernelImage`, `kernelReady`), signer, trust keys, W1 `schema-pg-rds` adapters, non-stream schedulers, PgBouncer, `ruleStore`, and witness metadata. Absent renders zero core objects. |
+| `core` | Optional core stack: core gateway, kernel (`kernelChart`, `kernelImage`, `kernelReady`, sealed at `nexus_v2` `0.2.16-965184c`), signer (`signer.kms: true` required on `prod`), trust keys, optional non-prod `simMode` and monotonic `generation` (`^gen-[0-9]{4}$` excluding `gen-0000`, restricted to standalone `bau`/`exp` + `datenklasse: synthetisch` + `PIN.json` `kernelGeneration: true`), W1 `schema-pg-rds` adapters (with pin-gated single-container Wave-2 `sync-bundles` via `catalogConfigMap` without `catalogFile`, `adapterSyncBundles: true`), non-stream schedulers, PgBouncer, `ruleStore`, and witness metadata. Absent renders zero core objects. |
+| `nonprod` | Optional non-production lifecycle block (`nonprod.allowCellReset`, boolean, default `false`): strictly limited to standalone `bau`/`exp` installations (refused on `prod` and disposable rebuilds `wiederaufbauVon`), requires `datenklasse: synthetisch` when `true`, and authorizes bounded cell resets via `tools/ausrollen/reset_nonprod_cell.py` on permanent (`lebensdauer: dauerhaft`) non-prod installations (synthetic `bau`/`exp` installations with an end date can be reset without it). Absent renders zero objects. |
 | `components` | Optional deployable host components surfaced in Werkbank and Connect Portal (`components.normen` for API, `enterpriseBinding` ConfigMap, seed with optional primary corpus & baseline contracts, governance with optional `proverTools` & Hold-4 callbacks, and zero-egress intake). Absent renders zero objects. |
 | `kosten` | Optional per-installation daily CUR 2.0 cost ledger (`kosten-publisher` CronJob, Athena workgroup, Glue databases, and publisher Pod Identity). Absent renders none. |
 | `datenklasse`\*, `connectivity`\* | Maximum data classification the installation may hold and its external connectivity tier. |
@@ -167,7 +168,7 @@ infra/forgejo-sicherung/     Forgejo backup wiring
 infra/spire/aws/             SPIRE AWS trust infrastructure
 infra/witness/               Standalone off-host replay verifier and KMS C2SP witness (ECS / EKS)
 ledger/                      Daily CUR 2.0 dbt cost ledger, publisher, and AWS root (ledger/aws/)
-tools/ausrollen/             Ordered manual runbook, checks, and read-only installation diff
+tools/ausrollen/             Ordered manual runbook, checks, Wave-2 bundle stager, non-prod cell reset CLI, and installation diff
 tools/guard/                 Repository hygiene and invariant guard for make pre-ci
 tools/toolchain/             Pinned SHA-256-verified tool fetcher
 ```

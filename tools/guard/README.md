@@ -11,12 +11,13 @@ code. It is the first step of `make pre-ci`. It needs Python 3 and git, nothing 
 | `factory-name` | the word `pilot`, the first Factory of the Cell model, also in `m1-pilot` | every file outside `docs/` |
 | `repo-name` | the word `sfa`, the short name of the Factory repository | every file outside `docs/` |
 | `unreadable` | a file that is not UTF-8 text, or a symbolic link | every file |
+| `testing-doc` | `.github/workflows/` parseable jobs, every CI job / non-excluded `Makefile` target / `*.tftest.hcl` / `probe-runs.md` citation in `docs/testing.md` (refusing unknown `make <target>` entries in `Command`), and every tracked Python test file outside `tools/guard/` wired into `Makefile`'s `pre-ci` recipe | `.github/workflows/`, `Makefile`, `docs/testing.md`, tracked tests |
 
 Not read: `tools/guard/` itself (its tests plant one fault per rule).
 
 ## The baseline
 
-`baseline.json` holds the count of accepted hits per rule and file. It is empty: no accepted hit is left.
+`baseline.json` holds the count of accepted hits per text-scan rule and file (`testing-doc` findings are always errors and are not tracked in `baseline.json`). It is empty: no accepted hit is left.
 
 A count above the baseline, or a hit in a file the baseline does not name, fails with exit 1 and prints file, line and
 rule. A count below the baseline fails too, until `python3 tools/guard/guard.py --update` lowers it; `--update`

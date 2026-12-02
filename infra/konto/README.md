@@ -1,6 +1,6 @@
 # infra/konto: Account-Ebene
 
-OpenTofu-Wurzel der Account-Ebene. Sie schreibt den State-Bucket, den bestehenden Monatsalarm, die neun Cost Allocation Tags und den Löschschutz der dauerhaften Cells; in einem Account eines anderen Eigentümers nur die Cost Allocation Tags, die die Account-Datei nennt (unten). Der State-Bucket bleibt versioniert, privat, Bucket-owner-enforced, SSE-S3, nur TLS und gegen Löschen geschützt. Budget und Tags liegen ebenfalls unter `prevent_destroy`; kein Abbau läuft diese Unit (`exclude` auf `zerstoeren`), ein Tag-Key bleibt also wie State und Schlüssel. Der Saat-Bucket gehört weiterhin zu [`infra/saat`](../saat/README.md).
+OpenTofu-Wurzel der Account-Ebene. Sie schreibt den State-Bucket, den bestehenden Monatsalarm, die neun Cost Allocation Tags und den Löschschutz der dauerhaften Cells; in einem Account eines anderen Eigentümers nur die Cost Allocation Tags, die die Account-Datei nennt (unten). Der State-Bucket bleibt versioniert, privat, Bucket-owner-enforced, SSE-S3, nur TLS und gegen Löschen geschützt. Budget und Tags liegen ebenfalls unter `prevent_destroy`; kein Abbau läuft diese Unit (`exclude` auf `zerstoeren`), ein Tag-Key bleibt also wie State und Schlüssel. Der frühere Saat-Bucket (`infra/saat` aus dem Ausgangsmaterial) ist in diesem Repository nicht enthalten ([`docs/origin.md`](../../docs/origin.md)).
 
 ## Eingabe
 
@@ -15,7 +15,6 @@ Einzige Eingabe ist die Account-Datei [`infra/konten/<account>.yaml`](../konten/
 | `spec.quote.vcpuOnDemand` | Mindestquote On-Demand in vCPU | ganze Zahl ≥ 0 | jederzeit | 8, bisher `MIN_VCPU` in `infra/preflight.sh` |
 | `spec.quote.vcpuSpot` | Mindestquote Spot in vCPU | ganze Zahl ≥ 0 | jederzeit | 8, ebenso |
 | `spec.scad` | Sollwert Split Cost Allocation Data | `aus`, `resource-requests` | jederzeit | `resource-requests` |
-
 | `spec.budgetDeckel.installationDatei` | Cell-Manifest relativ zur Account-Datei: Name, Factory und Monatsdeckel | relativer YAML-Pfad | nie | `../installationen/<installation>.yaml`; Deckel bleibt dort 350 EUR |
 | `spec.budgetDeckel.euroProUtcTag` | beschriebenes Tageslimit; keine AWS-Ressource | Zahl > 0 | jederzeit | 20 EUR/UTC-Tag; ein befristeter Record kann abweichen |
 | `spec.budgetDeckel.usdProEuro` | Kurs, USD je EUR; Limit wird auf Cents abgerundet | Zahl > 0 | jederzeit | 1,1172; 350 EUR ergeben 391,02 USD |
@@ -32,7 +31,7 @@ Einzige Eingabe ist die Account-Datei [`infra/konten/<account>.yaml`](../konten/
 
 Die Manifeste `infra/installationen/*.yaml` neben `infra/konten` liest die Wurzel zusätzlich: welche Cells des Accounts dauerhaft sind (`spec.lebensdauer`) und wer sie ausrollt (`spec.zugang.admins`).
 
-SCAD und Quoten bleiben Handgriffe in der Billing-Konsole bzw. in Service Quotas; [`infra/preflight.sh`](../preflight.sh) prüft sie gegen die Sollwerte: Quote darunter = FAIL; bei `resource-requests` ohne CUR-2.0-Export mit SCAD-Spalten = WARN, weil der Schalter selbst keine API hat und den Export erst `infra/cell` anlegt.
+SCAD und Quoten bleiben Handgriffe in der Billing-Konsole bzw. in Service Quotas (`infra/preflight.sh` aus dem Ausgangsmaterial ist in diesem Repository nicht enthalten; derzeit prüft kein Skript hier Live-Quoten oder SCAD gegen `spec.quote` / `spec.scad`).
 
 ### An account whose objects another repository owns
 

@@ -40,10 +40,10 @@ Central navigation hub for specifications, verification contracts, live proof lo
 
 ### Zentrale, Database, Secrets & Trust Root
 
-- [`../infra/datenbank/README.md`](../infra/datenbank/README.md) — RDS PostgreSQL 18+ instance, DB bootstrap SQL, KMS Ed25519 `kern_signer`, `kern_blobs` S3 Pod Identity
+- [`../infra/datenbank/README.md`](../infra/datenbank/README.md) — RDS PostgreSQL 18+ instance, DB bootstrap SQL (`keycloak`, `forgejo`, `kern`, `enterprise` incl. `outbox_worker`, `rule_store`), KMS Ed25519 `kern_signer`, `kern_blobs` S3 Pod Identity
 - [`../infra/zentrale/README.md`](../infra/zentrale/README.md) — Zentrale Helm chart (Keycloak with static dark `nexus` login/error/info theme, Forgejo, TLS, DB role hook)
-- [`../infra/zentrale/wurzel/README.md`](../infra/zentrale/wurzel/README.md) — OpenTofu root deploying the Zentrale chart and waiting on core DB Secrets Manager readiness
-- [`../infra/zentrale/keycloak/README.md`](../infra/zentrale/keycloak/README.md) — Keycloak realm, groups, and client root (applied via `keycloak_proxy.py`)
+- [`../infra/zentrale/wurzel/README.md`](../infra/zentrale/wurzel/README.md) — OpenTofu root deploying the Zentrale chart and waiting on core/enterprise/rule-store DB Secrets Manager readiness
+- [`../infra/zentrale/keycloak/README.md`](../infra/zentrale/keycloak/README.md) — Keycloak 26.8.2 realm, base groups, FGAP v2 controller scoping (`manage` strictly on `ebene2`, `view` on `ebene1`/`ebene2`), and client root (applied via `keycloak_proxy.py`)
 - [`../infra/external-secrets/README.md`](../infra/external-secrets/README.md) — per-namespace ESO IAM roles, write-only Secrets Manager key generation, access audit
 - [`../infra/forgejo-bau/README.md`](../infra/forgejo-bau/README.md) — Forgejo org, declaration repo, branch protection, technical accounts, and webhook bootstrap/rotation
 - [`../infra/forgejo-sicherung/README.md`](../infra/forgejo-sicherung/README.md) — Forgejo DLM snapshots and S3 backup bucket
@@ -57,5 +57,5 @@ Central navigation hub for specifications, verification contracts, live proof lo
 
 ### Tooling & Repository Guards
 
-- [`../tools/ausrollen/README.md`](../tools/ausrollen/README.md) — rollout/teardown helper tools (`vergleich.py`, `person_check.py`, `runbook_test.py`, render & OTel validators)
+- [`../tools/ausrollen/README.md`](../tools/ausrollen/README.md) — rollout/teardown helper tools (`vergleich.py`, `person_check.py`, `stage_enterprise_bundles.py`, `reset_nonprod_cell.py`, `runbook_test.py`, render & OTel validators)
 - [`../tools/guard/README.md`](../tools/guard/README.md) — private-data, bound-name, and `docs/testing.md` invariant guard (`guard.py`)
