@@ -15,10 +15,23 @@ units that include `infra/root.hcl`).
   data directory of `infra/root.hcl`.
 - `person_check.py` (+ `person_check_test.py`, `person_check_app.yaml`): synthetic person login check through the entry
   gateway (connect page, PKCE S256 login at Keycloak, kubeconfig secret scan, Stream API access/refusal, optional lead
-  FGAP v2 read-only audit, and optional Stream application walk behind `apps-login`; Issue #111). Its 69-check offline
-  self-test runs in `make pre-ci`.
-- `children.py`, `render_check.py`, `valuesobject.py`, `otelcol_validate.py`, `schluessel_test.py`: the offline render
-  checks of `make pre-ci` (`docs/testing.md`).
+  FGAP v2 read-only audit, and optional Stream application walk behind `apps-login`; Issue #111). Its 84-check offline
+  self-test (`--selftest`) and 11-test unit suite (`person_check_test.py`) run in `make pre-ci`.
+- `stage_enterprise_bundles.py` (+ `stage_enterprise_bundles_test.py`): read-only ConfigMap renderer and
+  `--verify-manifest` checker for pin-gated Wave-2 `schema-pg-adapter sync-bundles` (renders `schemaConfigMap` and
+  `catalogConfigMap` for Server-Side Apply under the 900 KiB etcd safety margin, checks `catalogs[]` +
+  `entities[declarativeSync == true]` parity and NFC-normalized keys, and skips `catalogConfigMap` on 0-dataset
+  fixtures; never mutates cluster state itself).
+- `reset_nonprod_cell.py` (+ `reset_nonprod_cell_test.py`): triple-gated non-production (`spec.typ: bau|exp` +
+  `spec.datenklasse: synthetisch` + an end date in `spec.lebensdauer`, or explicit `spec.nonprod.allowCellReset: true`
+  when `spec.lebensdauer: dauerhaft`), and pin-gated on `kernel-contract/PIN.json` `kernelGeneration: true`, cell
+  generation & reset CLI (read-only `--dry-run` by default; executing requires
+  `--execute --confirm-installation <name> --kube-context <context> --phase {prepare,reconcile} --next-generation gen-NNNN`
+  enforcing step-by-one monotonicity, ephemeral namespace-`zentrale` DB drop/re-bootstrap of `kern` and `enterprise`
+  only, and Keycloak session logout + synthetic non-platform pruning while never touching Forgejo, `keycloak`/`forgejo`/
+  `rule_store` DBs, or OpenTofu-managed realm objects).
+- `children.py`, `render_check.py`, `valuesobject.py`, `otelcol_validate.py`, `otelcol_validate_test.py`,
+  `schluessel_test.py`: the offline render and KMS-exclusion checks of `make pre-ci` (`docs/testing.md`).
 
 ## Start
 
@@ -39,5 +52,7 @@ python3 tools/ausrollen/vergleich.py vergleichen --a <dir-a> --b <dir-b> --out .
 
 ## Operation without a model
 
-No model is in the path: `vergleich.py` is standard-library Python over `kubectl`, the AWS CLI and Terragrunt, and only
-reads. When the cluster or AWS fails, a check stands as `nicht-gelesen`, never as `gleich`.
+No model is in the path: `vergleich.py` and `stage_enterprise_bundles.py` are strictly read-only Python tools (when the
+cluster or AWS fails, a `vergleich.py` check stands as `nicht-gelesen`, never as `gleich`), and `reset_nonprod_cell.py`
+is read-only `--dry-run` by default unless explicitly invoked with `--execute` under its triple-gated (`bau|exp`,
+`synthetisch`, end date or `allowCellReset: true`) and `kernelGeneration: true` guards.
