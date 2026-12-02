@@ -143,8 +143,50 @@
         "audience": {"type": "string"},
         "usageKinds": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
         "typ": {"type": "string", "enum": ["prod", "bau", "exp"]},
-        "clockMode": {"type": "string", "enum": ["system", "sim"]}
-      }
+        "clockMode": {"type": "string", "enum": ["system", "sim"]},
+        "generation": {
+          "$comment": "Feature: N56c (nexus_iac#175). Optional monotonic non-production cell generation (^gen-[0-9]{4}$, excluding gen-0000; e.g. gen-0001). Empty or omitted keeps the un-namespaced journal origin; any non-empty value is refused whenever installation.typ is prod or omitted.",
+          "type": "string",
+          "pattern": "^$|^gen-[0-9]{4}$",
+          "not": {"const": "gen-0000"}
+        },
+        "requireSignedAuthorityApprovals": {
+          "$comment": "Feature: N13i (#350). Optional boolean mirroring kernel-node require_signed_authority_approvals. Refused when false on prod or omitted installation.typ; omitted by default so rendered inputs stay byte-identical.",
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "$comment": "Feature: N56c (nexus_iac#175). Fail-closed prod wall: non-empty installation.generation is allowed on bau or exp only, never on prod or omitted installation.typ.",
+          "if": {
+            "required": ["generation"],
+            "properties": {
+              "generation": {"type": "string", "minLength": 1}
+            }
+          },
+          "then": {
+            "required": ["typ"],
+            "properties": {
+              "typ": {"enum": ["bau", "exp"]}
+            }
+          }
+        },
+        {
+          "$comment": "Feature: N13i (#350). Fail-closed prod wall: installation.requireSignedAuthorityApprovals=false is allowed on bau or exp only, never on prod or omitted installation.typ.",
+          "if": {
+            "required": ["requireSignedAuthorityApprovals"],
+            "properties": {
+              "requireSignedAuthorityApprovals": {"const": false}
+            }
+          },
+          "then": {
+            "required": ["typ"],
+            "properties": {
+              "typ": {"enum": ["bau", "exp"]}
+            }
+          }
+        }
+      ]
     },
     "forge": {
       "type": "object",
@@ -466,7 +508,16 @@
   "if": {"properties": {"input": {"const": ""}}},
   "else": {
     "$comment": "#215: an input given as a file stands beside no Factory of the values, so a values file merged under an installation's own does not put its input in place of the rendered one.",
-    "properties": {"installation": {"properties": {"trustDomain": {"const": ""}, "factory": {"const": ""}}}}
+    "properties": {
+      "installation": {
+        "properties": {
+          "trustDomain": {"const": ""},
+          "factory": {"const": ""},
+          "generation": {"const": ""}
+        },
+        "not": {"required": ["requireSignedAuthorityApprovals"]}
+      }
+    }
   },
   "then": {
     "required": ["installation", "signer", "declarations"],
