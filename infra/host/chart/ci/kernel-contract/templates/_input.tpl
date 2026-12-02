@@ -66,8 +66,41 @@ letters, digits, `.`, `-` and `_`, none empty, `.` or `..` (the SPIFFE ID specif
 
 {{- define "nexus-kernel.input" -}}
 {{- $i := .Values.installation -}}
+{{- $typ := "prod" -}}
+{{- if hasKey $i "typ" -}}
+{{- if not (kindIs "invalid" (index $i "typ")) -}}
+{{- $typ = index $i "typ" -}}
+{{- end -}}
+{{- end -}}
+{{- if or (not (kindIs "string" $typ)) (not (has $typ (list "prod" "bau" "exp"))) -}}
+{{- fail (printf "installation.typ %v is invalid: expected one of prod, bau, exp" $typ) -}}
+{{- end -}}
+{{- /* Feature: N56c (nexus_iac#175). Optional monotonic non-production cell generation
+appended to `origin` on `bau`/`exp` only; refused fail-closed on `prod` or omitted `typ`. */ -}}
+{{- $generation := "" -}}
+{{- if hasKey $i "generation" -}}
+{{- $rawGen := index $i "generation" -}}
+{{- if not (kindIs "invalid" $rawGen) -}}
+{{- if not (kindIs "string" $rawGen) -}}
+{{- fail (printf "installation.generation must be a string (got %T)" $rawGen) -}}
+{{- end -}}
+{{- $generation = $rawGen -}}
+{{- end -}}
+{{- end -}}
+{{- if ne $generation "" -}}
+{{- if or (not (regexMatch "^gen-[0-9]{4}$" $generation)) (eq $generation "gen-0000") -}}
+{{- fail (printf "installation.generation %q must match ^gen-[0-9]{4}$ and must not be gen-0000" $generation) -}}
+{{- end -}}
+{{- if not (has $typ (list "bau" "exp")) -}}
+{{- fail (printf "installation.generation %q is forbidden when installation.typ=%s (bau or exp only)" $generation $typ) -}}
+{{- end -}}
+{{- end -}}
 {{- $td := required "installation.trustDomain names the trust domain" $i.trustDomain -}}
 {{- $factory := required "installation.factory names the Factory" $i.factory -}}
+{{- $origin := printf "%s/%s/journal" $td $factory -}}
+{{- if ne $generation "" -}}
+{{- $origin = printf "%s/%s/journal/%s" $td $factory $generation -}}
+{{- end -}}
 {{- $controller := printf "spiffe://%s/%s" $td (include "nexus-kernel.path" (dict "name" "controller" "path" $i.controller)) -}}
 {{- $kernel := printf "spiffe://%s/%s" $td (include "nexus-kernel.path" (dict "name" "kernel" "path" $i.kernel)) -}}
 {{- if eq $kernel $controller -}}
@@ -127,10 +160,25 @@ letters, digits, `.`, `-` and `_`, none empty, `.` or `..` (the SPIFFE ID specif
   "latch" (dict "failures" 3 "window" 90000)
   "watch" (dict "runs" 3 "baseline" 500)
   "reservation_deadline" 60000
-  "origin" (printf "%s/%s/journal" $td $factory)
+  "origin" $origin
   "spiffe_id" $kernel
-  "installation_typ" ($i.typ | default "prod")
+  "installation_typ" $typ
 -}}
+{{- /* Feature: N13i (#350). Optional toggle mirroring kernel-node `require_signed_authority_approvals`:
+refuses `false` fail-closed on prod or omitted installation.typ; omitted when unset so rendered
+inputs remain byte-identical. */ -}}
+{{- if hasKey $i "requireSignedAuthorityApprovals" -}}
+{{- $rsaa := index $i "requireSignedAuthorityApprovals" -}}
+{{- if not (kindIs "invalid" $rsaa) -}}
+{{- if not (kindIs "bool" $rsaa) -}}
+{{- fail "installation.requireSignedAuthorityApprovals must be a boolean" -}}
+{{- end -}}
+{{- if and (not $rsaa) (not (has $typ (list "bau" "exp"))) -}}
+{{- fail "installation.requireSignedAuthorityApprovals=false is forbidden when installation.typ is prod or omitted" -}}
+{{- end -}}
+{{- $_ := set $input "require_signed_authority_approvals" $rsaa -}}
+{{- end -}}
+{{- end -}}
 {{- /* Feature: N51d. Optional OAuth 2.0 client_credentials with RFC 7523 §2.2 federated-jwt
 assertion for the forge; mutually exclusive with `secrets.forgeToken`. */ -}}
 {{- with .Values.forge -}}
@@ -203,7 +251,7 @@ the declarations never bring it, and empty none, so every such change closes. */
 installation.typ is prod (default). */ -}}
 {{- if .Values.secrets.subjectHmacKeys -}}
 {{- $_ := set $input "subject_hmac_keys" "/var/run/nexus/subject-hmac/keys.json" -}}
-{{- else if eq ($i.typ | default "prod") "prod" -}}
+{{- else if eq $typ "prod" -}}
 {{- fail "installation.typ=prod requires secrets.subjectHmacKeys (subject_hmac_keys)" -}}
 {{- end -}}
 {{- /* Feature: N21b (C4). Optional adapter request-assertion HMAC keyring from its Secret;

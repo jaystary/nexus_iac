@@ -68964,7 +68964,7 @@ spec:
           repositories:
           - nordwind/declarations
           roots: kern-forge-roots
-        image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/kernel-node@sha256:286f6b67b5ba2d6b70d055a777efea3e53e08b07d5dbfbeef7493796ace4c936
+        image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/kernel-node@sha256:339d28f3e8dce69fe8e74c6e62f7c536d2cde5f31edaffb3dc4df38a6ce39e79
         imagePullPolicy: IfNotPresent
         input: ""
         installation:
@@ -68972,6 +68972,7 @@ spec:
           clockMode: system
           controller: core/workspace-controller
           factory: werk
+          generation: ""
           issuer: https://keycloak.zentrale.svc.cluster.local:8443/realms/nordwind
           kernel: core/kernel
           trustDomain: nordwind.example.org

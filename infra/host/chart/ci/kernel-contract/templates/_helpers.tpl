@@ -23,8 +23,29 @@ it from its id. */ -}}
 {{- define "nexus-kernel.input-file" -}}
 {{- /* Not `default`: it would render the input of the values, and require them, beside a file. */ -}}
 {{- $file := .Values.input -}}
-{{- if and $file (or (dig "trustDomain" "" .Values.installation) (dig "factory" "" .Values.installation)) -}}
+{{- $inst := .Values.installation | default dict -}}
+{{- if not (kindIs "map" $inst) -}}
+{{- fail "installation must be a mapping" -}}
+{{- end -}}
+{{- if and $file (or (dig "trustDomain" "" $inst) (dig "factory" "" $inst)) -}}
 {{- fail "input: a file of the node input stands beside no installation.trustDomain or installation.factory, whose input the chart renders (#215)" -}}
+{{- end -}}
+{{- if hasKey $inst "generation" -}}
+{{- $valGen := index $inst "generation" -}}
+{{- if not (kindIs "invalid" $valGen) -}}
+{{- if not (kindIs "string" $valGen) -}}
+{{- fail (printf "installation.generation must be a string (got %T)" $valGen) -}}
+{{- end -}}
+{{- if and $file (ne $valGen "") -}}
+{{- fail "input: a file of the node input stands beside no installation.generation, whose input the chart renders" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if hasKey $inst "requireSignedAuthorityApprovals" -}}
+{{- $valRsaa := index $inst "requireSignedAuthorityApprovals" -}}
+{{- if and $file (not (kindIs "invalid" $valRsaa)) -}}
+{{- fail "input: a file of the node input stands beside no installation.requireSignedAuthorityApprovals, whose input the chart renders" -}}
+{{- end -}}
 {{- end -}}
 {{- if not $file -}}
 {{- $file = include "nexus-kernel.input" . -}}
@@ -52,13 +73,13 @@ the same two forms; the endpoint beside `region` is only for an input a test wri
 {{- /* Feature: N61. Enforce attested installation_typ matches installation.typ (default "prod")
 and stays within the allowed installation types, even when --set-file input=... is supplied. */ -}}
 {{- $allowedTyps := list "prod" "bau" "exp" -}}
-{{- $wantTyp := dig "typ" "prod" .Values.installation -}}
-{{- if not (has $wantTyp $allowedTyps) -}}
-{{- fail (printf "installation.typ %q is invalid: expected one of prod, bau, exp" $wantTyp) -}}
+{{- $wantTyp := dig "typ" "prod" $inst -}}
+{{- if or (not (kindIs "string" $wantTyp)) (not (has $wantTyp $allowedTyps)) -}}
+{{- fail (printf "installation.typ %v is invalid: expected one of prod, bau, exp" $wantTyp) -}}
 {{- end -}}
 {{- $fileTyp := dig "installation_typ" "prod" $in -}}
-{{- if not (has $fileTyp $allowedTyps) -}}
-{{- fail (printf "installation_typ of the input (%q) is invalid: expected one of prod, bau, exp" $fileTyp) -}}
+{{- if or (not (kindIs "string" $fileTyp)) (not (has $fileTyp $allowedTyps)) -}}
+{{- fail (printf "installation_typ of the input (%v) is invalid: expected one of prod, bau, exp" $fileTyp) -}}
 {{- end -}}
 {{- if ne $fileTyp $wantTyp -}}
 {{- fail (printf "installation_typ of the input (%s) does not match installation.typ (%s)" $fileTyp $wantTyp) -}}
@@ -71,12 +92,35 @@ subject_hmac_keys when installation.typ=prod, covering both rendered values and 
 {{- if and (eq $wantTyp "prod") (not (dig "subject_hmac_keys" "" $in)) -}}
 {{- fail "installation.typ=prod requires subject_hmac_keys (secrets.subjectHmacKeys)" -}}
 {{- end -}}
-{{- $clockMode := dig "clockMode" "system" .Values.installation -}}
+{{- $clockMode := dig "clockMode" "system" $inst -}}
 {{- if not (has $clockMode (list "system" "sim")) -}}
 {{- fail (printf "installation.clockMode %q is invalid: expected system or sim" $clockMode) -}}
 {{- end -}}
 {{- if and (eq $clockMode "sim") (eq $wantTyp "prod") -}}
 {{- fail "installation.clockMode=sim is forbidden when installation.typ=prod" -}}
+{{- end -}}
+{{- /* Feature: N56c (nexus_iac#175). Fail-closed prod wall: refuse a generation-namespaced
+journal origin on prod (or omitted typ) and refuse gen-0000 on any tier, covering both rendered
+values and --set-file input=... (non-empty installation.generation is already validated in
+_input.tpl and refused beside input above). Anchored to /journal/gen-NNNN$ so a schema-valid
+Factory named gen-0000 retains its un-namespaced origin <td>/gen-0000/journal. */ -}}
+{{- $inOrigin := toString (dig "origin" "" $in) -}}
+{{- if regexMatch "/journal/gen-0000$" $inOrigin -}}
+{{- fail "origin of the input: gen-0000 is not a valid generation" -}}
+{{- end -}}
+{{- if and (not (has $wantTyp (list "bau" "exp"))) (regexMatch "/journal/gen-[0-9]{4}$" $inOrigin) -}}
+{{- fail "origin of the input: generation-namespaced origin is forbidden when installation.typ=prod" -}}
+{{- end -}}
+{{- /* Feature: N13i (#350). Refuse non-boolean require_signed_authority_approvals and refuse
+false when installation.typ=prod, covering both rendered values and --set-file input=... */ -}}
+{{- if hasKey $in "require_signed_authority_approvals" -}}
+{{- $inRsaa := index $in "require_signed_authority_approvals" -}}
+{{- if not (kindIs "bool" $inRsaa) -}}
+{{- fail "require_signed_authority_approvals of the input must be a boolean" -}}
+{{- end -}}
+{{- if and (not $inRsaa) (not (has $wantTyp (list "bau" "exp"))) -}}
+{{- fail "require_signed_authority_approvals of the input: false is forbidden when installation.typ=prod" -}}
+{{- end -}}
 {{- end -}}
 {{- /* Feature: N61 (SF1). Refuse `sim-clock` grants on any stream workload SPIFFE ID (any trust
 domain, ASCII case-insensitive first path segment `stream`) on the final parsed input — covering

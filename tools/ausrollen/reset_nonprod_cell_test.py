@@ -207,7 +207,9 @@ def make_pin_bundle(
     target.mkdir(parents=True, exist_ok=True)
     pin = json.loads(rnc.DEFAULT_PIN_PATH.read_text(encoding="utf-8"))
     schema = json.loads((rnc.DEFAULT_PIN_PATH.parent / "values.schema.json").read_text(encoding="utf-8"))
-    if schema_gen != "OMIT":
+    if schema_gen == "OMIT":
+        schema["properties"]["installation"]["properties"].pop("generation", None)
+    else:
         schema["properties"]["installation"]["properties"]["generation"] = schema_gen
     raw_schema = json.dumps(schema).encode("utf-8")
     (target / "values.schema.json").write_bytes(raw_schema)
@@ -1005,21 +1007,43 @@ class ResetNonprodCellTests(unittest.TestCase):
             self.assertEqual(proc_exec_custom_pin.returncode, 2)
             self.assertIn("--pin-file override is forbidden with --execute", proc_exec_custom_pin.stderr)
 
-            # --execute without --confirm-installation or on unpinned default PIN refused (exit 2).
-            proc_exec_unpinned = subprocess.run(
+            # Live default PIN.json is consistent and generation-enabled (0.2.16-965184c).
+            default_enabled, default_meta = rnc.check_kernel_generation_pin()
+            self.assertTrue(default_enabled)
+            self.assertTrue(default_meta["schemaDefinesGeneration"])
+
+            # --execute on an unpinned default PIN.json (without kernelGeneration: true) is refused fail-closed (exit 2).
+            pin_off = make_pin_bundle(td, "cli-pin-off", pin_flag="OMIT", schema_gen="OMIT")
+            with mock.patch.object(rnc, "DEFAULT_PIN_PATH", pin_off):
+                unpinned_err = io.StringIO()
+                with mock.patch.object(sys, "stderr", unpinned_err):
+                    rc_unpinned = rnc.main(
+                        [
+                            "--manifest", str(bau_file),
+                            "--next-generation", "gen-0001",
+                            "--execute",
+                            "--phase", "prepare",
+                            "--confirm-installation", "harbor",
+                            "--kube-context", "harbor",
+                        ]
+                    )
+                self.assertEqual(rc_unpinned, 2)
+                self.assertIn("kernelGeneration: true", unpinned_err.getvalue())
+
+            # --execute without --confirm-installation is refused fail-closed even when pinned (exit 2).
+            proc_exec_no_confirm = subprocess.run(
                 [
                     sys.executable, str(HERE / "reset_nonprod_cell.py"),
                     "--manifest", str(bau_file),
                     "--next-generation", "gen-0001",
                     "--execute",
                     "--phase", "prepare",
-                    "--confirm-installation", "harbor",
                     "--kube-context", "harbor",
                 ],
                 capture_output=True, text=True, check=False,
             )
-            self.assertEqual(proc_exec_unpinned.returncode, 2)
-            self.assertIn("kernelGeneration: true", proc_exec_unpinned.stderr)
+            self.assertEqual(proc_exec_no_confirm.returncode, 2)
+            self.assertIn("--confirm-installation", proc_exec_no_confirm.stderr)
 
             # P3-8: _format_human_execution differs from JSON output and formats cleanly.
             human_prep = rnc._format_human_execution(

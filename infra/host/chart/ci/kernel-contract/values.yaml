@@ -27,6 +27,17 @@ installation:
   # Business clock mode: `"system"` (default) or `"sim"` (non-prod only; switches Deployment
   # strategy to `Recreate` so `system` and `sim` replicas never overlap on one journal).
   clockMode: "system"
+  # Feature: N56c (nexus_iac#175). Optional monotonic non-production cell generation
+  # (`^gen-[0-9]{4}$`, excluding `gen-0000`, e.g. `"gen-0001"`). Empty or omitted keeps the
+  # un-namespaced journal `origin`; any non-empty value is refused fail-closed whenever
+  # `installation.typ` is `prod` or omitted. On `bau`/`exp`, appends `/<generation>` to `origin`
+  # so full-cell DB resets start a distinct checkpoint lineage.
+  generation: ""
+  # Feature: N13i (#350). Optional boolean (`requireSignedAuthorityApprovals`) mirroring
+  # `kernel-node`'s `require_signed_authority_approvals`: omitted by default (so `prod` enforces
+  # `true` in `kernel-node` and rendered inputs remain byte-identical). Setting `false` is refused
+  # fail-closed whenever `installation.typ` is `prod` or omitted; `true` may be set on `bau`/`exp`
+  # for end-to-end signed authority approval testing.
 
 # The forge the Gate reads the facts of a change of kind `code` and, N13i, `authority` from:
 # `host:port`, the name its certificate carries, and the exact names of the repositories it
