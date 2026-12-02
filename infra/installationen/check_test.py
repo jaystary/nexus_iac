@@ -2631,7 +2631,7 @@ class CoreKeys(unittest.TestCase):
 
                 # Issue #174: pin-gated domain-neutral wave-2 sync-bundles mode (catalogConfigMap without catalogFile),
                 # catalogConfigMap != schemaConfigMap guard, 0-dataset minimal fixture, and legacy catalogFile guards.
-                # Live repo PIN.json pins sync-bundles-capable 0.2.16-a02e409 (adapterSyncBundles: true).
+                # Live repo PIN.json pins sync-bundles-capable 0.2.16-4dafe8c (adapterSyncBundles: true).
                 self.assertTrue(check.adapter_supports_sync_bundles())
                 k_pin7 = json.loads(check.KERNEL_PIN.read_text(encoding="utf-8"))["commit"][:7]
 
