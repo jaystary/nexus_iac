@@ -21,12 +21,12 @@ spec:
         name: workspace-own-node
         unit: node-s
     kernelChart:
-      commit: a02e409f47f5546fceafbec754f424c660ca854a
+      commit: 4dafe8c82bc7fb1f16b5045281051a3ffc7bb76f
       version: 0.2.16
       digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     kernelImage:
-      tag: 0.2.16-a02e409
-      digest: sha256:8ad5fe5b35e620d4cbb2d8844616d2b78254269560c37c863986eae4da853ae0
+      tag: 0.2.16-4dafe8c
+      digest: sha256:b5d42b6efea0cb6ed320e5c23394840b65e20f34fe6c50c5639aa2e8b71f9f78
     # AWS KMS Ed25519 signing under EKS Pod Identity (nexus_v2@1dc0962 N60, Issue #45 / #73): spec.core.keyList
     # and spec.core.signer.kinds omitted so the public key flows from infra/datenbank and the chart default kinds
     # ["gate", "checkpoint", "report"] are exercised directly in core-golden.yaml.
