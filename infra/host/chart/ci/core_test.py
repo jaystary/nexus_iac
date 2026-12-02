@@ -6107,6 +6107,187 @@ class CoreHostChartTest(unittest.TestCase):
             live_bad_yaml = [{"spec": {"source": {"helm": {"values": "not: [valid"}}}}]
             self.assertFalse(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0001"}}, sp_on, pp_on, live_objs=live_bad_yaml)["live_vals_ok"])
 
+    def test_kosten_api_host_chart_render_and_fail_closed_guards(self):
+        """Host chart 0.1.54: optional read-only SPIFFE mTLS kosten-api service in vorlagen/kosten/api.yaml;
+        zero drift when absent or enabled: false; strict Pod Security, system-ondemand placement, least-privilege
+        NetworkPolicy/CiliumNetworkPolicy, ClusterSPIFFEID, and fail-closed validation (both schema and template)."""
+        # 1) Default goldens have spec.kosten without api -> ZERO kosten-api objects rendered.
+        for golden_docs in (by_id(self.standalone), self.core_by_id):
+            for kind, ns, name in golden_docs:
+                self.assertNotIn("kosten-api", name, f"unexpected kosten-api object in default golden: {(kind, ns, name)}")
+
+        with tempfile.TemporaryDirectory(prefix="host-kosten-api-") as tmp:
+            tmp_path = pathlib.Path(tmp)
+
+            # 2) enabled: false renders ZERO kosten-api objects.
+            disabled_file = tmp_path / "kosten-api-disabled.yaml"
+            disabled_file.write_text(yaml.safe_dump({"spec": {"kosten": {"api": {"enabled": False}}}}), encoding="utf-8")
+            dis_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, disabled_file))
+            for kind, ns, name in dis_docs:
+                self.assertNotIn("kosten-api", name)
+
+            # 3) enabled: true on bau with replicas=1 renders exact 7 objects with strict security & network isolation.
+            bau_file = tmp_path / "kosten-api-bau.yaml"
+            bau_file.write_text(yaml.safe_dump({
+                "spec": {
+                    "kosten": {
+                        "api": {
+                            "enabled": True,
+                            "stream": "alpha",
+                            "werkbankNamespace": "werkbank",
+                            "replicas": 1,
+                        }
+                    }
+                }
+            }), encoding="utf-8")
+            bau_rendered = render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, bau_file)
+            bau_docs = by_id(bau_rendered)
+
+            sa = bau_docs[("ServiceAccount", "kosten", "kosten-api")]
+            self.assertIs(sa["automountServiceAccountToken"], False)
+
+            csid = bau_docs[("ClusterSPIFFEID", None, "nordwind-kosten-api")]
+            self.assertEqual(csid["spec"]["spiffeIDTemplate"], "spiffe://nordwind.example.org/ns/kosten/sa/kosten-api")
+            self.assertIn("kosten-api.workspace.svc", csid["spec"]["dnsNameTemplates"])
+            self.assertEqual(csid["spec"]["namespaceSelector"]["matchLabels"], {"kubernetes.io/metadata.name": "kosten"})
+            self.assertEqual(csid["spec"]["podSelector"]["matchLabels"], {"app.kubernetes.io/name": "kosten-api"})
+            self.assertEqual(csid["spec"]["workloadSelectorTemplates"], ["k8s:sa:kosten-api"])
+
+            cm = bau_docs[("ConfigMap", "kosten", "kosten-api-config")]
+            api_cfg = json.loads(cm["data"]["api-config.json"])
+            self.assertEqual(api_cfg["bucket"], "nordwind-999988887777-kosten")
+            self.assertEqual(api_cfg["factory"], "werk")
+            self.assertEqual(api_cfg["installation"], "nordwind")
+            self.assertEqual(api_cfg["region"], "eu-central-1")
+            self.assertEqual(api_cfg["expectedBucketOwner"], "999988887777")
+            self.assertEqual(api_cfg["allowedCallerSpiffeIds"], ["spiffe://nordwind.example.org/stream/alpha"])
+            self.assertEqual(api_cfg["defaultCurrency"], "USD")
+            self.assertIn('agent_address = "/spiffe-workload-api/spire-agent.sock"', cm["data"]["helper.conf"])
+            self.assertIn('cert_dir = "/var/run/kosten/svid"', cm["data"]["helper.conf"])
+
+            dep = bau_docs[("Deployment", "kosten", "kosten-api")]
+            self.assertEqual(dep["spec"]["replicas"], 1)
+            pspec = dep["spec"]["template"]["spec"]
+            self.assertEqual(pspec["serviceAccountName"], "kosten-api")
+            self.assertIs(pspec["automountServiceAccountToken"], False)
+            self.assertEqual(pspec["nodeSelector"], {"eks.amazonaws.com/nodegroup": "system-ondemand"})
+            self.assertEqual(pspec["securityContext"]["runAsUser"], 65532)
+            self.assertEqual(pspec["securityContext"]["runAsGroup"], 65532)
+            self.assertEqual(pspec["securityContext"]["seccompProfile"]["type"], "RuntimeDefault")
+            self.assertEqual([c["name"] for c in pspec["initContainers"]], ["svid-init"])
+            self.assertEqual([c["name"] for c in pspec["containers"]], ["spiffe-helper", "kosten-api"])
+            api_c = next(c for c in pspec["containers"] if c["name"] == "kosten-api")
+            self.assertEqual(api_c["command"], ["/opt/ledger/venv/bin/python", "/opt/ledger/ledger/api_server.py"])
+            self.assertEqual(
+                api_c["args"],
+                [
+                    "--config=/etc/kosten-api/api-config.json",
+                    "--listen=0.0.0.0:8443",
+                    "--probe-listen=0.0.0.0:8081",
+                    "--cert-dir=/var/run/kosten/svid",
+                ],
+            )
+            self.assertIn("/spiegel/nexus-iac/kosten-publisher@sha256:", api_c["image"])
+            self.assertIs(api_c["securityContext"]["readOnlyRootFilesystem"], True)
+            self.assertIs(api_c["securityContext"]["allowPrivilegeEscalation"], False)
+            self.assertEqual(api_c["securityContext"]["capabilities"]["drop"], ["ALL"])
+            self.assertEqual(api_c["livenessProbe"]["httpGet"]["path"], "/healthz")
+            self.assertEqual(api_c["readinessProbe"]["httpGet"]["path"], "/readyz")
+            self.assertNotIn(("PodDisruptionBudget", "kosten", "kosten-api"), bau_docs)
+
+            svc = bau_docs[("Service", "kosten", "kosten-api")]
+            self.assertEqual(svc["spec"]["type"], "ClusterIP")
+            self.assertEqual(svc["spec"]["ports"], [{"name": "https", "port": 8443, "targetPort": 8443, "protocol": "TCP"}])
+
+            np_ing = bau_docs[("NetworkPolicy", "kosten", "kosten-api-ingress")]
+            self.assertEqual(np_ing["spec"]["policyTypes"], ["Ingress"])
+            peer = np_ing["spec"]["ingress"][0]["from"][0]
+            self.assertEqual(peer["namespaceSelector"]["matchLabels"], {"kubernetes.io/metadata.name": "stream-alpha"})
+            self.assertEqual(
+                peer["podSelector"]["matchLabels"],
+                {"vcluster.loft.sh/managed-by": "vc-alpha", "vcluster.loft.sh/namespace": "werkbank"},
+            )
+            self.assertEqual(np_ing["spec"]["ingress"][0]["ports"], [{"port": 8443, "protocol": "TCP"}])
+
+            cnp = bau_docs[("CiliumNetworkPolicy", "kosten", "kosten-api")]
+            egress = cnp["spec"]["egress"]
+            self.assertEqual(len(egress), 3)
+            self.assertEqual(egress[0]["toEndpoints"][0]["matchLabels"]["k8s-app"], "kube-dns")
+            self.assertEqual(egress[1]["toEntities"], ["host"])
+            self.assertEqual(egress[1]["toPorts"][0]["ports"], [{"port": "80", "protocol": "TCP"}])
+            self.assertEqual(egress[2]["toCIDRSet"][0]["cidr"], "0.0.0.0/0")
+            self.assertEqual(
+                set(egress[2]["toCIDRSet"][0]["except"]),
+                {"169.254.0.0/16", "10.61.0.0/16", "172.20.0.0/16"},
+            )
+            self.assertEqual(egress[2]["toPorts"][0]["ports"], [{"port": "443", "protocol": "TCP"}])
+
+            # 4) prod with replicas=2 renders PodDisruptionBudget + hostname anti-affinity.
+            prod_file = tmp_path / "kosten-api-prod.yaml"
+            prod_file.write_text(yaml.safe_dump({
+                "spec": {
+                    "typ": "prod",
+                    "kosten": {"api": {"enabled": True, "stream": "alpha", "replicas": 2}},
+                }
+            }), encoding="utf-8")
+            prod_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, prod_file))
+            self.assertEqual(prod_docs[("Deployment", "kosten", "kosten-api")]["spec"]["replicas"], 2)
+            self.assertIn("podAntiAffinity", prod_docs[("Deployment", "kosten", "kosten-api")]["spec"]["template"]["spec"]["affinity"])
+            self.assertEqual(prod_docs[("PodDisruptionBudget", "kosten", "kosten-api")]["spec"]["minAvailable"], 1)
+
+            # 5) Fail-closed negative matrix (both schema AND --skip-schema-validation template locks).
+            for neg_label, patch, want_tpl_err in (
+                ("prod-replicas-1", {"spec": {"typ": "prod", "kosten": {"api": {"enabled": True, "stream": "alpha", "replicas": 1}}}}, "must be >= 2 when spec.typ is prod"),
+                ("undeclared-stream", {"spec": {"kosten": {"api": {"enabled": True, "stream": "beta"}}}}, "not declared in spec.identity.streams"),
+                ("unzugeordnet-stream", {"spec": {"kosten": {"api": {"enabled": True, "stream": "unzugeordnet"}}}}, "unzugeordnet"),
+                ("kube-system-ns", {"spec": {"kosten": {"api": {"enabled": True, "stream": "alpha", "werkbankNamespace": "kube-system"}}}}, "kube-system"),
+                ("zero-abbild", {"spec": {"kosten": {"abbild": "sha256:" + "0" * 64, "api": {"enabled": True, "stream": "alpha"}}}}, "non-zero sha256 digest"),
+                ("replicas-5", {"spec": {"kosten": {"api": {"enabled": True, "stream": "alpha", "replicas": 5}}}}, "must be in 1..4"),
+            ):
+                bf = tmp_path / f"neg-{neg_label}.yaml"
+                bf.write_text(yaml.safe_dump(patch), encoding="utf-8")
+                t_proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(t_proc.returncode, 0, f"expected template refusal for {neg_label}")
+                self.assertIn(want_tpl_err, t_proc.stdout + t_proc.stderr, neg_label)
+
+            # 6) Cross-layer parity: pinned charts/boundary accepts kosten-api hostService and renders matching egress NP + vCluster mapping.
+            from apps_login_contract_test import STREAM, _layer_values, _materialize_layer_chart, helm_template
+            stream_alpha = copy.deepcopy(STREAM)
+            stream_alpha["name"] = "alpha"
+            stream_alpha["usesKernel"] = True
+            layer_vals = _layer_values(stream_alpha, with_core=True)
+            layer_vals["installation"]["core"]["hostServices"] = [
+                {
+                    "alias": "kosten-api",
+                    "service": "kosten/kosten-api",
+                    "port": 8443,
+                    "podLabels": {"app.kubernetes.io/name": "kosten-api"},
+                    "streams": ["alpha"],
+                    "workloadNamespace": "werkbank",
+                }
+            ]
+            _, boundary_chart = _materialize_layer_chart(tmp)
+            layer_docs = helm_template(boundary_chart, "argocd", layer_vals)
+            hs_nps = [
+                d for d in layer_docs
+                if d.get("kind") == "NetworkPolicy"
+                and any(
+                    (to.get("namespaceSelector") or {}).get("matchLabels", {}).get("kubernetes.io/metadata.name") == "kosten"
+                    and (to.get("podSelector") or {}).get("matchLabels", {}).get("app.kubernetes.io/name") == "kosten-api"
+                    for rule in (d.get("spec") or {}).get("egress") or []
+                    for to in rule.get("to") or []
+                )
+            ]
+            self.assertEqual(len(hs_nps), 1, "expected exactly one boundary egress NetworkPolicy targeting kosten/kosten-api")
+            self.assertEqual(
+                hs_nps[0]["spec"]["podSelector"]["matchLabels"],
+                {"vcluster.loft.sh/managed-by": "vc-alpha", "vcluster.loft.sh/namespace": "werkbank"},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

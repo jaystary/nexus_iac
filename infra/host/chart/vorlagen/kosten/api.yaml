@@ -1,0 +1,344 @@
+{{- /* Optional read-only SPIFFE mTLS host-side cost reader service (docs/SPEC.md 6.12):
+     Deployment/Service/ClusterSPIFFEID/ConfigMap/NetworkPolicy/CiliumNetworkPolicy in namespace kosten,
+     exposing published daily AWS CUR snapshots from S3 inside the declared Stream via core.hostServices.
+     Strictly opt-in: absent spec.kosten.api or enabled: false renders zero objects and zero drift. */ -}}
+{{- with .Values.spec.kosten }}
+{{- if hasKey . "api" }}
+{{- if not (kindIs "map" .api) }}
+{{- fail "spec.kosten.api must be a mapping" }}
+{{- end }}
+{{- if or (not (hasKey .api "enabled")) (not (kindIs "bool" .api.enabled)) }}
+{{- fail "spec.kosten.api.enabled must be a boolean" }}
+{{- end }}
+{{- if .api.enabled }}
+{{- $api := .api }}
+{{- range $k, $_ := $api }}
+{{- if not (has $k (list "enabled" "stream" "werkbankNamespace" "replicas")) }}
+{{- fail (printf "spec.kosten.api contains unsupported key %q" $k) }}
+{{- end }}
+{{- end }}
+{{- $zeroDigest := "sha256:0000000000000000000000000000000000000000000000000000000000000000" }}
+{{- if or (not (regexMatch "^sha256:[0-9a-f]{64}$" (.abbild | default ""))) (eq .abbild $zeroDigest) }}
+{{- fail "spec.kosten.abbild must be a non-zero sha256 digest when spec.kosten.api.enabled is true" }}
+{{- end }}
+{{- $trustDomain := required "spec.trustDomain is required when spec.kosten.api.enabled is true" $.Values.installation.trustDomain }}
+{{- $stream := required "spec.kosten.api.stream is required when spec.kosten.api.enabled is true" $api.stream }}
+{{- if or (not (kindIs "string" $stream)) (not (regexMatch "^[a-z]([a-z0-9-]{0,33}[a-z0-9])?$" $stream)) (eq $stream "unzugeordnet") }}
+{{- fail (printf "spec.kosten.api.stream %q must be a valid RFC 1035 stream name and not 'unzugeordnet'" (toString $stream)) }}
+{{- end }}
+{{- $idStreams := dig "identity" "streams" (list) $.Values.spec }}
+{{- if or (eq (len $idStreams) 0) (not (has $stream $idStreams)) }}
+{{- fail (printf "spec.kosten.api.stream %q is not declared in spec.identity.streams" $stream) }}
+{{- end }}
+{{- $wbNs := "default" }}
+{{- if hasKey $api "werkbankNamespace" }}
+{{- if not (kindIs "string" $api.werkbankNamespace) }}
+{{- fail "spec.kosten.api.werkbankNamespace must be a string" }}
+{{- end }}
+{{- $wbNs = $api.werkbankNamespace }}
+{{- end }}
+{{- if or (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $wbNs)) (eq $wbNs "kube-system") }}
+{{- fail (printf "spec.kosten.api.werkbankNamespace %q must be a valid DNS-1123 label outside kube-system" $wbNs) }}
+{{- end }}
+{{- $typ := $.Values.spec.typ | default "prod" }}
+{{- $replicas := 1 }}
+{{- if hasKey $api "replicas" }}
+{{- if not (or (kindIs "int" $api.replicas) (kindIs "int64" $api.replicas) (kindIs "float64" $api.replicas)) }}
+{{- fail "spec.kosten.api.replicas must be an integer in 1..4" }}
+{{- end }}
+{{- $replicas = int $api.replicas }}
+{{- if or (ne (float64 $replicas) (float64 $api.replicas)) (lt $replicas 1) (gt $replicas 4) }}
+{{- fail (printf "spec.kosten.api.replicas (%d) must be in 1..4" $replicas) }}
+{{- end }}
+{{- end }}
+{{- if and (eq $typ "prod") (lt $replicas 2) }}
+{{- fail (printf "spec.kosten.api.replicas (%d) must be >= 2 when spec.typ is prod" $replicas) }}
+{{- end }}
+{{- $labels := dict "fabrik.example.org/agent" "kosten-api" "fabrik.example.org/factory" $.Values.installation.factory "fabrik.example.org/installation" $.Values.installation.name "fabrik.example.org/stream" "plattform" "fabrik.example.org/task" "t-1125-kosten" }}
+{{- $spiffeHelperImage := printf "%s/spiegel/ghcr.io/spiffe/spiffe-helper@sha256:58f28329f6be32ab5a80248931845157d858f0aebdf7e462217a43f019e3452f" $.Values.installation.registry }}
+{{- $bucket := printf "%s-%s-kosten" $.Values.installation.name ($.Values.installation.konto | toString) }}
+{{- $callerSpiffeId := printf "spiffe://%s/stream/%s" $trustDomain $stream }}
+{{- $apiConfig := dict "bucket" $bucket "factory" $.Values.installation.factory "installation" $.Values.installation.name "region" $.Values.installation.region "expectedBucketOwner" ($.Values.installation.konto | toString) "allowedCallerSpiffeIds" (list $callerSpiffeId) "defaultCurrency" (.waehrung | default "USD") }}
+{{- $helperConf := "agent_address = \"/spiffe-workload-api/spire-agent.sock\"\ncert_dir = \"/var/run/kosten/svid\"\nsvid_file_name = \"svid.pem\"\nsvid_key_file_name = \"svid.key\"\nsvid_bundle_file_name = \"bundle.pem\"\n" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kosten-api
+  namespace: kosten
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: {{ printf "%s-kosten-api" $.Values.installation.name }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  spiffeIDTemplate: {{ printf "spiffe://%s/ns/kosten/sa/kosten-api" $trustDomain | quote }}
+  dnsNameTemplates:
+    - kosten-api
+    - kosten-api.kosten
+    - kosten-api.kosten.svc
+    - kosten-api.kosten.svc.cluster.local
+    - kosten-api.workspace.svc
+    - kosten-api.workspace.svc.cluster.local
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: kosten
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kosten-api
+  workloadSelectorTemplates:
+    - "k8s:sa:kosten-api"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kosten-api-config
+  namespace: kosten
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+data:
+  api-config.json: {{ toJson $apiConfig | quote }}
+  helper.conf: |
+{{ $helperConf | indent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kosten-api
+  namespace: kosten
+  labels:
+    app.kubernetes.io/name: kosten-api
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  replicas: {{ $replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kosten-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kosten-api
+        {{- toYaml $labels | nindent 8 }}
+      annotations:
+        checksum/config: {{ printf "%s\n%s" (toJson $apiConfig) $helperConf | sha256sum }}
+    spec:
+      serviceAccountName: kosten-api
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        {{ include "host.basis" . }}
+{{- if ge $replicas 2 }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: kosten-api
+{{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: svid-init
+          image: {{ $spiffeHelperImage }}
+          imagePullPolicy: IfNotPresent
+          command: ["/spiffe-helper", "-config", "/etc/kosten-api/helper.conf", "-daemon-mode=false"]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: workload-api, mountPath: /spiffe-workload-api, readOnly: true}
+            - {name: config, mountPath: /etc/kosten-api, readOnly: true}
+            - {name: svid, mountPath: /var/run/kosten/svid}
+      containers:
+        - name: spiffe-helper
+          image: {{ $spiffeHelperImage }}
+          imagePullPolicy: IfNotPresent
+          command: ["/spiffe-helper", "-config", "/etc/kosten-api/helper.conf"]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: workload-api, mountPath: /spiffe-workload-api, readOnly: true}
+            - {name: config, mountPath: /etc/kosten-api, readOnly: true}
+            - {name: svid, mountPath: /var/run/kosten/svid}
+        - name: kosten-api
+          image: {{ $.Values.installation.registry }}/spiegel/nexus-iac/kosten-publisher@{{ .abbild }}
+          imagePullPolicy: IfNotPresent
+          command: ["/opt/ledger/venv/bin/python", "/opt/ledger/ledger/api_server.py"]
+          args:
+            - "--config=/etc/kosten-api/api-config.json"
+            - "--listen=0.0.0.0:8443"
+            - "--probe-listen=0.0.0.0:8081"
+            - "--cert-dir=/var/run/kosten/svid"
+          ports:
+            - {name: https, containerPort: 8443, protocol: TCP}
+            - {name: probe, containerPort: 8081, protocol: TCP}
+          env:
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            - {name: TMPDIR, value: /tmp}
+          startupProbe:
+            httpGet: {path: /readyz, port: probe, scheme: HTTP}
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /healthz, port: probe, scheme: HTTP}
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: probe, scheme: HTTP}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: config, mountPath: /etc/kosten-api, readOnly: true}
+            - {name: svid, mountPath: /var/run/kosten/svid, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap:
+            name: kosten-api-config
+        - name: svid
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: workload-api
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kosten-api
+  namespace: kosten
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: kosten-api
+  ports:
+    - name: https
+      port: 8443
+      targetPort: 8443
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kosten-api-ingress
+  namespace: kosten
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kosten-api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ printf "stream-%s" $stream | quote }}
+          podSelector:
+            matchLabels:
+              vcluster.loft.sh/managed-by: {{ printf "vc-%s" $stream | quote }}
+              vcluster.loft.sh/namespace: {{ $wbNs | quote }}
+      ports:
+        - port: 8443
+          protocol: TCP
+---
+# Strictly DNS, EKS Pod Identity (host:80 in Cilium chained mode), and public S3 HTTPS (:443 outside link-local, VPC, and Service CIDRs).
+# Zero Kubernetes API, zero RDS, zero Forgejo, zero core/rule-store/observability egress.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: kosten-api
+  namespace: kosten
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: kosten-api
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+    - toEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "80"
+              protocol: TCP
+    - toCIDRSet:
+        - cidr: 0.0.0.0/0
+          except:
+            - 169.254.0.0/16
+            - {{ $.Values.installation.vpcCidr | quote }}
+            - {{ $.Values.installation.serviceCidr | quote }}
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+{{- if ge $replicas 2 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kosten-api
+  namespace: kosten
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kosten-api
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

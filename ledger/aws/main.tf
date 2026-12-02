@@ -34,8 +34,9 @@ locals {
   manifest = yamldecode(file("${path.module}/../../infra/installationen/${var.installation}.yaml"))
   spec     = local.manifest.spec
   # The ledger of this installation exists exactly when its manifest sets spec.kosten (docs/SPEC.md 6.12), in any account.
-  an       = try(local.spec.kosten, null) != null
-  has_core = try(local.spec.core, null) != null
+  an            = try(local.spec.kosten, null) != null
+  kosten_api_an = local.an && try(local.spec.kosten.api.enabled == true, false)
+  has_core      = try(local.spec.core, null) != null
   # Names of this installation only: the same rule as ledger/cloud_run.py configure().
   workgroup   = "${var.installation}-kosten"
   raw_schema  = "${replace(var.installation, "-", "_")}_kosten_roh"
@@ -329,6 +330,81 @@ resource "aws_eks_pod_identity_association" "model_usage_writer" {
   namespace       = "observability"
   service_account = "otel-collector"
   role_arn        = aws_iam_role.model_usage_writer.arn
+}
+
+# Read-only Pod Identity for kosten/kosten-api: reads published daily CUR snapshots and MTD metadata strictly under
+# kosten/<factory>/* in the installation's cost bucket, with zero write, Athena, Glue, Secrets Manager, or RDS permissions.
+locals {
+  kosten_api = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadCostSnapshots"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["${local.arn_bucket}/kosten/${local.spec.factory}/*"]
+      },
+      {
+        Sid      = "ListCostSnapshots"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = [local.arn_bucket]
+        Condition = {
+          StringLike = {
+            "s3:prefix" = ["kosten/${local.spec.factory}/*"]
+          }
+        }
+      },
+      {
+        Sid      = "BucketLocation"
+        Effect   = "Allow"
+        Action   = ["s3:GetBucketLocation"]
+        Resource = [local.arn_bucket]
+      },
+    ]
+  }
+}
+
+resource "aws_iam_policy" "kosten_api" {
+  lifecycle {
+    enabled = local.kosten_api_an
+  }
+  name   = "${var.installation}-kosten-api"
+  policy = jsonencode(local.kosten_api)
+}
+
+resource "aws_iam_role" "kosten_api" {
+  lifecycle {
+    enabled = local.kosten_api_an
+  }
+  name = "${var.installation}-kosten-api"
+  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
+    Effect = "Allow", Principal = { Service = "pods.eks.amazonaws.com" }, Action = ["sts:AssumeRole", "sts:TagSession"],
+    Condition = { StringEquals = {
+      "aws:RequestTag/eks-cluster-arn"            = "arn:aws:eks:${local.spec.region}:${local.spec.account}:cluster/${var.installation}"
+      "aws:RequestTag/kubernetes-namespace"       = "kosten"
+      "aws:RequestTag/kubernetes-service-account" = "kosten-api"
+    } }
+  }] })
+  permissions_boundary = aws_iam_policy.kosten_api.arn
+}
+
+resource "aws_iam_role_policy_attachment" "kosten_api" {
+  lifecycle {
+    enabled = local.kosten_api_an
+  }
+  role       = aws_iam_role.kosten_api.name
+  policy_arn = aws_iam_policy.kosten_api.arn
+}
+
+resource "aws_eks_pod_identity_association" "kosten_api" {
+  lifecycle {
+    enabled = local.kosten_api_an
+  }
+  cluster_name    = var.installation
+  namespace       = "kosten"
+  service_account = "kosten-api"
+  role_arn        = aws_iam_role.kosten_api.arn
 }
 
 output "ledger" {

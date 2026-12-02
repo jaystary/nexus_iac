@@ -2651,6 +2651,26 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                             f"{name}: spec.kosten.providerRechnungen[{idx}] duplicates ({inv_key[0]}, {inv_key[1]})"
                         )
                     seen_inv.add(inv_key)
+        k_api = kosten.get("api")
+        if isinstance(k_api, dict) and k_api.get("enabled") is True:
+            abbild = kosten.get("abbild")
+            if isinstance(abbild, str) and abbild == "sha256:" + "0" * 64:
+                out.append(f"{name}: spec.kosten.abbild must be a non-zero sha256 digest when spec.kosten.api.enabled is true")
+            if not isinstance(spec.get("trustDomain"), str) or not spec.get("trustDomain"):
+                out.append(f"{name}: spec.kosten.api.enabled: true requires spec.trustDomain")
+            k_stream = k_api.get("stream")
+            id_streams = dig(spec, "identity", "streams") or []
+            if isinstance(k_stream, str):
+                if k_stream == "unzugeordnet":
+                    out.append(f"{name}: spec.kosten.api.stream must not be 'unzugeordnet'")
+                elif not isinstance(id_streams, list) or k_stream not in id_streams:
+                    out.append(f"{name}: spec.kosten.api.stream ({k_stream!r}) is not declared in spec.identity.streams")
+            k_wb_ns = k_api.get("werkbankNamespace", "default")
+            if isinstance(k_wb_ns, str) and k_wb_ns == "kube-system":
+                out.append(f"{name}: spec.kosten.api.werkbankNamespace must not be 'kube-system'")
+            k_rep = k_api.get("replicas", 1)
+            if isinstance(k_rep, int) and not isinstance(k_rep, bool) and inst_typ == "prod" and k_rep < 2:
+                out.append(f"{name}: spec.kosten.api.replicas ({k_rep}) must be >= 2 when spec.typ is 'prod'")
     return out
 
 

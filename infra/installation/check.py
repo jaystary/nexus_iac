@@ -1143,6 +1143,88 @@ class InstallationRootTests(unittest.TestCase):
             ],
         )
 
+        # kosten-api hostService alone (no audience field, strict SPIFFE mTLS): emitted when spec.kosten.api.enabled=true.
+        kosten_only = copy.deepcopy(core_base)
+        kosten_only["spec"].pop("components", None)
+        kosten_only["spec"]["kosten"] = {
+            "abbild": "sha256:" + "5" * 64,
+            "zeitplan": "15 6 * * *",
+            "api": {"enabled": False, "stream": "versand", "werkbankNamespace": "default", "replicas": 1},
+        }
+        rc, rendered_ka_off, err = render_with_tofu(self.tofu, self._render_manifest_inputs(kosten_only))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered_ka_off)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertNotIn("hostServices", yaml.safe_load(rendered_ka_off)["installation"]["core"])
+
+        kosten_only["spec"]["kosten"]["api"]["enabled"] = True
+        rc, rendered_ka_on, err = render_with_tofu(self.tofu, self._render_manifest_inputs(kosten_only))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered_ka_on)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertEqual(
+            yaml.safe_load(rendered_ka_on)["installation"]["core"]["hostServices"],
+            [
+                {
+                    "alias": "kosten-api",
+                    "service": "kosten/kosten-api",
+                    "port": 8443,
+                    "podLabels": {"app.kubernetes.io/name": "kosten-api"},
+                    "streams": ["versand"],
+                    "workloadNamespace": "default",
+                }
+            ],
+        )
+
+        # Both normen-api (with audience) and kosten-api (without audience) concatenate cleanly and validate against schema.
+        both = copy.deepcopy(core_base)
+        both["spec"]["kosten"] = {
+            "abbild": "sha256:" + "5" * 64,
+            "zeitplan": "15 6 * * *",
+            "api": {"enabled": True, "stream": "versand", "werkbankNamespace": "werkbank", "replicas": 1},
+        }
+        rc, rendered_both, err = render_with_tofu(self.tofu, self._render_manifest_inputs(both))
+        self.assertEqual(rc, 0, err)
+        jv_rc, jv_out = jv_validate(self.jv, SCHEMA_FILE, rendered_both)
+        self.assertEqual(jv_rc, 0, jv_out)
+        self.assertEqual(
+            yaml.safe_load(rendered_both)["installation"]["core"]["hostServices"],
+            [
+                {
+                    "alias": "normen-api",
+                    "service": "rule-store/normen-api",
+                    "port": 8443,
+                    "podLabels": {
+                        "app.kubernetes.io/name": "normen-api",
+                        "app.kubernetes.io/instance": "normen",
+                    },
+                    "streams": ["versand"],
+                    "workloadNamespace": "werkbank",
+                    "audience": "nexus-normen-api",
+                },
+                {
+                    "alias": "kosten-api",
+                    "service": "kosten/kosten-api",
+                    "port": 8443,
+                    "podLabels": {"app.kubernetes.io/name": "kosten-api"},
+                    "streams": ["versand"],
+                    "workloadNamespace": "werkbank",
+                },
+            ],
+        )
+
+        # Negative OpenTofu variable validation on invalid kosten_api inputs.
+        for bad_label, bad_api in (
+            ("undeclared-stream", {"enabled": True, "stream": "other", "werkbankNamespace": "default", "replicas": 1}),
+            ("kube-system-ns", {"enabled": True, "stream": "versand", "werkbankNamespace": "kube-system", "replicas": 1}),
+            ("bad-replicas", {"enabled": True, "stream": "versand", "werkbankNamespace": "default", "replicas": 5}),
+        ):
+            bad_inputs = self._render_manifest_inputs(kosten_only)
+            bad_inputs["kosten_api"] = bad_api
+            rc_bad, _, err_bad = render_with_tofu(self.tofu, bad_inputs)
+            self.assertNotEqual(rc_bad, 0, f"expected tofu validation refusal for {bad_label}")
+            self.assertIn("kosten_api", err_bad)
+
     def test_negative_removed_volume_snapshot_class_fails_naming_key(self):
         main_tf = (ROOT_DIR / "main.tf").read_text(encoding="utf-8")
         mutated = re.sub(r'(?m)^\s*volumeSnapshotClass\s*=\s*"ebs-delete"\s*\n', "", main_tf)

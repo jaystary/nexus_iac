@@ -2498,6 +2498,51 @@ class CoreKeys(unittest.TestCase):
             spec["kosten"] = k
         one(self, dup_price_date, "duplicates effective date '2026-11-02'")
 
+    def test_kosten_api_validated(self):
+        # Absent or enabled: false passes cleanly (zero drift).
+        self.assertEqual(findings(lambda s: s["kosten"].update(api={"enabled": False})), [])
+        # enabled: true with declared stream, default/custom werkbankNamespace, and valid replicas on bau passes.
+        self.assertEqual(
+            findings(lambda s: s["kosten"].update(api={"enabled": True, "stream": "alpha"})),
+            [],
+        )
+        self.assertEqual(
+            findings(lambda s: s["kosten"].update(api={"enabled": True, "stream": "alpha", "werkbankNamespace": "werkbank", "replicas": 2})),
+            [],
+        )
+        # prod requires replicas >= 2; replicas: 1 fails closed, replicas: 2 passes.
+        one(
+            self,
+            lambda s: (s.update(typ="prod"), s["kosten"].update(api={"enabled": True, "stream": "alpha", "replicas": 1})),
+            "spec.kosten.api.replicas (1) must be >= 2 when spec.typ is 'prod'",
+        )
+        self.assertEqual(
+            findings(lambda s: (s.update(typ="prod"), s["kosten"].update(api={"enabled": True, "stream": "alpha", "replicas": 2}))),
+            [],
+        )
+        # Missing stream when enabled: true fails schema if/then.
+        one(self, lambda s: s["kosten"].update(api={"enabled": True}), "missing property 'stream'")
+        # Undeclared stream fails check.py.
+        one(
+            self,
+            lambda s: s["kosten"].update(api={"enabled": True, "stream": "beta"}),
+            "spec.kosten.api.stream ('beta') is not declared in spec.identity.streams",
+        )
+        # Reserved unzugeordnet stream and kube-system werkbankNamespace fail closed.
+        unzug = findings(lambda s: s["kosten"].update(api={"enabled": True, "stream": "unzugeordnet"}))
+        self.assertTrue(any("spec.kosten.api.stream" in f for f in unzug), unzug)
+        ks_ns = findings(lambda s: s["kosten"].update(api={"enabled": True, "stream": "alpha", "werkbankNamespace": "kube-system"}))
+        self.assertTrue(any("werkbankNamespace" in f for f in ks_ns), ks_ns)
+        # Zero abbild digest refused when api.enabled: true.
+        one(
+            self,
+            lambda s: s["kosten"].update(abbild="sha256:" + "0" * 64, api={"enabled": True, "stream": "alpha"}),
+            "spec.kosten.abbild must be a non-zero sha256 digest",
+        )
+        # replicas outside 1..4 and unknown keys fail schema.
+        one(self, lambda s: s["kosten"].update(api={"enabled": True, "stream": "alpha", "replicas": 5}), "$.spec.kosten.api.replicas")
+        one(self, lambda s: s["kosten"].update(api={"enabled": True, "stream": "alpha", "extra": 1}), "additional properties 'extra' not allowed")
+
     def test_schema_pg_rds_adapter_validation(self):
         import shutil
         import tempfile

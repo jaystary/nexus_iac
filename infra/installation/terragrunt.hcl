@@ -91,6 +91,12 @@ inputs = {
   workspaces         = try(local.spec.workspaces, null)
   sandboxed          = try(local.spec.knoten.sandboxed, null)
   kosten_enabled     = try(local.spec.kosten, null) != null
+  kosten_api = try(local.spec.kosten.api, null) != null ? {
+    enabled           = try(local.spec.kosten.api.enabled, false)
+    stream            = try(local.spec.kosten.api.stream, null)
+    werkbankNamespace = try(local.spec.kosten.api.werkbankNamespace, "default")
+    replicas          = try(local.spec.kosten.api.replicas, 1)
+  } : null
   components = try(local.spec.components, null) != null ? {
     normen = try(local.spec.components.normen, null) != null ? {
       ready             = try(local.spec.components.normen.ready, false)

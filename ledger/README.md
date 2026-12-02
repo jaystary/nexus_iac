@@ -30,11 +30,16 @@ of the old ledger; this repository proves AWS glue by plan and apply). New: `mod
 
 ## Start
 
-- Offline, on fixtures (DuckDB): `make pre-ci` runs `ledger/publish_test.py` and `ledger/sql_test.py` in a virtualenv from
+- Offline, on fixtures (DuckDB): `make pre-ci` runs `ledger/publish_test.py`, `ledger/api_server_test.py`, and `ledger/sql_test.py` in a virtualenv from
   `requirements-test.txt` (dbt-core 1.11.16, dbt-duckdb 1.11.0, duckdb 2.0.0, hashed; pip 26.3 from the toolchain).
 - On the installation: CronJob `kosten/kosten-publisher` (host chart `vorlagen/kosten/publisher.yaml`) runs
   `publish.py /etc/kosten/eingabe.json /arbeit` in the image of `Dockerfile` (`requirements.txt`: dbt-core 1.11.16,
   dbt-athena 1.11.1, hashed). Steps: `tools/ausrollen/ausserhalb-iac.md`, Issue #86.
+- Optional read-only cost reader (`spec.kosten.api.enabled: true`): Deployment `kosten/kosten-api` (host chart
+  `vorlagen/kosten/api.yaml`) runs `api_server.py` from the same `kosten-publisher` image with a separate read-only Pod
+  Identity (`<installation>-kosten-api` in `ledger/aws/main.tf`, strictly `s3:GetObject`/`s3:ListBucket` under
+  `kosten/<factory>/*` + `s3:GetBucketLocation`), serving `/v1/kosten/meta` and `/v1/kosten/days` over reloading TLS 1.3
+  SPIFFE mTLS (`:8443`) to the declared Stream via `installation.core.hostServices`, plus plain HTTP probes on `:8081`.
 
 ## Configuration
 

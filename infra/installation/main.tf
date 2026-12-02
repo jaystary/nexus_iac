@@ -277,22 +277,37 @@ locals {
   } : {}
 
   # Optional host-cluster Services replicated into matching Streams as workspace/<alias> with boundary egress NP and
-  # dedicated D19 single-audience RFC 8693 exchange client stream-<name>-host-<alias> (nexus-workspaces@16031f2, Issue #153).
-  installation_core_host_services = var.core != null && local.layer_supports_host_services && local.normen_connect_cfg != null && local.normen_connect_ready ? {
-    hostServices = [
-      {
-        alias   = "normen-api"
-        service = "rule-store/normen-api"
-        port    = 8443
-        podLabels = {
-          "app.kubernetes.io/name"     = "normen-api"
-          "app.kubernetes.io/instance" = "normen"
-        }
-        streams           = [local.normen_connect_cfg.stream]
-        workloadNamespace = local.normen_connect_cfg.werkbankNamespace
-        audience          = coalesce(try(local.normen_connect_cfg.audience, null), "nexus-normen-api")
+  # optional D19 single-audience RFC 8693 exchange client stream-<name>-host-<alias> (nexus-workspaces@16031f2, Issue #153).
+  kosten_api_enabled = var.kosten_enabled && var.kosten_api != null && var.kosten_api.enabled
+  normen_host_services = local.normen_connect_cfg != null && local.normen_connect_ready ? [
+    {
+      alias   = "normen-api"
+      service = "rule-store/normen-api"
+      port    = 8443
+      podLabels = {
+        "app.kubernetes.io/name"     = "normen-api"
+        "app.kubernetes.io/instance" = "normen"
       }
-    ]
+      streams           = [local.normen_connect_cfg.stream]
+      workloadNamespace = local.normen_connect_cfg.werkbankNamespace
+      audience          = coalesce(try(local.normen_connect_cfg.audience, null), "nexus-normen-api")
+    }
+  ] : []
+  kosten_host_services = local.kosten_api_enabled ? [
+    {
+      alias   = "kosten-api"
+      service = "kosten/kosten-api"
+      port    = 8443
+      podLabels = {
+        "app.kubernetes.io/name" = "kosten-api"
+      }
+      streams           = [var.kosten_api.stream]
+      workloadNamespace = coalesce(try(var.kosten_api.werkbankNamespace, null), "default")
+    }
+  ] : []
+  core_host_services_list = concat(local.normen_host_services, local.kosten_host_services)
+  installation_core_host_services = var.core != null && local.layer_supports_host_services && length(local.core_host_services_list) > 0 ? {
+    hostServices = local.core_host_services_list
   } : {}
 
   # Optional core block (SPEC.md 4.11, 5, 6.10, Issues #13, #49, #120, #153): emitted only when spec.core is declared.
