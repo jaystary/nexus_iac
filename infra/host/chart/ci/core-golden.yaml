@@ -68964,7 +68964,7 @@ spec:
           repositories:
           - nordwind/declarations
           roots: kern-forge-roots
-        image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/kernel-node@sha256:b5d42b6efea0cb6ed320e5c23394840b65e20f34fe6c50c5639aa2e8b71f9f78
+        image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/kernel-node@sha256:1c5c849c6260c66a6c3acb32f3d8714112cb50986f363218c1dc8cfb72ed8d57
         imagePullPolicy: IfNotPresent
         input: ""
         installation:
