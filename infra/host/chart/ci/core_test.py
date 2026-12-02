@@ -6060,6 +6060,49 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertTrue(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0002"}}, sp_on, pp_on, live_objs=live_gen2)["monotonic"])
             self.assertTrue(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0003"}}, sp_on, pp_on, live_objs=live_gen2)["monotonic"])
             self.assertFalse(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0004"}}, sp_on, pp_on, live_objs=live_gen2)["monotonic"])
+            # Regression: real standing Application/argocd/host helm.values YAML decodes to a heterogeneous object
+            # (string apiVersion/kind alongside nested metadata/derived/spec maps); ternary fallback must be null,
+            # not {}, or OpenTofu fails with "Inconsistent conditional result types".
+            live_hetero_unset = [{
+                "spec": {"source": {"helm": {"values": yaml.safe_dump({
+                    "apiVersion": "fabrik.example.org/v1alpha1",
+                    "kind": "Installation",
+                    "metadata": {"name": "nordwind"},
+                    "derived": {"wegwerf": True, "wurzelEintraege": ["argocd/argocd-deklaration"]},
+                    "spec": {"typ": "bau", "datenklasse": "synthetisch", "core": {"kernelReady": True}},
+                })}}},
+            }]
+            r_hetero_unset = eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {}}, sp_on, pp_on, live_objs=live_hetero_unset)
+            self.assertTrue(r_hetero_unset["live_vals_ok"])
+            self.assertTrue(r_hetero_unset["live_gen_ok"])
+            self.assertTrue(r_hetero_unset["monotonic"])
+            self.assertTrue(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0001"}}, sp_on, pp_on, live_objs=live_hetero_unset)["monotonic"])
+            self.assertFalse(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0002"}}, sp_on, pp_on, live_objs=live_hetero_unset)["monotonic"])
+            live_hetero_gen2 = [{
+                "spec": {"source": {"helm": {"values": yaml.safe_dump({
+                    "apiVersion": "fabrik.example.org/v1alpha1",
+                    "kind": "Installation",
+                    "metadata": {"name": "nordwind"},
+                    "derived": {"wegwerf": True},
+                    "spec": {"typ": "bau", "core": {"generation": "gen-0002", "viewsKeyVersion": 1}},
+                })}}},
+            }]
+            self.assertFalse(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {}}, sp_on, pp_on, live_objs=live_hetero_gen2)["monotonic"])
+            self.assertFalse(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0001"}}, sp_on, pp_on, live_objs=live_hetero_gen2)["monotonic"])
+            self.assertTrue(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0002"}}, sp_on, pp_on, live_objs=live_hetero_gen2)["monotonic"])
+            self.assertTrue(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0003"}}, sp_on, pp_on, live_objs=live_hetero_gen2)["monotonic"])
+            self.assertFalse(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0004"}}, sp_on, pp_on, live_objs=live_hetero_gen2)["monotonic"])
+            live_hetero_bad_gen = [{
+                "spec": {"source": {"helm": {"values": yaml.safe_dump({
+                    "apiVersion": "fabrik.example.org/v1alpha1",
+                    "kind": "Installation",
+                    "metadata": {"name": "nordwind"},
+                    "spec": {"typ": "bau", "core": {"generation": 42}},
+                })}}},
+            }]
+            r_hetero_bad_gen = eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0001"}}, sp_on, pp_on, live_objs=live_hetero_bad_gen)
+            self.assertTrue(r_hetero_bad_gen["live_vals_ok"])
+            self.assertFalse(r_hetero_bad_gen["live_gen_ok"])
             # Corrupted live Application/host YAML refused fail-closed!
             live_bad_yaml = [{"spec": {"source": {"helm": {"values": "not: [valid"}}}}]
             self.assertFalse(eval_host({"typ": "bau", "datenklasse": "synthetisch", "core": {"generation": "gen-0001"}}, sp_on, pp_on, live_objs=live_bad_yaml)["live_vals_ok"])
