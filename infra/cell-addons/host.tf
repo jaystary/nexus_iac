@@ -493,7 +493,7 @@ locals {
   live_host_app_objs      = length(data.kubernetes_resources.live_host_app) == 1 ? coalesce(try(data.kubernetes_resources.live_host_app[0].objects, []), []) : []
   live_host_app_present   = length(local.live_host_app_objs) == 1
   live_host_app_vals_ok   = !local.live_host_app_present || try(can(keys(yamldecode(local.live_host_app_objs[0].spec.source.helm.values))), false)
-  live_host_app_vals      = local.live_host_app_present && local.live_host_app_vals_ok ? yamldecode(local.live_host_app_objs[0].spec.source.helm.values) : {}
+  live_host_app_vals      = local.live_host_app_present && local.live_host_app_vals_ok ? yamldecode(local.live_host_app_objs[0].spec.source.helm.values) : null
   live_host_generation    = try(local.live_host_app_vals.spec.core.generation, null)
   live_host_gen_valid     = local.live_host_generation == null || local.live_host_generation == "" || (try(local.live_host_generation == tostring(local.live_host_generation), false) && can(regex("^gen-[0-9]{4}$", local.live_host_generation)) && local.live_host_generation != "gen-0000")
   live_host_gen_ordinal   = (local.live_host_generation != null && local.live_host_generation != "" && local.live_host_gen_valid) ? tonumber(substr(local.live_host_generation, 4, 4)) : 0
