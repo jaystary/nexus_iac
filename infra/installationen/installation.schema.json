@@ -1364,6 +1364,52 @@
                   "datum": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
                 }
               }
+            },
+            "api": {
+              "description": "Optional read-only SPIFFE mTLS host-side cost reader service (kosten/kosten-api, docs/SPEC.md 6.12) exposing published daily CUR snapshots from S3 inside the declared Stream via core.hostServices. Absent or enabled: false renders zero objects and zero drift.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled"],
+              "x-optional": true,
+              "x-wirkung": {"kosten": "1..4 lightweight pods on system-ondemand reading published daily S3 cost snapshots via read-only Pod Identity", "riskClass": 2, "aenderbar": "jederzeit"},
+              "if": {
+                "properties": {"enabled": {"const": true}},
+                "required": ["enabled"]
+              },
+              "then": {
+                "required": ["stream"]
+              },
+              "properties": {
+                "enabled": {
+                  "description": "Enable the read-only kosten/kosten-api Deployment, ClusterSPIFFEID, NetworkPolicy, read-only Pod Identity, and core.hostServices entry.",
+                  "type": "boolean",
+                  "x-wirkung": {"kosten": "adds 1..4 lightweight pods on system-ondemand and one read-only IAM role / Pod Identity association", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "stream": {
+                  "description": "RFC 1035 Stream name declared in spec.identity.streams whose Werkbank BFF is authorized over SPIFFE mTLS (spiffe://<trustDomain>/stream/<stream>) and NetworkPolicy ingress to query kosten-api.",
+                  "type": "string",
+                  "pattern": "^[a-z]([a-z0-9-]{0,33}[a-z0-9])?$",
+                  "not": {"const": "unzugeordnet"},
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "werkbankNamespace": {
+                  "description": "Virtual cluster namespace (DNS-1123 label outside kube-system) of the Stream's Werkbank pods admitted by NetworkPolicy ingress and core.hostServices.workloadNamespace.",
+                  "type": "string",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "not": {"const": "kube-system"},
+                  "default": "default",
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "replicas": {
+                  "description": "Replica count of Deployment/kosten/kosten-api (1..4; must be >= 2 when spec.typ is prod).",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4,
+                  "default": 1,
+                  "x-wirkung": {"kosten": "1..4 lightweight pods on system-ondemand", "riskClass": 2, "aenderbar": "jederzeit"}
+                }
+              }
             }
           }
         },

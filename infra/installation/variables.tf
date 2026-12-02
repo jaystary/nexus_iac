@@ -160,6 +160,32 @@ variable "kosten_enabled" {
   description = "True when spec.kosten is declared in the installation manifest (enables internalAccessLogCollector on core.gateway once the pinned layer schema admits it)."
 }
 
+variable "kosten_api" {
+  type = object({
+    enabled           = bool
+    stream            = optional(string)
+    werkbankNamespace = optional(string, "default")
+    replicas          = optional(number, 1)
+  })
+  default     = null
+  description = "Optional spec.kosten.api settings from the installation manifest; when enabled = true with spec.core, exposes kosten/kosten-api via core.hostServices."
+  validation {
+    condition = var.kosten_api == null || !var.kosten_api.enabled ? true : (
+      var.kosten_api.stream != null &&
+      can(regex("^[a-z]([a-z0-9-]{0,33}[a-z0-9])?$", var.kosten_api.stream)) &&
+      var.kosten_api.stream != "unzugeordnet" &&
+      (length(coalesce(var.identity.streams, [])) == 0 || contains(var.identity.streams, var.kosten_api.stream)) &&
+      var.kosten_api.werkbankNamespace != null &&
+      can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", var.kosten_api.werkbankNamespace)) &&
+      var.kosten_api.werkbankNamespace != "kube-system" &&
+      var.kosten_api.replicas != null &&
+      floor(var.kosten_api.replicas) == var.kosten_api.replicas &&
+      var.kosten_api.replicas >= 1 && var.kosten_api.replicas <= 4
+    )
+    error_message = "kosten_api with enabled = true requires a valid RFC 1035 stream (declared in identity.streams and != unzugeordnet), a valid DNS-1123 werkbankNamespace (!= kube-system), and integer replicas in 1..4."
+  }
+}
+
 variable "registry" {
   type        = string
   description = "Registry base from infra/cell output registry (host with optional path, no scheme or trailing slash)."

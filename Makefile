@@ -104,6 +104,7 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) infra/spiegel/age_test.py
 	$(PYTHON) infra/spiegel/consumers_test.py
 	$(PYTHON) ledger/publish_test.py
+	$(PYTHON) ledger/api_server_test.py
 	$(LEDGER_VENV)/bin/python ledger/sql_test.py
 	tofu fmt -check -recursive $(ROOTS)
 	@set -e; for r in $(filter-out $(foreach x,$(NOCH_NICHT_VALIDE),$(firstword $(subst :, ,$(x)))),$(ROOTS)); do \

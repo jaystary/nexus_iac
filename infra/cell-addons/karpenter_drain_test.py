@@ -443,6 +443,7 @@ class KarpenterDrainGuards(unittest.TestCase):
             'adapter-*|scheduler-*|normen) k -n argocd delete application.argoproj.io "$child_app" --ignore-not-found --wait=true --timeout=300s ;;',
             'adapter-*|scheduler-*) k -n "$ns" delete deployments.apps --all --ignore-not-found --wait=true --timeout=300s ;;',
             'rule-store) k -n "$ns" delete deployment.apps normen-api normen-intake --ignore-not-found --wait=true --timeout=300s ;;',
+            'kosten) k -n "$ns" delete deployment.apps kosten-api --ignore-not-found --wait=true --timeout=300s ;;',
             'k delete gateways.gateway.networking.k8s.io -A --all --ignore-not-found --wait=true --timeout=300s',
             'spiffe_pods=$(k get pods -A -o',
             'clear_workload_pdbs all',

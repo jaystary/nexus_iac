@@ -1171,12 +1171,13 @@ resource "terraform_data" "karpenter_drain" {
           esac
         done <"$tmp/child_apps"
       fi
-      # Defense-in-depth fallback cleanup: remove any remaining adapter-*, scheduler-*, or rule-store normen-api Deployments explicitly in case an Application lacked a cascading finalizer or left SPIFFE-CSI pods behind.
+      # Defense-in-depth fallback cleanup: remove any remaining adapter-*, scheduler-*, rule-store normen-*, or kosten kosten-api Deployments explicitly in case an Application lacked a cascading finalizer or left SPIFFE-CSI pods behind.
       k get namespaces -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' >"$tmp/namespaces"
       while IFS= read -r ns || [ -n "$ns" ]; do
         case "$ns" in
           adapter-*|scheduler-*) k -n "$ns" delete deployments.apps --all --ignore-not-found --wait=true --timeout=300s ;;
           rule-store) k -n "$ns" delete deployment.apps normen-api normen-intake --ignore-not-found --wait=true --timeout=300s ;;
+          kosten) k -n "$ns" delete deployment.apps kosten-api --ignore-not-found --wait=true --timeout=300s ;;
         esac
       done <"$tmp/namespaces"
       gw_crd=$(k get crd gateways.gateway.networking.k8s.io --ignore-not-found -o name)
