@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline verification of dual standalone vs spec.core host chart renders, multi-source Application/kernel
-enterprise layering against pinned nexus_v2@155b065 kernel/deploy (chart 0.2.16), and core-enabled Zentrale DB role hooks
+enterprise layering against pinned nexus_v2@80fa24e kernel/deploy (chart 0.2.16), and core-enabled Zentrale DB role hooks
 (SPEC 4.11, 6.10, 6.11, Issues #13, #45, #46).
 
 Verifies that:
@@ -16,7 +16,7 @@ Verifies that:
   renewable ConfigMap/metrics-ca, and coreEnabled=true on Application/observability;
 - AppProject/default in infra/cell-addons/host.tf admits BOTH git.declarationRepo and OCI nexus-kernel;
 - cross-rendering Application/kernel valuesObject layered on top of a realistic kernel/enterprise.generated.yaml
-  fixture against the pinned nexus_v2@155b065 kernel/deploy 0.2.16 chart (verified by PIN.json SHA-256) passes real
+  fixture against the pinned nexus_v2@80fa24e kernel/deploy 0.2.16 chart (verified by PIN.json SHA-256) passes real
   helm lint and helm template with zero member collision, preserves built-in + enterprise declarations.calls +
   installation installationCalls in exact order, renders authority_repository and svid (only when adapters/advisor non-empty),
   defeats hostile overrides (including Layer-2 modules.configMaps, installation.{typ,clockMode,generation}, secrets, egress.advisor),
@@ -103,7 +103,7 @@ ENTERPRISE_OWNED_KERNEL_PATHS = frozenset({
     ("declarations", "views"),
 })
 # Optional or mutually-exclusive kernel-node declarations in the closed 25-member declarations allow-list of
-# nexus_v2@155b065 kernel/deploy 0.2.16 that neither the host chart nor W2 enterprise generation emits: kept absent
+# nexus_v2@80fa24e kernel/deploy 0.2.16 that neither the host chart nor W2 enterprise generation emits: kept absent
 # from valuesObject (declarations.keys is mutually exclusive with trustKeys.configMap, and passing empty {} or []
 # crashes kernel-node startup for structured declarations) and refused in kernel/enterprise.generated.yaml at PR time
 # by workspace-controller check's fail-closed allow-list (and by _input.tpl for declarations.keys).
@@ -137,7 +137,7 @@ UNWRITTEN_KERNEL_PATHS = ENTERPRISE_OWNED_KERNEL_PATHS | KERNEL_OPTIONAL_DECLARE
 ATOMIC_PINNED_KERNEL_PATHS = frozenset({
     ("affinity",),
 })
-# Open object nodes in nexus_v2@155b065 kernel/deploy 0.2.16 values.schema.json (declarations, resources, and modules are
+# Open object nodes in nexus_v2@80fa24e kernel/deploy 0.2.16 values.schema.json (declarations, resources, and modules are
 # closed; only dynamic usageKinds, nodeSelector label maps, and kernel-validated gate map remain open objects).
 KNOWN_OPEN_KERNEL_SCHEMA_OBJECTS = frozenset({
     ("declarations", "gate"),
@@ -698,7 +698,7 @@ class CoreHostChartTest(unittest.TestCase):
         sa = self.core_by_id[("ServiceAccount", "core", "nexus-kernel-node")]
         self.assertIs(sa["automountServiceAccountToken"], False)
 
-        # Multi-source Application/kernel (Issue #46, W2 SPEC.md 8.4, nexus_v2@155b065 chart 0.2.16).
+        # Multi-source Application/kernel (Issue #46, W2 SPEC.md 8.4, nexus_v2@80fa24e chart 0.2.16).
         app = self.core_by_id[("Application", "argocd", "kernel")]
         self.assertEqual(app["spec"]["project"], "default")
         self.assertNotIn("source", app["spec"])
@@ -784,7 +784,7 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual(vals["installation"]["clockMode"], "system")
         self.assertNotIn("streams", vals)
 
-        # nexus_v2@155b065 forge.declarations + pinned empty forge.oidc + installationAuthority.stockView + gate/publish.
+        # nexus_v2@80fa24e forge.declarations + pinned empty forge.oidc + installationAuthority.stockView + gate/publish.
         self.assertEqual(vals["forge"]["repositories"], ["nordwind/declarations"])
         self.assertEqual(vals["forge"]["declarations"], "nordwind/declarations")
         self.assertEqual(vals["forge"]["oidc"], {"clientId": "", "scope": "", "tokenEndpoint": ""})
@@ -977,7 +977,7 @@ class CoreHostChartTest(unittest.TestCase):
             )
 
     def test_cross_render_against_pinned_nexus_v2_chart_bootstrap_layered_and_hostile(self):
-        """Cross-render Application/kernel valuesObject against pinned nexus_v2@155b065 kernel/deploy 0.2.16 with real
+        """Cross-render Application/kernel valuesObject against pinned nexus_v2@80fa24e kernel/deploy 0.2.16 with real
         helm lint + helm template across (1) empty bootstrap (no enterprise.generated.yaml), (2) realistic W2
         enterprise.generated.yaml layered beneath valuesObject with publish/operatorCalls/gate, (3) hostile
         enterprise.generated.yaml defence-in-depth overrides, and (4) 0.2.16 closed declarations/resources/modules and
@@ -988,8 +988,8 @@ class CoreHostChartTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="nexus-kernel-cross-") as tmp:
             chart_dir, pin = materialize_pinned_kernel_chart(tmp)
             self.assertEqual(pin["repo"], "nexus_v2")
-            self.assertEqual(pin["commit"], "155b06553ffa16634a93a62d74a2be8c25c3dd36")
-            self.assertEqual(pin["imageDigest"], "sha256:1c5c849c6260c66a6c3acb32f3d8714112cb50986f363218c1dc8cfb72ed8d57")
+            self.assertEqual(pin["commit"], "80fa24eadb823f2a23f459844e54f8b20e9c859d")
+            self.assertEqual(pin["imageDigest"], "sha256:2f340ef5fb5a8c7348d423f566fe73d7426e82db02eb924fbf76950dcec0d55b")
             self.assertIs(pin["adapterSyncBundles"], True)
             self.assertIs(pin["kernelGeneration"], True)
             self.assertEqual(yaml.safe_load((chart_dir / "Chart.yaml").read_text(encoding="utf-8"))["version"], "0.2.16")
@@ -1042,7 +1042,7 @@ class CoreHostChartTest(unittest.TestCase):
             )
             self.assertEqual(len(boot_input["calls"]), 7)
 
-            # Harbor Pass-2 (including 5 enterprise dataClasses with 'besonders') lints and templates cleanly against nexus_v2@155b065.
+            # Harbor Pass-2 (including 5 enterprise dataClasses with 'besonders') lints and templates cleanly against nexus_v2@80fa24e.
             harbor_manifest = ROOT / "infra/installationen/harbor.yaml"
             harbor_p2_overlay = pathlib.Path(tmp) / "harbor-p2.yaml"
             harbor_p2_overlay.write_text(
@@ -2223,7 +2223,7 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn("adapter-", yaml.safe_dump(gw_from))
             self.assertNotIn("stream-", yaml.safe_dump(gw_from))
 
-            # Cross-render against pinned nexus_v2@155b065 kernel/deploy 0.2.16 chart: NetworkPolicy/t-node and W1 Gate classes pass.
+            # Cross-render against pinned nexus_v2@80fa24e kernel/deploy 0.2.16 chart: NetworkPolicy/t-node and W1 Gate classes pass.
             chart_dir, _ = materialize_pinned_kernel_chart(tmp)
             vals_file = pathlib.Path(tmp) / "kernel-values.yaml"
             vals_file.write_text(yaml.safe_dump(vals), encoding="utf-8")
@@ -3769,7 +3769,7 @@ class CoreHostChartTest(unittest.TestCase):
                 [],
             )
 
-            # Materialize the real pinned nexus_v2@155b065 (0.2.16) chart with native N61 support.
+            # Materialize the real pinned nexus_v2@80fa24e (0.2.16) chart with native N61 support.
             chart_dir, _ = materialize_pinned_kernel_chart(tmp)
             ext_schema = kernel_schema
             ext_defaults = kernel_defaults
@@ -4225,7 +4225,7 @@ class CoreHostChartTest(unittest.TestCase):
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True},
                 ),
                 (
-                    "mcp-admitted-on-live-08fe31d4",
+                    "mcp-admitted-on-live-c6e4c36a",
                     live_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
@@ -5229,9 +5229,9 @@ class CoreHostChartTest(unittest.TestCase):
         base_cfg["spec"]["typ"] = "bau"
         base_cfg["spec"].setdefault("eintritt", {})["appDomain"] = "apps.nordwind.example"
         base_cfg["spec"]["core"]["allowStagingSyntheticKeys"] = True
-        base_cfg["spec"]["core"]["adapterChart"] = {"version": "0.2.0-08fe31d", "digest": "sha256:" + "5" * 64}
+        base_cfg["spec"]["core"]["adapterChart"] = {"version": "0.2.0-c6e4c36", "digest": "sha256:" + "5" * 64}
         base_cfg["spec"]["core"]["adapters"] = [{"name": "bestand", "port": 8443}]
-        base_cfg["spec"]["core"]["schedulerChart"] = {"version": "0.1.0-08fe31d", "digest": "sha256:" + "6" * 64}
+        base_cfg["spec"]["core"]["schedulerChart"] = {"version": "0.1.0-c6e4c36", "digest": "sha256:" + "6" * 64}
         base_cfg["spec"]["core"]["schedulers"] = [
             {"name": "ticker", "lifecycle": "active", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
             {"name": "paused", "lifecycle": "disabled", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
@@ -5529,7 +5529,7 @@ class CoreHostChartTest(unittest.TestCase):
             "kind": "schema-pg-rds",
             "rds": {
                 "ready": True,
-                "image": {"tag": "0.2.16-155b065", "digest": img_digest},
+                "image": {"tag": "0.2.16-80fa24e", "digest": img_digest},
                 "schemaConfigMap": "enterprise-schema-bundle",
                 "schemaFile": "schema-bundle.json",
                 "catalogConfigMap": "enterprise-catalog-bundle",
@@ -5789,7 +5789,7 @@ class CoreHostChartTest(unittest.TestCase):
                 "kind": "schema-pg-rds",
                 "rds": {
                     "ready": True,
-                    "image": {"tag": "0.2.16-155b065", "digest": "sha256:" + "e" * 64},
+                    "image": {"tag": "0.2.16-80fa24e", "digest": "sha256:" + "e" * 64},
                     "schemaConfigMap": "enterprise-schema-bundle",
                     "catalogConfigMap": "enterprise-catalog-bundle",
                     "catalogFile": "catalog.json",
@@ -6867,9 +6867,16 @@ class CoreHostChartTest(unittest.TestCase):
             ka_spec = {"core": {"keyList": {"list": {"keys": [ka("key:key-authority/sec-1", 2, "security")]}}}}
             no_ka_spec = {"core": {"keyList": {"list": {"keys": [{"id": "node-1", "kinds": ["gate"]}]}}}}
 
-            # Live repo PIN (controllerKeyAuthority: false) refuses KA and omits derived.controllerSupportsKeyAuthority.
+            # Live repo PIN (c6e4c36, controllerKeyAuthority: true) unlocks both precondition and derived flag.
             self.assertEqual(
                 eval_ka_tf(ka_spec, live_layer_pin),
+                {"type_valid": True, "commit_matches": True, "supported": True, "has_ka": True, "derived_ka": True},
+            )
+            # Explicit controllerKeyAuthority: false refuses KA and omits derived.controllerSupportsKeyAuthority.
+            locked_pin = copy.deepcopy(live_layer_pin)
+            locked_pin["controllerKeyAuthority"] = False
+            self.assertEqual(
+                eval_ka_tf(ka_spec, locked_pin),
                 {"type_valid": True, "commit_matches": True, "supported": False, "has_ka": True, "derived_ka": False},
             )
             # Absent controllerKeyAuthority key is type-valid but stays closed (supported=False).
