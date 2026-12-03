@@ -44,6 +44,43 @@ python3 tools/ausrollen/vergleich.py lesen --installation <installation> --out .
 python3 tools/ausrollen/vergleich.py vergleichen --a <dir-a> --b <dir-b> --out .artifacts/ausrollen/vergleich/ergebnis.json
 ```
 
+### Resetting a non-prod installation (`reset_nonprod_cell.py`)
+
+Resets only the `kern` and `enterprise` databases, revokes Keycloak sessions, and prunes non-platform Stream subgroups on a synthetic `bau`/`exp` installation while preserving Forgejo, `keycloak`/`forgejo`/`rule_store`, OpenTofu-managed realm objects, human users, and KMS keys. Full safety gates, optional pre-reset group snapshot, recovery rules, and verification checks live in [`ausserhalb-iac.md`](ausserhalb-iac.md#resetting-a-non-prod-installation-issue-175).
+
+With the SSM tunnel (`bash infra/tunnel.sh <installation>`) open and `<gen-NNNN>` set to `+1` above the current generation (`<unset> -> gen-0001 -> gen-0002`):
+
+```sh
+# 1. Dry-run plan (read-only default)
+python3 tools/ausrollen/reset_nonprod_cell.py \
+  --manifest infra/installationen/<installation>.yaml \
+  --next-generation <gen-NNNN> \
+  --kube-context <installation>
+
+# 2. Phase 1 (prepare): with keycloak_proxy.py listening on <port>
+HTTPS_PROXY=http://127.0.0.1:<port> python3 tools/ausrollen/reset_nonprod_cell.py \
+  --manifest infra/installationen/<installation>.yaml \
+  --next-generation <gen-NNNN> \
+  --execute --phase prepare \
+  --confirm-installation <installation> \
+  --kube-context <installation>
+
+# 3. Set spec.core.generation: "<gen-NNNN>" in infra/installationen/<installation>.yaml, then:
+python3 infra/installationen/check.py
+TG_FILTER=./infra/cell-addons make ausrollen-plan INSTALLATION=<installation>
+TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>
+
+# 4. Phase 2 (reconcile)
+python3 tools/ausrollen/reset_nonprod_cell.py \
+  --manifest infra/installationen/<installation>.yaml \
+  --next-generation <gen-NNNN> \
+  --execute --phase reconcile \
+  --confirm-installation <installation> \
+  --kube-context <installation>
+```
+
+After Step 4, confirm zero leftover `nonprod-db-reset` resources in `zentrale`, all Argo CD Applications `Synced/Healthy`, `make installation-diff INSTALLATION=<installation>` exit `0`, and re-attach human operators to any recreated non-platform `/{factory}/{stream}/<role>` subgroups.
+
 ## Configuration
 
 - `infra/ausrollen-vergleich.yaml` with its schema `infra/ausrollen-vergleich.schema.json`: the checks.
