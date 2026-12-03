@@ -1,7 +1,7 @@
 {
   "repo": "nexus_v2",
-  "commit": "80fa24eadb823f2a23f459844e54f8b20e9c859d",
-  "imageDigest": "sha256:2f340ef5fb5a8c7348d423f566fe73d7426e82db02eb924fbf76950dcec0d55b",
+  "commit": "7e4a0bc32f24f0caa2bb0c1b253c8bc0384baac7",
+  "imageDigest": "sha256:0f3b4329279ca785c778c4fdadd7558ff10b0bf58dbfeab6448b3ae59011ddd7",
   "adapterSyncBundles": true,
   "kernelGeneration": true,
   "path": "kernel/deploy",
