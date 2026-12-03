@@ -194,8 +194,23 @@ class ConnectHostAndKeycloakGuards(unittest.TestCase):
         self.assertIn('data "keycloak_saml_client" "admin_permissions"', tf)
         connect_client = extract_tf_block(tf, r'resource\s+"keycloak_openid_client"\s+"connect"\s*\{')
         self.assertIsNotNone(connect_client)
-        self.assertIn('base_url                        = "${local.connect_origin}/"', connect_client)
-        self.assertIn('valid_post_logout_redirect_uris = ["${local.connect_origin}/"]', connect_client)
+        self.assertRegex(connect_client, r'base_url\s*=\s*"\$\{local\.connect_origin\}/"')
+        self.assertRegex(connect_client, r'valid_post_logout_redirect_uris\s*=\s*\["\$\{local\.connect_origin\}/"\]')
+        # D-05: Back-Channel Logout settings driven by offline-tested ./clients module.
+        self.assertRegex(connect_client, r'frontchannel_logout_enabled\s*=\s*module\.clients\.connect_frontchannel_logout_enabled')
+        self.assertRegex(connect_client, r'backchannel_logout_url\s*=\s*module\.clients\.connect_backchannel_logout_url')
+        self.assertRegex(connect_client, r'backchannel_logout_session_required\s*=\s*module\.clients\.connect_backchannel_logout_session_required')
+        self.assertRegex(connect_client, r'backchannel_logout_revoke_offline_sessions\s*=\s*module\.clients\.connect_backchannel_logout_revoke_offline_sessions')
+
+        # D-10: Optional kernel_forge_oidc RFC 7523 federated-jwt client (zero secrets in state, zero realm-management roles).
+        forge_client = extract_tf_block(tf, r'resource\s+"keycloak_openid_client"\s+"kernel_forge_oidc"\s*\{')
+        self.assertIsNotNone(forge_client)
+        self.assertRegex(forge_client, r'client_authenticator_type\s*=\s*"federated-jwt"')
+        self.assertRegex(forge_client, r'client_secret_wo\s*=')
+        self.assertRegex(forge_client, r'full_scope_allowed\s*=\s*false')
+        self.assertRegex(forge_client, r'service_accounts_enabled\s*=\s*true')
+        self.assertRegex(forge_client, r'"jwt\.credential\.sub"\s*=\s*module\.clients\.forge_oidc_subject')
+        self.assertNotIn("keycloak_openid_client_service_account_role\" \"kernel_forge_oidc\"", tf)
 
         # FGAP v2 per-Stream lead-group role: strictly read-only (never manage-* / view-users / query-users, and factory_view never grants view-members).
         for forbidden in ("view-users", "query-users", "manage-users", "view-realm", "manage-realm", "manage-members", "manage-membership", "impersonate-members"):
@@ -221,6 +236,11 @@ class ConnectHostAndKeycloakGuards(unittest.TestCase):
         self.assertIn('resource "aws_secretsmanager_secret" "connect"', bleibt)
         self.assertIn('resource "keycloak_openid_client" "connect"', bleibt)
         self.assertIn('resource "keycloak_openid_client" "kernel_audience"', bleibt)
+        self.assertIn('resource "keycloak_openid_client" "kernel_forge_oidc"', bleibt)
+        self.assertIn('resource "keycloak_openid_client_scope" "kernel_forge_oidc"', bleibt)
+        self.assertIn('resource "keycloak_openid_audience_protocol_mapper" "kernel_forge_oidc"', bleibt)
+        self.assertIn('resource "keycloak_openid_client_default_scopes" "kernel_forge_oidc"', bleibt)
+        self.assertIn('resource "keycloak_openid_client_optional_scopes" "kernel_forge_oidc"', bleibt)
         self.assertIn('resource "keycloak_group_admin_permissions" "stream_lead"', bleibt)
         self.assertIn('resource "keycloak_group_admin_permissions" "factory_view"', bleibt)
         self.assertIn('resource "keycloak_generic_role_mapper" "admin_api_lead"', bleibt)

@@ -78,8 +78,9 @@ locals {
   connect_secret_version = local.connect == null ? null : coalesce(try(local.connect.secretVersion, null), 1)
   connect_secret_path    = local.connect == null ? null : "fabrik/${local.spec.factory}/${var.installation}/${local.controller.namespace}/${local.connect_secret_name}"
 
-  # Optional core block (W5 bearerOnly kernelAudience realm client).
-  core = try(local.spec.core, null)
+  # Optional core block (W5 bearerOnly kernelAudience realm client and optional D-10 forge.oidc federated-jwt client).
+  core       = try(local.spec.core, null)
+  forge_oidc = try(local.spec.core.forge.oidc, null)
 
   # Optional normen component block (D19 bearerOnly audience realm client, Issue #153).
   normen          = try(local.spec.components.normen, null)
@@ -91,6 +92,11 @@ locals {
   admin_secret   = "fabrik/${local.spec.factory}/${var.installation}/zentrale/keycloak-bootstrap"
   controller     = local.spec.workspaces.controller
   controller_sub = "system:serviceaccount:${local.controller.namespace}:${local.controller.serviceAccount}"
+  # Fail-closed Forgejo >= 17.0.1 + forgejoOidcBearerSupported capability gate for opt-in spec.core.forge.oidc (D-10, Issue #188).
+  zentrale_values_doc       = yamldecode(file("${path.module}/../values.yaml"))
+  zentrale_forgejo_semver   = try(regex(":([0-9]+)\\.([0-9]+)\\.([0-9]+)(?:[-@]|$)", local.zentrale_values_doc.images.forgejo), null)
+  zentrale_forgejo_ge_17    = local.zentrale_forgejo_semver != null && (tonumber(local.zentrale_forgejo_semver[0]) > 17 || (tonumber(local.zentrale_forgejo_semver[0]) == 17 && (tonumber(local.zentrale_forgejo_semver[1]) > 0 || tonumber(local.zentrale_forgejo_semver[2]) >= 1)))
+  zentrale_supports_oidc_bt = try(local.zentrale_values_doc.forgejoOidcBearerSupported == true, false) && local.zentrale_forgejo_ge_17
 }
 
 provider "aws" {
@@ -156,6 +162,10 @@ data "aws_eks_cluster" "cell" {
       condition     = !var.abbau || var.endet
       error_message = "abbau is true only for a throw-away installation (endet = true)."
     }
+    precondition {
+      condition     = local.forge_oidc == null || local.zentrale_supports_oidc_bt
+      error_message = "spec.core.forge.oidc is refused until infra/zentrale/values.yaml pins Forgejo >= 17.0.1 and sets forgejoOidcBearerSupported: true (D-10, Issue #188)."
+    }
   }
 }
 
@@ -201,6 +211,27 @@ module "fgap" {
   streams        = local.streams
   group_scheme   = local.identity.groupScheme
   platform_roles = local.rollen
+}
+
+module "clients" {
+  source               = "./clients"
+  realm                = local.realm
+  controller_client_id = local.identity.controllerClientId
+  entry_domain         = try(local.spec.eintritt.domain, null)
+  connect = local.connect == null ? null : {
+    clientId              = local.connect.clientId
+    hostname              = try(local.connect.hostname, null)
+    entryPort             = try(local.connect.entryPort, null)
+    backchannelLogoutPath = try(local.connect.backchannelLogoutPath, null)
+  }
+  kernel_audience = local.core == null ? null : local.core.kernelAudience
+  normen_audience = local.normen_audience
+  forge_oidc = local.forge_oidc == null ? null : {
+    clientId      = local.forge_oidc.clientId
+    scope         = try(local.forge_oidc.scope, null)
+    audience      = try(local.forge_oidc.audience, null)
+    tokenEndpoint = try(local.forge_oidc.tokenEndpoint, null)
+  }
 }
 
 # The public CA of the Certificate keycloak-tls is status.ca of the one CertificateRequest it owns at its current revision:
@@ -328,6 +359,10 @@ resource "keycloak_realm" "realm" {
     precondition {
       condition     = module.fgap.valid
       error_message = "FGAP v2 group and role invariants failed: ${join("; ", module.fgap.findings)}"
+    }
+    precondition {
+      condition     = module.clients.valid
+      error_message = "Keycloak client Back-Channel Logout / forge.oidc invariants failed: ${join("; ", module.clients.findings)}"
     }
   }
 }
@@ -680,24 +715,28 @@ ephemeral "aws_secretsmanager_secret_version" "connect" {
 }
 
 resource "keycloak_openid_client" "connect" {
-  count                           = local.connect == null ? 0 : 1
-  client_secret_wo                = jsondecode(ephemeral.aws_secretsmanager_secret_version.connect[0].secret_string)["client-secret"]
-  client_secret_wo_version        = tostring(local.connect_secret_version)
-  realm_id                        = keycloak_realm.realm.id
-  client_id                       = local.connect.clientId
-  enabled                         = true
-  access_type                     = "CONFIDENTIAL"
-  standard_flow_enabled           = true
-  implicit_flow_enabled           = false
-  direct_access_grants_enabled    = false
-  service_accounts_enabled        = false
-  full_scope_allowed              = false
-  consent_required                = false
-  pkce_code_challenge_method      = "S256"
-  base_url                        = "${local.connect_origin}/"
-  valid_redirect_uris             = [local.connect_redirect_uri]
-  valid_post_logout_redirect_uris = ["${local.connect_origin}/"]
-  web_origins                     = [local.connect_origin]
+  count                                      = local.connect == null ? 0 : 1
+  client_secret_wo                           = jsondecode(ephemeral.aws_secretsmanager_secret_version.connect[0].secret_string)["client-secret"]
+  client_secret_wo_version                   = tostring(local.connect_secret_version)
+  realm_id                                   = keycloak_realm.realm.id
+  client_id                                  = local.connect.clientId
+  enabled                                    = true
+  access_type                                = "CONFIDENTIAL"
+  standard_flow_enabled                      = true
+  implicit_flow_enabled                      = false
+  direct_access_grants_enabled               = false
+  service_accounts_enabled                   = false
+  full_scope_allowed                         = false
+  consent_required                           = false
+  pkce_code_challenge_method                 = "S256"
+  base_url                                   = "${local.connect_origin}/"
+  valid_redirect_uris                        = [local.connect_redirect_uri]
+  valid_post_logout_redirect_uris            = ["${local.connect_origin}/"]
+  web_origins                                = [local.connect_origin]
+  frontchannel_logout_enabled                = module.clients.connect_frontchannel_logout_enabled
+  backchannel_logout_url                     = module.clients.connect_backchannel_logout_url
+  backchannel_logout_session_required        = module.clients.connect_backchannel_logout_session_required
+  backchannel_logout_revoke_offline_sessions = module.clients.connect_backchannel_logout_revoke_offline_sessions
 }
 
 resource "keycloak_openid_client_default_scopes" "connect" {
@@ -748,6 +787,68 @@ resource "keycloak_openid_client" "kernel_audience" {
   direct_access_grants_enabled = false
   service_accounts_enabled     = false
   full_scope_allowed           = false
+}
+
+# Optional RFC 7523 federated-jwt client for spec.core.forge.oidc (D-10): eliminates the static Forgejo PAT by letting
+# nexus-kernel-node exchange its projected Kubernetes ServiceAccount JWT at Keycloak for a short-lived Forgejo OAuth2
+# access token (supported on Forgejo >= 17.0.1 AuthorizedIntegration; default remains forgeToken for Forgejo 15.0.11).
+# Zero realm-management roles, zero kc-admin-api scope, write-only unused client_secret_wo (zero secrets in state).
+ephemeral "aws_secretsmanager_random_password" "kernel_forge_oidc" {
+  count           = module.clients.forge_oidc_enabled ? 1 : 0
+  password_length = 64
+}
+
+resource "keycloak_openid_client" "kernel_forge_oidc" {
+  count                        = module.clients.forge_oidc_enabled ? 1 : 0
+  client_secret_wo             = ephemeral.aws_secretsmanager_random_password.kernel_forge_oidc[0].random_password
+  client_secret_wo_version     = "1"
+  realm_id                     = keycloak_realm.realm.id
+  client_id                    = module.clients.forge_oidc_client_id
+  enabled                      = true
+  access_type                  = "CONFIDENTIAL"
+  client_authenticator_type    = "federated-jwt"
+  service_accounts_enabled     = true
+  standard_flow_enabled        = false
+  implicit_flow_enabled        = false
+  direct_access_grants_enabled = false
+  full_scope_allowed           = false
+  extra_config = {
+    "jwt.credential.issuer" = keycloak_kubernetes_identity_provider.host.alias
+    "jwt.credential.sub"    = module.clients.forge_oidc_subject
+  }
+}
+
+resource "keycloak_openid_client_scope" "kernel_forge_oidc" {
+  count                  = module.clients.forge_oidc_custom_scope_name != null ? 1 : 0
+  realm_id               = keycloak_realm.realm.id
+  name                   = module.clients.forge_oidc_custom_scope_name
+  include_in_token_scope = true
+}
+
+resource "keycloak_openid_audience_protocol_mapper" "kernel_forge_oidc" {
+  count                      = module.clients.forge_oidc_custom_scope_name != null ? 1 : 0
+  realm_id                   = keycloak_realm.realm.id
+  client_scope_id            = keycloak_openid_client_scope.kernel_forge_oidc[0].id
+  name                       = "forge-oidc-audience"
+  included_custom_audience   = module.clients.forge_oidc_audience
+  add_to_id_token            = false
+  add_to_access_token        = true
+  add_to_token_introspection = false
+}
+
+resource "keycloak_openid_client_default_scopes" "kernel_forge_oidc" {
+  count          = module.clients.forge_oidc_enabled ? 1 : 0
+  realm_id       = keycloak_realm.realm.id
+  client_id      = keycloak_openid_client.kernel_forge_oidc[0].id
+  default_scopes = module.clients.forge_oidc_default_scopes
+}
+
+resource "keycloak_openid_client_optional_scopes" "kernel_forge_oidc" {
+  count           = module.clients.forge_oidc_enabled ? 1 : 0
+  realm_id        = keycloak_realm.realm.id
+  client_id       = keycloak_openid_client.kernel_forge_oidc[0].id
+  optional_scopes = module.clients.forge_oidc_optional_scopes
+  depends_on      = [keycloak_openid_client_scope.kernel_forge_oidc]
 }
 
 # Optional D19 bearerOnly realm client for spec.components.normen.audience (Issue #153, disjoint from kernelAudience).

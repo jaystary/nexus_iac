@@ -43,6 +43,20 @@
 {{- end }}
 {{- $kernelSupportsGeneration = $derived.kernelSupportsGeneration }}
 {{- end }}
+{{- $kernelSupportsForgeOidc := false }}
+{{- if hasKey $derived "kernelSupportsForgeOidc" }}
+{{- if not (kindIs "bool" $derived.kernelSupportsForgeOidc) }}
+{{- fail "derived.kernelSupportsForgeOidc must be a boolean" }}
+{{- end }}
+{{- $kernelSupportsForgeOidc = $derived.kernelSupportsForgeOidc }}
+{{- end }}
+{{- $forgejoSupportsOidcBearer := false }}
+{{- if hasKey $derived "forgejoSupportsOidcBearer" }}
+{{- if not (kindIs "bool" $derived.forgejoSupportsOidcBearer) }}
+{{- fail "derived.forgejoSupportsOidcBearer must be a boolean" }}
+{{- end }}
+{{- $forgejoSupportsOidcBearer = $derived.forgejoSupportsOidcBearer }}
+{{- end }}
 {{- $generation := "" }}
 {{- if hasKey $core "generation" }}
 {{- if or (not (kindIs "string" $core.generation)) (not (regexMatch "^gen-[0-9]{4}$" $core.generation)) (eq $core.generation "gen-0000") }}
@@ -277,6 +291,83 @@
 {{- fail "spec.git.declarationRepo is required when spec.core is declared" }}
 {{- end }}
 {{- $issuer := printf "https://keycloak.zentrale.svc.cluster.local:8443/realms/%s" $realm }}
+{{- $forgeOidcEnabled := false }}
+{{- $forgeOidcClientId := "" }}
+{{- $forgeOidcScope := "" }}
+{{- $forgeOidcTokenEndpoint := "" }}
+{{- if hasKey $core "forge" }}
+{{- if not (kindIs "map" $core.forge) }}
+{{- fail "spec.core.forge must be a mapping" }}
+{{- end }}
+{{- range $fk, $_ := $core.forge }}
+{{- if ne $fk "oidc" }}
+{{- fail (printf "spec.core.forge contains unsupported key %q" $fk) }}
+{{- end }}
+{{- end }}
+{{- if hasKey $core.forge "oidc" }}
+{{- $fOidc := $core.forge.oidc }}
+{{- if not (kindIs "map" $fOidc) }}
+{{- fail "spec.core.forge.oidc must be a mapping" }}
+{{- end }}
+{{- range $ok, $_ := $fOidc }}
+{{- if not (has $ok (list "clientId" "scope" "audience" "tokenEndpoint")) }}
+{{- fail (printf "spec.core.forge.oidc contains unsupported key %q" $ok) }}
+{{- end }}
+{{- end }}
+{{- if not $kernelSupportsForgeOidc }}
+{{- fail "spec.core.forge.oidc is refused when derived.kernelSupportsForgeOidc is not true (pinned kernel schema must define forge.oidc)" }}
+{{- end }}
+{{- if not $forgejoSupportsOidcBearer }}
+{{- fail "spec.core.forge.oidc is refused when derived.forgejoSupportsOidcBearer is not true (infra/zentrale/values.yaml must pin Forgejo >= 17.0.1 with forgejoOidcBearerSupported: true)" }}
+{{- end }}
+{{- if not $realm }}
+{{- fail "spec.identity.realm is required when spec.core.forge.oidc is declared" }}
+{{- end }}
+{{- if or (not (hasKey $fOidc "clientId")) (not (kindIs "string" $fOidc.clientId)) (eq $fOidc.clientId "") (gt (len $fOidc.clientId) 128) (not (regexMatch "^[A-Za-z0-9._-]+$" $fOidc.clientId)) }}
+{{- fail "spec.core.forge.oidc.clientId must be a 1..=128 char string matching ^[A-Za-z0-9._-]+$" }}
+{{- end }}
+{{- $forgeOidcClientId = $fOidc.clientId }}
+{{- $ctrlCid := dig "identity" "controllerClientId" "" .Values.spec }}
+{{- $connCid := dig "workspaces" "connect" "clientId" "" .Values.spec }}
+{{- $normenAud := "" }}
+{{- if dig "components" "normen" nil .Values.spec }}
+{{- $normenAud = dig "components" "normen" "audience" "nexus-normen-api" .Values.spec }}
+{{- end }}
+{{- if or (hasPrefix "stream-" $forgeOidcClientId) (eq $forgeOidcClientId "forgejo") (and $ctrlCid (eq $forgeOidcClientId $ctrlCid)) (and $connCid (eq $forgeOidcClientId $connCid)) (eq $forgeOidcClientId $core.kernelAudience) (and $normenAud (eq $forgeOidcClientId $normenAud)) }}
+{{- fail (printf "spec.core.forge.oidc.clientId %q must not start with stream- and must be distinct from forgejo, controllerClientId, connect.clientId, kernelAudience, and components.normen.audience" $forgeOidcClientId) }}
+{{- end }}
+{{- $hasFScope := hasKey $fOidc "scope" }}
+{{- $hasFAud := hasKey $fOidc "audience" }}
+{{- if ne $hasFScope $hasFAud }}
+{{- fail "spec.core.forge.oidc.scope and spec.core.forge.oidc.audience must either both be set or both be omitted" }}
+{{- end }}
+{{- if $hasFScope }}
+{{- $reservedScopes := list "openid" "basic" "profile" "email" "address" "phone" "offline_access" "roles" "web-origins" "microprofile-jwt" "acr" "organization" "service_account" "kc-admin-api" "realm-management" }}
+{{- if or (not (kindIs "string" $fOidc.scope)) (eq $fOidc.scope "") (gt (len $fOidc.scope) 128) (not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$" $fOidc.scope)) }}
+{{- fail "spec.core.forge.oidc.scope must be a single 1..=128 char token matching ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$" }}
+{{- end }}
+{{- $fScopeLower := lower $fOidc.scope }}
+{{- if or (hasPrefix "kc-admin-api" $fScopeLower) (hasPrefix "realm-management" $fScopeLower) }}
+{{- fail (printf "spec.core.forge.oidc.scope must not request privileged scope %q" $fOidc.scope) }}
+{{- end }}
+{{- if has $fScopeLower $reservedScopes }}
+{{- fail (printf "spec.core.forge.oidc.scope %q must not shadow reserved Keycloak scope" $fOidc.scope) }}
+{{- end }}
+{{- $forgeOidcScope = $fOidc.scope }}
+{{- if or (not (kindIs "string" $fOidc.audience)) (eq $fOidc.audience "") (gt (len $fOidc.audience) 256) (not (regexMatch "^[!-~]+$" $fOidc.audience)) }}
+{{- fail "spec.core.forge.oidc.audience must be 1..=256 visible ASCII chars" }}
+{{- end }}
+{{- end }}
+{{- $expectedTokenEndpoint := printf "%s/protocol/openid-connect/token" $issuer }}
+{{- $forgeOidcTokenEndpoint = $expectedTokenEndpoint }}
+{{- if hasKey $fOidc "tokenEndpoint" }}
+{{- if or (not (kindIs "string" $fOidc.tokenEndpoint)) (ne $fOidc.tokenEndpoint $expectedTokenEndpoint) }}
+{{- fail (printf "spec.core.forge.oidc.tokenEndpoint must equal %q when set" $expectedTokenEndpoint) }}
+{{- end }}
+{{- end }}
+{{- $forgeOidcEnabled = true }}
+{{- end }}
+{{- end }}
 {{- $factory := .Values.installation.factory }}
 {{- $td := .Values.installation.trustDomain }}
 {{- $signer := $core.signer | default dict }}
@@ -721,7 +812,7 @@ spec:
             svid: ""
             databaseCa: kern-db-ca
             objectStore: ""
-            forgeToken: forge-token
+            forgeToken: {{ if $forgeOidcEnabled }}""{{ else }}forge-token{{ end }}
             # Cursor sealing key (Issue #71, nexus_v2@60f28c5 N21a): pinned to the installation's own Secret synced by
             # ExternalSecret/kern-views-key so declarations.views renders while enterprise values cannot substitute another Secret.
             viewsKey: kern-views-key
@@ -785,9 +876,9 @@ spec:
             declarations: {{ $declRepo | quote }}
             roots: kern-forge-roots
             oidc:
-              clientId: ""
-              scope: ""
-              tokenEndpoint: ""
+              clientId: {{ $forgeOidcClientId | quote }}
+              scope: {{ $forgeOidcScope | quote }}
+              tokenEndpoint: {{ $forgeOidcTokenEndpoint | quote }}
           telemetry:
             endpoint: http://otel-collector.observability.svc.cluster.local:4320
           # Layer-2 defence-in-depth pin (nexus-kernel 0.2.14): optional read-only projected wasm-core/1 module ConfigMaps

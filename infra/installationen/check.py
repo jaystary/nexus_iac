@@ -36,6 +36,7 @@ LAYER_CONTRACT_APPS = HERE.parent / "host" / "chart" / "ci" / "layer-contract" /
 KERNEL_PIN = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "PIN.json"
 KERNEL_CHART = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "Chart.yaml.pinned"
 KERNEL_SCHEMA = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "values.schema.json"
+ZENTRALE_VALUES = HERE.parent / "zentrale" / "values.yaml"
 AENDERBAR = ("jederzeit", "mit-neuaufbau", "nie")
 # shortcut: a throw-away Cell is rolled out at most 14 days before its end (Vorschlag), until the owner sets the longest proof run.
 ENDE_TAGE = 14
@@ -73,6 +74,20 @@ SYNTHETIC_KEY_ID_RE = re.compile(
     re.IGNORECASE,
 )
 OWNER_TEAM_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$")
+BCL_PATH_RE = re.compile(r"^/[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)*$")
+FORGEJO_BCL_URL_RE = re.compile(
+    r"^https://forgejo\.zentrale\.svc\.cluster\.local:8444/"
+    r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)*$"
+)
+FORGE_OIDC_CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+FORGE_OIDC_SINGLE_SCOPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+FORGE_OIDC_AUDIENCE_RE = re.compile(r"^[!-~]+$")
+FORGE_OIDC_RESERVED_SCOPES = frozenset({
+    "openid", "basic", "profile", "email", "address", "phone", "offline_access",
+    "roles", "web-origins", "microprofile-jwt", "acr", "organization",
+    "service_account", "kc-admin-api", "realm-management",
+})
+SUBJECT_HMAC_OWNED_SECRET_RE = re.compile(r"^kern-subject-hmac-keys(?:-v[0-9]+)?$")
 CORE_BANNED_PUBLIC_KEY_FINGERPRINTS = frozenset({
     "0000000000000000000000000000000000000000000000000000000000000000",
     # Canonical Ed25519 small-order torsion point encodings (kernel-keys VerifyingKey::is_weak enforces full point decompression)
@@ -891,6 +906,38 @@ def kernel_schema_supports_trust_keys(schema_path=None, pin_path=None):
     return isinstance(tk, dict) and isinstance(dig(tk, "properties", "configMap"), dict)
 
 
+def kernel_schema_supports_forge_oidc(schema_path=None, pin_path=None):
+    """True once the verified pinned nexus-kernel values.schema.json defines forge.oidc.{clientId,scope,tokenEndpoint} (D-10)."""
+    if kernel_contract_integrity_findings(schema_path=schema_path, pin_path=pin_path):
+        return False
+    path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    oidc_props = dig(schema, "properties", "forge", "properties", "oidc", "properties")
+    return (
+        isinstance(oidc_props, dict)
+        and isinstance(oidc_props.get("clientId"), dict)
+        and isinstance(oidc_props.get("scope"), dict)
+        and isinstance(oidc_props.get("tokenEndpoint"), dict)
+    )
+
+
+def zentrale_supports_forge_oidc(values_path=None):
+    """True once infra/zentrale/values.yaml pins Forgejo >= 17.0.1 AND explicitly sets forgejoOidcBearerSupported: true (D-10)."""
+    path = ZENTRALE_VALUES if values_path is None else pathlib.Path(values_path)
+    if not path.is_file():
+        return False
+    vals = parse_yaml(path.read_text(encoding="utf-8"))
+    if not isinstance(vals, dict) or vals.get("forgejoOidcBearerSupported") is not True:
+        return False
+    image = dig(vals, "images", "forgejo")
+    if not isinstance(image, str):
+        return False
+    m = re.search(r":([0-9]+)\.([0-9]+)\.([0-9]+)(?:[-@]|$)", image)
+    if not m:
+        return False
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) >= (17, 0, 1)
+
+
 def kernel_pin_commit():
     return json.loads(KERNEL_PIN.read_text(encoding="utf-8"))["commit"]
 
@@ -1267,6 +1314,13 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                     out.append(f"{name}: spec.workspaces.connect.hostname label {label!r} collides with spec.identity.streams")
             elif c_host is None and "connect" in streams:
                 out.append(f"{name}: default connect hostname label 'connect' collides with spec.identity.streams; set spec.workspaces.connect.hostname")
+            bcl_path = connect.get("backchannelLogoutPath")
+            if "backchannelLogoutPath" in connect:
+                if not isinstance(bcl_path, str) or len(bcl_path) > 256 or not BCL_PATH_RE.fullmatch(bcl_path):
+                    out.append(
+                        f"{name}: spec.workspaces.connect.backchannelLogoutPath ({bcl_path!r}) must be a clean "
+                        "relative path (<= 256 chars, no scheme, host, traversal, query, or fragment)"
+                    )
         budgets = ws.get("budgets")
         if isinstance(budgets, dict):
             spend_cm = budgets.get("spendConfigMap") if isinstance(budgets.get("spendConfigMap"), dict) else {}
@@ -1286,6 +1340,14 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                 )
     if "unzugeordnet" in (dig(spec, "identity", "streams") or []):
         out.append(f"{name}: spec.identity.streams must not use reserved ledger sentinel 'unzugeordnet'")
+    id_block = spec.get("identity")
+    if isinstance(id_block, dict) and "forgejoBackchannelLogoutUrl" in id_block:
+        fg_bcl = id_block.get("forgejoBackchannelLogoutUrl")
+        if not isinstance(fg_bcl, str) or len(fg_bcl) > 256 or not FORGEJO_BCL_URL_RE.fullmatch(fg_bcl):
+            out.append(
+                f"{name}: spec.identity.forgejoBackchannelLogoutUrl ({fg_bcl!r}) must match "
+                "https://forgejo.zentrale.svc.cluster.local:8444/<path> (<= 256 chars, no traversal, query, or fragment)"
+            )
     inst_typ = spec.get("typ")
     datenklasse = spec.get("datenklasse")
     if "nonprod" in spec:
@@ -1447,6 +1509,13 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                         out.append(f"{name}: spec.core.keyList.list.keys[{idx}].ownerTeam must be a non-empty trimmed string")
                     elif owner_team.lower().startswith("example") or SYNTHETIC_KEY_ID_RE.search(owner_team):
                         out.append(f"{name}: spec.core.keyList.list.keys[{idx}].ownerTeam {owner_team!r} must not use a synthetic/test team identifier")
+                owner_role = k.get("ownerRole")
+                has_owner_role = "ownerRole" in k
+                if has_owner_role:
+                    if not isinstance(owner_role, str) or not owner_role.strip() or owner_role != owner_role.strip() or not OWNER_TEAM_RE.fullmatch(owner_role):
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].ownerRole must be a non-empty trimmed string")
+                    elif owner_role.lower().startswith("example") or SYNTHETIC_KEY_ID_RE.search(owner_role):
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].ownerRole {owner_role!r} must not use a synthetic/test role identifier")
                 has_hw = "hardwareBacked" in k
                 hw_val = k.get("hardwareBacked")
                 if has_hw and not isinstance(hw_val, bool):
@@ -1458,8 +1527,11 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                             "requires hardwareBacked: true"
                         )
                     key_authority_entries.append((idx, kid or f"keys[{idx}]", owner_team))
-                elif has_hw:
-                    out.append(f"{name}: spec.core.keyList.list.keys[{idx}].hardwareBacked is only permitted on 'key-authority' keys")
+                else:
+                    if has_hw:
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].hardwareBacked is only permitted on 'key-authority' keys")
+                    if has_owner_role:
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].ownerRole is only permitted on 'key-authority' keys")
                 t_from = None
                 if isinstance(k.get("from"), str):
                     try:
@@ -1641,6 +1713,117 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                     f"{name}: spec.core.generation is refused until infra/host/chart/ci/kernel-contract/PIN.json "
                     f"sets kernelGeneration: true (pinned nexus-kernel {k_ver} @ {k_commit[:7]}; Issue #175)"
                 )
+        hmac_ver = core.get("subjectHmacKeyVersion", 1)
+        if "subjectHmacPreviousKeyVersions" in core:
+            prev_vers = core.get("subjectHmacPreviousKeyVersions")
+            if not isinstance(prev_vers, list):
+                out.append(f"{name}: spec.core.subjectHmacPreviousKeyVersions must be a list of unique integers")
+            else:
+                if len(prev_vers) > 16:
+                    out.append(
+                        f"{name}: spec.core.subjectHmacPreviousKeyVersions exceeds maximum 16 retained previous keys "
+                        f"(got {len(prev_vers)})"
+                    )
+                seen_prev = set()
+                for idx, pv in enumerate(prev_vers):
+                    if type(pv) is not int or pv < 1 or pv > 9007199254740991:
+                        out.append(
+                            f"{name}: spec.core.subjectHmacPreviousKeyVersions[{idx}] ({pv!r}) must be an integer in 1..9007199254740991"
+                        )
+                        continue
+                    if pv in seen_prev:
+                        out.append(f"{name}: spec.core.subjectHmacPreviousKeyVersions duplicates version {pv}")
+                    seen_prev.add(pv)
+                    if type(hmac_ver) is int and pv >= hmac_ver:
+                        out.append(
+                            f"{name}: spec.core.subjectHmacPreviousKeyVersions[{idx}] ({pv}) must be strictly less than "
+                            f"spec.core.subjectHmacKeyVersion ({hmac_ver})"
+                        )
+        forge_cfg = core.get("forge")
+        if "forge" in core:
+            if not isinstance(forge_cfg, dict):
+                out.append(f"{name}: spec.core.forge must be a mapping")
+            else:
+                for fk in forge_cfg:
+                    if fk != "oidc":
+                        out.append(f"{name}: spec.core.forge contains unsupported key {fk!r}")
+                f_oidc = forge_cfg.get("oidc")
+                if "oidc" in forge_cfg:
+                    if not isinstance(f_oidc, dict):
+                        out.append(f"{name}: spec.core.forge.oidc must be a mapping")
+                    else:
+                        for ok in f_oidc:
+                            if ok not in ("clientId", "scope", "audience", "tokenEndpoint"):
+                                out.append(f"{name}: spec.core.forge.oidc contains unsupported key {ok!r}")
+                        if not kernel_schema_supports_forge_oidc():
+                            out.append(
+                                f"{name}: spec.core.forge.oidc is refused until the pinned nexus-kernel schema "
+                                "(infra/host/chart/ci/kernel-contract/values.schema.json) defines forge.oidc"
+                            )
+                        if not zentrale_supports_forge_oidc():
+                            out.append(
+                                f"{name}: spec.core.forge.oidc is refused until infra/zentrale/values.yaml pins "
+                                "Forgejo >= 17.0.1 and sets forgejoOidcBearerSupported: true (Issue #188)"
+                            )
+                        f_cid = f_oidc.get("clientId")
+                        ctrl_cid = dig(spec, "identity", "controllerClientId")
+                        conn_cid = dig(spec, "workspaces", "connect", "clientId")
+                        k_aud = core.get("kernelAudience")
+                        normen_cfg = dig(spec, "components", "normen")
+                        normen_aud = normen_cfg.get("audience", "nexus-normen-api") if isinstance(normen_cfg, dict) else None
+                        if not isinstance(f_cid, str) or not f_cid or len(f_cid) > 128 or not FORGE_OIDC_CLIENT_ID_RE.fullmatch(f_cid):
+                            out.append(f"{name}: spec.core.forge.oidc.clientId ({f_cid!r}) must match ^[A-Za-z0-9._-]{{1,128}}$")
+                        else:
+                            if f_cid.startswith("stream-"):
+                                out.append(f"{name}: spec.core.forge.oidc.clientId ({f_cid!r}) must not start with 'stream-'")
+                            if f_cid == "forgejo":
+                                out.append(f"{name}: spec.core.forge.oidc.clientId must not be reserved 'forgejo'")
+                            if isinstance(ctrl_cid, str) and f_cid == ctrl_cid:
+                                out.append(f"{name}: spec.core.forge.oidc.clientId ({f_cid!r}) must be distinct from spec.identity.controllerClientId")
+                            if isinstance(conn_cid, str) and f_cid == conn_cid:
+                                out.append(f"{name}: spec.core.forge.oidc.clientId ({f_cid!r}) must be distinct from spec.workspaces.connect.clientId")
+                            if isinstance(k_aud, str) and f_cid == k_aud:
+                                out.append(f"{name}: spec.core.forge.oidc.clientId ({f_cid!r}) must be distinct from spec.core.kernelAudience")
+                            if isinstance(normen_aud, str) and f_cid == normen_aud:
+                                out.append(f"{name}: spec.core.forge.oidc.clientId ({f_cid!r}) must be distinct from spec.components.normen.audience")
+                        has_scope = "scope" in f_oidc
+                        has_aud = "audience" in f_oidc
+                        if has_scope != has_aud:
+                            out.append(
+                                f"{name}: spec.core.forge.oidc.scope and spec.core.forge.oidc.audience must either both be set "
+                                "or both be omitted (a scope without audience is unassigned on the Keycloak client)"
+                            )
+                        if has_scope:
+                            f_scope = f_oidc.get("scope")
+                            if not isinstance(f_scope, str) or not f_scope or len(f_scope) > 128 or not FORGE_OIDC_SINGLE_SCOPE_RE.fullmatch(f_scope):
+                                out.append(
+                                    f"{name}: spec.core.forge.oidc.scope ({f_scope!r}) must be a single scope token "
+                                    "matching ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                                )
+                            else:
+                                f_scope_lower = f_scope.lower()
+                                if f_scope_lower.startswith(("kc-admin-api", "realm-management")):
+                                    out.append(f"{name}: spec.core.forge.oidc.scope must not request privileged scope {f_scope!r}")
+                                elif f_scope_lower in FORGE_OIDC_RESERVED_SCOPES:
+                                    out.append(
+                                        f"{name}: spec.core.forge.oidc.scope ({f_scope!r}) must not shadow reserved Keycloak scope"
+                                    )
+                        if has_aud:
+                            f_aud = f_oidc.get("audience")
+                            if not isinstance(f_aud, str) or not f_aud or len(f_aud) > 256 or not FORGE_OIDC_AUDIENCE_RE.fullmatch(f_aud):
+                                out.append(f"{name}: spec.core.forge.oidc.audience ({f_aud!r}) must be 1..=256 visible ASCII characters")
+                        if "tokenEndpoint" in f_oidc:
+                            f_te = f_oidc.get("tokenEndpoint")
+                            realm_val = dig(spec, "identity", "realm")
+                            expected_te = (
+                                f"https://keycloak.zentrale.svc.cluster.local:8443/realms/{realm_val}/protocol/openid-connect/token"
+                                if isinstance(realm_val, str) and realm_val
+                                else None
+                            )
+                            if not isinstance(f_te, str) or (expected_te is not None and f_te != expected_te):
+                                out.append(
+                                    f"{name}: spec.core.forge.oidc.tokenEndpoint ({f_te!r}) must equal {expected_te!r} when set"
+                                )
         td = spec.get("trustDomain")
         ctrl_spiffe = f"spiffe://{td}/{c_path}" if isinstance(td, str) and isinstance(c_path, str) else None
         kernel_spiffe = f"spiffe://{td}/{k_path}" if isinstance(td, str) and isinstance(k_path, str) else None
@@ -2813,11 +2996,12 @@ def manifest_findings(paths, schema, *, strict_dataclass_lattice=False):
                 )
             for section in ("namensraeume", "uebernahme", "erzeugen"):
                 sec_entry = dig(es_doc, section, "core")
-                for owned_sec in ("kern-views-key", "kern-subject-hmac-keys"):
-                    if isinstance(sec_entry, (list, dict)) and owned_sec in sec_entry:
+                sec_names = list(sec_entry.keys()) if isinstance(sec_entry, dict) else (list(sec_entry) if isinstance(sec_entry, list) else [])
+                for sec_name in sec_names:
+                    if isinstance(sec_name, str) and (sec_name == "kern-views-key" or SUBJECT_HMAC_OWNED_SECRET_RE.fullmatch(sec_name)):
                         out.append(
                             f"{path.name}: external-secrets/eingabe/{path.name} {section}.core "
-                            f"must not declare {owned_sec!r} (owned solely by infra/external-secrets)"
+                            f"must not declare {sec_name!r} (owned solely by infra/external-secrets)"
                         )
             model_secrets = sorted({
                 s for m_key in ("hosted", "selfHosted", "systemOne")

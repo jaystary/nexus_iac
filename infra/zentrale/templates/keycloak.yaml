@@ -25,6 +25,10 @@
 {{- if eq .Values.phase "applications" }}
 {{- $realm := required "identity.realm is spec.identity.realm of the manifest" .Values.identity.realm }}
 {{- $host := required "identity.host is spec.eintritt.identityHost of the manifest" .Values.identity.host }}
+{{- $forgejoBclUrl := .Values.identity.forgejoBackchannelLogoutUrl | default "" }}
+{{- if and $forgejoBclUrl (or (gt (len $forgejoBclUrl) 256) (not (regexMatch "^https://forgejo\\.zentrale\\.svc\\.cluster\\.local:8444/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)*$" $forgejoBclUrl))) }}
+{{- fail "identity.forgejoBackchannelLogoutUrl must match https://forgejo.zentrale.svc.cluster.local:8444/<path> (<= 256 chars, no traversal, query, or fragment)" }}
+{{- end }}
 {{- $db := required "datenbank.host is the address of the RDS instance" .Values.datenbank.host }}
 {{- $loginTheme := include "zentrale.keycloakLoginTheme" . }}
 # No token: the identity provider of type kubernetes reads the public discovery and keys of the EKS issuer. Keycloak 26.8.2
@@ -62,9 +66,15 @@ data:
         "secret": "${FORGEJO_CLIENT_SECRET}",
         "standardFlowEnabled": true, "implicitFlowEnabled": false,
         "directAccessGrantsEnabled": false, "serviceAccountsEnabled": false,
+        "frontchannelLogout": false,
         "baseUrl": "{{ include "zentrale.forgejoURL" . }}/",
         "redirectUris": ["{{ include "zentrale.forgejoURL" . }}/user/oauth2/keycloak/callback"],
         "webOrigins": ["{{ include "zentrale.forgejoURL" . }}"],
+        "attributes": {
+          "backchannel.logout.session.required": "true",
+          "backchannel.logout.revoke.offline.tokens": "true"{{- if $forgejoBclUrl }},
+          "backchannel.logout.url": {{ $forgejoBclUrl | quote }}{{- end }}
+        },
         "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email"],
         "protocolMappers": [{
           "name": "group_paths", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper",
@@ -169,6 +179,9 @@ spec:
                 secretKeyRef: {name: forgejo-oidc, key: client-secret}
             - {name: KC_HTTPS_CERTIFICATE_FILE, value: /var/run/tls/tls.crt}
             - {name: KC_HTTPS_CERTIFICATE_KEY_FILE, value: /var/run/tls/tls.key}
+            {{- if $forgejoBclUrl }}
+            - {name: KC_TRUSTSTORE_PATHS, value: /var/run/tls/ca.crt}
+            {{- end }}
             - {name: KC_HTTP_ENABLED, value: "false"}
             - {name: KC_HEALTH_ENABLED, value: "true"}
             - {name: KC_HTTP_MANAGEMENT_SCHEME, value: http}
