@@ -257,7 +257,7 @@ class WorkspacesKeys(unittest.TestCase):
                 "maxRequestBytes": 10485760,
             },
         }
-        # Live pinned 08fe31d4 layer-contract renders both receiving-side MCP objects (allow-app-mcp-ingress + allow-entry-mcp-backend).
+        # Live pinned c6e4c36a layer-contract renders both receiving-side MCP objects (allow-app-mcp-ingress + allow-entry-mcp-backend).
         self.assertTrue(check.layer_contract_supports_mcp_ingress())
         self.assertEqual(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp))), [])
         with mock.patch.object(check, "layer_contract_supports_mcp_ingress", return_value=False):
@@ -845,7 +845,7 @@ class CoreKeys(unittest.TestCase):
             redigest(spec["core"])
         self.assertEqual(findings(valid_disjoint_rule_release_and_sequential_rotation), [])
 
-        # Issue #136 / NC-0b: revokedAfter KRL and dedicated witness kind are admitted on pinned 0.2.16 + 08fe31d4,
+        # Issue #136 / NC-0b: revokedAfter KRL and dedicated witness kind are admitted on pinned 0.2.16 + c6e4c36a,
         # while invalid revokedAfter (< from, null, bad calendar) and mixed witness kinds fail closed.
         def valid_revoked_after_witness_and_revoked_rotation(spec):
             spec["core"] = sample_core()
@@ -2091,7 +2091,7 @@ class CoreKeys(unittest.TestCase):
                 },
             }
 
-        # Pinned layer 08fe31d4 (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
+        # Pinned layer c6e4c36a (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
         # alongside installation.budgets, so auth.secretName is admitted directly against the pinned schema.
         self.assertTrue(check.layer_schema_supports_gateway_appproject())
         self.assertEqual(findings(valid_models), [])
@@ -2161,7 +2161,7 @@ class CoreKeys(unittest.TestCase):
             check.schema_findings(bad_one_of_schema),
         )
 
-        # Schema, TLS, and ESO dual-writer guards directly on the pinned 08fe31d4 schema.
+        # Schema, TLS, and ESO dual-writer guards directly on the pinned c6e4c36a schema.
         def hosted_missing_auth(spec):
             valid_models(spec)
             spec["core"]["models"]["hosted"].pop("auth")
@@ -2549,7 +2549,7 @@ class CoreKeys(unittest.TestCase):
         from unittest import mock
 
         self.assertEqual(check.schema_findings(SCHEMA), [])
-        # Pinned layer schema (08fe31d4) includes charts/adapter 0.2.0 + A9 + ResourceQuota for schema-pg-rds.
+        # Pinned layer schema (c6e4c36a) includes charts/adapter 0.2.0 + A9 + ResourceQuota for schema-pg-rds.
         self.assertTrue(check.layer_schema_supports_schema_pg_rds())
         pin7 = check.layer_pin_commit()[:7]
 
@@ -2587,8 +2587,8 @@ class CoreKeys(unittest.TestCase):
                 self.assertFalse(check.layer_schema_supports_schema_pg_rds())
                 one(self, add_rds_adapter, "admits schema-pg-rds")
 
-            # Live pinned 08fe31d4 layer schema admits kind: schema-pg-rds and enforces all positive & negative NIAC-1 checks.
-            with self.subTest(schema="live-08fe31d4"):
+            # Live pinned c6e4c36a layer schema admits kind: schema-pg-rds and enforces all positive & negative NIAC-1 checks.
+            with self.subTest(schema="live-c6e4c36a"):
                 self.assertTrue(check.layer_schema_supports_schema_pg_rds())
                 self.assertEqual(findings(add_rds_adapter), [])
 
@@ -2676,7 +2676,7 @@ class CoreKeys(unittest.TestCase):
 
                 # Issue #174: pin-gated domain-neutral wave-2 sync-bundles mode (catalogConfigMap without catalogFile),
                 # catalogConfigMap != schemaConfigMap guard, 0-dataset minimal fixture, and legacy catalogFile guards.
-                # Live repo PIN.json pins sync-bundles-capable 0.2.16-155b065 (adapterSyncBundles: true).
+                # Live repo PIN.json pins sync-bundles-capable 0.2.16-80fa24e (adapterSyncBundles: true).
                 self.assertTrue(check.adapter_supports_sync_bundles())
                 k_pin7 = json.loads(check.KERNEL_PIN.read_text(encoding="utf-8"))["commit"][:7]
 
@@ -3038,7 +3038,7 @@ class CoreKeys(unittest.TestCase):
                     spec["core"]["schedulers"][0]["startCapabilities"] = [f"c-{i}" for i in range(17)]
                 one(self, too_many_start_caps, "$.spec.core.schedulers[0].startCapabilities")
 
-                # Scheduler projectCapabilities + readBindings admitted on live 08fe31d4 schema, refused when schema lacks them.
+                # Scheduler projectCapabilities + readBindings admitted on live c6e4c36a schema, refused when schema lacks them.
                 self.assertTrue(check.layer_schema_supports_scheduler_project_capabilities())
                 def with_proj_and_read(spec):
                     add_scheduler(spec)
@@ -4136,9 +4136,9 @@ class HarborExample(unittest.TestCase):
         # Host chart 0.1.51 Part B proverTools & allowedHold4CallbackSpiffeIds positive and fail-closed negative tests.
         def valid_bau_0151(spec):
             valid_bau_part_b(spec)
-            spec["core"]["adapterChart"] = {"version": "0.2.0-08fe31d", "digest": "sha256:" + "5" * 64}
+            spec["core"]["adapterChart"] = {"version": "0.2.0-c6e4c36", "digest": "sha256:" + "5" * 64}
             spec["core"]["adapters"] = [{"name": "bestand", "port": 8443}]
-            spec["core"]["schedulerChart"] = {"version": "0.1.0-08fe31d", "digest": "sha256:" + "6" * 64}
+            spec["core"]["schedulerChart"] = {"version": "0.1.0-c6e4c36", "digest": "sha256:" + "6" * 64}
             spec["core"]["schedulers"] = [
                 {"name": "ticker", "lifecycle": "active", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
                 {"name": "paused", "lifecycle": "disabled", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
@@ -4415,17 +4415,10 @@ class HarborExample(unittest.TestCase):
             redigest(spec["core"])
 
         # 0. Fail-closed layer-contract/PIN.json controllerKeyAuthority pin gate:
-        #    Live default 08fe31d PIN sets controllerKeyAuthority: false -> key-authority MUST fail closed.
+        #    Live c6e4c36 PIN sets controllerKeyAuthority: true -> key-authority is unlocked on the live PIN,
+        #    while a locked (controllerKeyAuthority: false) PIN MUST still fail closed.
         self.assertEqual(check.layer_contract_key_authority_findings(), [])
-        self.assertFalse(check.layer_supports_key_authority())
-        one(
-            self,
-            lambda s: make_kms_ka(s, [
-                ka("key:key-authority/sec-1", 0, "security"),
-                ka("key:key-authority/ops-1", 1, "operations"),
-            ]),
-            "sets controllerKeyAuthority: true",
-        )
+        self.assertTrue(check.layer_supports_key_authority())
 
         with tempfile.TemporaryDirectory(prefix="nexus-ka-pin-") as tmp:
             td = pathlib.Path(tmp)
@@ -4439,6 +4432,19 @@ class HarborExample(unittest.TestCase):
                 pp = td / f"{stem}.pin.json"
                 pp.write_text(json.dumps(p), encoding="utf-8")
                 return pp
+
+            locked_pin = write_layer_pin("locked", {"controllerKeyAuthority": False})
+            self.assertEqual(check.layer_contract_key_authority_findings(locked_pin), [])
+            self.assertFalse(check.layer_supports_key_authority(locked_pin))
+            with mock.patch.object(check, "LAYER_CONTRACT_PIN", locked_pin):
+                one(
+                    self,
+                    lambda s: make_kms_ka(s, [
+                        ka("key:key-authority/sec-1", 0, "security"),
+                        ka("key:key-authority/ops-1", 1, "operations"),
+                    ]),
+                    "sets controllerKeyAuthority: true",
+                )
 
             # Non-boolean, JSON null, absent controllerKeyAuthority, commit mismatch with schema PIN, and tampered applications.yaml SHA-256.
             absent_pin_doc = copy.deepcopy(live_pin)
