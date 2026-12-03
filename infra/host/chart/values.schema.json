@@ -265,6 +265,11 @@
                 "secretVersion": {
                   "type": "integer",
                   "minimum": 1
+                },
+                "backchannelLogoutPath": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "pattern": "^/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)*$"
                 }
               }
             },
@@ -410,6 +415,11 @@
             "realm": {
               "type": "string",
               "pattern": "^[a-z][a-z0-9-]{0,35}$"
+            },
+            "forgejoBackchannelLogoutUrl": {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^https://forgejo\\.zentrale\\.svc\\.cluster\\.local:8444/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)*$"
             }
           }
         },
@@ -637,6 +647,7 @@
                           "until": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                           "revokedAfter": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                           "ownerTeam": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$", "not": {"pattern": "(?i)^example|(?:^|[-:/._])(?:test|testing|tst|dev|demo|mock|fake|synthetic|dummy|sandbox|fixture)s?[0-9]*(?:$|[-:/._])|dev[-_]?key|local[-_]?dev"}},
+                          "ownerRole": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$", "not": {"pattern": "(?i)^example|(?:^|[-:/._])(?:test|testing|tst|dev|demo|mock|fake|synthetic|dummy|sandbox|fixture)s?[0-9]*(?:$|[-:/._])|dev[-_]?key|local[-_]?dev"}},
                           "hardwareBacked": {"type": "boolean"}
                         },
                         "allOf": [
@@ -658,7 +669,7 @@
                               }
                             },
                             "else": {
-                              "not": {"required": ["hardwareBacked"]}
+                              "not": {"anyOf": [{"required": ["hardwareBacked"]}, {"required": ["ownerRole"]}]}
                             }
                           }
                         ]
@@ -1078,6 +1089,59 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991
+            },
+            "subjectHmacPreviousKeyVersions": {
+              "type": "array",
+              "minItems": 0,
+              "maxItems": 16,
+              "uniqueItems": true,
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "forge": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "oidc": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["clientId"],
+                  "dependentRequired": {
+                    "scope": ["audience"],
+                    "audience": ["scope"]
+                  },
+                  "properties": {
+                    "clientId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "pattern": "^[A-Za-z0-9._-]+$",
+                      "not": {"pattern": "^stream-"}
+                    },
+                    "scope": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                    },
+                    "audience": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256,
+                      "pattern": "^[!-~]+$"
+                    },
+                    "tokenEndpoint": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256,
+                      "pattern": "^https://keycloak\\.zentrale\\.svc\\.cluster\\.local:8443/realms/[a-z][a-z0-9-]{0,35}/protocol/openid-connect/token$"
+                    }
+                  }
+                }
+              }
             },
             "blobRetention": {
               "type": "boolean"
@@ -1656,6 +1720,14 @@
         },
         "controllerSupportsKeyAuthority": {
           "description": "Optional flag computed by infra/cell-addons/host.tf when infra/host/chart/ci/layer-contract/PIN.json declares controllerKeyAuthority: true; gates spec.core.keyList 'key-authority' entries fail-closed until a KeyAuthority-aware workspace-controller is pinned so ConfigMap/nexus-cell-key-list parses cleanly (Issue #187).",
+          "type": "boolean"
+        },
+        "kernelSupportsForgeOidc": {
+          "description": "Optional flag computed by infra/cell-addons/host.tf when the SHA-256-verified pinned nexus-kernel values.schema.json defines forge.oidc.{clientId,scope,tokenEndpoint}; gates opt-in spec.core.forge.oidc fail-closed (D-10, Issue #188).",
+          "type": "boolean"
+        },
+        "forgejoSupportsOidcBearer": {
+          "description": "Optional flag computed by infra/cell-addons/host.tf when infra/zentrale/values.yaml pins Forgejo >= 17.0.1 and declares forgejoOidcBearerSupported: true; gates opt-in spec.core.forge.oidc fail-closed so standing Forgejo 15.0.11 installations never drop core/forge-token prematurely (D-10, Issue #188).",
           "type": "boolean"
         }
       }

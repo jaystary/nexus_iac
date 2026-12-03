@@ -84,6 +84,7 @@ variable "workspaces" {
       identityGroupUrlTemplate = optional(string)
       credentialsSecretName    = optional(string)
       secretVersion            = optional(number)
+      backchannelLogoutPath    = optional(string)
     }))
     catalogSources = list(string)
     sizes = map(object({

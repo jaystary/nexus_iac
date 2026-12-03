@@ -172,6 +172,52 @@ spec:
         key: {{ .Values.installation.secretPraefix }}/core/kern-views-key
         property: key
 ---
+{{- $core := .Values.spec.core }}
+{{- $hmacVer := int64 1 }}
+{{- if hasKey $core "subjectHmacKeyVersion" }}
+{{- $rawVer := $core.subjectHmacKeyVersion }}
+{{- if or (kindIs "bool" $rawVer) (kindIs "string" $rawVer) (kindIs "invalid" $rawVer) (kindIs "slice" $rawVer) (kindIs "map" $rawVer) }}
+{{- fail "spec.core.subjectHmacKeyVersion must be an integer in 1..9007199254740991" }}
+{{- end }}
+{{- $hmacVer = int64 $rawVer }}
+{{- if or (ne (float64 $hmacVer) (float64 $rawVer)) (lt $hmacVer 1) (gt $hmacVer 9007199254740991) }}
+{{- fail (printf "spec.core.subjectHmacKeyVersion (%v) must be an integer in 1..9007199254740991" $rawVer) }}
+{{- end }}
+{{- end }}
+{{- $hmacPrevByPad := dict }}
+{{- if hasKey $core "subjectHmacPreviousKeyVersions" }}
+{{- $rawPrev := $core.subjectHmacPreviousKeyVersions }}
+{{- if not (kindIs "slice" $rawPrev) }}
+{{- fail "spec.core.subjectHmacPreviousKeyVersions must be a list of unique integers" }}
+{{- end }}
+{{- if gt (len $rawPrev) 16 }}
+{{- fail (printf "spec.core.subjectHmacPreviousKeyVersions exceeds maximum 16 retained previous keys (got %d)" (len $rawPrev)) }}
+{{- end }}
+{{- range $idx, $pvRaw := $rawPrev }}
+{{- if or (kindIs "bool" $pvRaw) (kindIs "string" $pvRaw) (kindIs "invalid" $pvRaw) (kindIs "slice" $pvRaw) (kindIs "map" $pvRaw) }}
+{{- fail (printf "spec.core.subjectHmacPreviousKeyVersions[%d] must be an integer in 1..9007199254740991" $idx) }}
+{{- end }}
+{{- $pv := int64 $pvRaw }}
+{{- if or (ne (float64 $pv) (float64 $pvRaw)) (lt $pv 1) (gt $pv 9007199254740991) }}
+{{- fail (printf "spec.core.subjectHmacPreviousKeyVersions[%d] (%v) must be an integer in 1..9007199254740991" $idx $pvRaw) }}
+{{- end }}
+{{- if ge $pv $hmacVer }}
+{{- fail (printf "spec.core.subjectHmacPreviousKeyVersions[%d] (%d) must be strictly less than spec.core.subjectHmacKeyVersion (%d)" $idx $pv $hmacVer) }}
+{{- end }}
+{{- $pad := printf "%016d" $pv }}
+{{- if hasKey $hmacPrevByPad $pad }}
+{{- fail (printf "spec.core.subjectHmacPreviousKeyVersions duplicates version %d" $pv) }}
+{{- end }}
+{{- $_ := set $hmacPrevByPad $pad $pv }}
+{{- end }}
+{{- else if gt $hmacVer 1 }}
+{{- $autoPrev := sub $hmacVer 1 }}
+{{- $_ := set $hmacPrevByPad (printf "%016d" $autoPrev) $autoPrev }}
+{{- end }}
+{{- $hmacPrevSorted := list }}
+{{- range $pk := (keys $hmacPrevByPad | sortAlpha | reverse) }}
+{{- $hmacPrevSorted = append $hmacPrevSorted (index $hmacPrevByPad $pk) }}
+{{- end }}
 # N11c subject HMAC keyring (AssertionKeyring JSON) for nexus-kernel-node person-answered asks.
 # Generated write-only by infra/external-secrets under the installation's KMS key (ebs_key_arn); read
 # identically by every replica as /var/run/nexus/subject-hmac/keys.json.
@@ -195,6 +241,7 @@ spec:
     creationPolicy: Owner
     deletionPolicy: Retain
     template:
+      {{- if eq $hmacVer 1 }}
       type: Opaque
       metadata:
         labels:
@@ -209,4 +256,46 @@ spec:
       remoteRef:
         key: {{ .Values.installation.secretPraefix }}/core/kern-subject-hmac-keys
         property: keyring
+      {{- else }}
+      engineVersion: v2
+      type: Opaque
+      metadata:
+        labels:
+          fabrik.example.org/agent: bootstrap
+          fabrik.example.org/factory: {{ .Values.installation.factory }}
+          fabrik.example.org/stream: plattform
+          fabrik.example.org/task: t-1125-core
+      data:
+        {{- $prevExprs := list }}
+        {{- range $pv := $hmacPrevSorted }}
+        {{- if eq $pv 1 }}
+        {{- $prevExprs = append $prevExprs `{{ (index (.prev_v1_keyring | fromJson) "active") | toJson }}` }}
+        {{- else }}
+        {{- $prevExprs = append $prevExprs (printf `{"kid":"k%d","key":{{ .prev_v%d_key | toJson }}}` $pv $pv) }}
+        {{- end }}
+        {{- end }}
+        {{- $keysJsonTpl := printf `{"active":{"kid":"k%d","key":{{ .active_key | toJson }}}}` $hmacVer }}
+        {{- if gt (len $prevExprs) 0 }}
+        {{- $keysJsonTpl = printf `{"active":{"kid":"k%d","key":{{ .active_key | toJson }}},"previous":[%s]}` $hmacVer (join "," $prevExprs) }}
+        {{- end }}
+        keys.json: '{{ $keysJsonTpl }}'
+  data:
+    - secretKey: active_key
+      remoteRef:
+        key: {{ .Values.installation.secretPraefix }}/core/kern-subject-hmac-keys-v{{ $hmacVer }}
+        property: key
+    {{- range $pv := $hmacPrevSorted }}
+    {{- if eq $pv 1 }}
+    - secretKey: prev_v1_keyring
+      remoteRef:
+        key: {{ $.Values.installation.secretPraefix }}/core/kern-subject-hmac-keys
+        property: keyring
+    {{- else }}
+    - secretKey: prev_v{{ $pv }}_key
+      remoteRef:
+        key: {{ $.Values.installation.secretPraefix }}/core/kern-subject-hmac-keys-v{{ $pv }}
+        property: key
+    {{- end }}
+    {{- end }}
+      {{- end }}
 {{- end }}

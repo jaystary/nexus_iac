@@ -523,6 +523,73 @@ class Render(unittest.TestCase):
             realm_json = json.loads(cm_docs[0]["data"]["realm.json"])
             self.assertFalse(realm_json.get("editUsernameAllowed", False), name)
 
+    def test_forgejo_client_enables_backchannel_logout_attributes_and_guards_url(self):
+        # D-05 (Issue #188): realm.json always disables browser-dependent frontchannelLogout and enables Back-Channel
+        # Logout session/offline revocation on client forgejo, while omitting backchannel.logout.url by default because
+        # pinned Forgejo 15.0.11 exposes no native OIDC back-channel logout route. Opting in via
+        # identity.forgejoBackchannelLogoutUrl locks strictly to the in-cluster Forgejo Service, adds
+        # KC_TRUSTSTORE_PATHS=/var/run/tls/ca.crt, and opens Keycloak->Forgejo 8444 ingress.
+        bcl_url = "https://forgejo.zentrale.svc.cluster.local:8444/user/oauth2/keycloak/backchannel-logout"
+        for name, docs in self.docs.items():
+            cm_doc = yaml.safe_load([d for d in docs if kind_name(d) == ("ConfigMap", "keycloak-realm")][0])
+            realm_json = json.loads(cm_doc["data"]["realm.json"])
+            forgejo_client = next(c for c in realm_json["clients"] if c["clientId"] == "forgejo")
+            self.assertIs(forgejo_client.get("frontchannelLogout"), False, name)
+            attrs = forgejo_client.get("attributes") or {}
+            self.assertEqual(attrs.get("backchannel.logout.session.required"), "true", name)
+            self.assertEqual(attrs.get("backchannel.logout.revoke.offline.tokens"), "true", name)
+            self.assertNotIn("backchannel.logout.url", attrs, name)
+
+            kc_dep = [d for d in docs if kind_name(d) == ("Deployment", "keycloak")][0]
+            self.assertNotIn("KC_TRUSTSTORE_PATHS", kc_dep, name)
+            fg_nps = [d for d in docs if kind_name(d) == ("NetworkPolicy", "zentrale-grundlage-forgejo")]
+            if fg_nps:
+                self.assertNotIn("app.kubernetes.io/name: keycloak", fg_nps[0], name)
+
+            # Opt-in forgejoBackchannelLogoutUrl wires backchannel.logout.url, truststore CA, and Forgejo ingress.
+            v_bcl = values(name)
+            v_bcl["identity"] = dict(v_bcl["identity"], forgejoBackchannelLogoutUrl=bcl_url)
+            bcl_docs = render_values(v_bcl)
+            bcl_cm = yaml.safe_load([d for d in bcl_docs if kind_name(d) == ("ConfigMap", "keycloak-realm")][0])
+            bcl_client = next(c for c in json.loads(bcl_cm["data"]["realm.json"])["clients"] if c["clientId"] == "forgejo")
+            self.assertEqual(bcl_client["attributes"]["backchannel.logout.url"], bcl_url, name)
+            self.assertEqual(bcl_client["attributes"]["backchannel.logout.session.required"], "true", name)
+            self.assertEqual(bcl_client["attributes"]["backchannel.logout.revoke.offline.tokens"], "true", name)
+            bcl_kc = [d for d in bcl_docs if kind_name(d) == ("Deployment", "keycloak")][0]
+            self.assertIn("{name: KC_TRUSTSTORE_PATHS, value: /var/run/tls/ca.crt}", bcl_kc, name)
+            bcl_fg_nps = [d for d in bcl_docs if kind_name(d) == ("NetworkPolicy", "zentrale-grundlage-forgejo")]
+            if bcl_fg_nps:
+                self.assertIn("app.kubernetes.io/name: keycloak", bcl_fg_nps[0], name)
+
+            # Negative: external SSRF host, wrong port, path traversal, query, fragment, and plaintext http fail closed
+            # under BOTH schema validation AND --skip-schema-validation across BOTH phase=applications and phase=database.
+            for bad_url in (
+                "https://evil.example.invalid/logout",
+                "http://forgejo.zentrale.svc.cluster.local:8444/logout",
+                "https://forgejo.zentrale.svc.cluster.local:8443/logout",
+                "https://forgejo.zentrale.svc.cluster.local:8444/a/../b",
+                "https://forgejo.zentrale.svc.cluster.local:8444/logout?x=1",
+                "https://forgejo.zentrale.svc.cluster.local:8444/logout#frag",
+                "https://forgejo.zentrale.svc.cluster.local:8444/",
+            ):
+                with self.subTest(name=name, bad_url=bad_url):
+                    v_bad = values(name)
+                    v_bad["identity"] = dict(v_bad["identity"], forgejoBackchannelLogoutUrl=bad_url)
+                    with self.assertRaises(AssertionError):
+                        render_values(v_bad)
+                    for phase_val in ("applications", "database"):
+                        v_phase = dict(v_bad, phase=phase_val, grundlageNetz=True)
+                        with tempfile.TemporaryDirectory() as tmp:
+                            p = pathlib.Path(tmp) / "values.json"
+                            p.write_text(json.dumps(v_phase), encoding="utf-8")
+                            proc = subprocess.run(
+                                ["helm", "template", "zentrale", str(CHART), "--namespace", "zentrale",
+                                 "--skip-schema-validation", "--values", str(p)],
+                                capture_output=True, text=True, check=False,
+                            )
+                        self.assertNotEqual(proc.returncode, 0, (bad_url, phase_val))
+                        self.assertIn("identity.forgejoBackchannelLogoutUrl", proc.stderr, (bad_url, phase_val))
+
 
 if __name__ == "__main__":
     unittest.main()

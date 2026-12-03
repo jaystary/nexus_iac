@@ -327,6 +327,14 @@
                   "minimum": 1,
                   "default": 1,
                   "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "backchannelLogoutPath": {
+                  "description": "Optional relative OIDC Back-Channel Logout path appended strictly to the connect origin (https://<connectHost>[:<entryPort>]<path>) on keycloak_openid_client.connect (D-05, Issue #188). Absent leaves backchannel_logout_url unset because pinned oauth2-proxy exposes no native back-channel logout route yet while still enforcing frontchannel_logout_enabled=false, backchannel_logout_session_required=true, and backchannel_logout_revoke_offline_sessions=true.",
+                  "type": "string",
+                  "maxLength": 256,
+                  "pattern": "^/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)*$",
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                 }
               }
             },
@@ -1173,6 +1181,18 @@
                 "aenderbar": "jederzeit"
               }
             },
+            "forgejoBackchannelLogoutUrl": {
+              "description": "Optional OIDC Back-Channel Logout endpoint on the in-cluster Forgejo Service (https://forgejo.zentrale.svc.cluster.local:8444/<path>, D-05, Issue #188). Absent by default because pinned Forgejo 15.0.11 exposes no native OIDC back-channel logout route while realm.json still enforces frontchannelLogout=false, backchannel.logout.session.required=true, and backchannel.logout.revoke.offline.tokens=true; when set, opens Keycloak->Forgejo 8444 ingress and adds /var/run/tls/ca.crt to KC_TRUSTSTORE_PATHS.",
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^https://forgejo\\.zentrale\\.svc\\.cluster\\.local:8444/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)*$",
+              "x-optional": true,
+              "x-wirkung": {
+                "kosten": "none",
+                "riskClass": 2,
+                "aenderbar": "jederzeit"
+              }
+            },
             "probeUser": {
               "description": "Synthetic user of a probe, never a real person; allowed only in an installation with an end. Its password is drawn during the apply and kept only in Keycloak and in the Secrets Manager entry fabrik/<factory>/<installation>/zentrale/probe-user.",
               "type": "object",
@@ -1660,12 +1680,85 @@
               "x-wirkung": {"kosten": "0.40 USD/month for one Secrets Manager secret plus KMS Decrypt calls", "riskClass": 2, "aenderbar": "jederzeit"}
             },
             "subjectHmacKeyVersion": {
-              "description": "Write-only rotation counter for the kernel N11c subject HMAC pseudonym/digest keyring in Secrets Manager (fabrik/<factory>/<installation>/core/kern-subject-hmac-keys, AssertionKeyring JSON {\"active\":{\"kid\":\"k<ver>\",\"key\":\"<64 lower-hex>\"}} encrypted under the installation's KMS key ebs_key_arn). Increment by 1, apply infra/external-secrets, force-sync ExternalSecret/core/kern-subject-hmac-keys, and rollout-restart deploy/nexus-kernel-node (B3.12) without storing any secret in state. WARNING: single-key write-only rotation replaces active without retaining previous keys and unknown v2 kids fail closed; because the Coordinator cannot globally enumerate person-targeted Holds, schedule a rotation window with explicit owner approval (proposal) before bumping (bounded to safe JSON integer <= 9007199254740991).",
+              "description": "Write-only active key version for the kernel N11c subject HMAC pseudonym/digest keyring in Secrets Manager (D-11, Issue #188). Version 1 lives immutably in fabrik/<factory>/<installation>/core/kern-subject-hmac-keys (kid k1); every version N >= 2 lives in its own immutable KMS-encrypted secret core/kern-subject-hmac-keys-v<N> (kid k<N>) under ebs_key_arn so raising subjectHmacKeyVersion never overwrites prior keys. When subjectHmacPreviousKeyVersions is omitted and subjectHmacKeyVersion > 1, version V - 1 is retained automatically in previous[] so historical HMAC lookups and open Holds stay valid across rotations (bounded to safe JSON integer <= 9007199254740991).",
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991,
               "default": 1,
-              "x-wirkung": {"kosten": "0.40 USD/month for one Secrets Manager secret plus KMS Decrypt calls", "riskClass": 2, "aenderbar": "jederzeit"}
+              "x-wirkung": {"kosten": "0.40 USD/month per active/retained Secrets Manager secret plus KMS Decrypt calls", "riskClass": 2, "aenderbar": "jederzeit"}
+            },
+            "subjectHmacPreviousKeyVersions": {
+              "description": "Optional explicit list of 0..=16 unique previous subject HMAC key versions (each integer in 1..9007199254740991 and strictly < subjectHmacKeyVersion) retained in AssertionKeyring previous[] for historical HMAC verification across multi-step rotations (D-11, Issue #188). Omitted: automatically retains [subjectHmacKeyVersion - 1] whenever subjectHmacKeyVersion > 1 (or [] when 1). Explicit []: emergency compromise purge that immediately drops all previous keys and revokes ESO KMS decrypt on retired versions.",
+              "type": "array",
+              "minItems": 0,
+              "maxItems": 16,
+              "uniqueItems": true,
+              "x-optional": true,
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "x-wirkung": {"kosten": "0.40 USD/month per retained Secrets Manager secret version", "riskClass": 2, "aenderbar": "jederzeit"}
+            },
+            "forge": {
+              "description": "Optional Forgejo client authentication overrides for nexus-kernel (D-10, Issue #188). Absent preserves the static read-only core/forge-token ExternalSecret (compatible with pinned Forgejo 15.0.11).",
+              "type": "object",
+              "additionalProperties": false,
+              "x-optional": true,
+              "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "mit-neuaufbau"},
+              "properties": {
+                "oidc": {
+                  "description": "Optional RFC 7523 federated-jwt OIDC client configuration replacing the static Forgejo PAT (refused fail-closed until infra/zentrale/values.yaml pins Forgejo >= 17.0.1 with forgejoOidcBearerSupported: true and the pinned nexus-kernel schema defines forge.oidc). Provisions confidential federated-jwt Keycloak client bound strictly to system:serviceaccount:core:nexus-kernel-node (default scopes [basic], zero realm-management roles), sets secrets.forgeToken to empty string, and omits ExternalSecret/core/forge-token. On permanent installations, kernel_forge_oidc Keycloak resources carry prevent_destroy, so removing forge.oidc, changing clientId, or dropping audience requires mit-neuaufbau or a scoped one-shot override.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["clientId"],
+                  "dependentRequired": {
+                    "scope": ["audience"],
+                    "audience": ["scope"]
+                  },
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none; replaces static core/forge-token PAT with short-lived Keycloak OAuth2 access tokens", "riskClass": 2, "aenderbar": "mit-neuaufbau"},
+                  "properties": {
+                    "clientId": {
+                      "description": "Dedicated Keycloak confidential federated-jwt client_id for nexus-kernel Forgejo reads (never stream-*, distinct from forgejo, controllerClientId, connect.clientId, kernelAudience, and components.normen.audience).",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "pattern": "^[A-Za-z0-9._-]+$",
+                      "not": {"pattern": "^stream-"},
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "mit-neuaufbau"}
+                    },
+                    "scope": {
+                      "description": "Optional single non-reserved Keycloak optional client scope token requested at Keycloak and paired with audience (omit both scope and audience to request default [basic]; never kc-admin-api*, realm-management*, or built-in realm scopes).",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "mit-neuaufbau"}
+                    },
+                    "audience": {
+                      "description": "Optional custom JWT audience mapped via the dedicated Keycloak optional client scope named by scope (must be declared together with scope).",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256,
+                      "pattern": "^[!-~]+$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "mit-neuaufbau"}
+                    },
+                    "tokenEndpoint": {
+                      "description": "Optional explicit Keycloak token endpoint override; must strictly equal https://keycloak.zentrale.svc.cluster.local:8443/realms/<spec.identity.realm>/protocol/openid-connect/token so projected ServiceAccount JWTs can never leave the cluster.",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256,
+                      "pattern": "^https://keycloak\\.zentrale\\.svc\\.cluster\\.local:8443/realms/[a-z][a-z0-9-]{0,35}/protocol/openid-connect/token$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    }
+                  }
+                }
+              }
             },
             "blobRetention": {
               "description": "Enable S3 Object Lock default retention on the kernel blob bucket (COMPLIANCE 365 days on spec.typ: prod, GOVERNANCE 1 day on non-prod; Issue #136). Defaults to false on non-prod (opt-in true supported on pinned nexus-kernel >= 0.2.13 sending x-amz-checksum-sha256 on S3 PutObject; ObjectLockEnabled and s3:if-none-match = '*' bucket/IAM policies stay active regardless). Mandatory true on spec.typ: prod (setting false is refused).",
@@ -1720,6 +1813,7 @@
                           "until": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                           "revokedAfter": {"description": "Optional KRL revocation cutoff in strict UTC RFC 3339 format (>= from): signatures attested strictly before revokedAfter remain valid for historical replay; signatures at or after revokedAfter are refused.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                           "ownerTeam": {"description": "Owning custody team identifier: required and strictly disjoint across overlapping rule-release keys whenever >= 2 rule-release keys are declared (stripped from wire JSON on non-key-authority keys), and required on every dedicated key-authority key with >= 2 distinct case-consistent ownerTeam values (preserved on wire JSON for kernel hardware-quorum verification, Issue #187).", "type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$", "not": {"pattern": "(?i)^example|(?:^|[-:/._])(?:test|testing|tst|dev|demo|mock|fake|synthetic|dummy|sandbox|fixture)s?[0-9]*(?:$|[-:/._])|dev[-_]?key|local[-_]?dev"}},
+                          "ownerRole": {"description": "Optional Tier-0 custodian role label permitted strictly on dedicated kinds: [\"key-authority\"] keys and preserved in wire JSON for offline Tier-0 hardware-quorum audit (zero Forgejo/OIDC dependency, D-10, Issue #188; forbidden on non-key-authority keys).", "type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$", "not": {"pattern": "(?i)^example|(?:^|[-:/._])(?:test|testing|tst|dev|demo|mock|fake|synthetic|dummy|sandbox|fixture)s?[0-9]*(?:$|[-:/._])|dev[-_]?key|local[-_]?dev"}},
                           "hardwareBacked": {"description": "Required true on dedicated kinds: [\"key-authority\"] keys (attesting Tier-0 hardware-backed custody and preserved in wire JSON for kernel hardware-quorum verification; gated fail-closed on layer-contract/PIN.json controllerKeyAuthority: true and forbidden on non-key-authority keys, Issue #187).", "type": "boolean"}
                         },
                         "allOf": [
@@ -1741,7 +1835,7 @@
                               }
                             },
                             "else": {
-                              "not": {"required": ["hardwareBacked"]}
+                              "not": {"anyOf": [{"required": ["hardwareBacked"]}, {"required": ["ownerRole"]}]}
                             }
                           }
                         ]

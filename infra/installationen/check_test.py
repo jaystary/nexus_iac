@@ -4774,6 +4774,279 @@ class HarborExample(unittest.TestCase):
                 found_ep = findings(endpoint_signer_ka_kind)
                 self.assertTrue(any("must not hold kind 'key-authority'" in f for f in found_ep), found_ep)
 
+    def test_backchannel_logout_forge_oidc_offline_tier0_and_hmac_rotation_validation(self):
+        """Issue #188 (D-05, D-10, D-11): positive & negative schema + check.py validation for Keycloak
+        Back-Channel Logout paths/URLs, opt-in spec.core.forge.oidc (RFC 7523 federated-jwt), offline Tier-0
+        Kind::KeyAuthority optional ownerRole / zero forge coupling, and spec.core.subjectHmacPreviousKeyVersions
+        rotation continuity + external-secrets collision guards."""
+        import hashlib
+        import shutil
+        import tempfile
+        from unittest import mock
+
+        self.assertEqual(check.schema_findings(SCHEMA), [])
+        self.assertTrue(check.kernel_schema_supports_forge_oidc())
+
+        # 1. D-05: Back-Channel Logout optional relative connect path & Forgejo in-cluster URL.
+        self.assertEqual(
+            findings(lambda s: s["workspaces"]["connect"].update(backchannelLogoutPath="/oauth2/backchannel-logout")),
+            [],
+        )
+        self.assertEqual(
+            findings(lambda s: s["identity"].update(
+                forgejoBackchannelLogoutUrl="https://forgejo.zentrale.svc.cluster.local:8444/user/oauth2/keycloak/backchannel-logout",
+            )),
+            [],
+        )
+        for bad_path in (
+            "https://evil.example.invalid/logout",
+            "/oauth2/../admin",
+            "/oauth2/logout?a=1",
+            "/oauth2/logout#frag",
+            "oauth2/logout",
+            "/",
+            "/a..b/logout",
+        ):
+            with self.subTest(bad_bcl_path=bad_path):
+                found = findings(lambda s, p=bad_path: s["workspaces"]["connect"].update(backchannelLogoutPath=p))
+                self.assertTrue(any("backchannelLogoutPath" in f for f in found), found)
+        for bad_fg in (
+            "https://evil.example.invalid/logout",
+            "http://forgejo.zentrale.svc.cluster.local:8444/logout",
+            "https://forgejo.zentrale.svc.cluster.local:8443/logout",
+            "https://forgejo.zentrale.svc.cluster.local:8444/a/../b",
+            "https://forgejo.zentrale.svc.cluster.local:8444/logout?x=1",
+            "https://forgejo.zentrale.svc.cluster.local:8444/",
+        ):
+            with self.subTest(bad_forgejo_bcl=bad_fg):
+                found = findings(lambda s, u=bad_fg: s["identity"].update(forgejoBackchannelLogoutUrl=u))
+                self.assertTrue(any("forgejoBackchannelLogoutUrl" in f for f in found), found)
+
+        # 2. D-10: Opt-in spec.core.forge.oidc (Forgejo >= 17.0.1 pin gate + kernel schema pin gate + positive/negative).
+        def with_forge_oidc(oidc_cfg, *, extra_spec=None):
+            def mut(s):
+                s["core"] = sample_core()
+                s["core"]["forge"] = {"oidc": copy.deepcopy(oidc_cfg)}
+                if extra_spec:
+                    extra_spec(s)
+            return mut
+
+        # Fail-closed Forgejo pin gate: pinned Forgejo 15.0.11 refuses spec.core.forge.oidc unconditionally.
+        self.assertFalse(check.zentrale_supports_forge_oidc())
+        one(self, with_forge_oidc({"clientId": "nexus-kernel-forge"}), "Forgejo >= 17.0.1")
+        with tempfile.TemporaryDirectory(prefix="nw-forgejo-pin-") as td:
+            vpath = pathlib.Path(td) / "values.yaml"
+            for flag, tag, want_ok in (
+                (True, "15.0.11-rootless", False),
+                (False, "17.0.1-rootless", False),
+                (True, "17.0.0-rootless", False),
+                (True, "17.0.1-rootless", True),
+                (True, "18.0.0-rootless", True),
+            ):
+                vpath.write_text(
+                    f"forgejoOidcBearerSupported: {'true' if flag else 'false'}\n"
+                    f"images:\n  forgejo: codeberg.org/forgejo/forgejo:{tag}@sha256:{'a' * 64}\n",
+                    encoding="utf-8",
+                )
+                self.assertIs(check.zentrale_supports_forge_oidc(vpath), want_ok, (flag, tag))
+
+        with mock.patch.object(check, "zentrale_supports_forge_oidc", return_value=True):
+            self.assertEqual(findings(with_forge_oidc({"clientId": "nexus-kernel-forge"})), [])
+            self.assertEqual(
+                findings(with_forge_oidc({
+                    "clientId": "nexus-kernel-forge",
+                    "scope": "forgejo-git",
+                    "audience": "https://forgejo.zentrale.svc.cluster.local:8444",
+                    "tokenEndpoint": "https://keycloak.zentrale.svc.cluster.local:8443/realms/nordwind/protocol/openid-connect/token",
+                })),
+                [],
+            )
+
+            # Negative forge.oidc cases: collisions, stream- prefix, unpaired scope/audience, privileged/reserved scopes, bad tokenEndpoint.
+            for label, oidc_cfg, want in (
+                ("stream-prefix", {"clientId": "stream-forge"}, "stream-"),
+                ("reserved-forgejo", {"clientId": "forgejo"}, "reserved 'forgejo'"),
+                ("collides-controller", {"clientId": "workspace-controller"}, "controllerClientId"),
+                ("collides-connect", {"clientId": "workspace-connect"}, "connect.clientId"),
+                ("collides-kernel-aud", {"clientId": "nexus-kernel"}, "kernelAudience"),
+                ("scope-without-audience", {"clientId": "nexus-kernel-forge", "scope": "forgejo-git"}, "must either both be set"),
+                ("audience-without-scope", {"clientId": "nexus-kernel-forge", "audience": "forgejo"}, "must either both be set"),
+                ("multi-token-scope", {"clientId": "nexus-kernel-forge", "scope": "a b", "audience": "forgejo"}, "single scope token"),
+                ("kc-admin-api-scope", {"clientId": "nexus-kernel-forge", "scope": "kc-admin-api", "audience": "forgejo"}, "privileged scope"),
+                ("realm-mgmt-scope", {"clientId": "nexus-kernel-forge", "scope": "realm-management.read", "audience": "forgejo"}, "privileged scope"),
+                ("audience-reserved-scope", {"clientId": "nexus-kernel-forge", "scope": "basic", "audience": "forgejo"}, "reserved Keycloak scope"),
+                (
+                    "wrong-realm-endpoint",
+                    {
+                        "clientId": "nexus-kernel-forge",
+                        "tokenEndpoint": "https://keycloak.zentrale.svc.cluster.local:8443/realms/other/protocol/openid-connect/token",
+                    },
+                    "spec.core.forge.oidc.tokenEndpoint",
+                ),
+                (
+                    "external-token-endpoint",
+                    {
+                        "clientId": "nexus-kernel-forge",
+                        "tokenEndpoint": "https://evil.example.invalid/realms/nordwind/protocol/openid-connect/token",
+                    },
+                    "tokenEndpoint",
+                ),
+            ):
+                with self.subTest(forge_oidc_neg=label):
+                    found = findings(with_forge_oidc(oidc_cfg))
+                    self.assertTrue(any(want in f for f in found), f"{label}: {found}")
+
+            # Pinned kernel schema without forge.oidc refuses spec.core.forge.oidc fail-closed.
+            no_oidc_schema = json.loads(check.KERNEL_SCHEMA.read_text(encoding="utf-8"))
+            no_oidc_schema["properties"]["forge"]["properties"].pop("oidc", None)
+            no_oidc_bytes = json.dumps(no_oidc_schema).encode("utf-8")
+            base_pin = json.loads(check.KERNEL_PIN.read_text(encoding="utf-8"))
+            with tempfile.TemporaryDirectory(prefix="nw-no-forge-oidc-") as td:
+                td_path = pathlib.Path(td)
+                s_path = td_path / "values.schema.json"
+                s_path.write_bytes(no_oidc_bytes)
+                p_path = td_path / "PIN.json"
+                p_path.write_text(
+                    json.dumps({**base_pin, "files": {**base_pin["files"], "values.schema.json": hashlib.sha256(no_oidc_bytes).hexdigest()}}),
+                    encoding="utf-8",
+                )
+                with mock.patch.object(check, "KERNEL_SCHEMA", s_path), mock.patch.object(check, "KERNEL_PIN", p_path):
+                    self.assertFalse(check.kernel_schema_supports_forge_oidc())
+                    one(self, with_forge_oidc({"clientId": "nexus-kernel-forge"}), "defines forge.oidc")
+
+        # 3. D-10 / OD-4: Offline Tier-0 KeyAuthority optional ownerRole & refusal of unknown forge coupling.
+        ka_pubs = (
+            "274637b1220c9029b26286e7139665e68fc8b6acdbdab757785cc3899af6f715",
+            "8dae9d78688540934263b95d9b4655bef8dbc967f6a6bf9b53f0b9b6332543e6",
+        )
+        with mock.patch.object(check, "layer_supports_key_authority", return_value=True):
+            def make_ka_with_roles(spec, keys):
+                spec["core"] = sample_core()
+                spec["core"]["signer"] = {"kms": True, "key": "node-kms-1"}
+                doc = {"keys": keys}
+                spec["core"]["keyList"] = {
+                    "digest": "sha256:" + hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
+                    "list": doc,
+                }
+
+            self.assertEqual(
+                findings(lambda s: make_ka_with_roles(s, [
+                    {
+                        "id": "key:key-authority/sec-1", "scheme": "ed25519", "public": ka_pubs[0],
+                        "kinds": ["key-authority"], "from": "2026-01-01T00:00:00Z",
+                        "ownerTeam": "security", "ownerRole": "tier0-custodian", "hardwareBacked": True,
+                    },
+                    {
+                        "id": "key:key-authority/ops-1", "scheme": "ed25519", "public": ka_pubs[1],
+                        "kinds": ["key-authority"], "from": "2026-01-01T00:00:00Z",
+                        "ownerTeam": "operations", "ownerRole": "tier0-offline", "hardwareBacked": True,
+                    },
+                ])),
+                [],
+            )
+
+            # Negative: ownerRole on non-key-authority key, synthetic ownerRole, and unknown forge key field.
+            for label, bad_keys, want in (
+                (
+                    "ownerRole-on-non-ka",
+                    [{
+                        "id": "key:release-author/legal-1", "scheme": "ed25519", "public": ka_pubs[0],
+                        "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z",
+                        "ownerTeam": "legal-board", "ownerRole": "tier0-custodian",
+                    }],
+                    "ownerRole is only permitted on 'key-authority' keys",
+                ),
+                (
+                    "synthetic-ownerRole",
+                    [
+                        {
+                            "id": "key:key-authority/sec-1", "scheme": "ed25519", "public": ka_pubs[0],
+                            "kinds": ["key-authority"], "from": "2026-01-01T00:00:00Z",
+                            "ownerTeam": "security", "ownerRole": "demo-custodian", "hardwareBacked": True,
+                        },
+                        {
+                            "id": "key:key-authority/ops-1", "scheme": "ed25519", "public": ka_pubs[1],
+                            "kinds": ["key-authority"], "from": "2026-01-01T00:00:00Z",
+                            "ownerTeam": "operations", "hardwareBacked": True,
+                        },
+                    ],
+                    "synthetic/test role identifier",
+                ),
+                (
+                    "unknown-forge-field-refused",
+                    [
+                        {
+                            "id": "key:key-authority/sec-1", "scheme": "ed25519", "public": ka_pubs[0],
+                            "kinds": ["key-authority"], "from": "2026-01-01T00:00:00Z",
+                            "ownerTeam": "security", "hardwareBacked": True, "forge": "alice",
+                        },
+                        {
+                            "id": "key:key-authority/ops-1", "scheme": "ed25519", "public": ka_pubs[1],
+                            "kinds": ["key-authority"], "from": "2026-01-01T00:00:00Z",
+                            "ownerTeam": "operations", "hardwareBacked": True,
+                        },
+                    ],
+                    "additional properties 'forge' not allowed",
+                ),
+            ):
+                with self.subTest(ka_neg=label):
+                    found = findings(lambda s, ks=bad_keys: make_ka_with_roles(s, ks))
+                    self.assertTrue(any(want in f for f in found), f"{label}: {found}")
+
+        # 4. D-11: subjectHmacPreviousKeyVersions rotation continuity (positive + negative + external-secrets collisions).
+        for label, ver, prev in (
+            ("v1-omitted-prev", 1, None),
+            ("v1-empty-prev", 1, []),
+            ("v2-auto-prev", 2, None),
+            ("v2-explicit-prev", 2, [1]),
+            ("v2-compromise-purge", 2, []),
+            ("v3-multi-prev", 3, [2, 1]),
+            ("v17-max-16-prev", 17, list(range(16, 0, -1))),
+        ):
+            with self.subTest(hmac_ok=label):
+                def mut_ok(s, v=ver, p=prev):
+                    s["core"] = sample_core()
+                    s["core"]["subjectHmacKeyVersion"] = v
+                    if p is not None:
+                        s["core"]["subjectHmacPreviousKeyVersions"] = p
+                self.assertEqual(findings(mut_ok), [])
+
+        for label, ver, prev, want in (
+            ("prev-equals-active-v1", 1, [1], "must be strictly less than"),
+            ("prev-equals-active-v2", 2, [2], "must be strictly less than"),
+            ("prev-above-active", 2, [3], "must be strictly less than"),
+            ("prev-duplicate", 4, [2, 2], "duplicates version 2"),
+            ("prev-17-exceeds-max", 18, list(range(17, 0, -1)), "exceeds maximum 16"),
+            ("prev-zero", 2, [0], "subjectHmacPreviousKeyVersions"),
+            ("prev-bool", 2, [True], "subjectHmacPreviousKeyVersions"),
+            ("prev-string", 2, ["1"], "subjectHmacPreviousKeyVersions"),
+        ):
+            with self.subTest(hmac_neg=label):
+                def mut_bad(s, v=ver, p=prev):
+                    s["core"] = sample_core()
+                    s["core"]["subjectHmacKeyVersion"] = v
+                    s["core"]["subjectHmacPreviousKeyVersions"] = p
+                found = findings(mut_bad)
+                self.assertTrue(any(want in f for f in found), f"{label}: {found}")
+
+        # external-secrets/eingabe/<inst>.yaml must refuse kern-subject-hmac-keys-v<N> across namensraeume, uebernahme, erzeugen.
+        for label, body, want in (
+            ("v2-in-namensraeume", "namensraeume:\n  core:\n    - forge-token\n    - kern-subject-hmac-keys-v2\n", "namensraeume.core must not declare 'kern-subject-hmac-keys-v2'"),
+            ("v2-in-uebernahme", "namensraeume:\n  core:\n    - forge-token\nuebernahme:\n  core:\n    - kern-subject-hmac-keys-v2\n", "uebernahme.core must not declare 'kern-subject-hmac-keys-v2'"),
+            ("v12-in-erzeugen", "namensraeume:\n  core:\n    - forge-token\nerzeugen:\n  core:\n    kern-subject-hmac-keys-v12:\n      zufall:\n        - key\n", "erzeugen.core must not declare 'kern-subject-hmac-keys-v12'"),
+        ):
+            with self.subTest(es_collision=label), tempfile.TemporaryDirectory(prefix="nw-hmac-es-") as td:
+                base = pathlib.Path(td)
+                (base / "installationen").mkdir()
+                (base / "konten").mkdir()
+                (base / "external-secrets" / "eingabe").mkdir(parents=True)
+                shutil.copy2(HERE.parent / "konten" / "999988887777.yaml", base / "konten" / "999988887777.yaml")
+                shutil.copy2(HERE / "harbor.yaml", base / "installationen" / "harbor.yaml")
+                (base / "external-secrets" / "eingabe" / "harbor.yaml").write_text("installation: harbor\n" + body, encoding="utf-8")
+                found = check.manifest_findings([base / "installationen" / "harbor.yaml"], SCHEMA)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(want, found[0])
+
 
 class EndWhileAsleep(unittest.TestCase):
     """check.py --ende, the runbook's first teardown check, names the wake while an installation sleeps (docs/SPEC.md 7.1)."""

@@ -93,13 +93,43 @@ locals {
     "gate-batch-prover-db",
     "audit-verifikator-db",
   ]
-  rule_store_seal_key_name       = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-seal-key" : null
-  rule_store_t6_seal_key_name    = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-t6-seal-key" : null
-  rule_store_seal_key_ver        = local.has_rule_store_db ? coalesce(try(local.spec.core.ruleStore.sealKeyVersion, null), 1) : 1
-  kern_views_key_name            = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
-  kern_views_key_version         = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
-  kern_subject_hmac_keys_name    = "fabrik/${local.spec.factory}/${local.installation}/core/kern-subject-hmac-keys"
-  kern_subject_hmac_keys_version = local.has_core ? coalesce(try(local.spec.core.subjectHmacKeyVersion, null), 1) : 1
+  rule_store_seal_key_name    = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-seal-key" : null
+  rule_store_t6_seal_key_name = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-t6-seal-key" : null
+  rule_store_seal_key_ver     = local.has_rule_store_db ? coalesce(try(local.spec.core.ruleStore.sealKeyVersion, null), 1) : 1
+  kern_views_key_name         = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"
+  kern_views_key_version      = local.has_core ? coalesce(try(local.spec.core.viewsKeyVersion, null), 1) : 1
+  kern_subject_hmac_keys_name = "fabrik/${local.spec.factory}/${local.installation}/core/kern-subject-hmac-keys"
+  kern_subject_hmac_ver_raw   = local.has_core && contains(try(keys(local.spec.core), []), "subjectHmacKeyVersion") ? local.spec.core.subjectHmacKeyVersion : 1
+  kern_subject_hmac_ver_valid = !local.has_core || (
+    local.kern_subject_hmac_ver_raw != null &&
+    try(local.kern_subject_hmac_ver_raw + 0 == local.kern_subject_hmac_ver_raw, false) &&
+    try(floor(local.kern_subject_hmac_ver_raw) == local.kern_subject_hmac_ver_raw && local.kern_subject_hmac_ver_raw >= 1 && local.kern_subject_hmac_ver_raw <= 9007199254740991, false)
+  )
+  kern_subject_hmac_keys_version  = local.kern_subject_hmac_ver_valid ? local.kern_subject_hmac_ver_raw : 1
+  kern_subject_hmac_prev_declared = local.has_core && contains(try(keys(local.spec.core), []), "subjectHmacPreviousKeyVersions")
+  kern_subject_hmac_prev_list_valid = !local.kern_subject_hmac_prev_declared || (
+    local.spec.core.subjectHmacPreviousKeyVersions != null &&
+    can([for x in local.spec.core.subjectHmacPreviousKeyVersions : x]) &&
+    !can(keys(local.spec.core.subjectHmacPreviousKeyVersions))
+  )
+  kern_subject_hmac_prev_raw = local.kern_subject_hmac_prev_declared && local.kern_subject_hmac_prev_list_valid ? local.spec.core.subjectHmacPreviousKeyVersions : (
+    local.has_core && local.kern_subject_hmac_ver_valid && local.kern_subject_hmac_keys_version > 1 ? [local.kern_subject_hmac_keys_version - 1] : []
+  )
+  kern_subject_hmac_prev_valid = !local.has_core || (
+    local.kern_subject_hmac_ver_valid &&
+    local.kern_subject_hmac_prev_list_valid &&
+    length(local.kern_subject_hmac_prev_raw) <= 16 &&
+    length(distinct(local.kern_subject_hmac_prev_raw)) == length(local.kern_subject_hmac_prev_raw) &&
+    alltrue([
+      for v in local.kern_subject_hmac_prev_raw :
+      v != null &&
+      try(v + 0 == v, false) &&
+      try(floor(v) == v && v >= 1 && v <= 9007199254740991 && v < local.kern_subject_hmac_keys_version, false)
+    ])
+  )
+  kern_subject_hmac_all_versions      = local.has_core && local.kern_subject_hmac_ver_valid && local.kern_subject_hmac_prev_valid ? concat([local.kern_subject_hmac_keys_version], local.kern_subject_hmac_prev_raw) : []
+  kern_subject_hmac_uses_v1           = local.has_core && contains(local.kern_subject_hmac_all_versions, 1)
+  kern_subject_hmac_versioned_secrets = local.has_core ? toset([for v in local.kern_subject_hmac_all_versions : tostring(v) if v >= 2]) : toset([])
   core_gateway_model_secrets = local.has_core ? toset(compact([
     try(local.spec.core.models.hosted.auth.secretName, ""),
     try(local.spec.core.models.selfHosted.auth.secretName, ""),
@@ -185,19 +215,23 @@ data "aws_eks_cluster" "cell" {
         !contains(keys(local.secrets), "core/kern-views-key") &&
         !contains(keys(local.erzeugen), "core/kern-views-key") &&
         !contains(try(local.uebernahme["core"], []), "kern-views-key") &&
-        !contains(keys(local.secrets), "core/kern-subject-hmac-keys") &&
-        !contains(keys(local.erzeugen), "core/kern-subject-hmac-keys") &&
-        !contains(try(local.uebernahme["core"], []), "kern-subject-hmac-keys")
+        alltrue([for n in try(local.eingabe.namensraeume["core"], []) : !can(regex("^kern-subject-hmac-keys(?:-v[0-9]+)?$", n))]) &&
+        alltrue([for n in keys(try(local.eingabe.erzeugen["core"], {})) : !can(regex("^kern-subject-hmac-keys(?:-v[0-9]+)?$", n))]) &&
+        alltrue([for n in try(local.uebernahme["core"], []) : !can(regex("^kern-subject-hmac-keys(?:-v[0-9]+)?$", n))])
       )
-      error_message = "With spec.core declared, namensraeume must include core and must not declare kern-views-key or kern-subject-hmac-keys in namensraeume, uebernahme, or erzeugen (owned declaratively by this root)."
+      error_message = "With spec.core declared, namensraeume must include core and must not declare kern-views-key or kern-subject-hmac-keys(-v<N>) in namensraeume, uebernahme, or erzeugen (owned declaratively by this root)."
     }
     precondition {
       condition     = !local.has_core || (floor(local.kern_views_key_version) == local.kern_views_key_version && local.kern_views_key_version >= 1)
       error_message = "spec.core.viewsKeyVersion must be an integer of at least 1."
     }
     precondition {
-      condition     = !local.has_core || (floor(local.kern_subject_hmac_keys_version) == local.kern_subject_hmac_keys_version && local.kern_subject_hmac_keys_version >= 1 && local.kern_subject_hmac_keys_version <= 9007199254740991)
+      condition     = local.kern_subject_hmac_ver_valid
       error_message = "spec.core.subjectHmacKeyVersion must be an integer in 1..9007199254740991."
+    }
+    precondition {
+      condition     = local.kern_subject_hmac_prev_valid
+      error_message = "spec.core.subjectHmacPreviousKeyVersions must be a list of 0..=16 unique integers in 1..9007199254740991 strictly less than spec.core.subjectHmacKeyVersion."
     }
     precondition {
       condition = length(local.core_gateway_model_secrets) == 0 || (
@@ -371,9 +405,12 @@ resource "aws_iam_policy" "leser" {
           "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.kern_views_key[0].arn
         }
       }
-      }, {
-      # core/kern-subject-hmac-keys is encrypted under the installation's KMS key (ebs_key_arn); grant kms:Decrypt
-      # strictly through Secrets Manager for this exact secret ARN so ESO in namespace core can read it (N11c).
+    }] : [],
+    local.has_core && each.key == "core" ? [{
+      # core/kern-subject-hmac-keys (v1) and core/kern-subject-hmac-keys-v<N> (v >= 2) are encrypted under the
+      # installation's KMS key (ebs_key_arn); grant kms:Decrypt strictly through Secrets Manager for the exact active
+      # and retained previous secret ARNs only so ESO in namespace core can compose AssertionKeyring JSON while retired
+      # or purged versions lose decrypt access immediately (N11c, D-11).
       Sid      = "DecryptKernSubjectHmacKeys"
       Effect   = "Allow"
       Action   = ["kms:Decrypt"]
@@ -381,7 +418,7 @@ resource "aws_iam_policy" "leser" {
       Condition = {
         StringEquals = {
           "kms:ViaService"                  = "secretsmanager.${local.spec.region}.amazonaws.com"
-          "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.kern_subject_hmac_keys[0].arn
+          "kms:EncryptionContext:SecretARN" = concat(local.kern_subject_hmac_uses_v1 ? [aws_secretsmanager_secret.kern_subject_hmac_keys[0].arn] : [], [for v in sort(tolist(local.kern_subject_hmac_versioned_secrets)) : aws_secretsmanager_secret.kern_subject_hmac_key_version[v].arn])
         }
       }
     }] : [],
@@ -534,30 +571,57 @@ resource "aws_secretsmanager_secret_version" "kern_views_key" {
   secret_string_wo_version = local.kern_views_key_version
 }
 
-# Kernel N11c subject HMAC pseudonym/digest keyring (nexus_v2 AssertionKeyring JSON): 64 lowercase hex digits
-# (32 random bytes derived via sha256 over a 64-char CSPRNG password), wrapped as
-# {"active":{"kid":"k<ver>","key":"<64 lower-hex>"}}, kept in Secrets Manager under the installation's KMS key
-# (ebs_key_arn), written write-only so zero key material enters OpenTofu state or plan output. Raise
-# spec.core.subjectHmacKeyVersion to rotate (writes a fresh single-key active keyring without retaining previous keys).
+# Kernel N11c subject HMAC pseudonym/digest keyring (nexus_v2 AssertionKeyring JSON, D-11):
+# - Version 1 lives immutably in core/kern-subject-hmac-keys ({"keyring":"{\"active\":{\"kid\":\"k1\",\"key\":\"<64-hex>\"}}"},
+#   secret_string_wo_version = 1) so standing v1 installations see zero diff and never overwrite k1 during rotation.
+# - Every version N >= 2 lives in its own immutable KMS-encrypted secret core/kern-subject-hmac-keys-v<N>
+#   ({"kid":"k<N>","key":"<64 lower-hex>"}, secret_string_wo_version = 1). Zero key material ever enters OpenTofu state;
+#   ESO assembles {"active":...,"previous":[...]} in ExternalSecret/core/kern-subject-hmac-keys.
 resource "aws_secretsmanager_secret" "kern_subject_hmac_keys" {
-  count                   = local.has_core ? 1 : 0
+  count                   = local.kern_subject_hmac_uses_v1 ? 1 : 0
   name                    = local.kern_subject_hmac_keys_name
-  description             = "N11c subject HMAC keyring for nexus-kernel-node in namespace core of ${local.installation}."
+  description             = "N11c subject HMAC keyring (v1) for nexus-kernel-node in namespace core of ${local.installation}."
   kms_key_id              = data.terraform_remote_state.cell[0].outputs.ebs_key_arn
   recovery_window_in_days = var.endet ? 0 : 7
   tags                    = merge(local.tags, { "fabrik.example.org/namespace" = "core" })
 }
 
 ephemeral "aws_secretsmanager_random_password" "kern_subject_hmac_keys" {
-  count           = local.has_core ? 1 : 0
+  count           = local.kern_subject_hmac_uses_v1 ? 1 : 0
   password_length = 64
 }
 
 resource "aws_secretsmanager_secret_version" "kern_subject_hmac_keys" {
-  count                    = local.has_core ? 1 : 0
+  count                    = local.kern_subject_hmac_uses_v1 ? 1 : 0
   secret_id                = aws_secretsmanager_secret.kern_subject_hmac_keys[0].id
-  secret_string_wo         = jsonencode({ keyring = jsonencode({ active = { kid = "k${local.kern_subject_hmac_keys_version}", key = sha256(ephemeral.aws_secretsmanager_random_password.kern_subject_hmac_keys[0].random_password) } }) })
-  secret_string_wo_version = local.kern_subject_hmac_keys_version
+  secret_string_wo         = jsonencode({ keyring = jsonencode({ active = { kid = "k1", key = sha256(ephemeral.aws_secretsmanager_random_password.kern_subject_hmac_keys[0].random_password) } }) })
+  secret_string_wo_version = 1
+  lifecycle {
+    # Never overwrite an existing base secret on upgrade from an already-rotated pre-0.1.56 installation
+    # (where secret_string_wo_version was N >= 2 in place); see ausserhalb-iac.md B3.12 / 0.1.56 migration gate.
+    ignore_changes = [secret_string_wo_version]
+  }
+}
+
+resource "aws_secretsmanager_secret" "kern_subject_hmac_key_version" {
+  for_each                = local.kern_subject_hmac_versioned_secrets
+  name                    = "${local.kern_subject_hmac_keys_name}-v${each.key}"
+  description             = "N11c subject HMAC key (v${each.key}) for nexus-kernel-node in namespace core of ${local.installation}."
+  kms_key_id              = data.terraform_remote_state.cell[0].outputs.ebs_key_arn
+  recovery_window_in_days = var.endet ? 0 : 7
+  tags                    = merge(local.tags, { "fabrik.example.org/namespace" = "core" })
+}
+
+ephemeral "aws_secretsmanager_random_password" "kern_subject_hmac_key_version" {
+  for_each        = local.kern_subject_hmac_versioned_secrets
+  password_length = 64
+}
+
+resource "aws_secretsmanager_secret_version" "kern_subject_hmac_key_version" {
+  for_each                 = local.kern_subject_hmac_versioned_secrets
+  secret_id                = aws_secretsmanager_secret.kern_subject_hmac_key_version[each.key].id
+  secret_string_wo         = jsonencode({ kid = "k${each.key}", key = sha256(ephemeral.aws_secretsmanager_random_password.kern_subject_hmac_key_version[each.key].random_password) })
+  secret_string_wo_version = 1
 }
 
 # Enterprise schema-pg-rds transaction sealing key (Issue #119, NV2-3 ADAPTER_SEAL_KEY_FILE): 64 lowercase hex digits

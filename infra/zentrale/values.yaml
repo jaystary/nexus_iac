@@ -12,9 +12,12 @@ wegwerf: false
 # rotation of the root's input: a new number reruns the Job datenbank-rollen, then restarts Keycloak and Forgejo (SPEC 6.8).
 rotation: 0
 # The identity service: realm and host name from spec.identity.realm and spec.eintritt.identityHost of the manifest.
+# forgejoBackchannelLogoutUrl stays empty by default because pinned Forgejo 15.0.11 exposes no native OIDC back-channel
+# logout endpoint; when set, must target https://forgejo.zentrale.svc.cluster.local:8444/<path>.
 identity:
   realm: ""
   host: ""
+  forgejoBackchannelLogoutUrl: ""
 # Namespace of the layer's controller (spec.workspaces.controller.namespace), admitted to Forgejo; empty admits none.
 controllerNamespace: ""
 # spec.workspaces.labelPrefix: the API server of each Stream (namespace label <labelPrefix>/stream) is admitted to Keycloak.
@@ -69,6 +72,9 @@ deklaration:
   secret: ""
 # Hosts Forgejo may deliver webhooks to; Forgejo refuses cluster-internal addresses unless they are listed.
 forgejoWebhookHosts: []
+# Capability marker for D-10 kernel->Forgejo RFC 7523 federated-jwt bearer auth (Issue #188):
+# flip to true only in the change that upgrades images.forgejo to >= 17.0.1 AND wires Forgejo-side JWT bearer trust.
+forgejoOidcBearerSupported: false
 images:
   postgres: ghcr.io/cloudnative-pg/postgresql:18.6-202610120828-system-trixie@sha256:5efb66993894055f0aa50bd94337c6c4ff2e2129f4d433c527151aebbf283fb0
   keycloak: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3

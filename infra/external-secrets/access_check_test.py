@@ -141,8 +141,8 @@ class Root(unittest.TestCase):
                 "",
             ),
             "rule_store seal key secret name moved out of rule-store": TF.replace(
-                'rule_store_seal_key_name       = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-seal-key" : null',
-                'rule_store_seal_key_name       = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/zentrale/rule-store-seal-key" : null',
+                'rule_store_seal_key_name    = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/rule-store/rule-store-seal-key" : null',
+                'rule_store_seal_key_name    = local.has_rule_store_db ? "fabrik/${local.spec.factory}/${local.installation}/zentrale/rule-store-seal-key" : null',
             ),
             "kern views key KMS decrypt for every namespace": TF.replace('local.has_core && each.key == "core"', "local.has_core"),
             "kern views key KMS decrypt widened to key/*": TF.replace(
@@ -162,16 +162,23 @@ class Root(unittest.TestCase):
                 "",
             ),
             "kern views key secret name moved out of core": TF.replace(
-                'kern_views_key_name            = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
-                'kern_views_key_name            = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
+                'kern_views_key_name         = "fabrik/${local.spec.factory}/${local.installation}/core/kern-views-key"',
+                'kern_views_key_name         = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-views-key"',
             ),
             "kern subject hmac keys KMS decrypt without SecretARN condition": TF.replace(
-                '          "kms:EncryptionContext:SecretARN" = aws_secretsmanager_secret.kern_subject_hmac_keys[0].arn\n',
+                '          "kms:EncryptionContext:SecretARN" = concat(local.kern_subject_hmac_uses_v1 ? [aws_secretsmanager_secret.kern_subject_hmac_keys[0].arn] : [], [for v in sort(tolist(local.kern_subject_hmac_versioned_secrets)) : aws_secretsmanager_secret.kern_subject_hmac_key_version[v].arn])\n',
                 "",
             ),
             "kern subject hmac keys secret name moved out of core": TF.replace(
-                'kern_subject_hmac_keys_name    = "fabrik/${local.spec.factory}/${local.installation}/core/kern-subject-hmac-keys"',
-                'kern_subject_hmac_keys_name    = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-subject-hmac-keys"',
+                'kern_subject_hmac_keys_name = "fabrik/${local.spec.factory}/${local.installation}/core/kern-subject-hmac-keys"',
+                'kern_subject_hmac_keys_name = "fabrik/${local.spec.factory}/${local.installation}/zentrale/kern-subject-hmac-keys"',
+            ),
+            "kern subject hmac versioned secret without installation KMS key": TF.replace(
+                '  name                    = "${local.kern_subject_hmac_keys_name}-v${each.key}"\n'
+                '  description             = "N11c subject HMAC key (v${each.key}) for nexus-kernel-node in namespace core of ${local.installation}."\n'
+                '  kms_key_id              = data.terraform_remote_state.cell[0].outputs.ebs_key_arn\n',
+                '  name                    = "${local.kern_subject_hmac_keys_name}-v${each.key}"\n'
+                '  description             = "N11c subject HMAC key (v${each.key}) for nexus-kernel-node in namespace core of ${local.installation}."\n',
             ),
             "core-gateway model KMS decrypt for every namespace": TF.replace(
                 'length(local.core_gateway_model_secrets) > 0 && each.key == "core-gateway"',
@@ -300,6 +307,23 @@ class Render(unittest.TestCase):
         cross_zentrale_hmac = copy.deepcopy(core_docs)
         cross_zentrale_hmac[-1]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("core") + "kern-subject-hmac-keys"
         self.assertTrue(ac.render_findings(e_core, spec_core, cross_zentrale_hmac, HOST_TF), "zentrale read core/kern-subject-hmac-keys")
+        # Multi-version D-11 subject HMAC ExternalSecret inside namespace core passes, while cross-namespace read of -v2 fails.
+        rotated_hmac_docs = copy.deepcopy(core_docs)
+        rotated_hmac_docs[next(i for i, d in enumerate(rotated_hmac_docs) if d["metadata"]["name"] == "kern-subject-hmac-keys")] = {
+            "kind": "ExternalSecret",
+            "metadata": {"name": "kern-subject-hmac-keys", "namespace": "core"},
+            "spec": {
+                "secretStoreRef": ref,
+                "data": [
+                    {"secretKey": "active_key", "remoteRef": {"key": PREFIX("core") + "kern-subject-hmac-keys-v2", "property": "key"}},
+                    {"secretKey": "prev_v1_keyring", "remoteRef": {"key": PREFIX("core") + "kern-subject-hmac-keys", "property": "keyring"}},
+                ],
+            },
+        }
+        self.assertEqual(ac.render_findings(e_core, spec_core, rotated_hmac_docs, HOST_TF), [])
+        cross_zentrale_hmac_v2 = copy.deepcopy(core_docs)
+        cross_zentrale_hmac_v2[-1]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("core") + "kern-subject-hmac-keys-v2"
+        self.assertTrue(ac.render_findings(e_core, spec_core, cross_zentrale_hmac_v2, HOST_TF), "zentrale read core/kern-subject-hmac-keys-v2")
         # Cross-namespace read from core into zentrale/* must fail.
         cross_core = copy.deepcopy(core_docs)
         cross_core[-6]["spec"]["data"][0]["remoteRef"]["key"] = PREFIX("zentrale") + "keycloak-db"

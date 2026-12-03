@@ -139,6 +139,8 @@ locals {
         ruleStoreSecretPraefix = "fabrik/${local.spec.factory}/${local.name}/rule-store"
       }
     })] : [],
+    # Optional OIDC Back-Channel Logout endpoint on the in-cluster Forgejo Service (D-05).
+    try(local.spec.identity.forgejoBackchannelLogoutUrl, null) != null ? [yamlencode({ identity = { forgejoBackchannelLogoutUrl = local.spec.identity.forgejoBackchannelLogoutUrl } })] : [],
     # The Job reaches RDS in the installation's network (spec.netz.cidr); the API server by Cilium's entity.
     try(local.eingabe.forgejoAdmin, false) ? [yamlencode({ forgejoAdmin = {
       enabled  = true

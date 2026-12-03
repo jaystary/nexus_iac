@@ -35,6 +35,14 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: rule-store}}
           podSelector: {matchLabels: {app.kubernetes.io/name: normen-api, app.kubernetes.io/instance: normen}}
         {{- end }}
+        {{- $forgejoBclUrl := .Values.identity.forgejoBackchannelLogoutUrl | default "" }}
+        {{- if $forgejoBclUrl }}
+        {{- if or (gt (len $forgejoBclUrl) 256) (not (regexMatch "^https://forgejo\\.zentrale\\.svc\\.cluster\\.local:8444/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)*$" $forgejoBclUrl)) }}
+        {{- fail "identity.forgejoBackchannelLogoutUrl must match https://forgejo.zentrale.svc.cluster.local:8444/<path> (<= 256 chars, no traversal, query, or fragment)" }}
+        {{- end }}
+        # Keycloak delivers OIDC Back-Channel Logout POSTs to Forgejo when forgejoBackchannelLogoutUrl is configured (D-05).
+        - podSelector: {matchLabels: {app.kubernetes.io/name: keycloak}}
+        {{- end }}
       ports: [{protocol: TCP, port: 8444}]
 {{- end }}
 {{- /* Keycloak in every installation, whatever grundlageNetz says: 8443 only from the namespaces that use the identity

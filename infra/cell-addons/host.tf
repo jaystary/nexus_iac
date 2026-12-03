@@ -47,6 +47,8 @@ locals {
     },
     local.kernel_supports_clock_mode ? { kernelSupportsClockMode = true } : {},
     local.kernel_supports_generation ? { kernelSupportsGeneration = true } : {},
+    local.kernel_supports_forge_oidc ? { kernelSupportsForgeOidc = true } : {},
+    local.zentrale_supports_forge_oidc ? { forgejoSupportsOidcBearer = true } : {},
     local.layer_supports_adapter_pgbouncer ? { layerSupportsAdapterPgBouncer = true } : {},
     local.adapter_supports_sync_bundles ? { adapterSupportsSyncBundles = true } : {},
     local.layer_supports_key_authority ? { controllerSupportsKeyAuthority = true } : {},
@@ -180,6 +182,35 @@ locals {
   )
   # 0.2.13+ proxy for S3 PutObject x-amz-checksum-sha256 (landed together with trustKeys in d3129b5); split if upstream ever separates them.
   kernel_supports_trust_keys = local.kernel_schema_pin_valid && try(can(keys(local.kernel_contract_schema.properties.trustKeys.properties.configMap)), false)
+  kernel_forge_oidc_props    = try(local.kernel_contract_schema.properties.forge.properties.oidc.properties, {})
+  kernel_supports_forge_oidc = (
+    local.kernel_schema_pin_valid &&
+    try(can(keys(local.kernel_forge_oidc_props["clientId"])), false) &&
+    try(can(keys(local.kernel_forge_oidc_props["scope"])), false) &&
+    try(can(keys(local.kernel_forge_oidc_props["tokenEndpoint"])), false)
+  )
+  core_has_forge_oidc       = local.has_core && contains(try(keys(local.spec.core.forge), []), "oidc")
+  core_subject_hmac_ver_raw = local.has_core && contains(try(keys(local.spec.core), []), "subjectHmacKeyVersion") ? local.spec.core.subjectHmacKeyVersion : 1
+  core_subject_hmac_ver_valid = !local.has_core || (
+    local.core_subject_hmac_ver_raw != null &&
+    try(local.core_subject_hmac_ver_raw + 0 == local.core_subject_hmac_ver_raw, false) &&
+    try(floor(local.core_subject_hmac_ver_raw) == local.core_subject_hmac_ver_raw && local.core_subject_hmac_ver_raw >= 1 && local.core_subject_hmac_ver_raw <= 9007199254740991, false)
+  )
+  core_subject_hmac_prev_declared = local.has_core && contains(try(keys(local.spec.core), []), "subjectHmacPreviousKeyVersions")
+  core_subject_hmac_prev_valid = !local.core_subject_hmac_prev_declared || (
+    local.core_subject_hmac_ver_valid &&
+    local.spec.core.subjectHmacPreviousKeyVersions != null &&
+    can([for x in local.spec.core.subjectHmacPreviousKeyVersions : x]) &&
+    !can(keys(local.spec.core.subjectHmacPreviousKeyVersions)) &&
+    length(local.spec.core.subjectHmacPreviousKeyVersions) <= 16 &&
+    length(distinct(local.spec.core.subjectHmacPreviousKeyVersions)) == length(local.spec.core.subjectHmacPreviousKeyVersions) &&
+    alltrue([
+      for v in local.spec.core.subjectHmacPreviousKeyVersions :
+      v != null &&
+      try(v + 0 == v, false) &&
+      try(floor(v) == v && v >= 1 && v <= 9007199254740991 && v < local.core_subject_hmac_ver_raw, false)
+    ])
+  )
   core_sim_mode_valid = (
     try(local.spec.core, null) == null ||
     !contains(try(keys(local.spec.core), []), "simMode") ||
@@ -207,6 +238,10 @@ locals {
   core_has_sim_clock_call = local.has_core && anytrue(try([
     for c in local.spec.core.operatorCalls : try(c.call == "sim-clock", false)
   ], []))
+  zentrale_values_doc              = yamldecode(file("${path.module}/../zentrale/values.yaml"))
+  zentrale_forgejo_semver          = try(regex(":([0-9]+)\\.([0-9]+)\\.([0-9]+)(?:[-@]|$)", local.zentrale_values_doc.images.forgejo), null)
+  zentrale_forgejo_ge_17           = local.zentrale_forgejo_semver != null && (tonumber(local.zentrale_forgejo_semver[0]) > 17 || (tonumber(local.zentrale_forgejo_semver[0]) == 17 && (tonumber(local.zentrale_forgejo_semver[1]) > 0 || tonumber(local.zentrale_forgejo_semver[2]) >= 1)))
+  zentrale_supports_forge_oidc     = try(local.zentrale_values_doc.forgejoOidcBearerSupported == true, false) && local.zentrale_forgejo_ge_17
   enterprise_rds_adapters          = [for a in try([for x in local.spec.core.adapters : x], []) : a if local.standalone && try(a.kind, null) == "schema-pg-rds"]
   has_enterprise_db                = length(local.enterprise_rds_adapters) > 0
   layer_supports_schema_pg_rds     = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
@@ -829,6 +864,18 @@ resource "helm_release" "host" {
     precondition {
       condition     = !local.has_core_generation || local.kernel_supports_generation
       error_message = "spec.core.generation is refused until infra/host/chart/ci/kernel-contract/PIN.json sets kernelGeneration: true and values.schema.json defines installation.generation (Issue #175)."
+    }
+    precondition {
+      condition     = !local.core_has_forge_oidc || local.kernel_supports_forge_oidc
+      error_message = "spec.core.forge.oidc is refused until infra/host/chart/ci/kernel-contract/values.schema.json defines forge.oidc.{clientId,scope,tokenEndpoint} (D-10, Issue #188)."
+    }
+    precondition {
+      condition     = !local.core_has_forge_oidc || local.zentrale_supports_forge_oidc
+      error_message = "spec.core.forge.oidc is refused until infra/zentrale/values.yaml pins Forgejo >= 17.0.1 and sets forgejoOidcBearerSupported: true (D-10, Issue #188)."
+    }
+    precondition {
+      condition     = local.core_subject_hmac_ver_valid && local.core_subject_hmac_prev_valid
+      error_message = "spec.core.subjectHmacKeyVersion must be an integer in 1..9007199254740991 and spec.core.subjectHmacPreviousKeyVersions must be 0..=16 unique integers strictly less than subjectHmacKeyVersion (D-11, Issue #188)."
     }
     precondition {
       condition     = local.live_host_app_vals_ok && local.live_host_gen_valid && local.core_generation_monotonic

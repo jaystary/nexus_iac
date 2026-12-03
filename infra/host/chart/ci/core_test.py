@@ -6911,6 +6911,470 @@ class CoreHostChartTest(unittest.TestCase):
                 {"type_valid": True, "commit_matches": True, "supported": True, "has_ka": True, "derived_ka": True},
             )
 
+    def test_forge_oidc_offline_tier0_and_previous_subject_hmac_rotation(self):
+        """Host chart 0.1.56 (Issue #188 / D-05, D-10, D-11):
+        1. Opt-in spec.core.forge.oidc wires Application/kernel (secrets.forgeToken: "", forge.oidc populated,
+           ExternalSecret/core/forge-token omitted) and renders cleanly against the real pinned nexus-kernel
+           contract chart (mounting projected serviceAccountToken /var/run/nexus/forge-oidc/token), while
+           failing closed on missing derived.kernelSupportsForgeOidc, privileged scopes, collisions, and
+           off-cluster tokenEndpoint under both values.schema.json and --skip-schema-validation.
+        2. Offline Tier-0 Kind::KeyAuthority quorum with optional ownerRole renders byte-identical canonical
+           key-list.json into ConfigMap/core/nexus-kernel-trust-keys and ConfigMap/<ctrlNs>/nexus-cell-key-list
+           even when rueck.zentraleCa is unresolved <<rueck:zentraleCa>> (zero Forgejo/Keycloak runtime
+           coupling), while rejecting ownerRole on non-key-authority keys and synthetic ownerRole values.
+        3. D-11 subjectHmacKeys rotation continuity retains previous keys (auto [V-1] when omitted, explicit
+           multi-version numeric-descending up to 16, explicit [] compromise purge), executes the emitted ESO
+           engineVersion: v2 Go/Sprig template via real Helm rendering to verify exact AssertionKeyring JSON,
+           fails closed on invalid inputs, and evaluates real OpenTofu HCL locals in infra/external-secrets/main.tf."""
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        ka_pubs = (
+            "274637b1220c9029b26286e7139665e68fc8b6acdbdab757785cc3899af6f715",
+            "8dae9d78688540934263b95d9b4655bef8dbc967f6a6bf9b53f0b9b6332543e6",
+        )
+
+        def eval_eso_template(tpl_str, data_map):
+            """Execute the emitted ESO engineVersion: v2 Go/Sprig template using Helm's real Go template + Sprig engine."""
+            with tempfile.TemporaryDirectory(prefix="eso-tpl-") as tmp:
+                chart_dir = pathlib.Path(tmp) / "chart"
+                (chart_dir / "templates").mkdir(parents=True)
+                (chart_dir / "Chart.yaml").write_text("apiVersion: v2\nname: eso-eval\nversion: 0.1.0\n", encoding="utf-8")
+                # Rewrite ESO top-level `.key` references to `.Values.key` while keeping all Sprig pipes intact.
+                helm_tpl = re.sub(r"\.(active_key|prev_v[0-9]+_(?:key|keyring))\b", r".Values.\1", tpl_str)
+                (chart_dir / "templates" / "out.yaml").write_text(f"rendered: |\n  {helm_tpl}\n", encoding="utf-8")
+                vf = pathlib.Path(tmp) / "values.json"
+                vf.write_text(json.dumps(data_map), encoding="utf-8")
+                out = subprocess.check_output(
+                    [helm_bin(), "template", "eval", str(chart_dir), "-f", str(vf)],
+                    text=True,
+                )
+                return json.loads(yaml.safe_load(out)["rendered"])
+
+        with tempfile.TemporaryDirectory(prefix="nexus-188-") as td:
+            td_path = pathlib.Path(td)
+
+            # --- 1. Opt-in spec.core.forge.oidc (D-10) ---
+            oidc_ov = copy.deepcopy(base_core)
+            oidc_ov.setdefault("derived", {})["forgejoSupportsOidcBearer"] = True
+            oidc_ov["spec"]["core"]["forge"] = {
+                "oidc": {
+                    "clientId": "nexus-kernel-forge",
+                    "scope": "forgejo-git",
+                    "audience": "https://forgejo.zentrale.svc.cluster.local:8444",
+                }
+            }
+            oidc_path = td_path / "forge-oidc.yaml"
+            oidc_path.write_text(yaml.safe_dump(oidc_ov), encoding="utf-8")
+            oidc_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, oidc_path))
+            self.assertNotIn(("ExternalSecret", "core", "forge-token"), oidc_docs)
+            k_app = oidc_docs[("Application", "argocd", "kernel")]
+            k_vals = k_app["spec"]["sources"][1]["helm"]["valuesObject"]
+            self.assertEqual(k_vals["secrets"]["forgeToken"], "")
+            self.assertEqual(
+                k_vals["forge"]["oidc"],
+                {
+                    "clientId": "nexus-kernel-forge",
+                    "scope": "forgejo-git",
+                    "tokenEndpoint": "https://keycloak.zentrale.svc.cluster.local:8443/realms/nordwind/protocol/openid-connect/token",
+                },
+            )
+            # Render against the real pinned nexus-kernel contract chart and prove projected SA token + zero forge-token Secret!
+            k_chart_dir, _ = materialize_pinned_kernel_chart(td_path / "kchart")
+            k_vals_path = td_path / "kvals.yaml"
+            k_vals_path.write_text(yaml.safe_dump(k_vals), encoding="utf-8")
+            k_rendered = render_helm(k_chart_dir, "core", k_vals_path)
+            k_dep = next(d for d in k_rendered if d["kind"] == "Deployment")
+            k_vols = {v["name"]: v for v in k_dep["spec"]["template"]["spec"]["volumes"]}
+            self.assertIn("forge-oidc", k_vols)
+            self.assertNotIn("forge-token", k_vols)
+            sa_proj = k_vols["forge-oidc"]["projected"]["sources"][0]["serviceAccountToken"]
+            self.assertEqual(sa_proj["audience"], "https://keycloak.zentrale.svc.cluster.local:8443/realms/nordwind")
+            self.assertEqual(sa_proj["path"], "token")
+            k_cm = next(d for d in k_rendered if d["kind"] == "ConfigMap" and d["metadata"]["name"].endswith("-input"))
+            k_input = json.loads(k_cm["data"]["input.json"])
+            self.assertEqual(k_input["forge"]["oidc"]["client_id"], "nexus-kernel-forge")
+            self.assertEqual(k_input["forge"]["oidc"]["scope"], "forgejo-git")
+            self.assertEqual(
+                k_input["forge"]["oidc"]["token_endpoint"],
+                "https://keycloak.zentrale.svc.cluster.local:8443/realms/nordwind/protocol/openid-connect/token",
+            )
+            self.assertEqual(k_input["forge"]["oidc"]["assertion_file"], "/var/run/nexus/forge-oidc/token")
+            self.assertEqual(k_input["forge"]["oidc"]["bundle"], "/etc/nexus/edge-roots/ca.pem")
+            self.assertNotIn("token", k_input["forge"])
+
+            # Negative forge.oidc cases (tested under --skip-schema-validation to prove template defense-in-depth).
+            for neg_label, mut, want_err in (
+                (
+                    "flag-false",
+                    lambda o: o.setdefault("derived", {}).update(kernelSupportsForgeOidc=False),
+                    "derived.kernelSupportsForgeOidc is not true",
+                ),
+                (
+                    "forgejo-flag-false",
+                    lambda o: o.setdefault("derived", {}).update(forgejoSupportsOidcBearer=False),
+                    "derived.forgejoSupportsOidcBearer is not true",
+                ),
+                (
+                    "scope-without-audience",
+                    lambda o: o["spec"]["core"]["forge"]["oidc"].pop("audience", None),
+                    "must either both be set or both be omitted",
+                ),
+                (
+                    "audience-without-scope",
+                    lambda o: o["spec"]["core"]["forge"]["oidc"].pop("scope", None),
+                    "must either both be set or both be omitted",
+                ),
+                (
+                    "multi-token-scope",
+                    lambda o: o["spec"]["core"]["forge"]["oidc"].update(scope="a b"),
+                    "single 1..=128 char token",
+                ),
+                (
+                    "kc-admin-api-scope",
+                    lambda o: o["spec"]["core"]["forge"]["oidc"].update(scope="kc-admin-api"),
+                    "must not request privileged scope",
+                ),
+                (
+                    "realm-mgmt-scope",
+                    lambda o: o["spec"]["core"]["forge"]["oidc"].update(scope="realm-management"),
+                    "must not request privileged scope",
+                ),
+                (
+                    "audience-reserved-scope",
+                    lambda o: o["spec"]["core"]["forge"]["oidc"].update(scope="basic"),
+                    "reserved Keycloak scope",
+                ),
+                (
+                    "wrong-token-endpoint",
+                    lambda o: o["spec"]["core"]["forge"]["oidc"].update(
+                        tokenEndpoint="https://evil.example.invalid/realms/nordwind/protocol/openid-connect/token"
+                    ),
+                    "spec.core.forge.oidc.tokenEndpoint must equal",
+                ),
+                (
+                    "collides-kernel-audience",
+                    lambda o: o["spec"]["core"]["forge"]["oidc"].update(clientId="nexus-kernel"),
+                    "must be distinct from",
+                ),
+                (
+                    "stream-prefix-client",
+                    lambda o: o["spec"]["core"]["forge"]["oidc"].update(clientId="stream-forge"),
+                    "must not start with stream-",
+                ),
+            ):
+                with self.subTest(forge_oidc_neg=neg_label):
+                    bad = copy.deepcopy(oidc_ov)
+                    mut(bad)
+                    bf = td_path / f"bad-oidc-{neg_label}.yaml"
+                    bf.write_text(yaml.safe_dump(bad), encoding="utf-8")
+                    proc = subprocess.run(
+                        [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(proc.returncode, 0, neg_label)
+                    self.assertIn(want_err, proc.stdout + proc.stderr, neg_label)
+
+            # --- 2. Offline Tier-0 KeyAuthority quorum with ownerRole & zero Forgejo/Keycloak coupling (D-10, OD-4) ---
+            tier0_keys = [
+                {
+                    "id": "key:key-authority/sec-1",
+                    "scheme": "ed25519",
+                    "public": ka_pubs[0],
+                    "kinds": ["key-authority"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "ownerTeam": "security",
+                    "ownerRole": "tier0-custodian",
+                    "hardwareBacked": True,
+                },
+                {
+                    "id": "key:key-authority/ops-1",
+                    "scheme": "ed25519",
+                    "public": ka_pubs[1],
+                    "kinds": ["key-authority"],
+                    "from": "2026-01-01T00:00:00Z",
+                    "ownerTeam": "operations",
+                    "ownerRole": "tier0-offline",
+                    "hardwareBacked": True,
+                },
+            ]
+            tier0_ov = copy.deepcopy(base_core)
+            tier0_ov.setdefault("derived", {})["controllerSupportsKeyAuthority"] = True
+            # Simulate Forgejo/Keycloak unavailable/unbootstrapped (unresolved <<rueck:zentraleCa>>):
+            # offline Tier-0 trust ConfigMaps MUST still render identically with zero Forgejo/OIDC coupling!
+            tier0_ov.setdefault("rueck", {})["zentraleCa"] = "<<rueck:zentraleCa>>"
+            tier0_doc = {"keys": tier0_keys}
+            tier0_ov["spec"]["core"]["keyList"] = {
+                "digest": "sha256:" + hashlib.sha256(json.dumps(tier0_doc, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
+                "list": tier0_doc,
+            }
+            tier0_path = td_path / "tier0-offline.yaml"
+            tier0_path.write_text(yaml.safe_dump(tier0_ov), encoding="utf-8")
+            tier0_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, tier0_path))
+            self.assertNotIn(("Application", "argocd", "kernel"), tier0_docs, "Application/kernel waits on unresolved zentraleCa")
+            t_cm = tier0_docs[("ConfigMap", "core", "nexus-kernel-trust-keys")]
+            c_cm = tier0_docs[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]
+            self.assertEqual(t_cm["data"]["key-list.json"], c_cm["data"]["key-list.json"])
+            t_by_id = {k["id"]: k for k in json.loads(t_cm["data"]["key-list.json"])["keys"]}
+            self.assertEqual(t_by_id["key:key-authority/sec-1"]["ownerRole"], "tier0-custodian")
+            self.assertEqual(t_by_id["key:key-authority/ops-1"]["ownerRole"], "tier0-offline")
+            self.assertIs(t_by_id["key:key-authority/sec-1"]["hardwareBacked"], True)
+            self.assertNotIn("forge", t_by_id["key:key-authority/sec-1"])
+            self.assertNotIn("ownerRole", t_by_id["node-1"])
+
+            # Negative ownerRole checks (both schema AND --skip-schema-validation).
+            for neg_label, bad_keys, want_tpl_err in (
+                (
+                    "ownerRole-on-non-ka",
+                    [{
+                        "id": "key:release-author/legal-1", "scheme": "ed25519", "public": ka_pubs[0],
+                        "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z",
+                        "ownerTeam": "legal-board", "ownerRole": "tier0-custodian",
+                    }],
+                    "ownerRole is only permitted on key-authority keys",
+                ),
+                (
+                    "synthetic-ownerRole-with-staging",
+                    [
+                        {**tier0_keys[0], "ownerRole": "test-custodian"},
+                        tier0_keys[1],
+                    ],
+                    "invalid or synthetic ownerRole",
+                ),
+            ):
+                with self.subTest(tier0_neg=neg_label):
+                    ov = copy.deepcopy(tier0_ov)
+                    ov["spec"]["typ"] = "bau"
+                    ov["spec"]["core"]["allowStagingSyntheticKeys"] = True
+                    d = {"keys": bad_keys}
+                    ov["spec"]["core"]["keyList"] = {
+                        "digest": "sha256:" + hashlib.sha256(json.dumps(d, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
+                        "list": d,
+                    }
+                    bf = td_path / f"bad-tier0-{neg_label}.yaml"
+                    bf.write_text(yaml.safe_dump(ov), encoding="utf-8")
+                    for skip in (False, True):
+                        cmd = [helm_bin(), "template", "t", "--namespace", "argocd"]
+                        if skip:
+                            cmd.append("--skip-schema-validation")
+                        cmd += [str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)]
+                        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                        self.assertNotEqual(proc.returncode, 0, (neg_label, skip))
+                        if skip:
+                            self.assertIn(want_tpl_err, proc.stdout + proc.stderr, neg_label)
+
+            # --- 3. D-11: previous subjectHmacKeys rotation continuity + real ESO template execution + OpenTofu HCL ---
+            def render_hmac(ver, prev=None):
+                ov = copy.deepcopy(base_core)
+                ov["spec"]["core"]["subjectHmacKeyVersion"] = ver
+                if prev is not None:
+                    ov["spec"]["core"]["subjectHmacPreviousKeyVersions"] = prev
+                pf = td_path / f"hmac-{ver}-{len(prev) if prev is not None else 'auto'}.yaml"
+                pf.write_text(yaml.safe_dump(ov), encoding="utf-8")
+                docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, pf))
+                return docs[("ExternalSecret", "core", "kern-subject-hmac-keys")]
+
+            # v1 default: byte-identical single-key ExternalSecret (no engineVersion: v2).
+            es_v1 = render_hmac(1)
+            self.assertNotIn("engineVersion", es_v1["spec"]["target"]["template"])
+            self.assertEqual(es_v1["spec"]["data"], [{
+                "secretKey": "keyring",
+                "remoteRef": {"key": "fabrik/werk/nordwind/core/kern-subject-hmac-keys", "property": "keyring"},
+            }])
+
+            # v2 with omitted previous: auto-retains [1] and executes ESO template -> valid AssertionKeyring JSON!
+            es_v2 = render_hmac(2)
+            self.assertEqual(es_v2["spec"]["target"]["template"]["engineVersion"], "v2")
+            self.assertEqual(
+                [(d["secretKey"], d["remoteRef"]["key"], d["remoteRef"]["property"]) for d in es_v2["spec"]["data"]],
+                [
+                    ("active_key", "fabrik/werk/nordwind/core/kern-subject-hmac-keys-v2", "key"),
+                    ("prev_v1_keyring", "fabrik/werk/nordwind/core/kern-subject-hmac-keys", "keyring"),
+                ],
+            )
+            kr_v2 = eval_eso_template(
+                es_v2["spec"]["target"]["template"]["data"]["keys.json"],
+                {
+                    "active_key": "2" * 64,
+                    "prev_v1_keyring": json.dumps({"active": {"kid": "k1", "key": "1" * 64}}),
+                },
+            )
+            self.assertEqual(
+                kr_v2,
+                {"active": {"kid": "k2", "key": "2" * 64}, "previous": [{"kid": "k1", "key": "1" * 64}]},
+            )
+
+            # v12 with unsorted multi-digit [1, 2, 10]: numeric descending order [10, 2, 1] (NOT lexicographic!).
+            es_v12 = render_hmac(12, [1, 2, 10])
+            self.assertEqual(
+                [d["secretKey"] for d in es_v12["spec"]["data"]],
+                ["active_key", "prev_v10_key", "prev_v2_key", "prev_v1_keyring"],
+            )
+            kr_v12 = eval_eso_template(
+                es_v12["spec"]["target"]["template"]["data"]["keys.json"],
+                {
+                    "active_key": "c" * 64,
+                    "prev_v10_key": "a" * 64,
+                    "prev_v2_key": "b" * 64,
+                    "prev_v1_keyring": json.dumps({"active": {"kid": "k1", "key": "1" * 64}}),
+                },
+            )
+            self.assertEqual(kr_v12["active"], {"kid": "k12", "key": "c" * 64})
+            self.assertEqual([p["kid"] for p in kr_v12["previous"]], ["k10", "k2", "k1"])
+
+            # v2 with explicit [] compromise purge: omits previous[] and references ONLY -v2!
+            es_purge = render_hmac(2, [])
+            self.assertEqual(
+                [(d["secretKey"], d["remoteRef"]["key"]) for d in es_purge["spec"]["data"]],
+                [("active_key", "fabrik/werk/nordwind/core/kern-subject-hmac-keys-v2")],
+            )
+            kr_purge = eval_eso_template(
+                es_purge["spec"]["target"]["template"]["data"]["keys.json"],
+                {"active_key": "2" * 64},
+            )
+            self.assertEqual(kr_purge, {"active": {"kid": "k2", "key": "2" * 64}})
+
+            # Negative subjectHmac tests under --skip-schema-validation (template guard defense-in-depth).
+            for neg_label, ver, prev, want_err in (
+                ("v0", 0, None, "integer in 1..9007199254740991"),
+                ("v-string", "2", None, "integer in 1..9007199254740991"),
+                ("prev-ge-active", 2, [2], "must be strictly less than"),
+                ("prev-dup", 4, [2, 2], "duplicates version 2"),
+                ("prev-17", 18, list(range(17, 0, -1)), "exceeds maximum 16"),
+                ("prev-not-list", 2, "1", "must be a list"),
+            ):
+                with self.subTest(hmac_neg=neg_label):
+                    ov = copy.deepcopy(base_core)
+                    ov["spec"]["core"]["subjectHmacKeyVersion"] = ver
+                    if prev is not None:
+                        ov["spec"]["core"]["subjectHmacPreviousKeyVersions"] = prev
+                    bf = td_path / f"bad-hmac-{neg_label}.yaml"
+                    bf.write_text(yaml.safe_dump(ov), encoding="utf-8")
+                    proc = subprocess.run(
+                        [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(proc.returncode, 0, neg_label)
+                    self.assertIn(want_err, proc.stdout + proc.stderr, neg_label)
+
+            # Real OpenTofu HCL evaluation of infra/external-secrets/main.tf subjectHmac* locals AND exact IAM policy concat!
+            es_tf = (ROOT / "infra/external-secrets/main.tf").read_text(encoding="utf-8")
+            hmac_m = re.search(
+                r"(  kern_subject_hmac_keys_name = .*?  kern_subject_hmac_versioned_secrets = [^\n]+)",
+                es_tf,
+                re.S,
+            )
+            self.assertIsNotNone(hmac_m, "missing kern_subject_hmac_* locals in infra/external-secrets/main.tf")
+            # Extract the exact DecryptKernViewsKey + DecryptKernSubjectHmacKeys branches verbatim from main.tf so any
+            # HCL conditional type unification regression (e.g. mixed string vs list SecretARN in one ternary) fails here.
+            pol_m = re.search(
+                r'(    local\.has_core && each\.key == "core" \? \[\{.*?Sid\s*=\s*"DecryptKernSubjectHmacKeys".*?\}\] : \[\],)',
+                es_tf,
+                re.S,
+            )
+            self.assertIsNotNone(pol_m, "missing core KMS policy branches in infra/external-secrets/main.tf")
+            pol_expr = (
+                pol_m.group(1)
+                .replace("each.key", "var.ns")
+                .replace("data.terraform_remote_state.cell[0].outputs.ebs_key_arn", "local.mock_ebs_key_arn")
+                .replace("aws_secretsmanager_secret.kern_views_key[0].arn", "local.mock_views_arn")
+                .replace("aws_secretsmanager_secret.kern_subject_hmac_keys[0].arn", "local.mock_hmac_v1_arn")
+                .replace("aws_secretsmanager_secret.kern_subject_hmac_key_version[v].arn", "local.mock_hmac_ver_arns[v]")
+            )
+            hcl_dir = td_path / "hmac-hcl"
+            hcl_dir.mkdir()
+            (hcl_dir / "main.tf").write_text(
+                'variable "spec_yaml" { type = string }\n'
+                'variable "ns" {\n  type    = string\n  default = "core"\n}\n'
+                "locals {\n"
+                '  installation       = "nordwind"\n'
+                "  spec               = yamldecode(var.spec_yaml)\n"
+                "  has_core           = try(local.spec.core, null) != null\n"
+                '  mock_ebs_key_arn   = "arn:aws:kms:eu-central-1:999988887777:key/1a2b3c4d-1111-2222-3333-a1b2c3d4e5f6"\n'
+                '  mock_views_arn     = "arn:aws:secretsmanager:eu-central-1:999988887777:secret:fabrik/werk/nordwind/core/kern-views-key-111111"\n'
+                '  mock_hmac_v1_arn   = "arn:aws:secretsmanager:eu-central-1:999988887777:secret:fabrik/werk/nordwind/core/kern-subject-hmac-keys-111111"\n'
+                f"{hmac_m.group(1)}\n"
+                '  mock_hmac_ver_arns = { for v in local.kern_subject_hmac_versioned_secrets : v => "arn:aws:secretsmanager:eu-central-1:999988887777:secret:fabrik/werk/nordwind/core/kern-subject-hmac-keys-v${v}-111111" }\n'
+                "  core_policy_json = jsonencode({\n"
+                '    Version = "2012-10-17"\n'
+                "    Statement = concat(\n"
+                f"{pol_expr}\n"
+                "      []\n"
+                "    )\n"
+                "  })\n"
+                "}\n"
+                'output "res" {\n'
+                "  value = {\n"
+                "    ver_valid   = local.kern_subject_hmac_ver_valid\n"
+                "    prev_valid  = local.kern_subject_hmac_prev_valid\n"
+                "    uses_v1     = local.kern_subject_hmac_uses_v1\n"
+                "    versioned   = sort(tolist(local.kern_subject_hmac_versioned_secrets))\n"
+                "    policy      = jsondecode(local.core_policy_json)\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            tofu_bin = shutil.which("tofu") or str(pathlib.Path(
+                subprocess.check_output([sys.executable, str(ROOT / "tools/toolchain/fetch.py"), "--dir"], text=True).strip()
+            ) / "bin" / "tofu")
+            tf_env = {**os.environ, "TF_IN_AUTOMATION": "1", "TF_CLI_ARGS": ""}
+            tf_env.pop("TF_WORKSPACE", None)
+            tf_env.pop("TF_DATA_DIR", None)
+            subprocess.run([tofu_bin, "init", "-input=false", "-no-color"], cwd=hcl_dir, env=tf_env, check=True, capture_output=True)
+
+            def eval_hmac_tf(core_dict, ns="core"):
+                subprocess.run(
+                    [tofu_bin, "apply", "-auto-approve", "-input=false", "-no-color",
+                     f"-var=spec_yaml={yaml.safe_dump({'factory': 'werk', 'region': 'eu-central-1', 'core': core_dict})}",
+                     f"-var=ns={ns}"],
+                    cwd=hcl_dir, env=tf_env, check=True, capture_output=True,
+                )
+                return json.loads(subprocess.check_output([tofu_bin, "output", "-json", "res"], cwd=hcl_dir, env=tf_env, text=True))
+
+            def hmac_arns(res):
+                stmts = {s["Sid"]: s for s in res["policy"]["Statement"]}
+                return stmts["DecryptKernSubjectHmacKeys"]["Condition"]["StringEquals"]["kms:EncryptionContext:SecretARN"]
+
+            v1_res = eval_hmac_tf({})
+            self.assertEqual({k: v1_res[k] for k in ("ver_valid", "prev_valid", "uses_v1", "versioned")}, {"ver_valid": True, "prev_valid": True, "uses_v1": True, "versioned": []})
+            self.assertEqual(hmac_arns(v1_res), ["arn:aws:secretsmanager:eu-central-1:999988887777:secret:fabrik/werk/nordwind/core/kern-subject-hmac-keys-111111"])
+
+            v2_res = eval_hmac_tf({"subjectHmacKeyVersion": 2})
+            self.assertEqual({k: v2_res[k] for k in ("ver_valid", "prev_valid", "uses_v1", "versioned")}, {"ver_valid": True, "prev_valid": True, "uses_v1": True, "versioned": ["2"]})
+            self.assertEqual(hmac_arns(v2_res), [
+                "arn:aws:secretsmanager:eu-central-1:999988887777:secret:fabrik/werk/nordwind/core/kern-subject-hmac-keys-111111",
+                "arn:aws:secretsmanager:eu-central-1:999988887777:secret:fabrik/werk/nordwind/core/kern-subject-hmac-keys-v2-111111",
+            ])
+
+            v3_all_res = eval_hmac_tf({"subjectHmacKeyVersion": 3, "subjectHmacPreviousKeyVersions": [2, 1]})
+            self.assertEqual({k: v3_all_res[k] for k in ("ver_valid", "prev_valid", "uses_v1", "versioned")}, {"ver_valid": True, "prev_valid": True, "uses_v1": True, "versioned": ["2", "3"]})
+            self.assertEqual(hmac_arns(v3_all_res), [
+                "arn:aws:secretsmanager:eu-central-1:999988887777:secret:fabrik/werk/nordwind/core/kern-subject-hmac-keys-111111",
+                "arn:aws:secretsmanager:eu-central-1:999988887777:secret:fabrik/werk/nordwind/core/kern-subject-hmac-keys-v2-111111",
+                "arn:aws:secretsmanager:eu-central-1:999988887777:secret:fabrik/werk/nordwind/core/kern-subject-hmac-keys-v3-111111",
+            ])
+
+            v3_drop_v1 = eval_hmac_tf({"subjectHmacKeyVersion": 3, "subjectHmacPreviousKeyVersions": [2]})
+            self.assertEqual({k: v3_drop_v1[k] for k in ("ver_valid", "prev_valid", "uses_v1", "versioned")}, {"ver_valid": True, "prev_valid": True, "uses_v1": False, "versioned": ["2", "3"]})
+            self.assertEqual(hmac_arns(v3_drop_v1), [
+                "arn:aws:secretsmanager:eu-central-1:999988887777:secret:fabrik/werk/nordwind/core/kern-subject-hmac-keys-v2-111111",
+                "arn:aws:secretsmanager:eu-central-1:999988887777:secret:fabrik/werk/nordwind/core/kern-subject-hmac-keys-v3-111111",
+            ])
+
+            v2_purge = eval_hmac_tf({"subjectHmacKeyVersion": 2, "subjectHmacPreviousKeyVersions": []})
+            self.assertEqual({k: v2_purge[k] for k in ("ver_valid", "prev_valid", "uses_v1", "versioned")}, {"ver_valid": True, "prev_valid": True, "uses_v1": False, "versioned": ["2"]})
+            self.assertEqual(hmac_arns(v2_purge), [
+                "arn:aws:secretsmanager:eu-central-1:999988887777:secret:fabrik/werk/nordwind/core/kern-subject-hmac-keys-v2-111111",
+            ])
+
+            other_ns = eval_hmac_tf({"subjectHmacKeyVersion": 2}, ns="zentrale")
+            self.assertEqual(other_ns["policy"]["Statement"], [])
+
+            bad_dup = eval_hmac_tf({"subjectHmacKeyVersion": 2, "subjectHmacPreviousKeyVersions": [2]})
+            self.assertEqual({k: bad_dup[k] for k in ("ver_valid", "prev_valid", "uses_v1", "versioned")}, {"ver_valid": True, "prev_valid": False, "uses_v1": False, "versioned": []})
+            bad_str = eval_hmac_tf({"subjectHmacKeyVersion": "2"})
+            self.assertEqual({k: bad_str[k] for k in ("ver_valid", "prev_valid", "uses_v1", "versioned")}, {"ver_valid": False, "prev_valid": False, "uses_v1": False, "versioned": []})
+
 
 if __name__ == "__main__":
     unittest.main()

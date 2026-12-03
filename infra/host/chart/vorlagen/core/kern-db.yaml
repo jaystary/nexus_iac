@@ -4,8 +4,18 @@
      Separate migration (kern_owner) and runtime (kern_node) ExternalSecrets format PostgreSQL URLs without sslmode
      parameters because kernel-node enforces TLS verify-full strictly via secrets.databaseCa (/etc/nexus/database/ca.pem). */ -}}
 {{- if .Values.spec.core }}
+{{- $core := .Values.spec.core }}
 {{- $rdsHost := .Values.rueck.rdsHost | default "<<rueck:rdsHost>>" }}
-{{- $pgbJournal := and (eq (dig "pgbouncer" "enabled" false .Values.spec.core) true) (eq (dig "pgbouncer" "journalSessionPool" false .Values.spec.core) true) }}
+{{- $forgeOidcEnabled := false }}
+{{- if hasKey $core "forge" }}
+{{- if not (kindIs "map" $core.forge) }}
+{{- fail "spec.core.forge must be a mapping" }}
+{{- end }}
+{{- if hasKey $core.forge "oidc" }}
+{{- $forgeOidcEnabled = true }}
+{{- end }}
+{{- end }}
+{{- $pgbJournal := and (eq (dig "pgbouncer" "enabled" false $core) true) (eq (dig "pgbouncer" "journalSessionPool" false $core) true) }}
 {{- $pgbJournalCa := .Values.rueck.pgbouncerJournalCa | default "" }}
 {{- $hasPgbJournalCa := and (not (empty $pgbJournalCa)) (not (contains "<<rueck:" $pgbJournalCa)) }}
 {{- $pgbJournalActive := and $pgbJournal $hasPgbJournalCa }}
@@ -86,6 +96,7 @@ spec:
       remoteRef:
         key: {{ .Values.installation.secretPraefix }}/core/kern-node-db
         property: password
+{{- if not $forgeOidcEnabled }}
 ---
 # Read-only Forgejo token for nexus-kernel-git (written to core/forge-token by infra/forgejo-bau/bootstrap.py);
 # allows nexus-kernel-node to read the private declaration repository for code-kind gates without write rights.
@@ -122,4 +133,5 @@ spec:
     - secretKey: token
       remoteRef:
         key: {{ .Values.installation.secretPraefix }}/core/forge-token
+{{- end }}
 {{- end }}

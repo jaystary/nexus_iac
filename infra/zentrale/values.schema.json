@@ -217,6 +217,13 @@
           "type": "string",
           "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+)?$",
           "description": "spec.eintritt.identityHost: KC_HOSTNAME is https://<host>:8443, and the certificate keycloak-tls carries it, once when it is the Service name."
+        },
+        "forgejoBackchannelLogoutUrl": {
+          "type": "string",
+          "default": "",
+          "maxLength": 256,
+          "pattern": "^$|^https://forgejo\\.zentrale\\.svc\\.cluster\\.local:8444/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)*$",
+          "description": "Optional OIDC Back-Channel Logout endpoint on the in-cluster Forgejo Service (https://forgejo.zentrale.svc.cluster.local:8444/<path>); empty by default because pinned Forgejo 15.0.11 exposes no native OIDC back-channel logout route."
         }
       }
     },
@@ -339,6 +346,11 @@
       "type": "string",
       "default": "gp3",
       "description": "StorageClass of the claim forgejo-data."
+    },
+    "forgejoOidcBearerSupported": {
+      "type": "boolean",
+      "default": false,
+      "description": "Capability marker for D-10 kernel->Forgejo RFC 7523 federated-jwt bearer auth: true only when images.forgejo is >= 17.0.1 and templates/forgejo.yaml configures Forgejo-side OIDC JWT bearer trust (Issue #188)."
     },
     "images": {
       "type": "object",

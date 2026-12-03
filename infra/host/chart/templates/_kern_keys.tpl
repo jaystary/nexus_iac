@@ -7,9 +7,10 @@
      rule-release/witness/key-authority kinds, invalid calendar dates or until <= from or revokedAfter < from,
      non-disjoint rule-release ownerTeam custody, unpinned key-authority declarations without
      derived.controllerSupportsKeyAuthority: true, and invalid/non-quorum key-authority custody). Verifies
-     spec.core.keyList.digest against the raw input list, preserves ownerTeam and hardwareBacked on wire JSON for
-     dedicated key-authority keys (required by kernel verify_hardware_quorum, Issue #187) while keeping custody-only
-     ownerTeam stripped on non-key-authority keys (preserving revokedAfter and witness), and returns canonical JSON. */ -}}
+     spec.core.keyList.digest against the raw input list, preserves ownerTeam, hardwareBacked, and optional ownerRole on
+     wire JSON for dedicated key-authority keys (required by kernel verify_hardware_quorum, Issues #187, #188) while
+     keeping custody-only ownerTeam stripped on non-key-authority keys (preserving revokedAfter and witness), and returns
+     canonical JSON. */ -}}
 {{- define "kern.keyListJson" -}}
 {{- $core := .Values.spec.core -}}
 {{- $signer := $core.signer | default dict -}}
@@ -233,6 +234,11 @@
           {{- fail (printf "spec.core.keyList.list.keys entry %q has invalid or synthetic ownerTeam %q" $k.id (toString $k.ownerTeam)) -}}
         {{- end -}}
       {{- end -}}
+      {{- if hasKey $k "ownerRole" -}}
+        {{- if or (not (kindIs "string" $k.ownerRole)) (eq (trim $k.ownerRole) "") (ne $k.ownerRole (trim $k.ownerRole)) (not (regexMatch $ownerTeamRe $k.ownerRole)) (regexMatch $badIdRe $k.ownerRole) -}}
+          {{- fail (printf "spec.core.keyList.list.keys entry %q has invalid or synthetic ownerRole %q" $k.id (toString $k.ownerRole)) -}}
+        {{- end -}}
+      {{- end -}}
       {{- if hasKey $k "hardwareBacked" -}}
         {{- if not (kindIs "bool" $k.hardwareBacked) -}}
           {{- fail (printf "spec.core.keyList.list.keys entry %q hardwareBacked must be a boolean" $k.id) -}}
@@ -246,8 +252,13 @@
           {{- fail (printf "spec.core.keyList.list.keys key-authority key %q requires ownerTeam" $k.id) -}}
         {{- end -}}
         {{- $kaKeys = append $kaKeys $k -}}
-      {{- else if hasKey $k "hardwareBacked" -}}
-        {{- fail (printf "spec.core.keyList.list.keys entry %q hardwareBacked is only permitted on key-authority keys" $k.id) -}}
+      {{- else -}}
+        {{- if hasKey $k "hardwareBacked" -}}
+          {{- fail (printf "spec.core.keyList.list.keys entry %q hardwareBacked is only permitted on key-authority keys" $k.id) -}}
+        {{- end -}}
+        {{- if hasKey $k "ownerRole" -}}
+          {{- fail (printf "spec.core.keyList.list.keys entry %q ownerRole is only permitted on key-authority keys" $k.id) -}}
+        {{- end -}}
       {{- end -}}
       {{- if has "rule-release" $k.kinds -}}
         {{- if gt (len $k.kinds) 1 -}}
@@ -258,7 +269,7 @@
       {{- $_ := set $seen $k.id true -}}
       {{- $_ := set $seenPub $k.public $k.id -}}
       {{- $_ := set $byId $k.id $k -}}
-      {{- $wire := omit $k "ownerTeam" "synthetic" -}}
+      {{- $wire := omit $k "ownerTeam" "ownerRole" "synthetic" -}}
       {{- if $isPureKA -}}
         {{- $wire = omit $k "synthetic" -}}
       {{- end -}}
