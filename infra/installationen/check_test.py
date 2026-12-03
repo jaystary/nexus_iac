@@ -5053,6 +5053,136 @@ class HarborExample(unittest.TestCase):
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(want, found[0])
 
+    def test_store2_authority_store_validation_and_kernel_contract_pin_gate(self):
+        """Verify Store-2 spec.core.authorityStore validation, prefix disjointness, and kernel-contract pin gate (Issue #189)."""
+        from unittest import mock
+
+        self.assertEqual(check.schema_findings(SCHEMA), [])
+        self.assertEqual(check.kernel_contract_integrity_findings(), [])
+        # Current pinned nexus-kernel 0.2.16 does not yet declare authorityStore.*.
+        self.assertFalse(check.kernel_schema_supports_authority_store())
+
+        # Day-0 (enabled: true, ready omitted or false) passes cleanly on bau and prod (with blobRetention: true).
+        def day0_bau(spec):
+            spec["core"] = sample_core()
+            spec["core"]["authorityStore"] = {"enabled": True}
+
+        self.assertEqual(findings(day0_bau), [])
+
+        def day0_custom_prefixes(spec):
+            spec["core"] = sample_core()
+            spec["core"]["authorityStore"] = {
+                "enabled": True,
+                "ready": False,
+                "ledgerPrefix": "store2/ledger",
+                "identityLinkPrefix": "store2/idlinks",
+                "dekPrefix": "store2/deks",
+            }
+
+        self.assertEqual(findings(day0_custom_prefixes), [])
+
+        # Day-1 (ready: true) is refused fail-closed on the current 0.2.16 pin, and admitted once mocked pin supports all 9 fields.
+        def day1_ready(spec):
+            spec["core"] = sample_core()
+            spec["core"].pop("keyList", None)
+            spec["core"]["kernelReady"] = True
+            spec["core"]["signer"] = {"kms": True, "key": "node-1"}
+            spec["core"]["authorityStore"] = {"enabled": True, "ready": True}
+
+        one(self, day1_ready, "defines authorityStore.*")
+        with mock.patch.object(check, "kernel_schema_supports_authority_store", return_value=True):
+            self.assertEqual(findings(day1_ready), [])
+
+            # ready: true requires enabled: true and kernelReady: true.
+            def ready_without_enabled(spec):
+                day1_ready(spec)
+                spec["core"]["authorityStore"]["enabled"] = False
+            one(self, ready_without_enabled, "requires spec.core.authorityStore.enabled: true")
+
+            def ready_without_kernel_ready(spec):
+                day1_ready(spec)
+                spec["core"]["kernelReady"] = False
+            one(self, ready_without_kernel_ready, "requires spec.core.kernelReady: true")
+
+        # Negative prefix separation, reserved root, traversal, and prod blobRetention checks.
+        for label, bad_auth, want in (
+            ("identical-prefixes", {"enabled": True, "ledgerPrefix": "epoche/befugnis", "identityLinkPrefix": "epoche/befugnis"}, "strictly prefix-disjoint"),
+            ("child-identity-under-ledger", {"enabled": True, "ledgerPrefix": "epoche/befugnis", "identityLinkPrefix": "epoche/befugnis/id"}, "strictly prefix-disjoint"),
+            ("parent-identity-over-ledger", {"enabled": True, "ledgerPrefix": "identity-links/ledger", "identityLinkPrefix": "identity-links"}, "strictly prefix-disjoint"),
+            ("dek-overlaps-ledger", {"enabled": True, "dekPrefix": "epoche/befugnis"}, "prefix-disjoint from ledgerPrefix"),
+            ("reserved-tlog-tiles", {"enabled": True, "ledgerPrefix": "tlog-tiles/sub"}, "reserved kern_blobs root"),
+            ("reserved-checkpoints", {"enabled": True, "identityLinkPrefix": "checkpoints/links"}, "reserved kern_blobs root"),
+            ("traversal-prefix", {"enabled": True, "identityLinkPrefix": "../identity-links"}, "identityLinkPrefix"),
+            ("wildcard-prefix", {"enabled": True, "dekPrefix": "subject-deks/*"}, "dekPrefix"),
+            ("uppercase-prefix", {"enabled": True, "ledgerPrefix": "Epoche/Befugnis"}, "ledgerPrefix"),
+            ("unknown-key", {"enabled": True, "extraKey": "bad"}, "additional properties 'extraKey' not allowed"),
+        ):
+            with self.subTest(authority_neg=label):
+                def mut(spec, cfg=bad_auth):
+                    spec["core"] = sample_core()
+                    spec["core"]["authorityStore"] = copy.deepcopy(cfg)
+                found = findings(mut)
+                self.assertTrue(any(want in f for f in found), f"{label}: {found}")
+
+        # Verify kernel_contract_integrity_findings refuses partial authorityStore contract and admits complete 9-field contract.
+        base_pin = json.loads(check.KERNEL_PIN.read_text(encoding="utf-8"))
+        base_schema = json.loads(check.KERNEL_SCHEMA.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="nw-auth-pin-") as td:
+            td_path = pathlib.Path(td)
+            partial_schema = copy.deepcopy(base_schema)
+            partial_schema["properties"]["authorityStore"] = {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"ledgerPrefix": {"type": "string"}},
+            }
+            ps_path = td_path / "partial.schema.json"
+            ps_bytes = json.dumps(partial_schema).encode("utf-8")
+            ps_path.write_bytes(ps_bytes)
+            pp_path = td_path / "partial.PIN.json"
+            p_pin = copy.deepcopy(base_pin)
+            p_pin["files"]["values.schema.json"] = hashlib.sha256(ps_bytes).hexdigest()
+            pp_path.write_text(json.dumps(p_pin), encoding="utf-8")
+            partial_findings = check.kernel_contract_integrity_findings(schema_path=ps_path, pin_path=pp_path)
+            self.assertTrue(any("missing/non-object fields" in f for f in partial_findings), partial_findings)
+            self.assertFalse(check.kernel_schema_supports_authority_store(schema_path=ps_path, pin_path=pp_path))
+
+            # Extra 10th unpinned upstream field must ALSO fail closed so Layer-1 can never inject it.
+            extra_schema = copy.deepcopy(base_schema)
+            extra_schema["properties"]["authorityStore"] = {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    **{k: {"type": "string"} for k in check.AUTHORITY_STORE_SCHEMA_FIELDS},
+                    "unpinnedExtraField": {"type": "string"},
+                },
+            }
+            es_path = td_path / "extra.schema.json"
+            es_bytes = json.dumps(extra_schema).encode("utf-8")
+            es_path.write_bytes(es_bytes)
+            ep_path = td_path / "extra.PIN.json"
+            e_pin = copy.deepcopy(base_pin)
+            e_pin["files"]["values.schema.json"] = hashlib.sha256(es_bytes).hexdigest()
+            ep_path.write_text(json.dumps(e_pin), encoding="utf-8")
+            extra_findings = check.kernel_contract_integrity_findings(schema_path=es_path, pin_path=ep_path)
+            self.assertTrue(any("unpinned extra fields: unpinnedExtraField" in f for f in extra_findings), extra_findings)
+            self.assertFalse(check.kernel_schema_supports_authority_store(schema_path=es_path, pin_path=ep_path))
+
+            full_schema = copy.deepcopy(base_schema)
+            full_schema["properties"]["authorityStore"] = {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {k: {"type": "string"} for k in check.AUTHORITY_STORE_SCHEMA_FIELDS},
+            }
+            fs_path = td_path / "full.schema.json"
+            fs_bytes = json.dumps(full_schema).encode("utf-8")
+            fs_path.write_bytes(fs_bytes)
+            fp_path = td_path / "full.PIN.json"
+            f_pin = copy.deepcopy(base_pin)
+            f_pin["files"]["values.schema.json"] = hashlib.sha256(fs_bytes).hexdigest()
+            fp_path.write_text(json.dumps(f_pin), encoding="utf-8")
+            self.assertEqual(check.kernel_contract_integrity_findings(schema_path=fs_path, pin_path=fp_path), [])
+            self.assertTrue(check.kernel_schema_supports_authority_store(schema_path=fs_path, pin_path=fp_path))
+
 
 class EndWhileAsleep(unittest.TestCase):
     """check.py --ende, the runbook's first teardown check, names the wake while an installation sleeps (docs/SPEC.md 7.1)."""

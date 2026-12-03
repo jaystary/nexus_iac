@@ -45,11 +45,45 @@ locals {
   kernel_pin_doc       = jsondecode(file("${path.module}/../host/chart/ci/kernel-contract/PIN.json"))
   kernel_schema_file   = "${path.module}/../host/chart/ci/kernel-contract/values.schema.json"
   # 0.2.13+ proxy for S3 PutObject x-amz-checksum-sha256 (landed together with trustKeys in d3129b5); split if upstream ever separates them.
-  kernel_supports_trust_keys = try(filesha256(local.kernel_schema_file) == local.kernel_pin_doc.files["values.schema.json"], false) && try(can(keys(jsondecode(file(local.kernel_schema_file)).properties.trustKeys.properties.configMap)), false)
-  kern_namespace             = "core"
-  kern_service_account       = "nexus-kernel-node"
-  kern_blobs_role_name       = "${var.installation}-kern-blobs"
-  kern_blobs_role_arn        = "arn:aws:iam::${local.spec.account}:role/${local.kern_blobs_role_name}"
+  kernel_supports_trust_keys           = try(filesha256(local.kernel_schema_file) == local.kernel_pin_doc.files["values.schema.json"], false) && try(can(keys(jsondecode(file(local.kernel_schema_file)).properties.trustKeys.properties.configMap)), false)
+  kern_namespace                       = "core"
+  kern_service_account                 = "nexus-kernel-node"
+  kern_blobs_role_name                 = "${var.installation}-kern-blobs"
+  kern_blobs_role_arn                  = "arn:aws:iam::${local.spec.account}:role/${local.kern_blobs_role_name}"
+  kern_blobs_bucket_name               = "${var.installation}-${local.spec.account}-kern-blobs"
+  kern_blobs_bucket_arn                = "arn:aws:s3:::${local.kern_blobs_bucket_name}"
+  kern_deks_bucket_name                = "${var.installation}-${local.spec.account}-kern-deks"
+  kern_deks_bucket_arn                 = "arn:aws:s3:::${local.kern_deks_bucket_name}"
+  authority_store_cfg                  = try(local.spec.core.authorityStore, null)
+  authority_store_prefix_re            = "^[a-z0-9][a-z0-9._-]{0,31}(/[a-z0-9][a-z0-9._-]{0,31}){0,3}$"
+  authority_store_shape_valid          = local.authority_store_cfg == null || (can(keys(local.authority_store_cfg)) && length(setsubtract(keys(local.authority_store_cfg), ["enabled", "ready", "ledgerPrefix", "identityLinkPrefix", "dekPrefix"])) == 0 && contains(keys(local.authority_store_cfg), "enabled") && local.authority_store_cfg.enabled != null && try(local.authority_store_cfg.enabled == tobool(local.authority_store_cfg.enabled), false) && (!contains(keys(local.authority_store_cfg), "ready") || (local.authority_store_cfg.ready != null && try(local.authority_store_cfg.ready == tobool(local.authority_store_cfg.ready), false))))
+  has_authority_store                  = local.has_core && local.authority_store_shape_valid && try(local.authority_store_cfg.enabled == true, false)
+  authority_store_ready_valid          = !local.has_core || !local.authority_store_shape_valid || !try(local.authority_store_cfg.ready == true, false) || local.has_authority_store
+  authority_store_ledger_prefix        = try(local.authority_store_cfg.ledgerPrefix, "epoche/befugnis")
+  authority_store_identity_link_prefix = try(local.authority_store_cfg.identityLinkPrefix, "identity-links")
+  authority_store_dek_prefix           = try(local.authority_store_cfg.dekPrefix, "subject-deks")
+  authority_store_prefixes_valid = !local.has_authority_store || (
+    try(local.authority_store_ledger_prefix == tostring(local.authority_store_ledger_prefix), false) &&
+    try(local.authority_store_identity_link_prefix == tostring(local.authority_store_identity_link_prefix), false) &&
+    try(local.authority_store_dek_prefix == tostring(local.authority_store_dek_prefix), false) &&
+    length(local.authority_store_ledger_prefix) <= 96 &&
+    length(local.authority_store_identity_link_prefix) <= 96 &&
+    length(local.authority_store_dek_prefix) <= 96 &&
+    can(regex(local.authority_store_prefix_re, local.authority_store_ledger_prefix)) &&
+    can(regex(local.authority_store_prefix_re, local.authority_store_identity_link_prefix)) &&
+    can(regex(local.authority_store_prefix_re, local.authority_store_dek_prefix)) &&
+    !contains(["tlog-tiles", "checkpoints"], split("/", local.authority_store_ledger_prefix)[0]) &&
+    !contains(["tlog-tiles", "checkpoints"], split("/", local.authority_store_identity_link_prefix)[0]) &&
+    local.authority_store_ledger_prefix != local.authority_store_identity_link_prefix &&
+    !startswith("${local.authority_store_ledger_prefix}/", "${local.authority_store_identity_link_prefix}/") &&
+    !startswith("${local.authority_store_identity_link_prefix}/", "${local.authority_store_ledger_prefix}/") &&
+    local.authority_store_dek_prefix != local.authority_store_ledger_prefix &&
+    local.authority_store_dek_prefix != local.authority_store_identity_link_prefix &&
+    !startswith("${local.authority_store_dek_prefix}/", "${local.authority_store_ledger_prefix}/") &&
+    !startswith("${local.authority_store_ledger_prefix}/", "${local.authority_store_dek_prefix}/") &&
+    !startswith("${local.authority_store_dek_prefix}/", "${local.authority_store_identity_link_prefix}/") &&
+    !startswith("${local.authority_store_identity_link_prefix}/", "${local.authority_store_dek_prefix}/")
+  )
   # Fourth logical database enterprise on the installation's RDS instance when a spec.core.adapters entry declares
   # kind: schema-pg-rds (SPEC 4.11, 6.7, Issue #119); bootstrapped by zentrale's datenbank-rollen Job.
   core_adapters_list_valid    = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
@@ -137,6 +171,18 @@ data "aws_vpc" "cell" {
     precondition {
       condition     = local.witness_verifier_role_arn == null || local.witness_account_id != local.spec.account || (local.spec.typ != "prod" && local.witness_allow_same_account)
       error_message = "D17: spec.core.witness.accountId must be disjoint from spec.account (allowSameAccountNonProd is non-prod only)."
+    }
+    precondition {
+      condition     = local.authority_store_shape_valid
+      error_message = "spec.core.authorityStore must be a mapping declaring boolean enabled."
+    }
+    precondition {
+      condition     = local.authority_store_ready_valid
+      error_message = "spec.core.authorityStore.ready: true requires spec.core.authorityStore.enabled: true."
+    }
+    precondition {
+      condition     = local.authority_store_prefixes_valid
+      error_message = "spec.core.authorityStore prefixes must be clean lowercase segments (<= 96 chars), non-reserved, and strictly prefix-disjoint (checked at plan time before provisioning KMS keys or S3 buckets)."
     }
   }
 }
@@ -277,12 +323,16 @@ data "aws_eks_cluster" "cell" {
 
 resource "aws_s3_bucket" "kern_blobs" {
   count         = local.has_core ? 1 : 0
-  bucket        = "${var.installation}-${local.spec.account}-kern-blobs"
+  bucket        = local.kern_blobs_bucket_name
   force_destroy = var.endet
 
   lifecycle {
     # Lifted only by the generated abbau_override.tf of a throw-away installation's teardown (terragrunt.hcl).
     prevent_destroy = true
+    postcondition {
+      condition     = self.arn == local.kern_blobs_bucket_arn
+      error_message = "aws_s3_bucket.kern_blobs ARN must match local.kern_blobs_bucket_arn used by module.store2_policy."
+    }
   }
 }
 
@@ -414,8 +464,19 @@ resource "aws_s3_bucket_policy" "kern_blobs" {
           Condition = { Bool = { "aws:SecureTransport" = "true" } }
         },
       ] : [],
+      # Opt-in Store-2 prefix separation (Issue #189, MF-8, OD-5): isolates crypto-shreddable IdentityLinkBlob (#294)
+      # from clear pseudonymous AccountLedger (#352) so off-host D17 witness reads AccountLedger while never reading
+      # or listing IdentityLinkBlob. Omitted when spec.core.authorityStore.enabled is false or absent (zero drift).
+      local.has_authority_store ? module.store2_policy[0].blobs_bucket_store2_deny_statements : [],
     )
   })
+
+  lifecycle {
+    precondition {
+      condition     = !local.has_authority_store || module.store2_policy[0].valid
+      error_message = local.has_authority_store ? "Store-2 Authority Store policy invariants failed: ${join("; ", module.store2_policy[0].findings)}" : ""
+    }
+  }
 }
 
 data "aws_iam_policy_document" "kern_blobs_assume" {
@@ -491,42 +552,52 @@ resource "aws_iam_policy" "kern_blobs" {
   name  = "${var.installation}-kern-blobs"
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      {
-        Sid      = "BlobBucketListForNotFound"
-        Effect   = "Allow"
-        Action   = ["s3:ListBucket"]
-        Resource = [aws_s3_bucket.kern_blobs[0].arn]
-      },
-      {
-        Sid      = "BlobObjectsRead"
-        Effect   = "Allow"
-        Action   = ["s3:GetObject"]
-        Resource = ["${aws_s3_bucket.kern_blobs[0].arn}/*"]
-      },
-      {
-        Sid       = "BlobObjectsWriteOnce"
-        Effect    = "Allow"
-        Action    = ["s3:PutObject"]
-        Resource  = ["${aws_s3_bucket.kern_blobs[0].arn}/*"]
-        Condition = { StringEquals = { "s3:if-none-match" = "*" } }
-      },
-      {
-        Sid       = "BlobKmsKeyViaS3"
-        Effect    = "Allow"
-        Action    = ["kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"]
-        Resource  = [data.terraform_remote_state.cell.outputs.ebs_key_arn]
-        Condition = { StringEquals = { "kms:ViaService" = "s3.${local.spec.region}.amazonaws.com" } }
-      },
-      {
-        Sid       = "KernelSignerKmsSign"
-        Effect    = "Allow"
-        Action    = ["kms:Sign"]
-        Resource  = [aws_kms_key.kern_signer[0].arn]
-        Condition = { StringEquals = { "kms:SigningAlgorithm" = "ED25519_SHA_512" } }
-      },
-    ]
+    Statement = concat(
+      [
+        {
+          Sid      = "BlobBucketListForNotFound"
+          Effect   = "Allow"
+          Action   = ["s3:ListBucket"]
+          Resource = [aws_s3_bucket.kern_blobs[0].arn]
+        },
+        {
+          Sid      = "BlobObjectsRead"
+          Effect   = "Allow"
+          Action   = ["s3:GetObject"]
+          Resource = ["${aws_s3_bucket.kern_blobs[0].arn}/*"]
+        },
+        {
+          Sid       = "BlobObjectsWriteOnce"
+          Effect    = "Allow"
+          Action    = ["s3:PutObject"]
+          Resource  = ["${aws_s3_bucket.kern_blobs[0].arn}/*"]
+          Condition = { StringEquals = { "s3:if-none-match" = "*" } }
+        },
+        {
+          Sid       = "BlobKmsKeyViaS3"
+          Effect    = "Allow"
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"]
+          Resource  = [data.terraform_remote_state.cell.outputs.ebs_key_arn]
+          Condition = { StringEquals = { "kms:ViaService" = "s3.${local.spec.region}.amazonaws.com" } }
+        },
+        {
+          Sid       = "KernelSignerKmsSign"
+          Effect    = "Allow"
+          Action    = ["kms:Sign"]
+          Resource  = [aws_kms_key.kern_signer[0].arn]
+          Condition = { StringEquals = { "kms:SigningAlgorithm" = "ED25519_SHA_512" } }
+        },
+      ],
+      local.has_authority_store ? module.store2_policy[0].kernel_store2_iam_statements : [],
+    )
   })
+
+  lifecycle {
+    precondition {
+      condition     = !local.has_authority_store || module.store2_policy[0].valid
+      error_message = local.has_authority_store ? "Store-2 Authority Store policy invariants failed: ${join("; ", module.store2_policy[0].findings)}" : ""
+    }
+  }
 }
 
 resource "aws_iam_role" "kern_blobs" {
@@ -621,6 +692,142 @@ resource "aws_kms_key_policy" "kern_signer" {
   }
 }
 
+# Store-2 Authority Store per-subject DEK infrastructure (Issue #189, MF-8, OD-5):
+# - Dedicated symmetric KMS wrapping key (aws_kms_key.kern_identity_link_dek) with automatic rotation, excluded on
+#   teardown (terragrunt.hcl) and completely separated from ebs_key_arn and kern_signer.
+# - Dedicated non-WORM, unversioned S3 bucket (aws_s3_bucket.kern_subject_deks) storing KMS-wrapped per-subject DEK
+#   envelopes so GDPR Art. 17 crypto-shredding (s3:DeleteObject) permanently destroys a subject's DEK while WORM
+#   kern_blobs retains AccountLedger intact for D17 off-host replay.
+# - Created strictly when spec.core.authorityStore.enabled is true (zero drift on standing installations).
+resource "aws_kms_key" "kern_identity_link_dek" {
+  count                    = local.has_authority_store ? 1 : 0
+  description              = "Store-2 IdentityLinkBlob per-subject DEK wrapping key for ${var.installation}"
+  customer_master_key_spec = "SYMMETRIC_DEFAULT"
+  key_usage                = "ENCRYPT_DECRYPT"
+  enable_key_rotation      = true
+
+  lifecycle {
+    # Never lifted in abbau_override.tf; teardown excludes aws_kms_key.kern_identity_link_dek via -exclude (terragrunt.hcl).
+    prevent_destroy = true
+  }
+}
+
+# Deterministic string ARNs for blobs/deks buckets and kernel IAM role keep aws_kms_key_policy.kern_identity_link_dek
+# completely decoupled from non-KMS resources in OpenTofu's teardown graph so -exclude never retains buckets or roles.
+module "store2_policy" {
+  count                = local.has_authority_store ? 1 : 0
+  source               = "./store2_policy"
+  installation         = var.installation
+  factory              = local.spec.factory
+  account_id           = local.spec.account
+  region               = local.spec.region
+  typ                  = local.spec.typ
+  endet                = var.endet
+  blob_retention       = local.kern_blobs_retention
+  blobs_bucket_arn     = local.kern_blobs_bucket_arn
+  deks_bucket_arn      = local.kern_deks_bucket_arn
+  kernel_role_arn      = local.kern_blobs_role_arn
+  ebs_key_arn          = data.terraform_remote_state.cell.outputs.ebs_key_arn
+  signer_kms_key_arn   = aws_kms_key.kern_signer[0].arn
+  dek_kms_key_arn      = aws_kms_key.kern_identity_link_dek[0].arn
+  witness_role_arn     = local.witness_verifier_role_arn
+  ledger_prefix        = local.authority_store_ledger_prefix
+  identity_link_prefix = local.authority_store_identity_link_prefix
+  dek_prefix           = local.authority_store_dek_prefix
+}
+
+resource "aws_kms_key_policy" "kern_identity_link_dek" {
+  count  = local.has_authority_store ? 1 : 0
+  key_id = aws_kms_key.kern_identity_link_dek[0].id
+  policy = module.store2_policy[0].dek_kms_key_policy_json
+
+  lifecycle {
+    # Never lifted in abbau_override.tf; teardown excludes aws_kms_key_policy.kern_identity_link_dek with its key (terragrunt.hcl).
+    prevent_destroy = true
+    precondition {
+      condition     = module.store2_policy[0].valid
+      error_message = "Store-2 Authority Store policy invariants failed: ${join("; ", module.store2_policy[0].findings)}"
+    }
+  }
+}
+
+# Intentionally unversioned and non-WORM (no aws_s3_bucket_versioning or aws_s3_bucket_object_lock_configuration, and
+# aws_s3_bucket_policy.kern_subject_deks explicitly denies enabling either) so s3:DeleteObject permanently shreds DEKs.
+resource "aws_s3_bucket" "kern_subject_deks" {
+  count         = local.has_authority_store ? 1 : 0
+  bucket        = local.kern_deks_bucket_name
+  force_destroy = var.endet
+
+  lifecycle {
+    # Lifted only by the generated abbau_override.tf of a throw-away installation's teardown (terragrunt.hcl).
+    prevent_destroy = true
+    postcondition {
+      condition     = self.arn == local.kern_deks_bucket_arn
+      error_message = "aws_s3_bucket.kern_subject_deks ARN must match local.kern_deks_bucket_arn used by module.store2_policy."
+    }
+  }
+}
+
+resource "aws_s3_bucket_ownership_controls" "kern_subject_deks" {
+  count  = local.has_authority_store ? 1 : 0
+  bucket = aws_s3_bucket.kern_subject_deks[0].id
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "kern_subject_deks" {
+  count                   = local.has_authority_store ? 1 : 0
+  bucket                  = aws_s3_bucket.kern_subject_deks[0].id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "kern_subject_deks" {
+  count  = local.has_authority_store ? 1 : 0
+  bucket = aws_s3_bucket.kern_subject_deks[0].id
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm     = "aws:kms"
+      kms_master_key_id = data.terraform_remote_state.cell.outputs.ebs_key_arn
+    }
+    bucket_key_enabled = true
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "kern_subject_deks" {
+  count  = local.has_authority_store ? 1 : 0
+  bucket = aws_s3_bucket.kern_subject_deks[0].id
+  rule {
+    id     = "abort-incomplete-multipart-uploads"
+    status = "Enabled"
+    filter {}
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 1
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "kern_subject_deks" {
+  count  = local.has_authority_store ? 1 : 0
+  bucket = aws_s3_bucket.kern_subject_deks[0].id
+  policy = module.store2_policy[0].deks_bucket_policy_json
+
+  depends_on = [
+    aws_s3_bucket_ownership_controls.kern_subject_deks,
+    aws_s3_bucket_public_access_block.kern_subject_deks,
+  ]
+
+  lifecycle {
+    precondition {
+      condition     = module.store2_policy[0].valid
+      error_message = "Store-2 Authority Store policy invariants failed: ${join("; ", module.store2_policy[0].findings)}"
+    }
+  }
+}
+
 resource "aws_eks_pod_identity_association" "kern_blobs" {
   count           = local.has_core ? 1 : 0
   cluster_name    = data.terraform_remote_state.cell.outputs.cluster_name
@@ -653,6 +860,31 @@ output "kern_signer" {
   precondition {
     condition     = !local.has_core || module.kern_signer_pubkey[0].valid
     error_message = "Failed to decode a valid non-zero 32-byte Ed25519 public key from aws_kms_public_key.kern_signer."
+  }
+}
+
+output "kern_authority_store" {
+  description = "Store-2 Authority Store S3 prefix separation and per-subject DEK wrapping KMS key coordinates (Issue #189, MF-8, OD-5); null when spec.core.authorityStore.enabled is false or absent."
+  value = local.has_authority_store ? {
+    ledger_prefix                       = module.store2_policy[0].ledger_full_prefix
+    identity_link_prefix                = module.store2_policy[0].identity_link_full_prefix
+    blobs_bucket                        = aws_s3_bucket.kern_blobs[0].bucket
+    blobs_bucket_arn                    = aws_s3_bucket.kern_blobs[0].arn
+    dek_bucket                          = aws_s3_bucket.kern_subject_deks[0].bucket
+    dek_bucket_arn                      = aws_s3_bucket.kern_subject_deks[0].arn
+    dek_endpoint                        = "https://s3.${local.spec.region}.amazonaws.com"
+    dek_region                          = local.spec.region
+    dek_prefix                          = module.store2_policy[0].dek_full_prefix
+    dek_kms_key_id                      = aws_kms_key.kern_identity_link_dek[0].key_id
+    dek_kms_key_arn                     = aws_kms_key.kern_identity_link_dek[0].arn
+    dek_encryption_context_purpose      = module.store2_policy[0].encryption_context_purpose
+    dek_encryption_context_installation = var.installation
+    dek_encryption_context_factory      = local.spec.factory
+  } : null
+
+  precondition {
+    condition     = !local.has_authority_store || module.store2_policy[0].valid
+    error_message = local.has_authority_store ? "Store-2 Authority Store policy invariants failed: ${join("; ", module.store2_policy[0].findings)}" : ""
   }
 }
 

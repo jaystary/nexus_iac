@@ -881,7 +881,58 @@ def kernel_contract_integrity_findings(schema_path=None, pin_path=None):
         out.append(
             "kernel-contract: values.schema.json installation.generation must be a JSON Schema object"
         )
+    auth_store_schema = dig(schema, "properties", "authorityStore")
+    if auth_store_schema is not None:
+        auth_props = dig(auth_store_schema, "properties") if isinstance(auth_store_schema, dict) else None
+        if not isinstance(auth_props, dict):
+            out.append(
+                "kernel-contract: values.schema.json authorityStore must be a JSON Schema object with properties"
+            )
+        else:
+            missing_or_bad = [
+                k for k in AUTHORITY_STORE_SCHEMA_FIELDS if not isinstance(auth_props.get(k), dict)
+            ]
+            extra_fields = sorted(set(auth_props.keys()) - set(AUTHORITY_STORE_SCHEMA_FIELDS))
+            if missing_or_bad or extra_fields:
+                details = []
+                if missing_or_bad:
+                    details.append(f"missing/non-object fields: {', '.join(missing_or_bad)}")
+                if extra_fields:
+                    details.append(f"unpinned extra fields: {', '.join(extra_fields)}")
+                out.append(
+                    "kernel-contract: values.schema.json authorityStore contract mismatch "
+                    f"({'; '.join(details)}; exact 9-field set required fail-closed)"
+                )
     return out
+
+
+AUTHORITY_STORE_PREFIX_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}(/[a-z0-9][a-z0-9._-]{0,31}){0,3}$")
+AUTHORITY_STORE_RESERVED_ROOTS = ("tlog-tiles", "checkpoints")
+AUTHORITY_STORE_SCHEMA_FIELDS = (
+    "ledgerPrefix",
+    "identityLinkPrefix",
+    "dekBucket",
+    "dekEndpoint",
+    "dekRegion",
+    "dekPrefix",
+    "dekKmsKeyArn",
+    "dekEncryptionContextPurpose",
+    "dekEncryptionContextInstallation",
+)
+
+
+def kernel_schema_supports_authority_store(schema_path=None, pin_path=None):
+    """True once the verified pinned nexus-kernel values.schema.json defines the exact 9 Store-2 authorityStore.* object fields (Issue #189)."""
+    if kernel_contract_integrity_findings(schema_path=schema_path, pin_path=pin_path):
+        return False
+    path = KERNEL_SCHEMA if schema_path is None else pathlib.Path(schema_path)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    auth_props = dig(schema, "properties", "authorityStore", "properties")
+    return (
+        isinstance(auth_props, dict)
+        and set(auth_props.keys()) == set(AUTHORITY_STORE_SCHEMA_FIELDS)
+        and all(isinstance(auth_props.get(k), dict) for k in AUTHORITY_STORE_SCHEMA_FIELDS)
+    )
 
 
 def kernel_schema_supports_clock_mode(schema_path=None, pin_path=None):
@@ -1823,6 +1874,71 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                             if not isinstance(f_te, str) or (expected_te is not None and f_te != expected_te):
                                 out.append(
                                     f"{name}: spec.core.forge.oidc.tokenEndpoint ({f_te!r}) must equal {expected_te!r} when set"
+                                )
+        auth_store = core.get("authorityStore")
+        if "authorityStore" in core:
+            if not isinstance(auth_store, dict):
+                out.append(f"{name}: spec.core.authorityStore must be a mapping")
+            else:
+                for ak in auth_store:
+                    if ak not in ("enabled", "ready", "ledgerPrefix", "identityLinkPrefix", "dekPrefix"):
+                        out.append(f"{name}: spec.core.authorityStore contains unsupported key {ak!r}")
+                a_enabled = auth_store.get("enabled")
+                a_ready = auth_store.get("ready", False)
+                if not isinstance(a_enabled, bool):
+                    out.append(f"{name}: spec.core.authorityStore.enabled must be a boolean")
+                if not isinstance(a_ready, bool):
+                    out.append(f"{name}: spec.core.authorityStore.ready must be a boolean")
+                if a_ready is True and a_enabled is not True:
+                    out.append(f"{name}: spec.core.authorityStore.ready: true requires spec.core.authorityStore.enabled: true")
+                if a_ready is True and core.get("kernelReady") is not True:
+                    out.append(f"{name}: spec.core.authorityStore.ready: true requires spec.core.kernelReady: true")
+                if a_ready is True and not kernel_schema_supports_authority_store():
+                    out.append(
+                        f"{name}: spec.core.authorityStore.ready: true is refused until the pinned nexus-kernel schema "
+                        "(infra/host/chart/ci/kernel-contract/values.schema.json) defines authorityStore.*"
+                    )
+                if a_enabled is True and inst_typ == "prod" and core.get("blobRetention") is not True:
+                    out.append(
+                        f"{name}: spec.core.authorityStore.enabled: true on spec.typ: prod requires spec.core.blobRetention: true "
+                        "(AccountLedger must stay WORM COMPLIANCE)"
+                    )
+                a_ledger = auth_store.get("ledgerPrefix", "epoche/befugnis")
+                a_idlink = auth_store.get("identityLinkPrefix", "identity-links")
+                a_dek = auth_store.get("dekPrefix", "subject-deks")
+                valid_prefixes = {}
+                for field_name, val in (
+                    ("ledgerPrefix", a_ledger),
+                    ("identityLinkPrefix", a_idlink),
+                    ("dekPrefix", a_dek),
+                ):
+                    if not isinstance(val, str) or len(val) > 96 or not AUTHORITY_STORE_PREFIX_RE.fullmatch(val):
+                        out.append(
+                            f"{name}: spec.core.authorityStore.{field_name} ({val!r}) must be 1..=4 clean lowercase path segments (<= 96 chars)"
+                        )
+                    else:
+                        root_seg = val.split("/", 1)[0]
+                        if field_name in ("ledgerPrefix", "identityLinkPrefix") and root_seg in AUTHORITY_STORE_RESERVED_ROOTS:
+                            out.append(
+                                f"{name}: spec.core.authorityStore.{field_name} ({val!r}) must not collide with reserved kern_blobs root {root_seg!r}"
+                            )
+                        valid_prefixes[field_name] = val
+                if "ledgerPrefix" in valid_prefixes and "identityLinkPrefix" in valid_prefixes:
+                    lp = valid_prefixes["ledgerPrefix"]
+                    ip = valid_prefixes["identityLinkPrefix"]
+                    if lp == ip or f"{lp}/".startswith(f"{ip}/") or f"{ip}/".startswith(f"{lp}/"):
+                        out.append(
+                            f"{name}: spec.core.authorityStore.ledgerPrefix ({lp!r}) and identityLinkPrefix ({ip!r}) "
+                            "must be strictly prefix-disjoint (crypto-shreddable IdentityLinkBlob vs clear AccountLedger)"
+                        )
+                if "dekPrefix" in valid_prefixes:
+                    dp = valid_prefixes["dekPrefix"]
+                    for other_name in ("ledgerPrefix", "identityLinkPrefix"):
+                        if other_name in valid_prefixes:
+                            op = valid_prefixes[other_name]
+                            if dp == op or f"{dp}/".startswith(f"{op}/") or f"{op}/".startswith(f"{dp}/"):
+                                out.append(
+                                    f"{name}: spec.core.authorityStore.dekPrefix ({dp!r}) must be prefix-disjoint from {other_name} ({op!r})"
                                 )
         td = spec.get("trustDomain")
         ctrl_spiffe = f"spiffe://{td}/{c_path}" if isinstance(td, str) and isinstance(c_path, str) else None

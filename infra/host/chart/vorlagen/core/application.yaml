@@ -57,6 +57,13 @@
 {{- end }}
 {{- $forgejoSupportsOidcBearer = $derived.forgejoSupportsOidcBearer }}
 {{- end }}
+{{- $kernelSupportsAuthorityStore := false }}
+{{- if hasKey $derived "kernelSupportsAuthorityStore" }}
+{{- if not (kindIs "bool" $derived.kernelSupportsAuthorityStore) }}
+{{- fail "derived.kernelSupportsAuthorityStore must be a boolean" }}
+{{- end }}
+{{- $kernelSupportsAuthorityStore = $derived.kernelSupportsAuthorityStore }}
+{{- end }}
 {{- $generation := "" }}
 {{- if hasKey $core "generation" }}
 {{- if or (not (kindIs "string" $core.generation)) (not (regexMatch "^gen-[0-9]{4}$" $core.generation)) (eq $core.generation "gen-0000") }}
@@ -368,6 +375,77 @@
 {{- $forgeOidcEnabled = true }}
 {{- end }}
 {{- end }}
+{{- $authorityStoreEnabled := false }}
+{{- $authorityStoreReady := false }}
+{{- $authSpecLedgerPrefix := "epoche/befugnis" }}
+{{- $authSpecIdLinkPrefix := "identity-links" }}
+{{- $authSpecDekPrefix := "subject-deks" }}
+{{- if hasKey $core "authorityStore" }}
+{{- $asCfg := $core.authorityStore }}
+{{- if not (kindIs "map" $asCfg) }}
+{{- fail "spec.core.authorityStore must be a mapping" }}
+{{- end }}
+{{- range $ak, $_ := $asCfg }}
+{{- if not (has $ak (list "enabled" "ready" "ledgerPrefix" "identityLinkPrefix" "dekPrefix")) }}
+{{- fail (printf "spec.core.authorityStore contains unsupported key %q" $ak) }}
+{{- end }}
+{{- end }}
+{{- if or (not (hasKey $asCfg "enabled")) (not (kindIs "bool" $asCfg.enabled)) }}
+{{- fail "spec.core.authorityStore.enabled must be a boolean" }}
+{{- end }}
+{{- $authorityStoreEnabled = $asCfg.enabled }}
+{{- if hasKey $asCfg "ready" }}
+{{- if not (kindIs "bool" $asCfg.ready) }}
+{{- fail "spec.core.authorityStore.ready must be a boolean" }}
+{{- end }}
+{{- $authorityStoreReady = $asCfg.ready }}
+{{- end }}
+{{- if and $authorityStoreReady (not $authorityStoreEnabled) }}
+{{- fail "spec.core.authorityStore.ready: true requires spec.core.authorityStore.enabled: true" }}
+{{- end }}
+{{- if and $authorityStoreReady (not $kernelSupportsAuthorityStore) }}
+{{- fail "spec.core.authorityStore.ready: true is refused when derived.kernelSupportsAuthorityStore is not true (pinned kernel schema must define authorityStore.*)" }}
+{{- end }}
+{{- if and $authorityStoreEnabled (eq $instTyp "prod") (not (dig "blobRetention" false $core)) }}
+{{- fail "spec.core.authorityStore.enabled: true on spec.typ: prod requires spec.core.blobRetention: true" }}
+{{- end }}
+{{- if hasKey $asCfg "ledgerPrefix" }}
+{{- if not (kindIs "string" $asCfg.ledgerPrefix) }}
+{{- fail "spec.core.authorityStore.ledgerPrefix must be a string" }}
+{{- end }}
+{{- $authSpecLedgerPrefix = $asCfg.ledgerPrefix }}
+{{- end }}
+{{- if hasKey $asCfg "identityLinkPrefix" }}
+{{- if not (kindIs "string" $asCfg.identityLinkPrefix) }}
+{{- fail "spec.core.authorityStore.identityLinkPrefix must be a string" }}
+{{- end }}
+{{- $authSpecIdLinkPrefix = $asCfg.identityLinkPrefix }}
+{{- end }}
+{{- if hasKey $asCfg "dekPrefix" }}
+{{- if not (kindIs "string" $asCfg.dekPrefix) }}
+{{- fail "spec.core.authorityStore.dekPrefix must be a string" }}
+{{- end }}
+{{- $authSpecDekPrefix = $asCfg.dekPrefix }}
+{{- end }}
+{{- $authPrefixRe := "^[a-z0-9][a-z0-9._-]{0,31}(/[a-z0-9][a-z0-9._-]{0,31}){0,3}$" }}
+{{- range $pfPair := list (list "ledgerPrefix" $authSpecLedgerPrefix) (list "identityLinkPrefix" $authSpecIdLinkPrefix) (list "dekPrefix" $authSpecDekPrefix) }}
+{{- $pfName := index $pfPair 0 }}
+{{- $pfVal := index $pfPair 1 }}
+{{- if or (gt (len $pfVal) 96) (not (regexMatch $authPrefixRe $pfVal)) }}
+{{- fail (printf "spec.core.authorityStore.%s %q must be 1..=4 clean lowercase path segments (<= 96 chars)" $pfName $pfVal) }}
+{{- end }}
+{{- $pfRoot := index (splitList "/" $pfVal) 0 }}
+{{- if and (has $pfName (list "ledgerPrefix" "identityLinkPrefix")) (has $pfRoot (list "tlog-tiles" "checkpoints")) }}
+{{- fail (printf "spec.core.authorityStore.%s %q must not collide with reserved kern_blobs root %q" $pfName $pfVal $pfRoot) }}
+{{- end }}
+{{- end }}
+{{- if or (eq $authSpecLedgerPrefix $authSpecIdLinkPrefix) (hasPrefix (printf "%s/" $authSpecIdLinkPrefix) (printf "%s/" $authSpecLedgerPrefix)) (hasPrefix (printf "%s/" $authSpecLedgerPrefix) (printf "%s/" $authSpecIdLinkPrefix)) }}
+{{- fail (printf "spec.core.authorityStore.ledgerPrefix %q and identityLinkPrefix %q must be strictly prefix-disjoint" $authSpecLedgerPrefix $authSpecIdLinkPrefix) }}
+{{- end }}
+{{- if or (eq $authSpecDekPrefix $authSpecLedgerPrefix) (eq $authSpecDekPrefix $authSpecIdLinkPrefix) (hasPrefix (printf "%s/" $authSpecLedgerPrefix) (printf "%s/" $authSpecDekPrefix)) (hasPrefix (printf "%s/" $authSpecDekPrefix) (printf "%s/" $authSpecLedgerPrefix)) (hasPrefix (printf "%s/" $authSpecIdLinkPrefix) (printf "%s/" $authSpecDekPrefix)) (hasPrefix (printf "%s/" $authSpecDekPrefix) (printf "%s/" $authSpecIdLinkPrefix)) }}
+{{- fail (printf "spec.core.authorityStore.dekPrefix %q must be prefix-disjoint from ledgerPrefix and identityLinkPrefix" $authSpecDekPrefix) }}
+{{- end }}
+{{- end }}
 {{- $factory := .Values.installation.factory }}
 {{- $td := .Values.installation.trustDomain }}
 {{- $signer := $core.signer | default dict }}
@@ -388,6 +466,60 @@
 {{- $blobsEndpoint := .Values.rueck.kernBlobsEndpoint | default "<<rueck:kernBlobsEndpoint>>" }}
 {{- $blobsRegion := .Values.rueck.kernBlobsRegion | default "<<rueck:kernBlobsRegion>>" }}
 {{- $caGuard := .Values.rueck.zentraleCa | default "<<rueck:zentraleCa>>" }}
+{{- $authLedgerPrefix := "" }}
+{{- $authIdLinkPrefix := "" }}
+{{- $authDekBucket := "" }}
+{{- $authDekEndpoint := "" }}
+{{- $authDekRegion := "" }}
+{{- $authDekPrefix := "" }}
+{{- $authDekKmsKeyArn := "" }}
+{{- $authDekPurpose := "" }}
+{{- $authDekInstallation := "" }}
+{{- $authStoreGuard := "ready" }}
+{{- if $authorityStoreReady }}
+{{- $authLedgerPrefix = .Values.rueck.kernAuthorityLedgerPrefix | default "<<rueck:kernAuthorityLedgerPrefix>>" }}
+{{- $authIdLinkPrefix = .Values.rueck.kernAuthorityIdentityLinkPrefix | default "<<rueck:kernAuthorityIdentityLinkPrefix>>" }}
+{{- $authDekBucket = .Values.rueck.kernAuthorityDekBucket | default "<<rueck:kernAuthorityDekBucket>>" }}
+{{- $authDekEndpoint = .Values.rueck.kernAuthorityDekEndpoint | default "<<rueck:kernAuthorityDekEndpoint>>" }}
+{{- $authDekRegion = .Values.rueck.kernAuthorityDekRegion | default "<<rueck:kernAuthorityDekRegion>>" }}
+{{- $authDekPrefix = .Values.rueck.kernAuthorityDekPrefix | default "<<rueck:kernAuthorityDekPrefix>>" }}
+{{- $authDekKmsKeyArn = .Values.rueck.kernAuthorityDekKmsKeyArn | default "<<rueck:kernAuthorityDekKmsKeyArn>>" }}
+{{- $authDekPurpose = .Values.rueck.kernAuthorityDekPurpose | default "<<rueck:kernAuthorityDekPurpose>>" }}
+{{- $authDekInstallation = .Values.rueck.kernAuthorityDekInstallation | default "<<rueck:kernAuthorityDekInstallation>>" }}
+{{- if or (contains "<<rueck:" $authLedgerPrefix) (contains "<<rueck:" $authIdLinkPrefix) (contains "<<rueck:" $authDekBucket) (contains "<<rueck:" $authDekEndpoint) (contains "<<rueck:" $authDekRegion) (contains "<<rueck:" $authDekPrefix) (contains "<<rueck:" $authDekKmsKeyArn) (contains "<<rueck:" $authDekPurpose) (contains "<<rueck:" $authDekInstallation) }}
+{{- $authStoreGuard = "<<rueck:kernAuthorityStore>>" }}
+{{- else }}
+{{- $expectedDekKmsRe := printf "^arn:aws:kms:%s:%s:key/[0-9a-f-]{36}$" .Values.installation.region .Values.installation.konto }}
+{{- if not (regexMatch $expectedDekKmsRe $authDekKmsKeyArn) }}
+{{- fail (printf "rueck.kernAuthorityDekKmsKeyArn %q must be a KMS key ARN in %s/%s" $authDekKmsKeyArn .Values.installation.region .Values.installation.konto) }}
+{{- end }}
+{{- if and (not (contains "<<rueck:" $signerServiceKey)) (eq $authDekKmsKeyArn $signerServiceKey) }}
+{{- fail "rueck.kernAuthorityDekKmsKeyArn must be distinct from rueck.kernSignerServiceKey" }}
+{{- end }}
+{{- $ebsKeyArn := printf "arn:aws:kms:%s:%s:key/%s" .Values.installation.region .Values.installation.konto (.Values.rueck.ebsSchluessel | default "") }}
+{{- if eq $authDekKmsKeyArn $ebsKeyArn }}
+{{- fail "rueck.kernAuthorityDekKmsKeyArn must be distinct from the installation EBS KMS key" }}
+{{- end }}
+{{- if and (not (contains "<<rueck:" $blobsBucket)) (eq $authDekBucket $blobsBucket) }}
+{{- fail "rueck.kernAuthorityDekBucket must be distinct from rueck.kernBlobsBucket" }}
+{{- end }}
+{{- if ne $authDekPurpose "store2-identity-link-dek" }}
+{{- fail (printf "rueck.kernAuthorityDekPurpose %q must equal \"store2-identity-link-dek\"" $authDekPurpose) }}
+{{- end }}
+{{- if ne $authDekInstallation .Values.installation.name }}
+{{- fail (printf "rueck.kernAuthorityDekInstallation %q must equal installation name %q" $authDekInstallation .Values.installation.name) }}
+{{- end }}
+{{- if ne $authLedgerPrefix (printf "%s/%s/" $authSpecLedgerPrefix $factory) }}
+{{- fail (printf "rueck.kernAuthorityLedgerPrefix %q must equal %q" $authLedgerPrefix (printf "%s/%s/" $authSpecLedgerPrefix $factory)) }}
+{{- end }}
+{{- if ne $authIdLinkPrefix (printf "%s/%s/" $authSpecIdLinkPrefix $factory) }}
+{{- fail (printf "rueck.kernAuthorityIdentityLinkPrefix %q must equal %q" $authIdLinkPrefix (printf "%s/%s/" $authSpecIdLinkPrefix $factory)) }}
+{{- end }}
+{{- if ne $authDekPrefix (printf "%s/%s/" $authSpecDekPrefix $factory) }}
+{{- fail (printf "rueck.kernAuthorityDekPrefix %q must equal %q" $authDekPrefix (printf "%s/%s/" $authSpecDekPrefix $factory)) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- /* declarations.publish is unconditionally required by nexus_v2@60f28c5 (N13i) for workspace-controller's built-in publish right. */ -}}
 {{- $publish := $core.publish | default dict }}
 {{- $pubChain := $publish.chain | default "authority/blobs" }}
@@ -685,7 +817,7 @@
 {{- $instAuthStart = append $instAuthStart (dict "subject" $sSpiffe "capability" $cap) }}
 {{- end }}
 {{- end }}
-# core-guards: rds={{ $rdsHost }} ca={{ if contains "<<rueck:" $caGuard }}{{ $caGuard }}{{ else }}ready{{ end }} signer={{ if $isKms }}{{ if or (contains "<<rueck:" $signerRegion) (contains "<<rueck:" $signerServiceKey) (contains "<<rueck:" $keyListJson) }}<<rueck:kernSigner>>{{ else }}kms-ready{{ end }}{{ else }}{{ if contains "<<rueck:" $signerEndpoint }}{{ $signerEndpoint }}{{ else }}ready{{ end }}{{ end }}
+# core-guards: rds={{ $rdsHost }} ca={{ if contains "<<rueck:" $caGuard }}{{ $caGuard }}{{ else }}ready{{ end }} signer={{ if $isKms }}{{ if or (contains "<<rueck:" $signerRegion) (contains "<<rueck:" $signerServiceKey) (contains "<<rueck:" $keyListJson) }}<<rueck:kernSigner>>{{ else }}kms-ready{{ end }}{{ else }}{{ if contains "<<rueck:" $signerEndpoint }}{{ $signerEndpoint }}{{ else }}ready{{ end }}{{ end }}{{ if $authorityStoreReady }} authority={{ $authStoreGuard }}{{ end }}
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -832,6 +964,20 @@ spec:
             endpoint: {{ $blobsEndpoint | quote }}
             region: {{ $blobsRegion | quote }}
             roots: kern-s3-roots
+          {{- if $kernelSupportsAuthorityStore }}
+          # Layer-2 Store-2 Authority Store pin (Issue #189, MF-8, OD-5): populated when spec.core.authorityStore.ready
+          # is true and pinned empty otherwise so Layer-1 enterprise.generated.yaml can never inject KMS or S3 targets.
+          authorityStore:
+            ledgerPrefix: {{ $authLedgerPrefix | quote }}
+            identityLinkPrefix: {{ $authIdLinkPrefix | quote }}
+            dekBucket: {{ $authDekBucket | quote }}
+            dekEndpoint: {{ $authDekEndpoint | quote }}
+            dekRegion: {{ $authDekRegion | quote }}
+            dekPrefix: {{ $authDekPrefix | quote }}
+            dekKmsKeyArn: {{ $authDekKmsKeyArn | quote }}
+            dekEncryptionContextPurpose: {{ $authDekPurpose | quote }}
+            dekEncryptionContextInstallation: {{ $authDekInstallation | quote }}
+          {{- end }}
           installation:
             trustDomain: {{ $td | quote }}
             factory: {{ $factory | quote }}
@@ -1107,6 +1253,19 @@ spec:
                 ports:
                   - protocol: TCP
                     port: {{ $sPort }}
+              {{- end }}
+              {{- if and $authorityStoreReady (or (hasSuffix ".invalid" $sHost) (hasSuffix ".svc" $sHost) (hasSuffix ".svc.cluster.local" $sHost) (ne $sPort 443)) }}
+              # AWS KMS HTTPS egress for Store-2 per-subject DEK wrapping when spec.core.signer uses a non-KMS stand-in (Issue #189).
+              - to:
+                  - ipBlock:
+                      cidr: 0.0.0.0/0
+                      except:
+                        - 169.254.0.0/16
+                        - {{ .Values.installation.vpcCidr | quote }}
+                        - {{ .Values.installation.serviceCidr | quote }}
+                ports:
+                  - protocol: TCP
+                    port: 443
               {{- end }}
               {{- end }}
             adapters:

@@ -48,6 +48,7 @@ locals {
     local.kernel_supports_clock_mode ? { kernelSupportsClockMode = true } : {},
     local.kernel_supports_generation ? { kernelSupportsGeneration = true } : {},
     local.kernel_supports_forge_oidc ? { kernelSupportsForgeOidc = true } : {},
+    local.kernel_supports_authority_store ? { kernelSupportsAuthorityStore = true } : {},
     local.zentrale_supports_forge_oidc ? { forgejoSupportsOidcBearer = true } : {},
     local.layer_supports_adapter_pgbouncer ? { layerSupportsAdapterPgBouncer = true } : {},
     local.adapter_supports_sync_bundles ? { adapterSupportsSyncBundles = true } : {},
@@ -188,6 +189,69 @@ locals {
     try(can(keys(local.kernel_forge_oidc_props["clientId"])), false) &&
     try(can(keys(local.kernel_forge_oidc_props["scope"])), false) &&
     try(can(keys(local.kernel_forge_oidc_props["tokenEndpoint"])), false)
+  )
+  # Store-2 Authority Store contract pin-gate (Issue #189, MF-8, OD-5): fail closed on partial schema.
+  kernel_authority_store_fields = [
+    "ledgerPrefix",
+    "identityLinkPrefix",
+    "dekBucket",
+    "dekEndpoint",
+    "dekRegion",
+    "dekPrefix",
+    "dekKmsKeyArn",
+    "dekEncryptionContextPurpose",
+    "dekEncryptionContextInstallation",
+  ]
+  kernel_schema_has_authority_store = contains(try(keys(local.kernel_contract_schema.properties), []), "authorityStore")
+  kernel_authority_store_props      = try(local.kernel_contract_schema.properties.authorityStore.properties, {})
+  kernel_authority_store_exact_keys = (
+    can(keys(local.kernel_authority_store_props)) &&
+    toset(keys(local.kernel_authority_store_props)) == toset(local.kernel_authority_store_fields) &&
+    alltrue([
+      for f in local.kernel_authority_store_fields : try(can(keys(local.kernel_authority_store_props[f])), false)
+    ])
+  )
+  kernel_authority_store_contract_consistent = !local.kernel_schema_has_authority_store || local.kernel_authority_store_exact_keys
+  kernel_supports_authority_store            = local.kernel_schema_pin_valid && local.kernel_schema_has_authority_store && local.kernel_authority_store_exact_keys
+  authority_store_declared                   = local.has_core && contains(try(keys(local.spec.core), []), "authorityStore")
+  authority_store_cfg                        = local.authority_store_declared ? local.spec.core.authorityStore : null
+  authority_store_prefix_re                  = "^[a-z0-9][a-z0-9._-]{0,31}(/[a-z0-9][a-z0-9._-]{0,31}){0,3}$"
+  authority_store_shape_valid = !local.authority_store_declared || (
+    local.authority_store_cfg != null &&
+    can(keys(local.authority_store_cfg)) &&
+    length(setsubtract(keys(local.authority_store_cfg), ["enabled", "ready", "ledgerPrefix", "identityLinkPrefix", "dekPrefix"])) == 0 &&
+    contains(keys(local.authority_store_cfg), "enabled") &&
+    local.authority_store_cfg.enabled != null &&
+    try(local.authority_store_cfg.enabled == tobool(local.authority_store_cfg.enabled), false) &&
+    (!contains(keys(local.authority_store_cfg), "ready") || (local.authority_store_cfg.ready != null && try(local.authority_store_cfg.ready == tobool(local.authority_store_cfg.ready), false)))
+  )
+  has_authority_store                  = local.authority_store_declared && local.authority_store_shape_valid && local.authority_store_cfg.enabled == true
+  authority_store_ready                = local.authority_store_declared && local.authority_store_shape_valid && try(local.authority_store_cfg.ready == true, false)
+  authority_store_ledger_prefix        = try(local.authority_store_cfg.ledgerPrefix, "epoche/befugnis")
+  authority_store_identity_link_prefix = try(local.authority_store_cfg.identityLinkPrefix, "identity-links")
+  authority_store_dek_prefix           = try(local.authority_store_cfg.dekPrefix, "subject-deks")
+  authority_store_prefixes_valid = !local.authority_store_declared || (
+    local.authority_store_shape_valid &&
+    try(local.authority_store_ledger_prefix == tostring(local.authority_store_ledger_prefix), false) &&
+    try(local.authority_store_identity_link_prefix == tostring(local.authority_store_identity_link_prefix), false) &&
+    try(local.authority_store_dek_prefix == tostring(local.authority_store_dek_prefix), false) &&
+    length(local.authority_store_ledger_prefix) <= 96 &&
+    length(local.authority_store_identity_link_prefix) <= 96 &&
+    length(local.authority_store_dek_prefix) <= 96 &&
+    can(regex(local.authority_store_prefix_re, local.authority_store_ledger_prefix)) &&
+    can(regex(local.authority_store_prefix_re, local.authority_store_identity_link_prefix)) &&
+    can(regex(local.authority_store_prefix_re, local.authority_store_dek_prefix)) &&
+    !contains(["tlog-tiles", "checkpoints"], split("/", local.authority_store_ledger_prefix)[0]) &&
+    !contains(["tlog-tiles", "checkpoints"], split("/", local.authority_store_identity_link_prefix)[0]) &&
+    local.authority_store_ledger_prefix != local.authority_store_identity_link_prefix &&
+    !startswith("${local.authority_store_ledger_prefix}/", "${local.authority_store_identity_link_prefix}/") &&
+    !startswith("${local.authority_store_identity_link_prefix}/", "${local.authority_store_ledger_prefix}/") &&
+    local.authority_store_dek_prefix != local.authority_store_ledger_prefix &&
+    local.authority_store_dek_prefix != local.authority_store_identity_link_prefix &&
+    !startswith("${local.authority_store_dek_prefix}/", "${local.authority_store_ledger_prefix}/") &&
+    !startswith("${local.authority_store_ledger_prefix}/", "${local.authority_store_dek_prefix}/") &&
+    !startswith("${local.authority_store_dek_prefix}/", "${local.authority_store_identity_link_prefix}/") &&
+    !startswith("${local.authority_store_identity_link_prefix}/", "${local.authority_store_dek_prefix}/")
   )
   core_has_forge_oidc       = local.has_core && contains(try(keys(local.spec.core.forge), []), "oidc")
   core_subject_hmac_ver_raw = local.has_core && contains(try(keys(local.spec.core), []), "subjectHmacKeyVersion") ? local.spec.core.subjectHmacKeyVersion : 1
@@ -594,6 +658,17 @@ locals {
     local.has_rule_store_pgbouncer ? { pgbouncerRuleStoreCa = try(local.ca["pgbouncerRuleStoreCa"], null) } : {},
     local.has_journal_pgbouncer ? { pgbouncerJournalCa = try(local.ca["pgbouncerJournalCa"], null) } : {},
     local.enterprise_bundle_digest != null ? { enterpriseBundleDigest = local.enterprise_bundle_digest } : {},
+    local.authority_store_ready ? {
+      kernAuthorityLedgerPrefix       = try(local.datenbank_out.kern_authority_store.ledger_prefix, null)
+      kernAuthorityIdentityLinkPrefix = try(local.datenbank_out.kern_authority_store.identity_link_prefix, null)
+      kernAuthorityDekBucket          = try(local.datenbank_out.kern_authority_store.dek_bucket, null)
+      kernAuthorityDekEndpoint        = try(local.datenbank_out.kern_authority_store.dek_endpoint, null)
+      kernAuthorityDekRegion          = try(local.datenbank_out.kern_authority_store.dek_region, null)
+      kernAuthorityDekPrefix          = try(local.datenbank_out.kern_authority_store.dek_prefix, null)
+      kernAuthorityDekKmsKeyArn       = try(local.datenbank_out.kern_authority_store.dek_kms_key_arn, null)
+      kernAuthorityDekPurpose         = try(local.datenbank_out.kern_authority_store.dek_encryption_context_purpose, null)
+      kernAuthorityDekInstallation    = try(local.datenbank_out.kern_authority_store.dek_encryption_context_installation, null)
+    } : {},
   ) : {}
   rueck = { for k, v in merge(local.rueck_base, local.rueck_core) : k => coalesce(v, "<<rueck:${k}>>") }
 
@@ -1027,6 +1102,47 @@ resource "helm_release" "host" {
         try(local.datenbank_out.kern_signer.public_key_hex, "") != "0000000000000000000000000000000000000000000000000000000000000000"
       )
       error_message = "spec.core.kernelReady is true with KMS signing, but infra/datenbank output kern_signer (region, key_arn in this account/region, non-zero 64-hex public_key_hex) is missing or invalid; apply infra/datenbank first."
+    }
+    precondition {
+      condition     = local.kernel_authority_store_contract_consistent
+      error_message = "infra/host/chart/ci/kernel-contract/values.schema.json defines an incomplete or unknown authorityStore contract; properties must equal the exact 9 Layer-2-pinned fields (Issue #189)."
+    }
+    precondition {
+      condition     = local.authority_store_shape_valid
+      error_message = "spec.core.authorityStore must be a mapping with boolean enabled and optional ready/ledgerPrefix/identityLinkPrefix/dekPrefix (Issue #189)."
+    }
+    precondition {
+      condition     = !local.authority_store_ready || local.has_authority_store
+      error_message = "spec.core.authorityStore.ready: true requires spec.core.authorityStore.enabled: true."
+    }
+    precondition {
+      condition     = local.authority_store_prefixes_valid
+      error_message = "spec.core.authorityStore prefixes must be clean lowercase segments (<= 96 chars), non-reserved, and strictly prefix-disjoint."
+    }
+    precondition {
+      condition     = !local.authority_store_ready || local.kernel_ready
+      error_message = "spec.core.authorityStore.ready: true requires spec.core.kernelReady: true."
+    }
+    precondition {
+      condition     = !local.authority_store_ready || local.kernel_supports_authority_store
+      error_message = "spec.core.authorityStore.ready: true is refused until the SHA-256-verified pinned nexus-kernel values.schema.json defines authorityStore.* (Issue #189)."
+    }
+    precondition {
+      condition = !local.authority_store_ready || (
+        try(local.datenbank_out.kern_authority_store.dek_region, null) == local.spec.region &&
+        try(local.datenbank_out.kern_authority_store.dek_endpoint, null) == "https://s3.${local.spec.region}.amazonaws.com" &&
+        can(regex(local.kms, try(local.datenbank_out.kern_authority_store.dek_kms_key_arn, ""))) &&
+        try(local.datenbank_out.kern_authority_store.dek_kms_key_arn, "") != try(local.cell_out.ebs_key_arn, "") &&
+        try(local.datenbank_out.kern_authority_store.dek_kms_key_arn, "") != try(local.datenbank_out.kern_signer.key_arn, "") &&
+        try(local.datenbank_out.kern_authority_store.dek_bucket, "") != "" &&
+        try(local.datenbank_out.kern_authority_store.dek_bucket, "") != try(local.datenbank_out.kern_blobs.bucket, "") &&
+        try(local.datenbank_out.kern_authority_store.ledger_prefix, "") == "${local.authority_store_ledger_prefix}/${local.spec.factory}/" &&
+        try(local.datenbank_out.kern_authority_store.identity_link_prefix, "") == "${local.authority_store_identity_link_prefix}/${local.spec.factory}/" &&
+        try(local.datenbank_out.kern_authority_store.dek_prefix, "") == "${local.authority_store_dek_prefix}/${local.spec.factory}/" &&
+        try(local.datenbank_out.kern_authority_store.dek_encryption_context_purpose, "") == "store2-identity-link-dek" &&
+        try(local.datenbank_out.kern_authority_store.dek_encryption_context_installation, "") == var.installation
+      )
+      error_message = "spec.core.authorityStore.ready is true, but infra/datenbank output kern_authority_store is missing or mismatches the installation's dedicated KMS wrapping key, DEK bucket, region, or Store-2 prefixes; apply infra/datenbank first."
     }
   }
 

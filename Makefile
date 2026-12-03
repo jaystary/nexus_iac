@@ -87,6 +87,7 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) infra/helm_registry_test.py
 	$(PYTHON) infra/spire/aws/destroy_exclude_test.py
 	$(PYTHON) infra/datenbank/destroy_exclude_test.py
+	$(PYTHON) infra/datenbank/store2_dek_shredding_test.py
 	$(PYTHON) infra/datenbank/bootstrap_enterprise_test.py
 	$(PYTHON) infra/datenbank/bootstrap_rule_store_test.py
 	$(PYTHON) infra/witness/check.py
