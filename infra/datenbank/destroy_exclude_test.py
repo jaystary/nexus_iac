@@ -211,28 +211,38 @@ class DatenbankDestroyGuard(unittest.TestCase):
         res = self.run_tg(perm, "plan", "-lock=false")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn('resource "aws_s3_bucket" "kern_blobs"', res.stdout)
+        self.assertIn('resource "aws_s3_bucket" "kern_subject_deks"', res.stdout)
         self.assertNotIn("aws_kms_key", res.stdout, "abbau_override.tf must never touch aws_kms_key or aws_kms_key_policy")
         self.assertNotIn("prevent_destroy = false", res.stdout)
-        self.assertEqual(res.stdout.count("prevent_destroy = true"), 2)
+        self.assertEqual(res.stdout.count("prevent_destroy = true"), 3)
         self.assertFalse([a for a in res.argv if a.startswith("-exclude=")], res.argv)
 
     def test_throwaway_lifts_prevent_destroy_only_for_db_and_bucket_and_excludes_kms_key_and_policy(self):
         res = self.run_tg(self.tree, "plan", "-lock=false")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertNotIn("prevent_destroy = false", res.stdout)
-        self.assertEqual(res.stdout.count("prevent_destroy = true"), 2)
+        self.assertEqual(res.stdout.count("prevent_destroy = true"), 3)
         self.assertFalse([a for a in res.argv if a.startswith("-exclude=")], res.argv)
 
         excluded = [addr for addr, _ in resource_blocks("aws_kms_key") + resource_blocks("aws_kms_key_policy")]
-        self.assertEqual(excluded, ["aws_kms_key.kern_signer", "aws_kms_key_policy.kern_signer"])
+        self.assertEqual(
+            excluded,
+            [
+                "aws_kms_key.kern_signer",
+                "aws_kms_key.kern_identity_link_dek",
+                "aws_kms_key_policy.kern_signer",
+                "aws_kms_key_policy.kern_identity_link_dek",
+            ],
+        )
         for cmd in (["plan", "-destroy", "-lock=false"], ["apply", "-destroy"], ["destroy"]):
             res = self.run_tg(self.tree, *cmd)
             self.assertEqual(res.returncode, 0, f"{cmd}: {res.stderr}")
             self.assertIn('resource "aws_db_instance" "zentrale"', res.stdout)
             self.assertIn('resource "aws_s3_bucket" "kern_blobs"', res.stdout)
+            self.assertIn('resource "aws_s3_bucket" "kern_subject_deks"', res.stdout)
             self.assertNotIn("aws_kms_key", res.stdout, f"{cmd} must never lift prevent_destroy on aws_kms_key or aws_kms_key_policy")
             self.assertNotIn("prevent_destroy = true", res.stdout)
-            self.assertEqual(res.stdout.count("prevent_destroy = false"), 2)
+            self.assertEqual(res.stdout.count("prevent_destroy = false"), 3)
             for addr in excluded:
                 self.assertIn(f"-exclude={addr}", res.argv, f"{cmd} did not exclude {addr}: {res.argv}")
 
@@ -407,6 +417,44 @@ class DatenbankDestroyGuard(unittest.TestCase):
         self.assertIn('module "kern_signer_pubkey"', code)
         self.assertIn('output "kern_signer"', code)
 
+        # Verify Store-2 per-subject DEK wrapping KMS key & non-WORM unversioned DEK bucket (Issue #189, MF-8, OD-5).
+        self.assertIn("aws_kms_key.kern_identity_link_dek", kms_blocks)
+        dek_key_body = kms_blocks["aws_kms_key.kern_identity_link_dek"]
+        for required in (
+            "count                    = local.has_authority_store ? 1 : 0",
+            'customer_master_key_spec = "SYMMETRIC_DEFAULT"',
+            'key_usage                = "ENCRYPT_DECRYPT"',
+            "enable_key_rotation      = true",
+            "prevent_destroy = true",
+        ):
+            self.assertIn(required, dek_key_body, f"aws_kms_key.kern_identity_link_dek missing {required}")
+        self.assertNotIn("deletion_window_in_days", dek_key_body, "OpenTofu never deletes kern_identity_link_dek")
+
+        self.assertIn("aws_kms_key_policy.kern_identity_link_dek", key_policy_blocks)
+        dek_kp_body = key_policy_blocks["aws_kms_key_policy.kern_identity_link_dek"]
+        self.assertIn("key_id = aws_kms_key.kern_identity_link_dek[0].id", dek_kp_body)
+        self.assertIn("policy = module.store2_policy[0].dek_kms_key_policy_json", dek_kp_body)
+        self.assertRegex(dek_kp_body, r"(?m)^\s*prevent_destroy\s*=\s*true\b")
+        for forbidden_ref in (
+            "aws_iam_role.kern_blobs",
+            "aws_iam_policy.kern_blobs",
+            "aws_s3_bucket.kern_blobs",
+            "aws_s3_bucket.kern_subject_deks",
+        ):
+            self.assertNotIn(forbidden_ref, dek_kp_body, f"aws_kms_key_policy.kern_identity_link_dek must not depend on {forbidden_ref}")
+
+        self.assertIn("aws_s3_bucket.kern_subject_deks", buckets)
+        deks_bucket_body = buckets["aws_s3_bucket.kern_subject_deks"]
+        self.assertIn("count         = local.has_authority_store ? 1 : 0", deks_bucket_body)
+        self.assertIn("bucket        = local.kern_deks_bucket_name", deks_bucket_body)
+        self.assertIn("prevent_destroy = true", deks_bucket_body)
+        self.assertIn("self.arn == local.kern_deks_bucket_arn", deks_bucket_body)
+        self.assertNotIn("object_lock_enabled", deks_bucket_body, "kern_subject_deks must stay non-WORM for GDPR Art. 17 shredding")
+        self.assertNotIn("aws_s3_bucket_versioning.kern_subject_deks", dict(resource_blocks("aws_s3_bucket_versioning")))
+        self.assertNotIn("aws_s3_bucket_object_lock_configuration.kern_subject_deks", lock_blocks)
+        self.assertIn("aws_s3_bucket_policy.kern_subject_deks", bucket_policies)
+        self.assertIn('output "kern_authority_store"', code)
+
     def test_core_enabled_manifest_preserves_destroy_guard_and_validates_override(self):
         # Verify the destroy guard holds identically when spec.core is declared and the generated abbau_override.tf
         # validates cleanly with the real pinned OpenTofu binary.
@@ -440,6 +488,8 @@ class DatenbankDestroyGuard(unittest.TestCase):
             "    signer:\n"
             "      kms: true\n"
             "      key: node-1\n"
+            "    authorityStore:\n"
+            "      enabled: true\n"
         )
         # Permanent + spec.core still refuses destroy.
         perm_core = self.tmp / "perm-core"
@@ -450,16 +500,21 @@ class DatenbankDestroyGuard(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0, "permanent spec.core manifest allowed destroy")
         self.assertIn("prevent_destroy", res.stderr)
 
-        # Throw-away + spec.core lifts prevent_destroy on destroy, excludes key + policy, and validates with real tofu.
+        # Throw-away + spec.core lifts prevent_destroy on destroy, excludes both KMS keys + policies, and validates with real tofu.
         throw_core = self.tmp / "throw-core"
         shutil.copytree(self.tree, throw_core)
         (throw_core / MANIFEST).write_text((self.tree / MANIFEST).read_text(encoding="utf-8") + core_block, encoding="utf-8")
         res = self.run_tg(throw_core, "plan", "-destroy", "-lock=false")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(res.stdout.count("prevent_destroy = false"), 2)
+        self.assertEqual(res.stdout.count("prevent_destroy = false"), 3)
         self.assertNotIn("aws_kms_key", res.stdout)
-        self.assertIn("-exclude=aws_kms_key.kern_signer", res.argv)
-        self.assertIn("-exclude=aws_kms_key_policy.kern_signer", res.argv)
+        for excluded_addr in (
+            "aws_kms_key.kern_signer",
+            "aws_kms_key_policy.kern_signer",
+            "aws_kms_key.kern_identity_link_dek",
+            "aws_kms_key_policy.kern_identity_link_dek",
+        ):
+            self.assertIn(f"-exclude={excluded_addr}", res.argv)
 
         toolchain = subprocess.run(
             [sys.executable, str(ROOT / "tools/toolchain/fetch.py"), "--dir"],
@@ -476,7 +531,7 @@ class DatenbankDestroyGuard(unittest.TestCase):
         self.assertEqual(val.returncode, 0, val.stdout + val.stderr)
 
         # Prove against real OpenTofu's dependency graph (local backend copy) that excluding aws_kms_key_policy.kern_signer
-        # cannot transitively retain aws_iam_role.kern_blobs, aws_iam_policy.kern_blobs, aws_s3_bucket.kern_blobs, or RDS.
+        # or aws_kms_key_policy.kern_identity_link_dek cannot transitively retain IAM roles/policies, S3 buckets, or RDS.
         graph_repo = self.tmp / "graph-core"
         shutil.copytree(throw_core, graph_repo)
         db_main = graph_repo / "infra/datenbank/main.tf"
@@ -489,18 +544,30 @@ class DatenbankDestroyGuard(unittest.TestCase):
         edges = {}
         for src, dst in re.findall(r'"([^"]+)"\s*->\s*"([^"]+)"', graph_res.stdout):
             edges.setdefault(src, set()).add(dst)
-        start = next((n for n in edges if "aws_kms_key_policy.kern_signer" in n), None)
-        self.assertIsNotNone(start, f"aws_kms_key_policy.kern_signer missing from OpenTofu graph: {sorted(edges)}")
-        seen, stack = set(), [start]
-        while stack:
-            cur = stack.pop()
-            for nxt in edges.get(cur, ()):
-                if nxt not in seen:
-                    seen.add(nxt)
-                    stack.append(nxt)
-        self.assertTrue(any("aws_kms_key.kern_signer" in n for n in seen), f"expected aws_kms_key.kern_signer in deps: {sorted(seen)}")
-        for leaked in ("aws_iam_role.kern_blobs", "aws_iam_policy.kern_blobs", "aws_s3_bucket.kern_blobs", "aws_db_instance.zentrale"):
-            self.assertFalse(any(leaked in n for n in seen), f"aws_kms_key_policy.kern_signer transitively depends on {leaked}: {sorted(seen)}")
+        for kp, expected_key in (
+            ("aws_kms_key_policy.kern_signer", "aws_kms_key.kern_signer"),
+            ("aws_kms_key_policy.kern_identity_link_dek", "aws_kms_key.kern_identity_link_dek"),
+        ):
+            start = next((n for n in edges if kp in n), None)
+            self.assertIsNotNone(start, f"{kp} missing from OpenTofu graph: {sorted(edges)}")
+            seen, stack = set(), [start]
+            while stack:
+                cur = stack.pop()
+                for nxt in edges.get(cur, ()):
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        stack.append(nxt)
+            self.assertTrue(any(expected_key in n for n in seen), f"expected {expected_key} in deps of {kp}: {sorted(seen)}")
+            for leaked in (
+                "aws_iam_role.kern_blobs",
+                "aws_iam_policy.kern_blobs",
+                "aws_s3_bucket.kern_blobs",
+                "aws_s3_bucket.kern_subject_deks",
+                "aws_s3_bucket_policy.kern_blobs",
+                "aws_s3_bucket_policy.kern_subject_deks",
+                "aws_db_instance.zentrale",
+            ):
+                self.assertFalse(any(leaked in n for n in seen), f"{kp} transitively depends on {leaked}: {sorted(seen)}")
 
 
 if __name__ == "__main__":

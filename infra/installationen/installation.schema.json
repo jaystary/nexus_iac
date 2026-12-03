@@ -1767,6 +1767,67 @@
               "x-optional": true,
               "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
             },
+            "authorityStore": {
+              "description": "Optional Store-2 Authority Store per-subject KMS DEK wrapping and WORM/non-WORM S3 prefix separation (Issue #189, MF-8, OD-5; nexus_v2#294 IdentityLinkBlob crypto-shredding vs nexus_v2#352 clear pseudonymous AccountLedger for D17 off-host replay). Day-0 (enabled: true, ready: false) provisions dedicated symmetric KMS key aws_kms_key.kern_identity_link_dek, unversioned non-WORM bucket aws_s3_bucket.kern_subject_deks, and strict least-privilege zero-wildcard IAM/bucket policies in infra/datenbank without modifying Application/kernel. Day-1 (enabled: true, ready: true) wires Layer-2 authorityStore into Application/kernel once kernelReady is true and the verified pinned nexus-kernel schema defines authorityStore.*",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled"],
+              "x-optional": true,
+              "x-wirkung": {
+                "kosten": "one symmetric AWS KMS wrapping key (~1 USD/month plus GenerateDataKey/Decrypt calls) and one unversioned KMS-encrypted S3 DEK envelope bucket",
+                "riskClass": 3,
+                "aenderbar": "mit-neuaufbau"
+              },
+              "properties": {
+                "enabled": {
+                  "description": "Provision the dedicated Store-2 per-subject DEK KMS wrapping key, unversioned DEK envelope S3 bucket, and WORM kern_blobs prefix-separation policies in infra/datenbank (Day-0 safe on standing installations).",
+                  "type": "boolean",
+                  "x-wirkung": {
+                    "kosten": "one symmetric KMS key (~1 USD/month) and one unversioned S3 bucket",
+                    "riskClass": 3,
+                    "aenderbar": "mit-neuaufbau"
+                  }
+                },
+                "ready": {
+                  "description": "Propagate Store-2 authorityStore coordinates from infra/datenbank output kern_authority_store into Layer-2 Application/kernel valuesObject (Day-1; requires enabled: true, spec.core.kernelReady: true, and a pinned nexus-kernel values.schema.json defining authorityStore.*).",
+                  "type": "boolean",
+                  "default": false,
+                  "x-optional": true,
+                  "x-wirkung": {
+                    "kosten": "none; activates Store-2 Authority Store configuration on nexus-kernel-node",
+                    "riskClass": 3,
+                    "aenderbar": "jederzeit"
+                  }
+                },
+                "ledgerPrefix": {
+                  "description": "Clean lowercase S3 key prefix (1..=4 segments, <= 96 chars; factory appended as <ledgerPrefix>/<factory>/) inside WORM kern_blobs for clear pseudonymous AccountLedger snapshots (#352, readable by off-host D17 witness). Strictly prefix-disjoint from identityLinkPrefix and never tlog-tiles or checkpoints.",
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}(/[a-z0-9][a-z0-9._-]{0,31}){0,3}$",
+                  "maxLength": 96,
+                  "default": "epoche/befugnis",
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "mit-neuaufbau"}
+                },
+                "identityLinkPrefix": {
+                  "description": "Clean lowercase S3 key prefix (1..=4 segments, <= 96 chars; factory appended as <identityLinkPrefix>/<factory>/) inside WORM kern_blobs for client-side per-subject-DEK-encrypted IdentityLinkBlob envelopes (#294, explicitly denied to off-host witness and all non-kernel principals). Strictly prefix-disjoint from ledgerPrefix and never tlog-tiles or checkpoints.",
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}(/[a-z0-9][a-z0-9._-]{0,31}){0,3}$",
+                  "maxLength": 96,
+                  "default": "identity-links",
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "mit-neuaufbau"}
+                },
+                "dekPrefix": {
+                  "description": "Clean lowercase S3 key prefix (1..=4 segments, <= 96 chars; factory appended as <dekPrefix>/<factory>/) inside unversioned non-WORM kern_subject_deks for KMS-wrapped per-subject DEK envelopes (s3:DeleteObject shreds the subject's DEK permanently under GDPR Art. 17 without touching WORM kern_blobs).",
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}(/[a-z0-9][a-z0-9._-]{0,31}){0,3}$",
+                  "maxLength": 96,
+                  "default": "subject-deks",
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "mit-neuaufbau"}
+                }
+              }
+            },
             "allowStagingSyntheticKeys": {
               "description": "Explicit non-production staging exemption for committed synthetic rule-release verification keys in spec.core.keyList (Issue #136). Default false. Strictly forbidden on spec.typ: prod (enforced across installation.schema.json, check.py, values.schema.json, and _kern_keys.tpl) and scoped exclusively to kinds: [\"rule-release\"] keys; never exempts spec.core.signer.key, gate/checkpoint/report/fact-block/statement/witness/key-authority keys, example* IDs, RFC 8032 / trivial-seed / zero public keys, or synthetic: true markers.",
               "type": "boolean",

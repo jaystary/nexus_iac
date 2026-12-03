@@ -8,15 +8,20 @@ include "root" {
 
 locals {
   # Every KMS key and key policy of the root stays with its state entry when a throw-away installation ends.
-  schluessel = ["aws_kms_key.kern_signer", "aws_kms_key_policy.kern_signer"]
+  schluessel = [
+    "aws_kms_key.kern_signer",
+    "aws_kms_key_policy.kern_signer",
+    "aws_kms_key.kern_identity_link_dek",
+    "aws_kms_key_policy.kern_identity_link_dek",
+  ]
 }
 
 dependencies {
   paths = ["../cell", "../cell-addons"]
 }
 
-# Lifts prevent_destroy of the instance and kernel blob bucket only while a throw-away installation is torn down
-# (root.hcl, abbau); any other plan that would replace or remove either stops.
+# Lifts prevent_destroy of the instance and kernel S3 buckets only while a throw-away installation is torn down
+# (root.hcl, abbau); any other plan that would replace or remove them stops.
 generate "abbau" {
   path      = "abbau_override.tf"
   if_exists = "overwrite_terragrunt"
@@ -27,6 +32,11 @@ generate "abbau" {
       }
     }
     resource "aws_s3_bucket" "kern_blobs" {
+      lifecycle {
+        prevent_destroy = ${!include.root.locals.abbau}
+      }
+    }
+    resource "aws_s3_bucket" "kern_subject_deks" {
       lifecycle {
         prevent_destroy = ${!include.root.locals.abbau}
       }

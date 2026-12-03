@@ -7382,6 +7382,219 @@ class CoreHostChartTest(unittest.TestCase):
             bad_str = eval_hmac_tf({"subjectHmacKeyVersion": "2"})
             self.assertEqual({k: bad_str[k] for k in ("ver_valid", "prev_valid", "uses_v1", "versioned")}, {"ver_valid": False, "prev_valid": False, "uses_v1": False, "versioned": []})
 
+    def test_host_chart_0157_store2_authority_store_pin_gate_and_guards(self):
+        """Host chart 0.1.57 (Issue #189, MF-8, OD-5):
+        1. Day-0 authorityStore (enabled: true, ready: false) keeps Application/kernel drift-free on pinned 0.2.16;
+        2. Pin-gated Day-1 (derived.kernelSupportsAuthorityStore: true + authorityStore.ready: true) renders exact
+           9-field Layer-2 authorityStore valuesObject and holds Application/kernel back on missing rueck outputs;
+        3. When kernelSupportsAuthorityStore: true and authorityStore is unset/disabled, all 9 fields pin to "" to
+           defeat Layer-1 enterprise.generated.yaml injection;
+        4. --skip-schema-validation template guards refuse overlapping prefixes, reused KMS keys/buckets, or wrong
+           purpose/installation, and non-KMS stand-in signer + authorityStore.ready adds AWS KMS :443 egress;
+        5. Real OpenTofu evaluation of infra/cell-addons/host.tf authorityStore locals matches check.py."""
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        dek_kms_arn = "arn:aws:kms:eu-central-1:999988887777:key/33333333-3333-3333-3333-c3d4e5f6a7b8"
+        auth_rueck = {
+            "kernAuthorityLedgerPrefix": "epoche/befugnis/werk/",
+            "kernAuthorityIdentityLinkPrefix": "identity-links/werk/",
+            "kernAuthorityDekBucket": "nordwind-999988887777-kern-deks",
+            "kernAuthorityDekEndpoint": "https://s3.eu-central-1.amazonaws.com",
+            "kernAuthorityDekRegion": "eu-central-1",
+            "kernAuthorityDekPrefix": "subject-deks/werk/",
+            "kernAuthorityDekKmsKeyArn": dek_kms_arn,
+            "kernAuthorityDekPurpose": "store2-identity-link-dek",
+            "kernAuthorityDekInstallation": "nordwind",
+        }
+        with tempfile.TemporaryDirectory(prefix="core-store2-189-") as td:
+            td_path = pathlib.Path(td)
+
+            # 1. Day-0 (enabled: true, ready: false) on current 0.2.16 pin omits authorityStore from Application/kernel.
+            day0_ov = copy.deepcopy(base_core)
+            day0_ov["spec"]["core"]["authorityStore"] = {"enabled": True, "ready": False}
+            day0_path = td_path / "day0.yaml"
+            day0_path.write_text(yaml.safe_dump(day0_ov), encoding="utf-8")
+            day0_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, day0_path))
+            day0_vals = day0_docs[("Application", "argocd", "kernel")]["spec"]["sources"][1]["helm"]["valuesObject"]
+            self.assertNotIn("authorityStore", day0_vals)
+
+            # 2. When derived.kernelSupportsAuthorityStore is true but authorityStore is omitted/disabled, pin all 9 fields to "".
+            pin_off_ov = copy.deepcopy(base_core)
+            pin_off_ov.setdefault("derived", {})["kernelSupportsAuthorityStore"] = True
+            pin_off_path = td_path / "pin-off.yaml"
+            pin_off_path.write_text(yaml.safe_dump(pin_off_ov), encoding="utf-8")
+            pin_off_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, pin_off_path))
+            pin_off_vals = pin_off_docs[("Application", "argocd", "kernel")]["spec"]["sources"][1]["helm"]["valuesObject"]
+            self.assertEqual(
+                pin_off_vals["authorityStore"],
+                {
+                    "ledgerPrefix": "",
+                    "identityLinkPrefix": "",
+                    "dekBucket": "",
+                    "dekEndpoint": "",
+                    "dekRegion": "",
+                    "dekPrefix": "",
+                    "dekKmsKeyArn": "",
+                    "dekEncryptionContextPurpose": "",
+                    "dekEncryptionContextInstallation": "",
+                },
+            )
+
+            # 3. Day-1 (derived.kernelSupportsAuthorityStore: true + authorityStore.ready: true + rueck) renders exact 9 fields.
+            day1_ov = copy.deepcopy(base_core)
+            day1_ov.setdefault("derived", {})["kernelSupportsAuthorityStore"] = True
+            day1_ov.setdefault("rueck", {}).update(auth_rueck)
+            day1_ov["spec"]["core"]["authorityStore"] = {"enabled": True, "ready": True}
+            day1_path = td_path / "day1.yaml"
+            day1_path.write_text(yaml.safe_dump(day1_ov), encoding="utf-8")
+            day1_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, day1_path))
+            day1_vals = day1_docs[("Application", "argocd", "kernel")]["spec"]["sources"][1]["helm"]["valuesObject"]
+            self.assertEqual(
+                day1_vals["authorityStore"],
+                {
+                    "ledgerPrefix": "epoche/befugnis/werk/",
+                    "identityLinkPrefix": "identity-links/werk/",
+                    "dekBucket": "nordwind-999988887777-kern-deks",
+                    "dekEndpoint": "https://s3.eu-central-1.amazonaws.com",
+                    "dekRegion": "eu-central-1",
+                    "dekPrefix": "subject-deks/werk/",
+                    "dekKmsKeyArn": dek_kms_arn,
+                    "dekEncryptionContextPurpose": "store2-identity-link-dek",
+                    "dekEncryptionContextInstallation": "nordwind",
+                },
+            )
+
+            # Missing rueck.kernAuthorityDekKmsKeyArn holds Application/kernel back cleanly via <<rueck:kernAuthorityStore>>.
+            missing_rueck_ov = copy.deepcopy(day1_ov)
+            missing_rueck_ov["rueck"].pop("kernAuthorityDekKmsKeyArn")
+            missing_path = td_path / "missing-rueck.yaml"
+            missing_path.write_text(yaml.safe_dump(missing_rueck_ov), encoding="utf-8")
+            missing_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, missing_path))
+            self.assertNotIn(("Application", "argocd", "kernel"), missing_docs)
+
+            # Non-KMS stand-in signer + authorityStore.ready: true appends AWS KMS TCP 443 egress to egress.keyService.
+            standin_ov = copy.deepcopy(day1_ov)
+            standin_ov["spec"]["core"]["signer"] = {"endpoint": "signer.invalid:8443", "key": "node-1"}
+            standin_ov["spec"]["core"]["keyList"] = {
+                "digest": "sha256:" + hashlib.sha256(
+                    json.dumps(
+                        {"keys": [{"id": "node-1", "scheme": "ed25519", "public": "22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add", "kinds": ["gate", "checkpoint", "report"], "from": "2026-01-01T00:00:00Z"}]},
+                        sort_keys=True, separators=(",", ":"),
+                    ).encode("utf-8")
+                ).hexdigest(),
+                "list": {"keys": [{"id": "node-1", "scheme": "ed25519", "public": "22d10810db610559ff9bb65c36c44244832d024d996ed2fc1a11e34a68618add", "kinds": ["gate", "checkpoint", "report"], "from": "2026-01-01T00:00:00Z"}]},
+            }
+            standin_path = td_path / "standin.yaml"
+            standin_path.write_text(yaml.safe_dump(standin_ov), encoding="utf-8")
+            standin_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, standin_path))
+            ks_egress = standin_docs[("Application", "argocd", "kernel")]["spec"]["sources"][1]["helm"]["valuesObject"]["egress"]["keyService"]
+            self.assertTrue(any(p.get("port") == 443 for r in ks_egress for p in r.get("ports", [])), ks_egress)
+
+            # 4. Negative template guards (verified under --skip-schema-validation as defense in depth).
+            ebs_key_id = yaml.safe_load(HOST_VALUES.read_text(encoding="utf-8"))["rueck"]["ebsSchluessel"]
+            neg_cases = [
+                ("ready-without-pin", lambda ov: ov["derived"].__setitem__("kernelSupportsAuthorityStore", False), "derived.kernelSupportsAuthorityStore is not true"),
+                ("ready-without-enabled", lambda ov: ov["spec"]["core"]["authorityStore"].__setitem__("enabled", False), "requires spec.core.authorityStore.enabled: true"),
+                ("overlapping-prefixes", lambda ov: ov["spec"]["core"]["authorityStore"].__setitem__("identityLinkPrefix", "epoche/befugnis/sub"), "strictly prefix-disjoint"),
+                ("reserved-root", lambda ov: ov["spec"]["core"]["authorityStore"].__setitem__("ledgerPrefix", "tlog-tiles/x"), "reserved kern_blobs root"),
+                ("reuse-signer-kms", lambda ov: ov["rueck"].__setitem__("kernAuthorityDekKmsKeyArn", ov["rueck"]["kernSignerServiceKey"]), "distinct from rueck.kernSignerServiceKey"),
+                ("reuse-ebs-kms", lambda ov: ov["rueck"].__setitem__("kernAuthorityDekKmsKeyArn", f"arn:aws:kms:eu-central-1:999988887777:key/{ebs_key_id}"), "distinct from the installation EBS KMS key"),
+                ("reuse-blobs-bucket", lambda ov: ov["rueck"].__setitem__("kernAuthorityDekBucket", ov["rueck"]["kernBlobsBucket"]), "distinct from rueck.kernBlobsBucket"),
+                ("wrong-purpose", lambda ov: ov["rueck"].__setitem__("kernAuthorityDekPurpose", "other"), "store2-identity-link-dek"),
+                ("wrong-installation", lambda ov: ov["rueck"].__setitem__("kernAuthorityDekInstallation", "harbor"), "must equal installation name"),
+                ("prefix-mismatch", lambda ov: ov["rueck"].__setitem__("kernAuthorityLedgerPrefix", "wrong/werk/"), "rueck.kernAuthorityLedgerPrefix"),
+            ]
+            for label, mut, want_err in neg_cases:
+                with self.subTest(store2_neg=label):
+                    ov = copy.deepcopy(day1_ov)
+                    mut(ov)
+                    bf = td_path / f"bad-store2-{label}.yaml"
+                    bf.write_text(yaml.safe_dump(ov), encoding="utf-8")
+                    proc = subprocess.run(
+                        [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(proc.returncode, 0, label)
+                    self.assertIn(want_err, proc.stdout + proc.stderr, label)
+
+            # 5. Real OpenTofu evaluation of infra/cell-addons/host.tf Store-2 locals.
+            host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
+            m = re.search(
+                r"(  # Store-2 Authority Store contract pin-gate.*?  authority_store_prefixes_valid = !local\.authority_store_declared \|\| \(.*?\n  \))",
+                host_tf,
+                re.S,
+            )
+            self.assertIsNotNone(m, "missing Store-2 authorityStore locals in infra/cell-addons/host.tf")
+            hcl_dir = td_path / "host-store2-hcl"
+            hcl_dir.mkdir()
+            (hcl_dir / "main.tf").write_text(
+                'variable "spec_yaml" { type = string }\n'
+                'variable "schema_json" { type = string }\n'
+                "locals {\n"
+                "  spec                   = yamldecode(var.spec_yaml)\n"
+                "  has_core               = try(local.spec.core, null) != null\n"
+                "  kernel_schema_pin_valid = true\n"
+                "  kernel_contract_schema = jsondecode(var.schema_json)\n"
+                f"{m.group(1)}\n"
+                "}\n"
+                'output "res" {\n'
+                "  value = {\n"
+                "    consistent     = local.kernel_authority_store_contract_consistent\n"
+                "    supported      = local.kernel_supports_authority_store\n"
+                "    shape_valid    = local.authority_store_shape_valid\n"
+                "    has_store      = local.has_authority_store\n"
+                "    ready          = local.authority_store_ready\n"
+                "    prefixes_valid = local.authority_store_prefixes_valid\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            tofu_bin = shutil.which("tofu") or str(pathlib.Path(
+                subprocess.check_output([sys.executable, str(ROOT / "tools/toolchain/fetch.py"), "--dir"], text=True).strip()
+            ) / "bin" / "tofu")
+            tf_env = {**os.environ, "TF_IN_AUTOMATION": "1", "TF_CLI_ARGS": ""}
+            tf_env.pop("TF_WORKSPACE", None)
+            tf_env.pop("TF_DATA_DIR", None)
+            subprocess.run([tofu_bin, "init", "-input=false", "-no-color"], cwd=hcl_dir, env=tf_env, check=True, capture_output=True)
+
+            def eval_host_tf(core_dict, schema_dict):
+                subprocess.run(
+                    [tofu_bin, "apply", "-auto-approve", "-input=false", "-no-color",
+                     f"-var=spec_yaml={yaml.safe_dump({'core': core_dict})}",
+                     f"-var=schema_json={json.dumps(schema_dict)}"],
+                    cwd=hcl_dir, env=tf_env, check=True, capture_output=True,
+                )
+                return json.loads(subprocess.check_output([tofu_bin, "output", "-json", "res"], cwd=hcl_dir, env=tf_env, text=True))
+
+            cur_schema = json.loads((ROOT / "infra/host/chart/ci/kernel-contract/values.schema.json").read_text(encoding="utf-8"))
+            r_cur = eval_host_tf({"authorityStore": {"enabled": True}}, cur_schema)
+            self.assertEqual(r_cur, {"consistent": True, "supported": False, "shape_valid": True, "has_store": True, "ready": False, "prefixes_valid": True})
+
+            part_schema = copy.deepcopy(cur_schema)
+            part_schema["properties"]["authorityStore"] = {"type": "object", "properties": {"ledgerPrefix": {"type": "string"}}}
+            r_part = eval_host_tf({"authorityStore": {"enabled": True}}, part_schema)
+            self.assertEqual((r_part["consistent"], r_part["supported"]), (False, False))
+
+            full_schema = copy.deepcopy(cur_schema)
+            full_schema["properties"]["authorityStore"] = {
+                "type": "object",
+                "properties": {k: {"type": "string"} for k in (
+                    "ledgerPrefix", "identityLinkPrefix", "dekBucket", "dekEndpoint", "dekRegion",
+                    "dekPrefix", "dekKmsKeyArn", "dekEncryptionContextPurpose", "dekEncryptionContextInstallation",
+                )},
+            }
+            r_full = eval_host_tf({"authorityStore": {"enabled": True, "ready": True}}, full_schema)
+            self.assertEqual(r_full, {"consistent": True, "supported": True, "shape_valid": True, "has_store": True, "ready": True, "prefixes_valid": True})
+
+            # Extra 10th unpinned field under authorityStore.properties fails closed in host.tf too!
+            extra_schema = copy.deepcopy(full_schema)
+            extra_schema["properties"]["authorityStore"]["properties"]["unpinnedExtraField"] = {"type": "string"}
+            r_extra = eval_host_tf({"authorityStore": {"enabled": True, "ready": True}}, extra_schema)
+            self.assertEqual((r_extra["consistent"], r_extra["supported"]), (False, False))
+
+            r_overlap = eval_host_tf({"authorityStore": {"enabled": True, "ledgerPrefix": "a/b", "identityLinkPrefix": "a/b/c"}}, full_schema)
+            self.assertFalse(r_overlap["prefixes_valid"])
+
 
 if __name__ == "__main__":
     unittest.main()

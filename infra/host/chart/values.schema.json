@@ -1146,6 +1146,30 @@
             "blobRetention": {
               "type": "boolean"
             },
+            "authorityStore": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled"],
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "ready": {"type": "boolean"},
+                "ledgerPrefix": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}(/[a-z0-9][a-z0-9._-]{0,31}){0,3}$",
+                  "maxLength": 96
+                },
+                "identityLinkPrefix": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}(/[a-z0-9][a-z0-9._-]{0,31}){0,3}$",
+                  "maxLength": 96
+                },
+                "dekPrefix": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}(/[a-z0-9][a-z0-9._-]{0,31}){0,3}$",
+                  "maxLength": 96
+                }
+              }
+            },
             "allowStagingSyntheticKeys": {
               "type": "boolean"
             },
@@ -1726,6 +1750,10 @@
           "description": "Optional flag computed by infra/cell-addons/host.tf when the SHA-256-verified pinned nexus-kernel values.schema.json defines forge.oidc.{clientId,scope,tokenEndpoint}; gates opt-in spec.core.forge.oidc fail-closed (D-10, Issue #188).",
           "type": "boolean"
         },
+        "kernelSupportsAuthorityStore": {
+          "description": "Optional flag computed by infra/cell-addons/host.tf when the SHA-256-verified pinned nexus-kernel values.schema.json defines all 9 Store-2 authorityStore.* fields; gates opt-in spec.core.authorityStore.ready: true fail-closed (MF-8, OD-5, Issue #189).",
+          "type": "boolean"
+        },
         "forgejoSupportsOidcBearer": {
           "description": "Optional flag computed by infra/cell-addons/host.tf when infra/zentrale/values.yaml pins Forgejo >= 17.0.1 and declares forgejoOidcBearerSupported: true; gates opt-in spec.core.forge.oidc fail-closed so standing Forgejo 15.0.11 installations never drop core/forge-token prematurely (D-10, Issue #188).",
           "type": "boolean"
@@ -1815,6 +1843,42 @@
           "description": "Automatic SHA-256 content digest computed by infra/cell-addons/host.tf over the staged schemaConfigMap/<schemaFile> and all sorted keys of catalogConfigMap (or single legacy catalogFile when set) when rds.ready is true; hashed into fabrik.example.org/migration-revision so in-place bundle upgrades trigger wave-1 schema-migrate and wave-2 sync-bundles (Issue #174).",
           "type": "string",
           "pattern": "^(sha256:[0-9a-f]{64}|<<rueck:enterpriseBundleDigest>>)$"
+        },
+        "kernAuthorityLedgerPrefix": {
+          "description": "Store-2 clear pseudonymous AccountLedger S3 key prefix (<ledgerPrefix>/<factory>/) in kern_blobs from infra/datenbank output kern_authority_store (Issue #189).",
+          "type": "string"
+        },
+        "kernAuthorityIdentityLinkPrefix": {
+          "description": "Store-2 crypto-shreddable IdentityLinkBlob S3 key prefix (<identityLinkPrefix>/<factory>/) in kern_blobs from infra/datenbank output kern_authority_store (Issue #189).",
+          "type": "string"
+        },
+        "kernAuthorityDekBucket": {
+          "description": "Dedicated non-WORM unversioned S3 bucket holding KMS-wrapped per-subject DEKs from infra/datenbank output kern_authority_store (Issue #189).",
+          "type": "string"
+        },
+        "kernAuthorityDekEndpoint": {
+          "description": "HTTPS S3 endpoint for kern_subject_deks from infra/datenbank output kern_authority_store (Issue #189).",
+          "type": "string"
+        },
+        "kernAuthorityDekRegion": {
+          "description": "AWS region for kern_subject_deks and kern_identity_link_dek from infra/datenbank output kern_authority_store (Issue #189).",
+          "type": "string"
+        },
+        "kernAuthorityDekPrefix": {
+          "description": "Factory-scoped per-subject DEK S3 key prefix (<dekPrefix>/<factory>/) in kern_subject_deks from infra/datenbank output kern_authority_store (Issue #189).",
+          "type": "string"
+        },
+        "kernAuthorityDekKmsKeyArn": {
+          "description": "Dedicated symmetric AWS KMS wrapping key ARN (aws_kms_key.kern_identity_link_dek) from infra/datenbank output kern_authority_store (Issue #189).",
+          "type": "string"
+        },
+        "kernAuthorityDekPurpose": {
+          "description": "Mandatory KMS EncryptionContext nexus:purpose value (store2-identity-link-dek) from infra/datenbank output kern_authority_store (Issue #189).",
+          "type": "string"
+        },
+        "kernAuthorityDekInstallation": {
+          "description": "Mandatory KMS EncryptionContext nexus:installation value from infra/datenbank output kern_authority_store (Issue #189).",
+          "type": "string"
         }
       }
     }
