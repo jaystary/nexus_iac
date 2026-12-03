@@ -21,7 +21,7 @@ Hard isolation between tenants or environments is a second installation.
 | [`docs/SPEC.md`](docs/SPEC.md) | Normative infrastructure specification (architecture, inputs, live proof, open points) |
 | [`docs/testing.md`](docs/testing.md) | Offline `make pre-ci` suite, CI container proofs, and live AWS probe contract |
 | [`docs/probe-runs.md`](docs/probe-runs.md) | Record of live AWS probe bring-ups, checks, and teardowns |
-| [`tools/ausrollen/ausserhalb-iac.md`](tools/ausrollen/ausserhalb-iac.md) | Ordered manual runbook for rollout, Pass 3 adapter enablement, drills, and teardown |
+| [`tools/ausrollen/ausserhalb-iac.md`](tools/ausrollen/ausserhalb-iac.md) | Ordered manual runbook for rollout, Pass 3 adapter enablement, non-prod cell reset, drills, and teardown |
 | [`docs/verified.md`](docs/verified.md) / [`docs/origin.md`](docs/origin.md) | Checked primary-source technical facts and starting-material provenance |
 
 ## Status
@@ -53,7 +53,7 @@ Hard isolation between tenants or environments is a second installation.
 
 ## Rollout and Teardown
 
-Every manual step lives in one runbook: [`tools/ausrollen/ausserhalb-iac.md`](tools/ausrollen/ausserhalb-iac.md). Its table **Order of an installation** takes an empty account to a ready installation ([`docs/SPEC.md` section 3](docs/SPEC.md#3-target-picture)) in ordered steps (`infra/cell` -> `make spiegel` -> Pass 1 base units and Zentrale -> Pass 2 workspace layer and optional kernel -> Streams, plus optional Day-2/Pass 3 5-step `schema-pg-rds` adapter enablement with `charts/adapter` as sole namespace writer, runbook `B3.10`), each with its exact command and verification check. Its table **Teardown of an installation** takes a disposable installation back down to an empty inventory. Everything else is declared in `infra/` and applied by `make ausrollen`.
+Every manual step lives in one runbook: [`tools/ausrollen/ausserhalb-iac.md`](tools/ausrollen/ausserhalb-iac.md). Its table **Order of an installation** takes an empty account to a ready installation ([`docs/SPEC.md` section 3](docs/SPEC.md#3-target-picture)) in ordered steps (`infra/cell` -> `make spiegel` -> Pass 1 base units and Zentrale -> Pass 2 workspace layer and optional kernel -> Streams, plus optional Day-2/Pass 3 5-step `schema-pg-rds` adapter enablement with `charts/adapter` as sole namespace writer, runbook `B3.10`), each with its exact command and verification check. Its table **Teardown of an installation** takes a disposable installation back down to an empty inventory, and **Resetting a non-prod installation** ([`tools/ausrollen/README.md`](tools/ausrollen/README.md#resetting-a-non-prod-installation-reset_nonprod_cellpy)) resets `kern` and `enterprise` cleanly to the next monotonic generation (`gen-NNNN`) on synthetic `bau`/`exp` installations without touching Forgejo, Keycloak, or workspaces. Everything else is declared in `infra/` and applied by `make ausrollen`.
 
 | Command | What it does |
 |---|---|

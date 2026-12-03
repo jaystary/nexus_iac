@@ -1880,6 +1880,19 @@ def _patch_argo_app_sync(kubectl: KubectlRunner, app_name: str, automated: dict[
     return True
 
 
+def _patch_argo_appset_sync(kubectl: KubectlRunner, appset_name: str, automated: dict[str, Any] | None) -> bool:
+    payload = json.dumps({"spec": {"template": {"spec": {"syncPolicy": {"automated": automated}}}}})
+    proc = kubectl.run(
+        ["-n", "argocd", "patch", "applicationset.argoproj.io", appset_name, "--type=merge", "-p", payload],
+        check=False,
+    )
+    if proc.returncode != 0:
+        if "NotFound" in (proc.stderr + proc.stdout):
+            return False
+        raise ResetExecutionError(f"failed to patch ApplicationSet/argocd/{appset_name}: {proc.stderr.strip()}")
+    return True
+
+
 def quiesce_kernel_scopes_via_api(
     *,
     kernel_api_url: str,
@@ -1962,14 +1975,23 @@ def execute_quiesce_step(
     )
     candidate_apps = ["host", "installation"] + child_apps
     paused_apps: list[str] = []
+    paused_appsets: list[str] = []
+    seen_appsets: set[str] = set()
     app_set_managed: list[str] = []
     for app in candidate_apps:
         app_obj = kubectl.get_json(["-n", "argocd", "get", "application.argoproj.io", app], allow_not_found=True)
         if app_obj is None:
             continue
         owners = (app_obj.get("metadata") or {}).get("ownerReferences") or []
-        if any(isinstance(o, dict) and o.get("kind") == "ApplicationSet" for o in owners):
-            app_set_managed.append(app)
+        for o in owners:
+            if isinstance(o, dict) and o.get("kind") == "ApplicationSet":
+                if app not in app_set_managed:
+                    app_set_managed.append(app)
+                as_name = o.get("name")
+                if isinstance(as_name, str) and as_name and as_name not in seen_appsets:
+                    seen_appsets.add(as_name)
+                    if _patch_argo_appset_sync(kubectl, as_name, None):
+                        paused_appsets.append(as_name)
         if _patch_argo_app_sync(kubectl, app, None):
             paused_apps.append(app)
 
@@ -2002,20 +2024,23 @@ def execute_quiesce_step(
                 scaled.append(f"{ns}/{dname}")
                 wait_selectors.append((ns, _deployment_wait_selector(item, f"app.kubernetes.io/name={dname}")))
 
-    ctrl_deps = kubectl.get_json(
-        ["-n", manifest.controller_namespace, "get", "deployments.apps", "-l", "app.kubernetes.io/name=workspace-controller"],
-        allow_not_found=True,
-    )
-    for item in (ctrl_deps or {}).get("items") or []:
-        if not isinstance(item, dict):
-            continue
-        dname = (item.get("metadata") or {}).get("name")
-        if isinstance(dname, str) and dname:
-            kubectl.run(["-n", manifest.controller_namespace, "scale", "deployment.apps", dname, "--replicas=0"])
-            scaled.append(f"{manifest.controller_namespace}/{dname}")
-            wait_selectors.append(
-                (manifest.controller_namespace, _deployment_wait_selector(item, "app.kubernetes.io/name=workspace-controller"))
-            )
+    seen_ctrl: set[str] = set()
+    for ctrl_sel in ("app.kubernetes.io/name=workspace-controller", "app.kubernetes.io/component=workspace-controller"):
+        ctrl_deps = kubectl.get_json(
+            ["-n", manifest.controller_namespace, "get", "deployments.apps", "-l", ctrl_sel],
+            allow_not_found=True,
+        )
+        for item in (ctrl_deps or {}).get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            dname = (item.get("metadata") or {}).get("name")
+            if isinstance(dname, str) and dname and dname not in seen_ctrl:
+                seen_ctrl.add(dname)
+                kubectl.run(["-n", manifest.controller_namespace, "scale", "deployment.apps", dname, "--replicas=0"])
+                scaled.append(f"{manifest.controller_namespace}/{dname}")
+                wait_selectors.append(
+                    (manifest.controller_namespace, _deployment_wait_selector(item, ctrl_sel))
+                )
 
     seen_waits: set[tuple[str, str]] = set()
     for ns, selector in wait_selectors:
@@ -2023,7 +2048,17 @@ def execute_quiesce_step(
             continue
         seen_waits.add((ns, selector))
         proc = kubectl.run(
-            ["-n", ns, "wait", "--for=delete", "pod", "-l", selector, "--timeout=180s"],
+            [
+                "-n",
+                ns,
+                "wait",
+                "--for=delete",
+                "pod",
+                "-l",
+                selector,
+                "--field-selector=status.phase!=Succeeded,status.phase!=Failed",
+                "--timeout=180s",
+            ],
             check=False,
         )
         if proc.returncode != 0 and "no matching resources found" not in (proc.stderr + proc.stdout).lower():
@@ -2032,6 +2067,7 @@ def execute_quiesce_step(
     return {
         "scopeQuiesce": scope_quiesce,
         "pausedApplications": paused_apps,
+        "pausedApplicationSets": paused_appsets,
         "applicationSetManagedApps": app_set_managed,
         "scaledToZero": scaled,
     }
@@ -2348,7 +2384,7 @@ def _wait_for_kernel_input_next_generation(
 def _wait_for_deployment_ready(
     kubectl: KubectlRunner,
     namespace: str,
-    label_selector: str,
+    label_selector: str | tuple[str, ...],
     *,
     timeout_s: float = 600.0,
     poll_interval_s: float = 3.0,
@@ -2356,10 +2392,16 @@ def _wait_for_deployment_ready(
     clock_fn: Callable[[], float] = time.monotonic,
 ) -> list[str]:
     """Wait until >= 1 matching Deployment exists with spec.replicas >= 1 and full readyReplicas convergence."""
+    selectors = (label_selector,) if isinstance(label_selector, str) else label_selector
     deadline = clock_fn() + timeout_s
     while True:
-        deps = kubectl.get_json(["-n", namespace, "get", "deployments.apps", "-l", label_selector], allow_not_found=True)
-        items = [d for d in ((deps or {}).get("items") or []) if isinstance(d, dict)]
+        items: list[dict[str, Any]] = []
+        for sel in selectors:
+            deps = kubectl.get_json(["-n", namespace, "get", "deployments.apps", "-l", sel], allow_not_found=True)
+            found = [d for d in ((deps or {}).get("items") or []) if isinstance(d, dict)]
+            if found:
+                items = found
+                break
         if items:
             ready_names: list[str] = []
             all_ready = True
@@ -2382,7 +2424,7 @@ def _wait_for_deployment_ready(
                 return ready_names
         if clock_fn() >= deadline:
             raise ResetExecutionError(
-                f"timed out after {int(timeout_s)}s waiting for Deployments ({namespace} -l {label_selector}) "
+                f"timed out after {int(timeout_s)}s waiting for Deployments ({namespace} -l {' | '.join(selectors)}) "
                 "to scale >= 1 replica and report full readyReplicas"
             )
         sleep_fn(poll_interval_s)
@@ -2513,7 +2555,7 @@ def execute_reconcile_step(
     ready_controller = _wait_for_deployment_ready(
         kubectl,
         manifest.controller_namespace,
-        "app.kubernetes.io/name=workspace-controller",
+        ("app.kubernetes.io/name=workspace-controller", "app.kubernetes.io/component=workspace-controller"),
         timeout_s=300.0,
         poll_interval_s=poll_interval_s,
         sleep_fn=sleep_fn,
@@ -2578,7 +2620,7 @@ def execute_reconcile_step(
         ready_adapter = _wait_for_deployment_ready(
             kubectl,
             ent_ns,
-            "app.kubernetes.io/name=binding-adapter",
+            ("app.kubernetes.io/name=binding-adapter", "app.kubernetes.io/component=binding-adapter"),
             timeout_s=300.0,
             poll_interval_s=poll_interval_s,
             sleep_fn=sleep_fn,
@@ -2644,6 +2686,20 @@ def _extract_keycloak_ca(kubectl: KubectlRunner, target_path: pathlib.Path) -> p
     return target_path
 
 
+def _aws_cli_env_without_loopback_proxy() -> dict[str, str]:
+    """Strip loopback-only HTTP(S) proxy env vars (e.g. keycloak_proxy.py) when calling AWS APIs."""
+    env = dict(os.environ)
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        raw = env.get(key)
+        if not raw:
+            continue
+        parsed = urllib.parse.urlparse(raw if "://" in raw else f"http://{raw}")
+        host = (parsed.hostname or "").lower()
+        if host in ("127.0.0.1", "localhost", "::1"):
+            env.pop(key, None)
+    return env
+
+
 def _resolve_rds_metadata(
     manifest: ManifestSummary,
     *,
@@ -2671,6 +2727,7 @@ def _resolve_rds_metadata(
             capture_output=True,
             text=True,
             check=False,
+            env=_aws_cli_env_without_loopback_proxy(),
         )
     except OSError as exc:
         raise ResetExecutionError(f"failed to invoke aws CLI to resolve RDS metadata: {exc}") from exc

@@ -950,6 +950,173 @@ class ResetNonprodCellTests(unittest.TestCase):
         with self.assertRaises(rnc.ResetGuardError):
             rnc.quiesce_kernel_scopes_via_api(kernel_api_url="https://127.0.0.1:8443", factory="harbor", ca_file=ca_file)
 
+    def test_live_aws_reset_edge_cases_appset_pause_component_labels_completed_pods_and_proxy(self):
+        """Regression tests for first live AWS execution findings:
+        1. ApplicationSets owning child Applications are paused before their children so selfHeal cannot undo scale-down.
+        2. Deployments labelled with app.kubernetes.io/component= (not app.kubernetes.io/name=) are scaled in prepare and awaited in reconcile.
+        3. Pod termination waits exclude historical Succeeded/Failed (Completed) pods via --field-selector.
+        4. _resolve_rds_metadata strips loopback keycloak_proxy.py HTTPS_PROXY while keeping non-loopback proxies intact.
+        """
+        doc = make_nonprod_doc(generation="gen-0002", with_enterprise=True)
+        doc["spec"]["identity"]["streams"] = ["alpha", "beta"]
+        manifest = rnc.verify_manifest_triple_gate(doc)
+
+        patch_events: list[str] = []
+        wait_cmds: list[list[str]] = []
+        scaled_targets: list[str] = []
+
+        def fake_quiesce_exec(cmd, **kwargs):
+            joined = " ".join(cmd)
+            if "get application.argoproj.io " in joined:
+                app = cmd[cmd.index("application.argoproj.io") + 1]
+                owners = []
+                if app == "adapter-store":
+                    owners = [{"kind": "ApplicationSet", "name": "workspace-adapters"}]
+                elif app in ("stream-alpha", "stream-beta"):
+                    owners = [{"kind": "ApplicationSet", "name": "workspace-streams"}]
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout=json.dumps({"metadata": {"name": app, "ownerReferences": owners}}), stderr=""
+                )
+            if "patch applicationset.argoproj.io " in joined:
+                as_name = cmd[cmd.index("applicationset.argoproj.io") + 1]
+                patch_events.append(f"appset:{as_name}")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if "patch application.argoproj.io " in joined:
+                app = cmd[cmd.index("application.argoproj.io") + 1]
+                patch_events.append(f"app:{app}")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if "get deployments.apps" in joined:
+                ns = cmd[cmd.index("-n") + 1]
+                # Simulate live workspace-controller using app.kubernetes.io/component= rather than app.kubernetes.io/name=.
+                if ns == manifest.controller_namespace:
+                    if "app.kubernetes.io/name=workspace-controller" in joined:
+                        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"items": []}), stderr="")
+                    if "app.kubernetes.io/component=workspace-controller" in joined:
+                        return subprocess.CompletedProcess(
+                            cmd,
+                            0,
+                            stdout=json.dumps(
+                                {
+                                    "items": [
+                                        {
+                                            "metadata": {"name": "workspace-controller"},
+                                            "spec": {"selector": {"matchLabels": {"app.kubernetes.io/component": "workspace-controller"}}},
+                                        }
+                                    ]
+                                }
+                            ),
+                            stderr="",
+                        )
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=json.dumps(
+                        {"items": [{"metadata": {"name": f"{ns}-dep"}, "spec": {"selector": {"matchLabels": {"app": ns}}}}]}
+                    ),
+                    stderr="",
+                )
+            if "scale deployment.apps" in joined:
+                ns = cmd[cmd.index("-n") + 1]
+                dname = cmd[cmd.index("deployment.apps") + 1]
+                scaled_targets.append(f"{ns}/{dname}")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            if " wait --for=delete pod " in joined:
+                wait_cmds.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        res = rnc.execute_quiesce_step(rnc.KubectlRunner(context="harbor", exec_fn=fake_quiesce_exec), manifest)
+        # ApplicationSet paused once and strictly BEFORE any child Application owned by it.
+        self.assertEqual(res["pausedApplicationSets"], ["workspace-adapters", "workspace-streams"])
+        self.assertLess(patch_events.index("appset:workspace-adapters"), patch_events.index("app:adapter-store"))
+        self.assertLess(patch_events.index("appset:workspace-streams"), patch_events.index("app:stream-alpha"))
+        self.assertEqual(patch_events.count("appset:workspace-streams"), 1)
+        # Controller discovered via app.kubernetes.io/component= fallback and scaled to 0.
+        self.assertIn(f"{manifest.controller_namespace}/workspace-controller", scaled_targets)
+        # Every pod termination wait skips historical Completed/Failed pods.
+        self.assertTrue(wait_cmds)
+        for wc in wait_cmds:
+            self.assertIn("--field-selector=status.phase!=Succeeded,status.phase!=Failed", wc)
+
+        # _wait_for_deployment_ready supports fallback tuple of selectors (e.g. app.kubernetes.io/component=).
+        seen_selectors: list[str] = []
+
+        def fake_dep_exec(cmd, **kwargs):
+            sel = cmd[cmd.index("-l") + 1]
+            seen_selectors.append(sel)
+            if sel == "app.kubernetes.io/name=binding-adapter":
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({"items": []}), stderr="")
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps(
+                    {
+                        "items": [
+                            {
+                                "metadata": {"name": "binding-adapter", "generation": 2},
+                                "spec": {"replicas": 2},
+                                "status": {
+                                    "observedGeneration": 2,
+                                    "updatedReplicas": 2,
+                                    "availableReplicas": 2,
+                                    "readyReplicas": 2,
+                                },
+                            }
+                        ]
+                    }
+                ),
+                stderr="",
+            )
+
+        ready = rnc._wait_for_deployment_ready(
+            rnc.KubectlRunner(context="harbor", exec_fn=fake_dep_exec),
+            "adapter-store",
+            ("app.kubernetes.io/name=binding-adapter", "app.kubernetes.io/component=binding-adapter"),
+            poll_interval_s=0.0,
+            sleep_fn=lambda _: None,
+        )
+        self.assertEqual(ready, ["adapter-store/binding-adapter"])
+        self.assertEqual(
+            seen_selectors,
+            ["app.kubernetes.io/name=binding-adapter", "app.kubernetes.io/component=binding-adapter"],
+        )
+
+        # _resolve_rds_metadata strips loopback keycloak_proxy.py proxy vars but preserves external proxies.
+        captured_envs: list[dict[str, str]] = []
+
+        def fake_aws_exec(cmd, **kwargs):
+            captured_envs.append(dict(kwargs.get("env") or {}))
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps(
+                    {
+                        "DBInstances": [
+                            {
+                                "Endpoint": {"Address": SAMPLE_RDS_HOST},
+                                "MasterUserSecret": {"SecretArn": SAMPLE_MASTER_ARN},
+                            }
+                        ]
+                    }
+                ),
+                stderr="",
+            )
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "HTTPS_PROXY": "http://127.0.0.1:49161",
+                "http_proxy": "http://localhost:49161",
+                "ALL_PROXY": "http://proxy.corp.example:8080",
+            },
+            clear=False,
+        ):
+            host, arn = rnc._resolve_rds_metadata(manifest, rds_host=None, master_secret_arn=None, exec_fn=fake_aws_exec)
+        self.assertEqual((host, arn), (SAMPLE_RDS_HOST, SAMPLE_MASTER_ARN))
+        self.assertNotIn("HTTPS_PROXY", captured_envs[0])
+        self.assertNotIn("http_proxy", captured_envs[0])
+        self.assertEqual(captured_envs[0].get("ALL_PROXY"), "http://proxy.corp.example:8080")
+
     def test_cli_dry_run_default_prod_refusal_and_clean_error_exit(self):
         """End-to-end CLI tests: dry-run default, prod refused (exit 2), execute requires confirm/context/pin/two-phase, clean errors."""
         gen_schema = {"type": "string", "pattern": "^$|^gen-[0-9]{4}$", "not": {"const": "gen-0000"}}

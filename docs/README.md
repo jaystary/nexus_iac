@@ -5,7 +5,7 @@ Central navigation hub for specifications, verification contracts, live proof lo
 ## Quick Start by Role
 
 - **Contributing code, charts, or manifests:** read [`../AGENTS.md`](../AGENTS.md) -> [`SPEC.md`](SPEC.md) -> [`testing.md`](testing.md).
-- **Rolling out, rotating, or tearing down an installation:** read [`../README.md`](../README.md) -> [`../tools/ausrollen/ausserhalb-iac.md`](../tools/ausrollen/ausserhalb-iac.md) -> [`probe-runs.md`](probe-runs.md).
+- **Rolling out, resetting (non-prod), rotating, or tearing down an installation:** read [`../README.md`](../README.md) -> [`../tools/ausrollen/ausserhalb-iac.md`](../tools/ausrollen/ausserhalb-iac.md) -> [`../tools/ausrollen/README.md`](../tools/ausrollen/README.md#resetting-a-non-prod-installation-reset_nonprod_cellpy) -> [`probe-runs.md`](probe-runs.md).
 - **Auditing primary sources and provenance:** read [`verified.md`](verified.md) -> [`origin.md`](origin.md) -> [`gap.md`](gap.md).
 
 ## Core Repository Documents
