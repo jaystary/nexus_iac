@@ -1,6 +1,7 @@
 {
   "repo": "nexus-workspaces",
   "commit": "08fe31d47bc970c08390bc8f94152ab61f85a933",
+  "controllerKeyAuthority": false,
   "path": "charts/boundary",
   "files": {
     "Chart.yaml.pinned": "a02a4b5a53d1923b7ffe6c9a658669e468739886b17d29990e9ae5d17da58a21",

@@ -72,8 +72,17 @@ SYNTHETIC_KEY_ID_RE = re.compile(
     r"dev[-_]?key|local[-_]?dev)",
     re.IGNORECASE,
 )
+OWNER_TEAM_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$")
 CORE_BANNED_PUBLIC_KEY_FINGERPRINTS = frozenset({
     "0000000000000000000000000000000000000000000000000000000000000000",
+    # Canonical Ed25519 small-order torsion point encodings (kernel-keys VerifyingKey::is_weak enforces full point decompression)
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "0000000000000000000000000000000000000000000000000000000000000080",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
     # Well-known trivial seeds (0x00*32, 0x01*32, 0xff*32)
     "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29",
     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
@@ -706,6 +715,39 @@ def layer_pin_commit():
 
 def layer_contract_pin_commit():
     return json.loads(LAYER_CONTRACT_PIN.read_text(encoding="utf-8"))["commit"]
+
+
+def layer_contract_key_authority_findings(pin_path=None, apps_path=None, layer_pin_path=None):
+    """Verify layer-contract/PIN.json controllerKeyAuthority type, templates/applications.yaml SHA-256, and commit lockstep with infra/installation/schema/PIN.json (Issue #187)."""
+    p_path = LAYER_CONTRACT_PIN if pin_path is None else pathlib.Path(pin_path)
+    a_path = LAYER_CONTRACT_APPS if apps_path is None else pathlib.Path(apps_path)
+    l_path = LAYER_PIN if layer_pin_path is None else pathlib.Path(layer_pin_path)
+    out = []
+    pin = json.loads(p_path.read_text(encoding="utf-8"))
+    layer_pin = json.loads(l_path.read_text(encoding="utf-8"))
+    if "controllerKeyAuthority" in pin and not isinstance(pin["controllerKeyAuthority"], bool):
+        out.append(
+            f"layer-contract: PIN.json controllerKeyAuthority must be a boolean when present (got {pin['controllerKeyAuthority']!r})"
+        )
+    if pin.get("commit") != layer_pin.get("commit"):
+        out.append(
+            f"layer-contract: PIN.json commit ({pin.get('commit')!r}) differs from infra/installation/schema/PIN.json ({layer_pin.get('commit')!r})"
+        )
+    expected_sha = dig(pin, "files", "templates/applications.yaml")
+    actual_sha = hashlib.sha256(a_path.read_bytes()).hexdigest()
+    if not isinstance(expected_sha, str) or actual_sha != expected_sha:
+        out.append(
+            f"layer-contract: templates/applications.yaml sha256 ({actual_sha}) does not match PIN.json ({expected_sha!r})"
+        )
+    return out
+
+
+def layer_supports_key_authority(pin_path=None, apps_path=None, layer_pin_path=None):
+    """True once verified layer-contract/PIN.json matches infra/installation/schema/PIN.json commit and sets controllerKeyAuthority: true (KeyAuthority-aware workspace-controller; Issue #187)."""
+    if layer_contract_key_authority_findings(pin_path=pin_path, apps_path=apps_path, layer_pin_path=layer_pin_path):
+        return False
+    p_path = LAYER_CONTRACT_PIN if pin_path is None else pathlib.Path(pin_path)
+    return json.loads(p_path.read_text(encoding="utf-8")).get("controllerKeyAuthority") is True
 
 
 def layer_contract_supports_mcp_ingress(apps_path=None):
@@ -1353,6 +1395,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
         keys_by_id = {}
         seen_publics = {}
         rule_release_entries = []
+        key_authority_entries = []
+        out += [f"{name}: {f}" for f in layer_contract_key_authority_findings()]
         if isinstance(key_list_doc, dict) and isinstance(key_list_doc.get("keys"), list):
             if isinstance(key_list_digest, str):
                 canonical = json.dumps(key_list_doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -1364,9 +1408,14 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                     continue
                 if "synthetic" in k and k["synthetic"] not in (False, None):
                     out.append(f"{name}: spec.core.keyList.list.keys[{idx}] must not set synthetic={k['synthetic']!r}")
+                if k.get("scheme") != "ed25519":
+                    out.append(f"{name}: spec.core.keyList.list.keys[{idx}].scheme must be 'ed25519'")
                 kinds_val = k.get("kinds")
                 if isinstance(kinds_val, list) and "witness" in kinds_val and len(kinds_val) > 1:
                     out.append(f"{name}: spec.core.keyList.list.keys[{idx}] mixes 'witness' with other kinds ({kinds_val!r})")
+                is_key_authority = isinstance(kinds_val, list) and "key-authority" in kinds_val
+                if is_key_authority and len(kinds_val) > 1:
+                    out.append(f"{name}: spec.core.keyList.list.keys[{idx}] mixes 'key-authority' with other kinds ({kinds_val!r})")
                 is_pure_rule_release = isinstance(kinds_val, list) and kinds_val == ["rule-release"]
                 staging_exempt_entry = allow_staging_synthetic and is_pure_rule_release
                 kid = k.get("id")
@@ -1383,6 +1432,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                 if isinstance(pub, str):
                     pub_low = pub.lower()
                     banned_pubs = CORE_BANNED_PUBLIC_KEY_FINGERPRINTS if staging_exempt_entry else BANNED_PUBLIC_KEY_FINGERPRINTS
+                    if pub != pub_low and re.fullmatch(r"[0-9a-f]{64}", pub_low):
+                        out.append(f"{name}: spec.core.keyList.list.keys[{idx}].public must be lowercase hex")
                     if pub_low in banned_pubs and pub_low != "0" * 64:
                         out.append(f"{name}: spec.core.keyList.list.keys[{idx}].public uses a denylisted synthetic/RFC 8032 test key")
                     elif not is_dup_id and re.fullmatch(r"[0-9a-f]{64}", pub_low):
@@ -1391,11 +1442,24 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                         else:
                             seen_publics[pub_low] = kid or f"keys[{idx}]"
                 owner_team = k.get("ownerTeam")
-                if owner_team is not None:
-                    if not isinstance(owner_team, str) or not owner_team.strip() or owner_team != owner_team.strip():
+                if "ownerTeam" in k:
+                    if not isinstance(owner_team, str) or not owner_team.strip() or owner_team != owner_team.strip() or not OWNER_TEAM_RE.fullmatch(owner_team):
                         out.append(f"{name}: spec.core.keyList.list.keys[{idx}].ownerTeam must be a non-empty trimmed string")
-                    elif SYNTHETIC_KEY_ID_RE.search(owner_team):
+                    elif owner_team.lower().startswith("example") or SYNTHETIC_KEY_ID_RE.search(owner_team):
                         out.append(f"{name}: spec.core.keyList.list.keys[{idx}].ownerTeam {owner_team!r} must not use a synthetic/test team identifier")
+                has_hw = "hardwareBacked" in k
+                hw_val = k.get("hardwareBacked")
+                if has_hw and not isinstance(hw_val, bool):
+                    out.append(f"{name}: spec.core.keyList.list.keys[{idx}].hardwareBacked must be a boolean")
+                if is_key_authority:
+                    if not has_hw or hw_val is not True:
+                        out.append(
+                            f"{name}: spec.core.keyList.list.keys[{idx}] ('key-authority' key {kid or f'keys[{idx}]'!r}) "
+                            "requires hardwareBacked: true"
+                        )
+                    key_authority_entries.append((idx, kid or f"keys[{idx}]", owner_team))
+                elif has_hw:
+                    out.append(f"{name}: spec.core.keyList.list.keys[{idx}].hardwareBacked is only permitted on 'key-authority' keys")
                 t_from = None
                 if isinstance(k.get("from"), str):
                     try:
@@ -1449,6 +1513,31 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                     rr_teams.setdefault(norm_team, []).append((kid, t_from, eff_end))
                 if rr_teams and len(rr_teams) < 2:
                     out.append(f"{name}: spec.core.keyList.list.keys rule-release quorum >= 2 requires at least 2 distinct ownerTeam values")
+            if key_authority_entries:
+                if not layer_supports_key_authority():
+                    out.append(
+                        f"{name}: spec.core.keyList 'key-authority' keys are refused until "
+                        "infra/host/chart/ci/layer-contract/PIN.json sets controllerKeyAuthority: true "
+                        "(requires KeyAuthority-aware workspace-controller; Issue #187)"
+                    )
+                ka_teams = {}
+                for idx, kid, owner_team in key_authority_entries:
+                    if not isinstance(owner_team, str) or not owner_team.strip() or owner_team != owner_team.strip() or not OWNER_TEAM_RE.fullmatch(owner_team):
+                        if "ownerTeam" not in key_list_doc["keys"][idx]:
+                            out.append(f"{name}: spec.core.keyList.list.keys[{idx}].ownerTeam is required on key-authority key {kid!r}")
+                        continue
+                    norm_team = owner_team.lower()
+                    if norm_team in ka_teams:
+                        prev_raw, prev_kid = ka_teams[norm_team]
+                        if prev_raw != owner_team:
+                            out.append(
+                                f"{name}: spec.core.keyList.list.keys[{idx}] ({kid!r}) ownerTeam {owner_team!r} "
+                                f"collides case-insensitively with {prev_kid!r} ({prev_raw!r}); use exact consistent spelling"
+                            )
+                    else:
+                        ka_teams[norm_team] = (owner_team, kid)
+                if len(ka_teams) < 2:
+                    out.append(f"{name}: spec.core.keyList.list.keys key-authority quorum requires at least 2 distinct ownerTeam values")
         if signer_kms:
             s_kinds = signer.get("kinds", ["gate", "checkpoint", "report"])
             missing_kinds = [k for k in ("gate", "checkpoint", "report") if not isinstance(s_kinds, list) or k not in s_kinds]
@@ -1458,7 +1547,7 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                     f"(missing: {', '.join(missing_kinds)})"
                 )
             if isinstance(s_kinds, list):
-                for forbidden_k in ("rule-release", "witness"):
+                for forbidden_k in ("rule-release", "witness", "key-authority"):
                     if forbidden_k in s_kinds:
                         out.append(f"{name}: spec.core.signer.kinds must not include {forbidden_k!r}")
             s_from_raw = signer.get("from", "1970-01-01T00:00:00Z")
@@ -1498,10 +1587,11 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                             f"{name}: spec.core.signer.key {s_key!r} must include kinds 'gate', 'checkpoint', and 'report' "
                             f"in spec.core.keyList.list.keys (missing: {', '.join(missing_kinds)})"
                         )
-                    if isinstance(s_kinds, list) and "witness" in s_kinds:
-                        out.append(
-                            f"{name}: spec.core.signer.key {s_key!r} must not hold kind 'witness' in spec.core.keyList.list.keys"
-                        )
+                    for forbidden_k in ("witness", "key-authority"):
+                        if isinstance(s_kinds, list) and forbidden_k in s_kinds:
+                            out.append(
+                                f"{name}: spec.core.signer.key {s_key!r} must not hold kind {forbidden_k!r} in spec.core.keyList.list.keys"
+                            )
         publish = core.get("publish")
         out += [f"{name}: {f}" for f in kernel_contract_integrity_findings()]
         blob_retention = core.get("blobRetention", inst_typ == "prod")

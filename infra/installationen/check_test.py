@@ -4368,6 +4368,412 @@ class HarborExample(unittest.TestCase):
             self.assertIn("spec.nonprod is forbidden when spec.typ is 'prod'", proc.stderr)
             self.assertIn("spec.core.generation is forbidden when spec.typ is 'prod'", proc.stderr)
 
+    def test_key_authority_distinct_team_hardware_quorum_and_guards(self):
+        """Issue #187 (OD-4 / N13i): fail-closed layer-contract/PIN.json controllerKeyAuthority pin gate,
+        distinct-team hardware-backed Kind::KeyAuthority keys in spec.core.keyList across both
+        installation.schema.json (non-vacuous jv proof) and check.py (bau & prod), weak small-order
+        Ed25519 torsion point & uppercase-hex refusal, and fail-closed custody/isolation guards."""
+        import hashlib
+
+        # Genuine, non-weak compressed Edwards25519 public keys (distinct from RFC 8032 / trivial seeds).
+        ka_pubs = (
+            "274637b1220c9029b26286e7139665e68fc8b6acdbdab757785cc3899af6f715",
+            "8dae9d78688540934263b95d9b4655bef8dbc967f6a6bf9b53f0b9b6332543e6",
+            "757b133034d2e40e2c2546d4a63829fa077636b6c56dab3e1a0d6805e5b2d183",
+            "25887eb04f1348ee114ba2185f54c331fc089e2a98daab954c4cfab25750c112",
+            "17842d92f3d62baec56e3217def72ebffd59b74e149f4b0100a9ee5e6d50f7e8",
+        )
+
+        def redigest(core):
+            canon = json.dumps(core["keyList"]["list"], sort_keys=True, separators=(",", ":")).encode("utf-8")
+            core["keyList"]["digest"] = "sha256:" + hashlib.sha256(canon).hexdigest()
+
+        def ka(kid, pub_idx, team, *, hw=True, extra=None):
+            entry = {
+                "id": kid,
+                "scheme": "ed25519",
+                "public": ka_pubs[pub_idx] if isinstance(pub_idx, int) else pub_idx,
+                "kinds": ["key-authority"],
+                "from": "2026-01-01T00:00:00Z",
+            }
+            if team is not None:
+                entry["ownerTeam"] = team
+            if hw is not None:
+                entry["hardwareBacked"] = hw
+            if extra:
+                entry.update(extra)
+            return entry
+
+        def make_kms_ka(spec, keys, *, typ="bau", allow_staging=False):
+            spec["typ"] = typ
+            spec["core"] = sample_core()
+            spec["core"]["kernelReady"] = True
+            spec["core"]["signer"] = {"kms": True, "key": "node-kms-1"}
+            if allow_staging:
+                spec["core"]["allowStagingSyntheticKeys"] = True
+            spec["core"]["keyList"] = {"digest": "", "list": {"keys": keys}}
+            redigest(spec["core"])
+
+        # 0. Fail-closed layer-contract/PIN.json controllerKeyAuthority pin gate:
+        #    Live default 08fe31d PIN sets controllerKeyAuthority: false -> key-authority MUST fail closed.
+        self.assertEqual(check.layer_contract_key_authority_findings(), [])
+        self.assertFalse(check.layer_supports_key_authority())
+        one(
+            self,
+            lambda s: make_kms_ka(s, [
+                ka("key:key-authority/sec-1", 0, "security"),
+                ka("key:key-authority/ops-1", 1, "operations"),
+            ]),
+            "sets controllerKeyAuthority: true",
+        )
+
+        with tempfile.TemporaryDirectory(prefix="nexus-ka-pin-") as tmp:
+            td = pathlib.Path(tmp)
+            live_pin = json.loads(check.LAYER_CONTRACT_PIN.read_text(encoding="utf-8"))
+
+            def write_layer_pin(stem, patch, *, corrupt_apps_sha=False):
+                p = copy.deepcopy(live_pin)
+                p.update(patch)
+                if corrupt_apps_sha:
+                    p["files"]["templates/applications.yaml"] = "0" * 64
+                pp = td / f"{stem}.pin.json"
+                pp.write_text(json.dumps(p), encoding="utf-8")
+                return pp
+
+            # Non-boolean, JSON null, absent controllerKeyAuthority, commit mismatch with schema PIN, and tampered applications.yaml SHA-256.
+            absent_pin_doc = copy.deepcopy(live_pin)
+            absent_pin_doc.pop("controllerKeyAuthority", None)
+            absent_pin = td / "absent.pin.json"
+            absent_pin.write_text(json.dumps(absent_pin_doc), encoding="utf-8")
+            self.assertEqual(check.layer_contract_key_authority_findings(absent_pin), [])
+            self.assertFalse(check.layer_supports_key_authority(absent_pin))
+
+            null_pin = write_layer_pin("null-type", {"controllerKeyAuthority": None})
+            self.assertTrue(
+                any("controllerKeyAuthority must be a boolean" in f for f in check.layer_contract_key_authority_findings(null_pin))
+            )
+            self.assertFalse(check.layer_supports_key_authority(null_pin))
+
+            bad_type_pin = write_layer_pin("bad-type", {"controllerKeyAuthority": "true"})
+            self.assertTrue(
+                any("controllerKeyAuthority must be a boolean" in f for f in check.layer_contract_key_authority_findings(bad_type_pin))
+            )
+            self.assertFalse(check.layer_supports_key_authority(bad_type_pin))
+
+            commit_mismatch_pin = write_layer_pin("commit-mismatch", {"controllerKeyAuthority": True, "commit": "1" * 40})
+            self.assertTrue(
+                any("differs from infra/installation/schema/PIN.json" in f for f in check.layer_contract_key_authority_findings(commit_mismatch_pin))
+            )
+            self.assertFalse(check.layer_supports_key_authority(commit_mismatch_pin))
+
+            bad_sha_pin = write_layer_pin("bad-sha", {"controllerKeyAuthority": True}, corrupt_apps_sha=True)
+            self.assertTrue(
+                any("does not match PIN.json" in f for f in check.layer_contract_key_authority_findings(bad_sha_pin))
+            )
+            self.assertFalse(check.layer_supports_key_authority(bad_sha_pin))
+
+            unlocked_pin = write_layer_pin("unlocked", {"controllerKeyAuthority": True})
+            self.assertEqual(check.layer_contract_key_authority_findings(unlocked_pin), [])
+            self.assertTrue(check.layer_supports_key_authority(unlocked_pin))
+
+            with mock.patch.object(check, "LAYER_CONTRACT_PIN", unlocked_pin):
+                # 1. Valid distinct-team hardware-backed quorum on both bau and prod.
+                for inst_typ in ("bau", "prod"):
+                    self.assertEqual(
+                        findings(lambda s, t=inst_typ: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "security"),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ], typ=t)),
+                        [],
+                        f"expected distinct-team hardware-backed key-authority quorum to pass on {inst_typ}",
+                    )
+
+                # 2. Routine rotation via `until` (sharing exact ownerTeam spelling), separate emergency
+                #    compromise revocation via `revokedAfter` (never deadlocks revocation even at <2 live teams),
+                #    and disjoint [from, until) windows.
+                self.assertEqual(
+                    findings(lambda s: make_kms_ka(s, [
+                        ka("key:key-authority/sec-1", 0, "security", extra={"until": "2027-01-01T00:00:00Z"}),
+                        ka("key:key-authority/sec-2", 1, "security", extra={"from": "2026-12-01T00:00:00Z"}),
+                        ka("key:key-authority/ops-1", 2, "operations", extra={"until": "2028-01-01T00:00:00Z"}),
+                    ])),
+                    [],
+                )
+                self.assertEqual(
+                    findings(lambda s: make_kms_ka(s, [
+                        ka("key:key-authority/sec-1", 0, "security", extra={"revokedAfter": "2026-06-01T00:00:00Z"}),
+                        ka("key:key-authority/ops-1", 1, "operations"),
+                    ])),
+                    [],
+                )
+                self.assertEqual(
+                    findings(lambda s: make_kms_ka(s, [
+                        ka("key:key-authority/sec-old", 0, "security", extra={"until": "2026-06-01T00:00:00Z"}),
+                        ka("key:key-authority/ops-new", 1, "operations", extra={"from": "2027-01-01T00:00:00Z"}),
+                    ])),
+                    [],
+                )
+
+                # 3. Combined bau manifest (OD-4): allowStagingSyntheticKeys: true for rule-release PLUS
+                #    dedicated non-synthetic distinct-team hardware-backed key-authority keys.
+                self.assertEqual(
+                    findings(lambda s: make_kms_ka(s, [
+                        {
+                            "id": "key:regelautor/kanzlei-nordlicht-test-1",
+                            "scheme": "ed25519",
+                            "public": "2e87aa80b909a247f2603207bf543b622694ba75e91ecb6028e3fd78807ee85b",
+                            "kinds": ["rule-release"],
+                            "from": "2026-01-01T00:00:00Z",
+                        },
+                        ka("key:key-authority/sec-1", 0, "security"),
+                        ka("key:key-authority/ops-1", 1, "operations"),
+                    ], typ="bau", allow_staging=True)),
+                    [],
+                )
+
+                # 4. Negative fail-closed matrix proving BOTH installation.schema.json (when want_schema is set)
+                #    AND check.py independently catch each violation.
+                for label, mutate, want_check, want_schema in (
+                    (
+                        "single-ka-key",
+                        lambda s: make_kms_ka(s, [ka("key:key-authority/sec-1", 0, "security")]),
+                        "key-authority quorum requires at least 2 distinct ownerTeam values",
+                        None,
+                    ),
+                    (
+                        "same-team-two-keys",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "security"),
+                            ka("key:key-authority/sec-2", 1, "security"),
+                        ]),
+                        "key-authority quorum requires at least 2 distinct ownerTeam values",
+                        None,
+                    ),
+                    (
+                        "case-colliding-two-keys",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "Security"),
+                            ka("key:key-authority/sec-2", 1, "security"),
+                        ]),
+                        "collides case-insensitively",
+                        None,
+                    ),
+                    (
+                        "case-colliding-with-third-team",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "Security"),
+                            ka("key:key-authority/sec-2", 1, "security"),
+                            ka("key:key-authority/ops-1", 2, "operations"),
+                        ]),
+                        "collides case-insensitively",
+                        None,
+                    ),
+                    (
+                        "missing-hardware-backed",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "security", hw=None),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "requires hardwareBacked: true",
+                        "$.spec.core.keyList.list.keys[0]",
+                    ),
+                    (
+                        "false-hardware-backed",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "security", hw=False),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "requires hardwareBacked: true",
+                        "$.spec.core.keyList.list.keys[0]: 'allOf' failed (value must be true)",
+                    ),
+                    (
+                        "non-bool-hardware-backed",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "security", hw="true"),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "hardwareBacked must be a boolean",
+                        "$.spec.core.keyList.list.keys[0].hardwareBacked",
+                    ),
+                    (
+                        "hardware-backed-on-rule-release",
+                        lambda s: make_kms_ka(s, [{
+                            "id": "key:release-author/legal-1",
+                            "scheme": "ed25519",
+                            "public": ka_pubs[0],
+                            "kinds": ["rule-release"],
+                            "from": "2026-01-01T00:00:00Z",
+                            "ownerTeam": "legal-board",
+                            "hardwareBacked": True,
+                        }]),
+                        "hardwareBacked is only permitted on 'key-authority' keys",
+                        "$.spec.core.keyList.list.keys[0]",
+                    ),
+                    (
+                        "hardware-backed-false-on-witness",
+                        lambda s: make_kms_ka(s, [{
+                            "id": "key:witness/offhost-1",
+                            "scheme": "ed25519",
+                            "public": ka_pubs[0],
+                            "kinds": ["witness"],
+                            "from": "2026-01-01T00:00:00Z",
+                            "hardwareBacked": False,
+                        }]),
+                        "hardwareBacked is only permitted on 'key-authority' keys",
+                        "$.spec.core.keyList.list.keys[0]",
+                    ),
+                    (
+                        "missing-owner-team",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, None),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "ownerTeam is required on key-authority key",
+                        "$.spec.core.keyList.list.keys[0]",
+                    ),
+                    (
+                        "null-owner-team",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "security", extra={"ownerTeam": None}),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "ownerTeam must be a non-empty trimmed string",
+                        "$.spec.core.keyList.list.keys[0].ownerTeam",
+                    ),
+                    (
+                        "synthetic-owner-team",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "security-test"),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "synthetic/test team identifier",
+                        "$.spec.core.keyList.list.keys[0].ownerTeam",
+                    ),
+                    (
+                        "example-owner-team",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "example-sec"),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "synthetic/test team identifier",
+                        "$.spec.core.keyList.list.keys[0].ownerTeam",
+                    ),
+                    (
+                        "mixed-ka-and-gate",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "security", extra={"kinds": ["key-authority", "gate"]}),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "mixes 'key-authority' with other kinds",
+                        "$.spec.core.keyList.list.keys[0]: 'allOf' failed",
+                    ),
+                    (
+                        "mixed-ka-and-rule-release",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "security", extra={"kinds": ["key-authority", "rule-release"]}),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "mixes 'key-authority' with other kinds",
+                        "$.spec.core.keyList.list.keys[0]: 'allOf' failed",
+                    ),
+                    (
+                        "staging-exemption-never-exempts-ka-id",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-test-1", 0, "security"),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ], typ="bau", allow_staging=True),
+                        "synthetic/test key identifier",
+                        "$.spec.core: 'allOf' failed",
+                    ),
+                    (
+                        "staging-exemption-never-exempts-ka-pubkey",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", "2e87aa80b909a247f2603207bf543b622694ba75e91ecb6028e3fd78807ee85b", "security"),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ], typ="bau", allow_staging=True),
+                        "denylisted synthetic/RFC 8032",
+                        None,
+                    ),
+                    (
+                        "weak-small-order-identity-point",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", "01" + "00" * 31, "security"),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "denylisted synthetic/RFC 8032",
+                        None,
+                    ),
+                    (
+                        "weak-small-order-2-point",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", "ec" + "ff" * 30 + "7f", "security"),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "denylisted synthetic/RFC 8032",
+                        None,
+                    ),
+                    (
+                        "uppercase-hex-pubkey",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", ka_pubs[0].upper(), "security"),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "must be lowercase hex",
+                        "$.spec.core.keyList.list.keys[0].public",
+                    ),
+                    (
+                        "non-ed25519-scheme",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "security", extra={"scheme": "ml-dsa-44"}),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "scheme must be 'ed25519'",
+                        "$.spec.core.keyList.list.keys[0].scheme",
+                    ),
+                    (
+                        "until-not-after-from",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "security", extra={"until": "2026-01-01T00:00:00Z"}),
+                            ka("key:key-authority/ops-1", 1, "operations"),
+                        ]),
+                        "must be after from",
+                        None,
+                    ),
+                    (
+                        "dup-ka-public-key",
+                        lambda s: make_kms_ka(s, [
+                            ka("key:key-authority/sec-1", 0, "security"),
+                            ka("key:key-authority/ops-1", 0, "operations"),
+                        ]),
+                        "duplicates public key",
+                        None,
+                    ),
+                ):
+                    found = findings(mutate)
+                    self.assertTrue(any(want_check in f for f in found), f"{label}: missing check.py finding {want_check!r} in {found}")
+                    if want_schema is not None:
+                        self.assertTrue(any(want_schema in f for f in found), f"{label}: missing jv schema finding {want_schema!r} in {found}")
+
+                # 5. KMS signer.kinds and endpoint signer.key both refuse 'key-authority' (both schema and check.py).
+                def kms_signer_ka_kind(spec):
+                    spec["core"] = sample_core()
+                    spec["core"].pop("keyList", None)
+                    spec["core"]["signer"] = {"kms": True, "key": "node-kms-1", "kinds": ["gate", "checkpoint", "report", "key-authority"]}
+                found_kms = findings(kms_signer_ka_kind)
+                self.assertTrue(any("$.spec.core.signer.kinds[3]" in f for f in found_kms), found_kms)
+                self.assertTrue(any("must not include 'key-authority'" in f for f in found_kms), found_kms)
+
+                def endpoint_signer_ka_kind(spec):
+                    spec["core"] = sample_core()
+                    spec["core"]["signer"] = {"endpoint": "signer-unconfigured.core.invalid:8080", "key": "node-1"}
+                    spec["core"]["keyList"]["list"]["keys"][0]["kinds"] = ["gate", "checkpoint", "report", "key-authority"]
+                    spec["core"]["keyList"]["list"]["keys"][0]["ownerTeam"] = "security"
+                    spec["core"]["keyList"]["list"]["keys"][0]["hardwareBacked"] = True
+                    spec["core"]["keyList"]["list"]["keys"].append(ka("key:key-authority/ops-1", 1, "operations"))
+                    redigest(spec["core"])
+                found_ep = findings(endpoint_signer_ka_kind)
+                self.assertTrue(any("must not hold kind 'key-authority'" in f for f in found_ep), found_ep)
+
 
 class EndWhileAsleep(unittest.TestCase):
     """check.py --ende, the runbook's first teardown check, names the wake while an installation sleeps (docs/SPEC.md 7.1)."""
