@@ -49,6 +49,7 @@ locals {
     local.kernel_supports_generation ? { kernelSupportsGeneration = true } : {},
     local.layer_supports_adapter_pgbouncer ? { layerSupportsAdapterPgBouncer = true } : {},
     local.adapter_supports_sync_bundles ? { adapterSupportsSyncBundles = true } : {},
+    local.layer_supports_key_authority ? { controllerSupportsKeyAuthority = true } : {},
   )
 }
 
@@ -74,6 +75,7 @@ locals {
   kernel_schema_file       = "${path.module}/../host/chart/ci/kernel-contract/values.schema.json"
   has_eintritt_mcp         = local.standalone && try(local.spec.eintritt.mcp, null) != null
   layer_contract_pin_doc   = jsondecode(file("${path.module}/../host/chart/ci/layer-contract/PIN.json"))
+  layer_schema_pin_doc     = jsondecode(file("${path.module}/../installation/schema/PIN.json"))
   layer_contract_apps_file = "${path.module}/../host/chart/ci/layer-contract/templates/applications.yaml"
   layer_contract_apps_pin_valid = try(
     filesha256(local.layer_contract_apps_file) == local.layer_contract_pin_doc.files["templates/applications.yaml"],
@@ -81,9 +83,28 @@ locals {
   )
   layer_contract_apps_text    = file(local.layer_contract_apps_file)
   layer_contract_supports_mcp = local.layer_contract_apps_pin_valid && strcontains(local.layer_contract_apps_text, "allow-app-mcp-ingress") && strcontains(local.layer_contract_apps_text, "allow-entry-mcp-backend")
-  kernel_chart_repo           = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
-  kernel_image_repo           = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
-  core_adapters_list_valid    = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
+  layer_pin_key_authority_type_valid = (
+    !contains(keys(local.layer_contract_pin_doc), "controllerKeyAuthority") ||
+    try(
+      local.layer_contract_pin_doc.controllerKeyAuthority != null &&
+      can(tobool(local.layer_contract_pin_doc.controllerKeyAuthority)) &&
+      local.layer_contract_pin_doc.controllerKeyAuthority == tobool(local.layer_contract_pin_doc.controllerKeyAuthority),
+      false,
+    )
+  )
+  layer_contract_commit_matches_schema_pin = try(
+    local.layer_contract_pin_doc.commit == local.layer_schema_pin_doc.commit &&
+    local.layer_contract_pin_doc.commit == tostring(local.layer_contract_pin_doc.commit) &&
+    length(local.layer_contract_pin_doc.commit) == 40,
+    false,
+  )
+  layer_supports_key_authority = local.layer_contract_apps_pin_valid && local.layer_contract_commit_matches_schema_pin && local.layer_pin_key_authority_type_valid && try(local.layer_contract_pin_doc.controllerKeyAuthority == true, false)
+  core_has_key_authority = local.has_core && anytrue(try([
+    for k in local.spec.core.keyList.list.keys : try(contains(k.kinds, "key-authority"), false)
+  ], []))
+  kernel_chart_repo        = "${local.ecr_pfad}spiegel/nexus-v2/charts/nexus-kernel"
+  kernel_image_repo        = "${local.ecr_pfad}spiegel/nexus-v2/kernel-node"
+  core_adapters_list_valid = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
   core_schedulers_list_valid = (
     try(local.spec.core, null) == null ||
     !contains(try(keys(local.spec.core), []), "schedulers") ||
@@ -736,6 +757,14 @@ resource "helm_release" "host" {
     precondition {
       condition     = !local.has_eintritt_mcp || local.layer_contract_supports_mcp
       error_message = "spec.eintritt.mcp is refused until infra/host/chart/ci/layer-contract/templates/applications.yaml renders allow-app-mcp-ingress and allow-entry-mcp-backend."
+    }
+    precondition {
+      condition     = local.layer_pin_key_authority_type_valid
+      error_message = "infra/host/chart/ci/layer-contract/PIN.json controllerKeyAuthority must be a boolean when present (Issue #187)."
+    }
+    precondition {
+      condition     = !local.core_has_key_authority || local.layer_supports_key_authority
+      error_message = "spec.core.keyList 'key-authority' keys are refused until infra/host/chart/ci/layer-contract/PIN.json matches infra/installation/schema/PIN.json commit and sets controllerKeyAuthority: true (requires KeyAuthority-aware workspace-controller; Issue #187)."
     }
     precondition {
       condition     = !local.kernel_ready || (local.kernel_pin_valid && try(data.aws_ecr_image.kernel_chart[0].image_digest == local.kernel_chart.digest, false) && try(data.aws_ecr_image.kernel_image[0].image_digest == local.kernel_image.digest, false))

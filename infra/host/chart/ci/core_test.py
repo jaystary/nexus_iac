@@ -6288,6 +6288,629 @@ class CoreHostChartTest(unittest.TestCase):
                 {"vcluster.loft.sh/managed-by": "vc-alpha", "vcluster.loft.sh/namespace": "werkbank"},
             )
 
+    def test_key_authority_trust_keys_and_cell_key_list_rendering_and_guards(self):
+        """Host chart 0.1.55 (Issue #187 / OD-4 / N13i): fail-closed layer-contract/PIN.json
+        controllerKeyAuthority + schema-PIN commit-lockstep gate (verified in Helm templates AND real OpenTofu
+        evaluation of host.tf locals + precondition assertions), distinct-team hardware-backed Kind::KeyAuthority
+        keys preserving ownerTeam and hardwareBacked: true on wire JSON across ConfigMap/core/nexus-kernel-trust-keys
+        and ConfigMap/<ctrlNs>/nexus-cell-key-list, non-vacuous values.schema.json + _kern_keys.tpl guards,
+        emergency revocation without deadlock, and 64-key / timestamp / weak-point / uppercase-hex parity."""
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        kernel_keys_allowed_fields = {
+            "id", "scheme", "public", "kinds", "from", "until", "revokedAfter",
+            "ownerRole", "ownerTeam", "hardwareBacked",
+        }
+        # Genuine, non-weak compressed Edwards25519 verifying keys (distinct from RFC 8032 / trivial seeds).
+        ka_pubs = (
+            "274637b1220c9029b26286e7139665e68fc8b6acdbdab757785cc3899af6f715",
+            "8dae9d78688540934263b95d9b4655bef8dbc967f6a6bf9b53f0b9b6332543e6",
+            "757b133034d2e40e2c2546d4a63829fa077636b6c56dab3e1a0d6805e5b2d183",
+            "25887eb04f1348ee114ba2185f54c331fc089e2a98daab954c4cfab25750c112",
+            "17842d92f3d62baec56e3217def72ebffd59b74e149f4b0100a9ee5e6d50f7e8",
+            "52ff069065c11f3de16f3e375611eb173b918a8adc54a953b3fe2fedae4c2790",
+            "fe030468853d2b764cc8e6676255ccc9467dab8a8542dad6ef0597d9104aa2be",
+            "3a5c19335940ae3f4a1eb083a98ac9158eadbe560871e42a7ff07061efff0fef",
+        )
+
+        def make_kl_overlay(
+            keys,
+            *,
+            typ=None,
+            allow_staging=False,
+            signer_kinds=None,
+            kms_pub=None,
+            controller_supports_ka=True,
+        ):
+            ov = copy.deepcopy(base_core)
+            if controller_supports_ka is not None:
+                ov.setdefault("derived", {})["controllerSupportsKeyAuthority"] = controller_supports_ka
+            if typ is not None:
+                ov["spec"]["typ"] = typ
+            if allow_staging:
+                ov["spec"]["core"]["allowStagingSyntheticKeys"] = True
+            if signer_kinds is not None:
+                ov["spec"]["core"]["signer"]["kinds"] = signer_kinds
+            if kms_pub is not None:
+                ov["rueck"]["kernSignerPublicKey"] = kms_pub
+            if keys is not None:
+                doc = {"keys": keys}
+                ov["spec"]["core"]["keyList"] = {
+                    "digest": "sha256:" + hashlib.sha256(
+                        json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                    ).hexdigest(),
+                    "list": doc,
+                }
+            return ov
+
+        def ka(kid, pub_idx, team, *, hw=True, extra=None):
+            entry = {
+                "id": kid,
+                "scheme": "ed25519",
+                "public": ka_pubs[pub_idx] if isinstance(pub_idx, int) else pub_idx,
+                "kinds": ["key-authority"],
+                "from": "2026-01-01T00:00:00Z",
+            }
+            if team is not None:
+                entry["ownerTeam"] = team
+            if hw is not None:
+                entry["hardwareBacked"] = hw
+            if extra:
+                entry.update(extra)
+            return entry
+
+        # 1. Mixed KMS signer + rule-release + distinct-team hardware-backed key-authority (incl. same-team backup + revokedAfter).
+        mixed_keys = [
+            {
+                "id": "key:release-author/legal-1",
+                "scheme": "ed25519",
+                "public": ka_pubs[0],
+                "kinds": ["rule-release"],
+                "from": "2026-01-01T00:00:00Z",
+                "ownerTeam": "legal-board",
+            },
+            {
+                "id": "key:release-author/ops-1",
+                "scheme": "ed25519",
+                "public": ka_pubs[1],
+                "kinds": ["rule-release"],
+                "from": "2026-01-01T00:00:00Z",
+                "ownerTeam": "ops-council",
+            },
+            ka("key:key-authority/sec-1", 2, "security"),
+            ka("key:key-authority/sec-2", 3, "security", extra={"until": "2029-01-01T00:00:00Z"}),
+            ka("key:key-authority/ops-1", 4, "operations"),
+            ka("key:key-authority/aud-1", 5, "audit-panel", extra={"revokedAfter": "2026-06-01T00:00:00Z"}),
+        ]
+        with tempfile.TemporaryDirectory(prefix="nexus-ka-") as td:
+            td_path = pathlib.Path(td)
+
+            # 0. Fail-closed pin gate in _kern_keys.tpl: key-authority refused whenever
+            #    derived.controllerSupportsKeyAuthority is omitted, false, or non-bool.
+            for gate_label, gate_val, want_err in (
+                ("omitted", None, "sets controllerKeyAuthority: true"),
+                ("false", False, "sets controllerKeyAuthority: true"),
+                ("non-bool", "true", "derived.controllerSupportsKeyAuthority must be a boolean"),
+            ):
+                gf = td_path / f"gate-{gate_label}.yaml"
+                gf.write_text(
+                    yaml.safe_dump(make_kl_overlay(
+                        [ka("key:key-authority/sec-1", 2, "security"), ka("key:key-authority/ops-1", 4, "operations")],
+                        controller_supports_ka=gate_val,
+                    )),
+                    encoding="utf-8",
+                )
+                g_proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(gf)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(g_proc.returncode, 0, f"expected pin-gate refusal for {gate_label}")
+                self.assertIn(want_err, g_proc.stdout + g_proc.stderr, gate_label)
+
+            ov_path = td_path / "ka-mixed.yaml"
+            ov_path.write_text(yaml.safe_dump(make_kl_overlay(mixed_keys)), encoding="utf-8")
+            docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, ov_path))
+
+            trust_cm = docs[("ConfigMap", "core", "nexus-kernel-trust-keys")]
+            cell_cm = docs[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]
+            raw_json = trust_cm["data"]["key-list.json"]
+            self.assertEqual(cell_cm["data"]["key-list.json"], raw_json)
+            self.assertEqual(
+                trust_cm["data"]["digest"],
+                "sha256:" + hashlib.sha256(raw_json.encode("utf-8")).hexdigest(),
+            )
+            parsed = json.loads(raw_json)
+            self.assertEqual(set(parsed.keys()), {"keys"})
+            self.assertEqual(
+                raw_json,
+                json.dumps(parsed, sort_keys=True, separators=(",", ":")),
+                "emitted key-list.json must be canonical sorted-key compact JSON",
+            )
+            by_kid = {entry["id"]: entry for entry in parsed["keys"]}
+            for entry in parsed["keys"]:
+                self.assertTrue(set(entry.keys()).issubset(kernel_keys_allowed_fields), entry)
+                self.assertNotIn("synthetic", entry)
+
+            # KMS signer key + rule-release keys keep ownerTeam stripped and hardwareBacked absent.
+            self.assertNotIn("ownerTeam", by_kid["node-1"])
+            self.assertNotIn("hardwareBacked", by_kid["node-1"])
+            for rr_id in ("key:release-author/legal-1", "key:release-author/ops-1"):
+                self.assertEqual(by_kid[rr_id]["kinds"], ["rule-release"])
+                self.assertNotIn("ownerTeam", by_kid[rr_id])
+                self.assertNotIn("hardwareBacked", by_kid[rr_id])
+
+            # KeyAuthority entries preserve ownerTeam, hardwareBacked: true, until, and revokedAfter in wire JSON.
+            self.assertEqual(by_kid["key:key-authority/sec-1"]["kinds"], ["key-authority"])
+            self.assertEqual(by_kid["key:key-authority/sec-1"]["ownerTeam"], "security")
+            self.assertIs(by_kid["key:key-authority/sec-1"]["hardwareBacked"], True)
+            self.assertEqual(by_kid["key:key-authority/sec-2"]["ownerTeam"], "security")
+            self.assertEqual(by_kid["key:key-authority/sec-2"]["until"], "2029-01-01T00:00:00Z")
+            self.assertIs(by_kid["key:key-authority/sec-2"]["hardwareBacked"], True)
+            self.assertEqual(by_kid["key:key-authority/ops-1"]["ownerTeam"], "operations")
+            self.assertIs(by_kid["key:key-authority/ops-1"]["hardwareBacked"], True)
+            self.assertEqual(by_kid["key:key-authority/aud-1"]["ownerTeam"], "audit-panel")
+            self.assertEqual(by_kid["key:key-authority/aud-1"]["revokedAfter"], "2026-06-01T00:00:00Z")
+            self.assertIs(by_kid["key:key-authority/aud-1"]["hardwareBacked"], True)
+
+            # 2. Intentional emergency KeyAuthority revocation leaving only 1 live unrevoked team (`security`,
+            #    since `ops-1` and `aud-1` both carry revokedAfter): must still reconcile cleanly into both
+            #    ConfigMaps without deadlocking emergency revocation while leaving Application/kernel byte-identical
+            #    (kernel verify_hardware_quorum intentionally fails closed until a replacement team key is added).
+            emerg_keys = copy.deepcopy(mixed_keys)
+            emerg_keys[4]["revokedAfter"] = "2026-07-01T00:00:00Z"
+            emerg_path = td_path / "ka-emerg.yaml"
+            emerg_path.write_text(yaml.safe_dump(make_kl_overlay(emerg_keys)), encoding="utf-8")
+            emerg_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, emerg_path))
+            self.assertEqual(emerg_docs[("Application", "argocd", "kernel")], docs[("Application", "argocd", "kernel")])
+            self.assertNotEqual(
+                emerg_docs[("ConfigMap", "core", "nexus-kernel-trust-keys")]["data"]["digest"],
+                trust_cm["data"]["digest"],
+            )
+            emerg_list = json.loads(emerg_docs[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"])["keys"]
+            emerg_by_id = {k["id"]: k for k in emerg_list}
+            self.assertEqual(emerg_by_id["key:key-authority/ops-1"]["revokedAfter"], "2026-07-01T00:00:00Z")
+            live_unrevoked_ka_teams = {
+                k["ownerTeam"] for k in emerg_list
+                if k["kinds"] == ["key-authority"] and "revokedAfter" not in k
+            }
+            self.assertEqual(live_unrevoked_ka_teams, {"security"})
+
+            # Disjoint [from, until) windows across teams render cleanly (historical replay preserved).
+            disjoint_path = td_path / "ka-disjoint.yaml"
+            disjoint_path.write_text(
+                yaml.safe_dump(make_kl_overlay([
+                    ka("key:key-authority/sec-old", 2, "security", extra={"until": "2026-06-01T00:00:00Z"}),
+                    ka("key:key-authority/ops-new", 4, "operations", extra={"from": "2027-01-01T00:00:00Z"}),
+                ])),
+                encoding="utf-8",
+            )
+            self.assertIn(("ConfigMap", "core", "nexus-kernel-trust-keys"), by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, disjoint_path)))
+
+            # 3. Combined bau OD-4 overlay (allowStagingSyntheticKeys: true for rule-release + dedicated key-authority)
+            #    and prod overlay (hardware-backed distinct-team key-authority) both render cleanly.
+            bau_ov = make_kl_overlay([
+                {
+                    "id": "key:regelautor/kanzlei-nordlicht-test-1",
+                    "scheme": "ed25519",
+                    "public": "2e87aa80b909a247f2603207bf543b622694ba75e91ecb6028e3fd78807ee85b",
+                    "kinds": ["rule-release"],
+                    "from": "2026-01-01T00:00:00Z",
+                },
+                ka("key:key-authority/sec-1", 2, "security"),
+                ka("key:key-authority/ops-1", 4, "operations"),
+            ], typ="bau", allow_staging=True)
+            bau_path = td_path / "ka-bau.yaml"
+            bau_path.write_text(yaml.safe_dump(bau_ov), encoding="utf-8")
+            bau_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, bau_path))
+            bau_by_id = {
+                k["id"]: k
+                for k in json.loads(bau_docs[("ConfigMap", "core", "nexus-kernel-trust-keys")]["data"]["key-list.json"])["keys"]
+            }
+            self.assertNotIn("ownerTeam", bau_by_id["key:regelautor/kanzlei-nordlicht-test-1"])
+            self.assertEqual(bau_by_id["key:key-authority/sec-1"]["ownerTeam"], "security")
+            self.assertIs(bau_by_id["key:key-authority/sec-1"]["hardwareBacked"], True)
+            self.assertEqual(bau_by_id["key:key-authority/ops-1"]["ownerTeam"], "operations")
+            self.assertIs(bau_by_id["key:key-authority/ops-1"]["hardwareBacked"], True)
+
+            prod_ov = make_kl_overlay([
+                ka("key:key-authority/sec-1", 2, "security"),
+                ka("key:key-authority/ops-1", 4, "operations"),
+            ], typ="prod")
+            prod_path = td_path / "ka-prod.yaml"
+            prod_path.write_text(yaml.safe_dump(prod_ov), encoding="utf-8")
+            prod_docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, prod_path))
+            self.assertIn(("ConfigMap", "core", "nexus-kernel-trust-keys"), prod_docs)
+            self.assertEqual(
+                prod_docs[("ConfigMap", "ws-ctrl", "nexus-cell-key-list")]["data"]["key-list.json"],
+                prod_docs[("ConfigMap", "core", "nexus-kernel-trust-keys")]["data"]["key-list.json"],
+            )
+
+            # 4. Fail-closed negative matrix: assert exact values.schema.json path WITHOUT --skip-schema-validation
+            #    (non-vacuous schema proof) AND exact _kern_keys.tpl message WITH --skip-schema-validation.
+            ka_plus_62 = [
+                ka("key:key-authority/sec-1", 2, "security"),
+                ka("key:key-authority/ops-1", 4, "operations"),
+            ] + [
+                {
+                    "id": f"old-{i:02d}",
+                    "scheme": "ed25519",
+                    "public": f"a{i + 1:063x}",
+                    "kinds": ["gate", "checkpoint"],
+                    "from": "2025-01-01T00:00:00Z",
+                    "until": "2026-01-01T00:00:00Z",
+                }
+                for i in range(62)
+            ]
+            for neg_label, neg_ov, want_tpl_err, want_schema_err in (
+                (
+                    "single-ka-key",
+                    make_kl_overlay([ka("key:key-authority/sec-1", 2, "security")]),
+                    "key-authority quorum requires at least 2 distinct ownerTeam values",
+                    None,
+                ),
+                (
+                    "same-team-ka",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "security"),
+                        ka("key:key-authority/sec-2", 3, "security"),
+                    ]),
+                    "key-authority quorum requires at least 2 distinct ownerTeam values",
+                    None,
+                ),
+                (
+                    "case-colliding-ka-with-third-team",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "Security"),
+                        ka("key:key-authority/sec-2", 3, "security"),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "collides case-insensitively",
+                    None,
+                ),
+                (
+                    "missing-hardware-backed",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "security", hw=None),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "requires hardwareBacked: true",
+                    "/spec/core/keyList/list/keys/0",
+                ),
+                (
+                    "false-hardware-backed",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "security", hw=False),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "requires hardwareBacked: true",
+                    "/spec/core/keyList/list/keys/0/hardwareBacked",
+                ),
+                (
+                    "non-bool-hardware-backed",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "security", hw="true"),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "hardwareBacked must be a boolean",
+                    "/spec/core/keyList/list/keys/0/hardwareBacked",
+                ),
+                (
+                    "hardware-backed-on-rule-release",
+                    make_kl_overlay([{
+                        "id": "key:release-author/legal-1", "scheme": "ed25519", "public": ka_pubs[0],
+                        "kinds": ["rule-release"], "from": "2026-01-01T00:00:00Z",
+                        "ownerTeam": "legal-board", "hardwareBacked": True,
+                    }]),
+                    "hardwareBacked is only permitted on key-authority keys",
+                    "/spec/core/keyList/list/keys/0",
+                ),
+                (
+                    "missing-owner-team",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, None),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "requires ownerTeam",
+                    "/spec/core/keyList/list/keys/0",
+                ),
+                (
+                    "null-owner-team",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "security", extra={"ownerTeam": None}),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "invalid or synthetic ownerTeam",
+                    "/spec/core/keyList/list/keys/0/ownerTeam",
+                ),
+                (
+                    "invalid-char-owner-team",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "sec@ops"),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "invalid or synthetic ownerTeam",
+                    "/spec/core/keyList/list/keys/0/ownerTeam",
+                ),
+                (
+                    "synthetic-owner-team",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "security-test"),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "invalid or synthetic ownerTeam",
+                    "/spec/core/keyList/list/keys/0/ownerTeam",
+                ),
+                (
+                    "mixed-ka-kind",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "security", extra={"kinds": ["key-authority", "gate"]}),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "must not mix key-authority with other kinds",
+                    "/spec/core/keyList/list/keys/0/kinds",
+                ),
+                (
+                    "empty-kinds-list",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "security", extra={"kinds": []}),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "must declare a non-empty kinds list",
+                    "/spec/core/keyList/list/keys/0/kinds",
+                ),
+                (
+                    "unknown-kind-case",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "security", extra={"kinds": ["Key-Authority"]}),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "declares unknown kind",
+                    "/spec/core/keyList/list/keys/0/kinds/0",
+                ),
+                (
+                    "duplicate-ka-kind",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "security", extra={"kinds": ["key-authority", "key-authority"]}),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "duplicates kind",
+                    "/spec/core/keyList/list/keys/0/kinds",
+                ),
+                (
+                    "non-ed25519-scheme",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "security", extra={"scheme": "ml-dsa-44"}),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "scheme must be 'ed25519'",
+                    "/spec/core/keyList/list/keys/0/scheme",
+                ),
+                (
+                    "uppercase-hex-pubkey",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", ka_pubs[2].upper(), "security"),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "invalid or denylisted synthetic/RFC 8032 public key",
+                    "/spec/core/keyList/list/keys/0/public",
+                ),
+                (
+                    "weak-small-order-identity-point",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", "01" + "00" * 31, "security"),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "invalid or denylisted synthetic/RFC 8032 public key",
+                    None,
+                ),
+                (
+                    "until-equal-from",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "security", extra={"until": "2026-01-01T00:00:00Z"}),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "must be after from",
+                    None,
+                ),
+                (
+                    "bad-calendar-date-until",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", 2, "security", extra={"until": "2026-02-30T00:00:00Z"}),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "unparseable until timestamp",
+                    None,
+                ),
+                (
+                    "kms-signer-ka-kind",
+                    make_kl_overlay(None, signer_kinds=["gate", "checkpoint", "report", "key-authority"]),
+                    "must not include key-authority",
+                    "/spec/core/signer/kinds/3",
+                ),
+                (
+                    "staging-exemption-does-not-exempt-ka-id",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-test-1", 2, "security"),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ], typ="bau", allow_staging=True),
+                    "synthetic/test identifier",
+                    "/spec/core/keyList/list/keys/0/id",
+                ),
+                (
+                    "staging-exemption-does-not-exempt-ka-pubkey",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", "2e87aa80b909a247f2603207bf543b622694ba75e91ecb6028e3fd78807ee85b", "security"),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ], typ="bau", allow_staging=True),
+                    "denylisted synthetic/RFC 8032",
+                    None,
+                ),
+                (
+                    "ka-duplicates-kms-pubkey",
+                    make_kl_overlay([
+                        ka("key:key-authority/sec-1", base_core["rueck"]["kernSignerPublicKey"], "security"),
+                        ka("key:key-authority/ops-1", 4, "operations"),
+                    ]),
+                    "duplicates public key",
+                    None,
+                ),
+                (
+                    "merged-65-keys-with-ka",
+                    make_kl_overlay(ka_plus_62),
+                    "merged kernel key list has 65 keys (max 64)",
+                    None,
+                ),
+            ):
+                nf = td_path / f"neg-{neg_label}.yaml"
+                nf.write_text(yaml.safe_dump(neg_ov), encoding="utf-8")
+                if want_schema_err is not None:
+                    s_proc = subprocess.run(
+                        [helm_bin(), "template", "t", "--namespace", "argocd",
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(nf)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(s_proc.returncode, 0, f"expected values.schema.json to refuse {neg_label}")
+                    s_out = s_proc.stdout + s_proc.stderr
+                    self.assertIn("values don't meet the specifications of the schema", s_out, f"{neg_label}: did not fail in schema layer: {s_out}")
+                    self.assertIn(want_schema_err, s_out, f"{neg_label}: missing schema path {want_schema_err!r} in {s_out}")
+                t_proc = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                     str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(nf)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(t_proc.returncode, 0, f"expected _kern_keys.tpl to refuse {neg_label}")
+                self.assertIn(want_tpl_err, t_proc.stdout + t_proc.stderr, neg_label)
+
+            # 5. Real OpenTofu evaluation of infra/cell-addons/host.tf KeyAuthority gate locals + precondition assertions.
+            host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
+            derived_ka_line = "    local.layer_supports_key_authority ? { controllerSupportsKeyAuthority = true } : {},"
+            for snippet in (
+                derived_ka_line,
+                "local.layer_pin_key_authority_type_valid",
+                "!local.core_has_key_authority || local.layer_supports_key_authority",
+            ):
+                self.assertIn(snippet, host_tf)
+            ka_block_m = re.search(
+                r"(^\s*layer_pin_key_authority_type_valid\s*=.*?^\s*core_has_key_authority\s*=.*?\]\)\))",
+                host_tf,
+                re.M | re.S,
+            )
+            self.assertIsNotNone(ka_block_m, "failed to extract layer_pin_key_authority_type_valid..core_has_key_authority from host.tf")
+            tofu_bin = shutil.which("tofu")
+            if not tofu_bin:
+                tc_dir = subprocess.check_output(
+                    [sys.executable, str(ROOT / "tools/toolchain/fetch.py"), "--dir"],
+                    text=True,
+                ).strip()
+                tofu_bin = str(pathlib.Path(tc_dir) / "bin" / "tofu")
+            hcl_dir = td_path / "hcl-ka"
+            hcl_dir.mkdir()
+            (hcl_dir / "main.tf").write_text(
+                'variable "pin_file" { type = string }\n'
+                'variable "schema_pin_file" { type = string }\n'
+                'variable "apps_file" { type = string }\n'
+                'variable "spec_yaml" { type = string }\n'
+                "locals {\n"
+                "  standalone               = true\n"
+                "  spec                     = yamldecode(var.spec_yaml)\n"
+                "  has_core                 = local.standalone && try(local.spec.core, null) != null\n"
+                "  layer_contract_pin_doc   = jsondecode(file(var.pin_file))\n"
+                "  layer_schema_pin_doc     = jsondecode(file(var.schema_pin_file))\n"
+                "  layer_contract_apps_file = var.apps_file\n"
+                "  layer_contract_apps_pin_valid = try(\n"
+                '    filesha256(local.layer_contract_apps_file) == local.layer_contract_pin_doc.files["templates/applications.yaml"],\n'
+                "    false,\n"
+                "  )\n"
+                f"{ka_block_m.group(1)}\n"
+                "  derived = merge(\n"
+                '    { registry = "r" },\n'
+                f"{derived_ka_line}\n"
+                "  )\n"
+                "}\n"
+                'output "res" {\n'
+                "  value = {\n"
+                "    type_valid     = local.layer_pin_key_authority_type_valid\n"
+                "    commit_matches = local.layer_contract_commit_matches_schema_pin\n"
+                "    supported      = local.layer_supports_key_authority\n"
+                "    has_ka         = local.core_has_key_authority\n"
+                "    derived_ka     = try(local.derived.controllerSupportsKeyAuthority, false)\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            tf_env = {**os.environ, "TF_IN_AUTOMATION": "1", "TF_CLI_ARGS": ""}
+            tf_env.pop("TF_WORKSPACE", None)
+            tf_env.pop("TF_DATA_DIR", None)
+            subprocess.run([tofu_bin, "init", "-input=false", "-no-color"], cwd=hcl_dir, env=tf_env, check=True, capture_output=True)
+            layer_pin_path = ROOT / "infra/host/chart/ci/layer-contract/PIN.json"
+            schema_pin_path = ROOT / "infra/installation/schema/PIN.json"
+            layer_apps_path = ROOT / "infra/host/chart/ci/layer-contract/templates/applications.yaml"
+            live_layer_pin = json.loads(layer_pin_path.read_text(encoding="utf-8"))
+
+            def eval_ka_tf(spec_dict, pin_doc, *, schema_pin_doc=None):
+                pf = hcl_dir / "pin.json"
+                pf.write_text(json.dumps(pin_doc), encoding="utf-8")
+                spf = schema_pin_path
+                if schema_pin_doc is not None:
+                    spf = hcl_dir / "schema-pin.json"
+                    spf.write_text(json.dumps(schema_pin_doc), encoding="utf-8")
+                subprocess.run(
+                    [tofu_bin, "apply", "-auto-approve", "-input=false", "-no-color",
+                     f"-var=pin_file={pf}",
+                     f"-var=schema_pin_file={spf}",
+                     f"-var=apps_file={layer_apps_path}",
+                     f"-var=spec_yaml={yaml.safe_dump(spec_dict)}"],
+                    cwd=hcl_dir, env=tf_env, check=True, capture_output=True,
+                )
+                return json.loads(subprocess.check_output([tofu_bin, "output", "-json", "res"], cwd=hcl_dir, env=tf_env, text=True))
+
+            ka_spec = {"core": {"keyList": {"list": {"keys": [ka("key:key-authority/sec-1", 2, "security")]}}}}
+            no_ka_spec = {"core": {"keyList": {"list": {"keys": [{"id": "node-1", "kinds": ["gate"]}]}}}}
+
+            # Live repo PIN (controllerKeyAuthority: false) refuses KA and omits derived.controllerSupportsKeyAuthority.
+            self.assertEqual(
+                eval_ka_tf(ka_spec, live_layer_pin),
+                {"type_valid": True, "commit_matches": True, "supported": False, "has_ka": True, "derived_ka": False},
+            )
+            # Absent controllerKeyAuthority key is type-valid but stays closed (supported=False).
+            absent_pin = copy.deepcopy(live_layer_pin)
+            absent_pin.pop("controllerKeyAuthority", None)
+            self.assertEqual(
+                eval_ka_tf(ka_spec, absent_pin),
+                {"type_valid": True, "commit_matches": True, "supported": False, "has_ka": True, "derived_ka": False},
+            )
+            # JSON null and string controllerKeyAuthority both fail type_valid and supported.
+            for bad_val in (None, "true"):
+                bad_pin = copy.deepcopy(live_layer_pin)
+                bad_pin["controllerKeyAuthority"] = bad_val
+                self.assertEqual(
+                    eval_ka_tf(no_ka_spec, bad_pin),
+                    {"type_valid": False, "commit_matches": True, "supported": False, "has_ka": False, "derived_ka": False},
+                )
+            # Commit mismatch between layer-contract/PIN.json and infra/installation/schema/PIN.json fails closed.
+            mismatch_pin = copy.deepcopy(live_layer_pin)
+            mismatch_pin["controllerKeyAuthority"] = True
+            mismatch_pin["commit"] = "1" * 40
+            self.assertEqual(
+                eval_ka_tf(ka_spec, mismatch_pin),
+                {"type_valid": True, "commit_matches": False, "supported": False, "has_ka": True, "derived_ka": False},
+            )
+            # Tampered applications.yaml SHA-256 fails supported even with controllerKeyAuthority: true.
+            tampered_pin = copy.deepcopy(live_layer_pin)
+            tampered_pin["controllerKeyAuthority"] = True
+            tampered_pin["files"]["templates/applications.yaml"] = "0" * 64
+            self.assertEqual(
+                eval_ka_tf(ka_spec, tampered_pin),
+                {"type_valid": True, "commit_matches": True, "supported": False, "has_ka": True, "derived_ka": False},
+            )
+            # Valid controllerKeyAuthority: true with matching schema PIN commit unlocks both precondition and derived flag.
+            ok_pin = copy.deepcopy(live_layer_pin)
+            ok_pin["controllerKeyAuthority"] = True
+            self.assertEqual(
+                eval_ka_tf(ka_spec, ok_pin),
+                {"type_valid": True, "commit_matches": True, "supported": True, "has_ka": True, "derived_ka": True},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

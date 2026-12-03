@@ -1675,14 +1675,14 @@
               "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
             },
             "allowStagingSyntheticKeys": {
-              "description": "Explicit non-production staging exemption for committed synthetic rule-release verification keys in spec.core.keyList (Issue #136). Default false. Strictly forbidden on spec.typ: prod (enforced across installation.schema.json, check.py, values.schema.json, and _kern_keys.tpl) and scoped exclusively to kinds: [\"rule-release\"] keys; never exempts spec.core.signer.key, gate/checkpoint/report/fact-block/statement keys, example* IDs, RFC 8032 / trivial-seed / zero public keys, or synthetic: true markers.",
+              "description": "Explicit non-production staging exemption for committed synthetic rule-release verification keys in spec.core.keyList (Issue #136). Default false. Strictly forbidden on spec.typ: prod (enforced across installation.schema.json, check.py, values.schema.json, and _kern_keys.tpl) and scoped exclusively to kinds: [\"rule-release\"] keys; never exempts spec.core.signer.key, gate/checkpoint/report/fact-block/statement/witness/key-authority keys, example* IDs, RFC 8032 / trivial-seed / zero public keys, or synthetic: true markers.",
               "type": "boolean",
               "default": false,
               "x-optional": true,
               "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
             },
             "keyList": {
-              "description": "Optional static verification key list (declarations.keys of the kernel and ConfigMap/nexus-cell-key-list in controller.namespace; public Ed25519 keys only, never private key material). Omit when spec.core.signer.kms is true so the declared AWS KMS Ed25519 key's public half flows automatically from infra/datenbank with zero manual copying; if provided alongside signer.kms: true, supplies additional static verification keys (e.g. rotated/retired keys or fact-block/statement keys) merged with the active KMS key. Required when spec.core.signer.endpoint is set.",
+              "description": "Optional static verification key list (ConfigMap/core/nexus-kernel-trust-keys for the kernel and ConfigMap/nexus-cell-key-list in controller.namespace; public Ed25519 keys only, never private key material). Omit when spec.core.signer.kms is true so the declared AWS KMS Ed25519 key's public half flows automatically from infra/datenbank with zero manual copying; if provided alongside signer.kms: true, supplies additional static verification keys (e.g. rotated/retired keys, rule-release/witness keys, or dedicated distinct-team hardware-backed key-authority keys for Tier-0 governance/genesis) merged with the active KMS key. Required when spec.core.signer.endpoint is set.",
               "type": "object",
               "additionalProperties": false,
               "required": ["digest", "list"],
@@ -1714,13 +1714,37 @@
                             "type": "array",
                             "minItems": 1,
                             "uniqueItems": true,
-                            "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement", "rule-release", "witness"]}
+                            "items": {"type": "string", "enum": ["gate", "fact-block", "checkpoint", "report", "statement", "rule-release", "witness", "key-authority"]}
                           },
                           "from": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                           "until": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
                           "revokedAfter": {"description": "Optional KRL revocation cutoff in strict UTC RFC 3339 format (>= from): signatures attested strictly before revokedAfter remain valid for historical replay; signatures at or after revokedAfter are refused.", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"},
-                          "ownerTeam": {"description": "Optional owning custody team identifier (required and strictly disjoint across overlapping rule-release keys whenever >= 2 rule-release keys are declared; stripped from wire JSON emitted to kernel-keys).", "type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$", "not": {"pattern": "(?i)^example|(?:^|[-:/._])(?:test|testing|tst|dev|demo|mock|fake|synthetic|dummy|sandbox|fixture)s?[0-9]*(?:$|[-:/._])|dev[-_]?key|local[-_]?dev"}}
-                        }
+                          "ownerTeam": {"description": "Owning custody team identifier: required and strictly disjoint across overlapping rule-release keys whenever >= 2 rule-release keys are declared (stripped from wire JSON on non-key-authority keys), and required on every dedicated key-authority key with >= 2 distinct case-consistent ownerTeam values (preserved on wire JSON for kernel hardware-quorum verification, Issue #187).", "type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$", "not": {"pattern": "(?i)^example|(?:^|[-:/._])(?:test|testing|tst|dev|demo|mock|fake|synthetic|dummy|sandbox|fixture)s?[0-9]*(?:$|[-:/._])|dev[-_]?key|local[-_]?dev"}},
+                          "hardwareBacked": {"description": "Required true on dedicated kinds: [\"key-authority\"] keys (attesting Tier-0 hardware-backed custody and preserved in wire JSON for kernel hardware-quorum verification; gated fail-closed on layer-contract/PIN.json controllerKeyAuthority: true and forbidden on non-key-authority keys, Issue #187).", "type": "boolean"}
+                        },
+                        "allOf": [
+                          {
+                            "if": {
+                              "properties": {
+                                "kinds": {
+                                  "type": "array",
+                                  "contains": {"const": "key-authority"}
+                                }
+                              },
+                              "required": ["kinds"]
+                            },
+                            "then": {
+                              "required": ["ownerTeam", "hardwareBacked"],
+                              "properties": {
+                                "kinds": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"const": "key-authority"}},
+                                "hardwareBacked": {"const": true}
+                              }
+                            },
+                            "else": {
+                              "not": {"required": ["hardwareBacked"]}
+                            }
+                          }
+                        ]
                       },
                       "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
                     }
