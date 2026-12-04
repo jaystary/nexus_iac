@@ -172,12 +172,12 @@ spec:
         name: host-node
         unit: node-s
     kernelChart:
-      commit: 5f073c7e1ce5dcf41f3a349c4456247160bf2c31
+      commit: b155806fcb48e4af24de7cb009232a69a2d85db2
       version: 0.2.17
       digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     kernelImage:
-      tag: 0.2.17-5f073c7
-      digest: sha256:7afbf2165a6168cdaf7849a09452f05831cbe7ccd5cbf5ae627a46126b4dead8
+      tag: 0.2.17-b155806
+      digest: sha256:eaf5596a362e7ea466304c977de6d6f3f7b9330c3725f5ab11dd01e80085f845
     # Issue #45: AWS KMS Ed25519 signing under EKS Pod Identity; public key and digest flow from infra/datenbank.
     signer:
       kms: true
