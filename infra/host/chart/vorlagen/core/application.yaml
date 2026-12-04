@@ -682,7 +682,7 @@
 {{- $instCalls = append $instCalls $item }}
 {{- end }}
 {{- $cellCalls := list "archive" "checkpoint" "checkpoint-proof" "publish" "sim-clock" }}
-{{- $factoryCalls := list "flows" "holds" "lease-check" "lease-release" "lease-renew" "lease-take" "mode" "set-mode" "signals" "staging" "staging-read" "stream-open" "stream-quiesce" "stream-resume" }}
+{{- $factoryCalls := list "authority/compare" "authority/directory" "flows" "holds" "lease-check" "lease-release" "lease-renew" "lease-take" "mode" "set-mode" "signals" "staging" "staging-read" "stream-open" "stream-quiesce" "stream-resume" }}
 {{- $factoryTaskCalls := list "budget" "budgets" "usage-append" }}
 {{- $capCalls := list "fold" "link" "project" "records" "withdraw" }}
 {{- $capXorFactoryCalls := list "lift" "stop" }}
@@ -1114,6 +1114,15 @@ spec:
                   app.kubernetes.io/component: scheduler
                   {{ printf "%s/installation" $.Values.installation.labelPrefix | quote }}: {{ $.Values.installation.name | quote }}
                   {{ printf "%s/scheduler" $.Values.installation.labelPrefix | quote }}: {{ $sName | quote }}
+            {{- end }}
+            {{- if eq (dig "components" "normen" "authorityDirectory" "enabled" false .Values.spec) true }}
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: rule-store
+              podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: normen-api
+                  app.kubernetes.io/instance: normen
             {{- end }}
           egress:
             database:

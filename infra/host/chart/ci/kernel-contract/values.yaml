@@ -193,6 +193,23 @@ objectStore:
   region: ""
   roots: ""
 
+# Feature: N41b, N60, N63a (#352, #294). Optional Store-2 clear AccountLedger + KMS-DEK
+# crypto-shreddable IdentityLinkBlob storage contract (exact 9 string properties; all empty or all
+# set). Clear AccountLedger blobs live under `ledgerPrefix` in `objectStore.bucket` (WORM, D17
+# witness-readable); encrypted IdentityLinkBlob payloads live under `identityLinkPrefix` in
+# `objectStore.bucket` (witness-denied); wrapped per-subject DEKs live strictly in unversioned
+# `dekBucket` under `dekPrefix` wrapped by `dekKmsKeyArn` with mandatory 4-key KMS EncryptionContext.
+authorityStore:
+  ledgerPrefix: ""
+  identityLinkPrefix: ""
+  dekBucket: ""
+  dekEndpoint: ""
+  dekRegion: ""
+  dekPrefix: ""
+  dekKmsKeyArn: ""
+  dekEncryptionContextPurpose: ""
+  dekEncryptionContextInstallation: ""
+
 # Optional: the ServiceAccount the nodes run under, which the installation makes and associates
 # a role with (EKS Pod Identity: namespace and ServiceAccount). With `objectStore.bucket` and no
 # `secrets.objectStore` it is needed: the node takes the keys of the object store from the

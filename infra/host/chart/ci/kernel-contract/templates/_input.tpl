@@ -373,7 +373,7 @@ required whenever `declarations.views` declares an `over: "object"` view. */ -}}
 {{- fail "declarations.keys must specify inline list and digest only (use trustKeys.configMap for file-backed keys)" -}}
 {{- end -}}
 {{- end -}}
-{{- $declared := list "adapters" "advisor" "agent_templates" "authority" "bindings" "capabilities" "duties" "flow" "four_eyes" "gate" "heal" "inbound" "keys" "new_runs" "obligations" "principles" "publish" "questions" "rule_admissions" "rule_sets" "rule_signatures" "tables" "views" "windows" -}}
+{{- $declared := list "adapters" "advisor" "agent_templates" "authority" "bindings" "capabilities" "duties" "flow" "four_eyes" "gate" "heal" "inbound" "keys" "new_runs" "obligations" "org_policy" "principles" "publish" "questions" "rule_admissions" "rule_sets" "rule_signatures" "tables" "views" "windows" -}}
 {{- range $member, $value := omit .Values.declarations "calls" -}}
 {{- if or (hasKey $input $member) (has $member (list "forge" "svid" "views_key" "subject_hmac_keys" "adapter_assertion_keys" "installation_authority")) -}}
 {{- fail (printf "declarations.%s is the chart's: it comes from the values of the installation" $member) -}}

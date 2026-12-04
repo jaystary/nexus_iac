@@ -1174,7 +1174,7 @@ class ResetNonprodCellTests(unittest.TestCase):
             self.assertEqual(proc_exec_custom_pin.returncode, 2)
             self.assertIn("--pin-file override is forbidden with --execute", proc_exec_custom_pin.stderr)
 
-            # Live default PIN.json is consistent and generation-enabled (0.2.16-4f9c0c7).
+            # Live default PIN.json is consistent and generation-enabled (0.2.17-0e625a6).
             default_enabled, default_meta = rnc.check_kernel_generation_pin()
             self.assertTrue(default_enabled)
             self.assertTrue(default_meta["schemaDefinesGeneration"])

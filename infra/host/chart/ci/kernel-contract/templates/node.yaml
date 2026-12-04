@@ -197,6 +197,42 @@ spec:
             {{- /* Feature: N60. The keys of the pod's identity sign the requests to the service. */}}
             {{- $_ := required "signer.region signs under the pod identity of serviceAccount" .Values.serviceAccount }}
             {{- end }}
+            {{- with .Values.authorityStore }}
+            {{- $authAny := or .ledgerPrefix .identityLinkPrefix .dekBucket .dekEndpoint .dekRegion .dekPrefix .dekKmsKeyArn .dekEncryptionContextPurpose .dekEncryptionContextInstallation }}
+            {{- if $authAny }}
+            {{- $_ := required "authorityStore.ledgerPrefix is required when authorityStore is configured" .ledgerPrefix }}
+            {{- $_ := required "authorityStore.identityLinkPrefix is required when authorityStore is configured" .identityLinkPrefix }}
+            {{- $_ := required "authorityStore.dekBucket is required when authorityStore is configured" .dekBucket }}
+            {{- $_ := required "authorityStore.dekEndpoint is required when authorityStore is configured" .dekEndpoint }}
+            {{- $_ := required "authorityStore.dekRegion is required when authorityStore is configured" .dekRegion }}
+            {{- $_ := required "authorityStore.dekPrefix is required when authorityStore is configured" .dekPrefix }}
+            {{- $_ := required "authorityStore.dekKmsKeyArn is required when authorityStore is configured" .dekKmsKeyArn }}
+            {{- $_ := required "authorityStore.dekEncryptionContextPurpose is required when authorityStore is configured" .dekEncryptionContextPurpose }}
+            {{- $_ := required "authorityStore.dekEncryptionContextInstallation is required when authorityStore is configured" .dekEncryptionContextInstallation }}
+            {{- if or (eq .ledgerPrefix .identityLinkPrefix) (hasPrefix .ledgerPrefix .identityLinkPrefix) (hasPrefix .identityLinkPrefix .ledgerPrefix) }}
+            {{- fail "authorityStore.ledgerPrefix and authorityStore.identityLinkPrefix must be strictly disjoint prefixes" }}
+            {{- end }}
+            {{- if or (eq .dekPrefix .ledgerPrefix) (hasPrefix .dekPrefix .ledgerPrefix) (hasPrefix .ledgerPrefix .dekPrefix) (eq .dekPrefix .identityLinkPrefix) (hasPrefix .dekPrefix .identityLinkPrefix) (hasPrefix .identityLinkPrefix .dekPrefix) }}
+            {{- fail "authorityStore.dekPrefix must be strictly disjoint from ledgerPrefix and identityLinkPrefix" }}
+            {{- end }}
+            {{- $_ := required "authorityStore requires objectStore.bucket for WORM ledger and identity-link storage" $.Values.objectStore.bucket }}
+            {{- if eq .dekBucket $.Values.objectStore.bucket }}
+            {{- fail "authorityStore.dekBucket must be distinct from objectStore.bucket (unversioned DEK bucket vs WORM blobs bucket)" }}
+            {{- end }}
+            {{- if and (hasPrefix "https://" .dekEndpoint) (not $.Values.objectStore.roots) }}
+            {{- fail "authorityStore.dekEndpoint with https:// requires objectStore.roots" }}
+            {{- end }}
+            - {name: NEXUS_AUTHORITY_LEDGER_PREFIX, value: {{ .ledgerPrefix | quote }}}
+            - {name: NEXUS_AUTHORITY_IDENTITY_LINK_PREFIX, value: {{ .identityLinkPrefix | quote }}}
+            - {name: NEXUS_AUTHORITY_DEK_BUCKET, value: {{ .dekBucket | quote }}}
+            - {name: NEXUS_AUTHORITY_DEK_ENDPOINT, value: {{ .dekEndpoint | quote }}}
+            - {name: NEXUS_AUTHORITY_DEK_REGION, value: {{ .dekRegion | quote }}}
+            - {name: NEXUS_AUTHORITY_DEK_PREFIX, value: {{ .dekPrefix | quote }}}
+            - {name: NEXUS_AUTHORITY_DEK_KMS_KEY_ARN, value: {{ .dekKmsKeyArn | quote }}}
+            - {name: NEXUS_AUTHORITY_DEK_KMS_PURPOSE, value: {{ .dekEncryptionContextPurpose | quote }}}
+            - {name: NEXUS_AUTHORITY_DEK_KMS_INSTALLATION, value: {{ .dekEncryptionContextInstallation | quote }}}
+            {{- end }}
+            {{- end }}
             {{- if .Values.telemetry.endpoint }}
             - {name: NEXUS_OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ .Values.telemetry.endpoint | quote }}}
             {{- end }}

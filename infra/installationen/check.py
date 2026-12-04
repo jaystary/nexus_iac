@@ -509,6 +509,7 @@ def _canonical_json_bytes(value):
 
 OPERATOR_CELL_CALLS = frozenset({"archive", "checkpoint", "checkpoint-proof", "publish", "sim-clock"})
 OPERATOR_FACTORY_CALLS = frozenset({
+    "authority/compare", "authority/directory",
     "flows", "holds", "lease-check", "lease-release", "lease-renew", "lease-take",
     "mode", "set-mode", "signals", "staging", "staging-read", "stream-open", "stream-quiesce", "stream-resume",
 })
@@ -2688,6 +2689,26 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                             out.append(
                                 f"{name}: spec.components.normen.enterpriseBinding.configMapKey ({eb_key!r}) must be a safe ConfigMap key"
                             )
+            if "authorityDirectory" in normen:
+                n_ad = normen.get("authorityDirectory")
+                if not isinstance(n_ad, dict):
+                    out.append(f"{name}: spec.components.normen.authorityDirectory must be a mapping")
+                else:
+                    for ad_k in n_ad:
+                        if ad_k not in ("enabled", "minEpoch", "cacheTtlSec", "forwardCallerBearer"):
+                            out.append(f"{name}: spec.components.normen.authorityDirectory contains unsupported key {ad_k!r}")
+                    if not isinstance(n_ad.get("enabled"), bool):
+                        out.append(f"{name}: spec.components.normen.authorityDirectory.enabled must be a boolean")
+                    if "minEpoch" in n_ad:
+                        me = n_ad.get("minEpoch")
+                        if isinstance(me, bool) or not isinstance(me, int) or me < 0 or me > 9007199254740991:
+                            out.append(f"{name}: spec.components.normen.authorityDirectory.minEpoch must be an integer >= 0")
+                    if "cacheTtlSec" in n_ad:
+                        ct = n_ad.get("cacheTtlSec")
+                        if isinstance(ct, bool) or not isinstance(ct, (int, float)) or ct < 0 or ct > 30:
+                            out.append(f"{name}: spec.components.normen.authorityDirectory.cacheTtlSec must be a number in 0..30")
+                    if "forwardCallerBearer" in n_ad and not isinstance(n_ad.get("forwardCallerBearer"), bool):
+                        out.append(f"{name}: spec.components.normen.authorityDirectory.forwardCallerBearer must be a boolean")
             n_conn = normen.get("connectComponent")
             if isinstance(n_conn, dict):
                 _secret_markers = (
