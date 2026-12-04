@@ -68798,6 +68798,16 @@ spec:
       - $declaration/kernel/enterprise.generated.yaml
       valuesObject:
         affinity: {}
+        authorityStore:
+          dekBucket: ""
+          dekEncryptionContextInstallation: ""
+          dekEncryptionContextPurpose: ""
+          dekEndpoint: ""
+          dekKmsKeyArn: ""
+          dekPrefix: ""
+          dekRegion: ""
+          identityLinkPrefix: ""
+          ledgerPrefix: ""
         callers:
         - namespaceSelector:
             matchLabels:
@@ -68964,7 +68974,7 @@ spec:
           repositories:
           - nordwind/declarations
           roots: kern-forge-roots
-        image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/kernel-node@sha256:873761c403df299566c4f63fe7649578ae6800130ae2fa8204ef2da4f8f6b52c
+        image: 999988887777.dkr.ecr.eu-central-1.amazonaws.com/nordwind/spiegel/nexus-v2/kernel-node@sha256:4b9327da32e8dba9313a71cb8ae7f77447f1ad793dc0e5482e785d2806f257f9
         imagePullPolicy: IfNotPresent
         input: ""
         installation:

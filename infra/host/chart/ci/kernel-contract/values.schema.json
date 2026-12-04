@@ -245,6 +245,24 @@
         "inbound": {"type": "object"},
         "new_runs": {"type": "object"},
         "obligations": {"type": "object"},
+        "org_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "factory": {"type": "string", "minLength": 1},
+            "group_scheme": {"type": "string", "minLength": 1},
+            "longest_term": {"type": "integer", "minimum": 1},
+            "roles": {"type": "array", "items": {"type": "object"}},
+            "statutory_partitions": {"type": "array", "items": {"type": "object"}},
+            "units": {"type": "array", "items": {"type": "object"}},
+            "birthright_rules": {"type": "array", "items": {"type": "object"}},
+            "dynamic_unit_templates": {"type": "array", "items": {"type": "object"}},
+            "sod_rules": {"type": "array", "items": {"type": "object"}},
+            "admin_rows": {"type": "array", "items": {"type": "object"}},
+            "emergency_subjects": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "staffing_gap_scopes": {"type": "array", "items": {"type": "string", "minLength": 1}}
+          }
+        },
         "principles": {"type": "object"},
         "questions": {"type": "object"},
         "rule_admissions": {"type": "array"},
@@ -448,6 +466,61 @@
         "region": {"type": "string"},
         "roots": {"$ref": "#/definitions/name"}
       }
+    },
+    "authorityStore": {
+      "$comment": "Feature: N41b, N60, N63a (#352, #294). Exact 9-field Store-2 AccountLedger + KMS-DEK crypto-shreddable IdentityLinkBlob contract aligned with nexus_iac host chart.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ledgerPrefix": {"type": "string", "pattern": "^$|^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/$"},
+        "identityLinkPrefix": {"type": "string", "pattern": "^$|^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/$"},
+        "dekBucket": {"type": "string", "pattern": "^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"},
+        "dekEndpoint": {"type": "string", "pattern": "^$|^https://[^\\s/]+$|^http://(127\\.0\\.0\\.1|localhost)(:[0-9]+)?$"},
+        "dekRegion": {"type": "string", "pattern": "^$|^[a-z0-9]+(-[a-z0-9]+)*$"},
+        "dekPrefix": {"type": "string", "pattern": "^$|^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/$"},
+        "dekKmsKeyArn": {"type": "string", "pattern": "^$|^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$"},
+        "dekEncryptionContextPurpose": {"type": "string", "pattern": "^$|^[a-z0-9][a-z0-9._:-]{0,127}$"},
+        "dekEncryptionContextInstallation": {"type": "string", "pattern": "^$|^[a-z0-9][a-z0-9._-]{0,127}$"}
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "ledgerPrefix": {"const": ""},
+            "identityLinkPrefix": {"const": ""},
+            "dekBucket": {"const": ""},
+            "dekEndpoint": {"const": ""},
+            "dekRegion": {"const": ""},
+            "dekPrefix": {"const": ""},
+            "dekKmsKeyArn": {"const": ""},
+            "dekEncryptionContextPurpose": {"const": ""},
+            "dekEncryptionContextInstallation": {"const": ""}
+          }
+        },
+        {
+          "required": [
+            "ledgerPrefix",
+            "identityLinkPrefix",
+            "dekBucket",
+            "dekEndpoint",
+            "dekRegion",
+            "dekPrefix",
+            "dekKmsKeyArn",
+            "dekEncryptionContextPurpose",
+            "dekEncryptionContextInstallation"
+          ],
+          "properties": {
+            "ledgerPrefix": {"minLength": 1},
+            "identityLinkPrefix": {"minLength": 1},
+            "dekBucket": {"minLength": 1},
+            "dekEndpoint": {"minLength": 1},
+            "dekRegion": {"minLength": 1},
+            "dekPrefix": {"minLength": 1},
+            "dekKmsKeyArn": {"minLength": 1},
+            "dekEncryptionContextPurpose": {"minLength": 1},
+            "dekEncryptionContextInstallation": {"minLength": 1}
+          }
+        }
+      ]
     },
     "edgeKeys": {
       "type": "object",

@@ -10,6 +10,7 @@ derived:
   kernelSupportsClockMode: true
   kernelSupportsGeneration: true
   kernelSupportsForgeOidc: true
+  kernelSupportsAuthorityStore: true
   adapterSupportsSyncBundles: true
 rueck:
   ebsSchluessel: 1a2b3c4d-1111-2222-3333-a1b2c3d4e5f6

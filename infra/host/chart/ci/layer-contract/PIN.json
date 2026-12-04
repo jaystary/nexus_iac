@@ -1,6 +1,6 @@
 {
   "repo": "nexus-workspaces",
-  "commit": "c6e4c36aef8b2516b151df2d1b3d32e551b94ab7",
+  "commit": "b7dbe6fd3de68547c1cdc06441143e74ec4dffcb",
   "controllerKeyAuthority": true,
   "path": "charts/boundary",
   "files": {
@@ -9,7 +9,7 @@
     "files/oauth2-proxy-error.html": "1c609414430ece2359a00eafe9c23781267d5a9fc8c7c3ef6cd55ac5f3f6a5d7",
     "templates/_helpers.tpl": "eff7e56b4248cd505931ee90be72bf75c41ec1445fee1e7c0b679f792b72663e",
     "templates/namespace.yaml": "baf56d653febb69f2cb53e9dc82fd3181b7b6907d5e249b7aaf8d3ddb32d9411",
-    "templates/applications.yaml": "8e7ee013aae58143e061fa135fc0c6a5a0c029b84b8363179076afce6f48659d",
+    "templates/applications.yaml": "5cab653aba1ca3a518831b6ff60e8f7f8b0c67bc539f36b2309f85ba28808adb",
     "templates/networkpolicies.yaml": "9c83871f25cfdc2172dbdfc150343f97d8e2c2879b8ab4263fcf8cace4039e15"
   },
   "schemas": {

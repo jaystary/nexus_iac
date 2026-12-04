@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline verification of dual standalone vs spec.core host chart renders, multi-source Application/kernel
-enterprise layering against pinned nexus_v2@4f9c0c7 kernel/deploy (chart 0.2.16), and core-enabled Zentrale DB role hooks
+enterprise layering against pinned nexus_v2@0e625a6 kernel/deploy (chart 0.2.17), and core-enabled Zentrale DB role hooks
 (SPEC 4.11, 6.10, 6.11, Issues #13, #45, #46).
 
 Verifies that:
@@ -16,7 +16,7 @@ Verifies that:
   renewable ConfigMap/metrics-ca, and coreEnabled=true on Application/observability;
 - AppProject/default in infra/cell-addons/host.tf admits BOTH git.declarationRepo and OCI nexus-kernel;
 - cross-rendering Application/kernel valuesObject layered on top of a realistic kernel/enterprise.generated.yaml
-  fixture against the pinned nexus_v2@4f9c0c7 kernel/deploy 0.2.16 chart (verified by PIN.json SHA-256) passes real
+  fixture against the pinned nexus_v2@0e625a6 kernel/deploy 0.2.16 chart (verified by PIN.json SHA-256) passes real
   helm lint and helm template with zero member collision, preserves built-in + enterprise declarations.calls +
   installation installationCalls in exact order, renders authority_repository and svid (only when adapters/advisor non-empty),
   defeats hostile overrides (including Layer-2 modules.configMaps, installation.{typ,clockMode,generation}, secrets, egress.advisor),
@@ -101,9 +101,10 @@ ENTERPRISE_OWNED_KERNEL_PATHS = frozenset({
     ("declarations", "bindings"),
     ("declarations", "adapters"),
     ("declarations", "views"),
+    ("declarations", "org_policy"),
 })
 # Optional or mutually-exclusive kernel-node declarations in the closed 25-member declarations allow-list of
-# nexus_v2@4f9c0c7 kernel/deploy 0.2.16 that neither the host chart nor W2 enterprise generation emits: kept absent
+# nexus_v2@0e625a6 kernel/deploy 0.2.16 that neither the host chart nor W2 enterprise generation emits: kept absent
 # from valuesObject (declarations.keys is mutually exclusive with trustKeys.configMap, and passing empty {} or []
 # crashes kernel-node startup for structured declarations) and refused in kernel/enterprise.generated.yaml at PR time
 # by workspace-controller check's fail-closed allow-list (and by _input.tpl for declarations.keys).
@@ -123,9 +124,9 @@ KERNEL_OPTIONAL_DECLARED_PATHS = frozenset({
     ("declarations", "tables"),
     ("declarations", "windows"),
 })
-# Optional non-declaration kernel chart toggles intentionally omitted from Layer-2 valuesObject by nexus-kernel 0.2.16
+# Optional non-declaration kernel chart toggles intentionally omitted from Layer-2 valuesObject by nexus-kernel 0.2.17
 # design (N13i #350: omitted by default so prod enforces require_signed_authority_approvals=true in kernel-node and
-# rendered inputs stay byte-identical; nexus-kernel 0.2.16 refuses false on prod fail-closed across schema and
+# rendered inputs stay byte-identical; nexus-kernel 0.2.17 refuses false on prod fail-closed across schema and
 # templates, and workspace-controller check refuses all Layer-1 installation.* keys).
 KERNEL_OPTIONAL_OMITTED_PATHS = frozenset({
     ("installation", "requireSignedAuthorityApprovals"),
@@ -137,7 +138,7 @@ UNWRITTEN_KERNEL_PATHS = ENTERPRISE_OWNED_KERNEL_PATHS | KERNEL_OPTIONAL_DECLARE
 ATOMIC_PINNED_KERNEL_PATHS = frozenset({
     ("affinity",),
 })
-# Open object nodes in nexus_v2@4f9c0c7 kernel/deploy 0.2.16 values.schema.json (declarations, resources, and modules are
+# Open object nodes in nexus_v2@0e625a6 kernel/deploy 0.2.16 values.schema.json (declarations, resources, and modules are
 # closed; only dynamic usageKinds, nodeSelector label maps, and kernel-validated gate map remain open objects).
 KNOWN_OPEN_KERNEL_SCHEMA_OBJECTS = frozenset({
     ("declarations", "gate"),
@@ -698,7 +699,7 @@ class CoreHostChartTest(unittest.TestCase):
         sa = self.core_by_id[("ServiceAccount", "core", "nexus-kernel-node")]
         self.assertIs(sa["automountServiceAccountToken"], False)
 
-        # Multi-source Application/kernel (Issue #46, W2 SPEC.md 8.4, nexus_v2@4f9c0c7 chart 0.2.16).
+        # Multi-source Application/kernel (Issue #46, W2 SPEC.md 8.4, nexus_v2@0e625a6 chart 0.2.17).
         app = self.core_by_id[("Application", "argocd", "kernel")]
         self.assertEqual(app["spec"]["project"], "default")
         self.assertNotIn("source", app["spec"])
@@ -747,7 +748,7 @@ class CoreHostChartTest(unittest.TestCase):
         pin_image_digest = pin_doc["imageDigest"]
         pin_chart_version = yaml.safe_load((KERNEL_CONTRACT_DIR / "Chart.yaml.pinned").read_text(encoding="utf-8"))["version"]
         pin_image_tag = f"{pin_chart_version}-{pin_commit[:7]}"
-        self.assertEqual(pin_chart_version, "0.2.16")
+        self.assertEqual(pin_chart_version, "0.2.17")
         core_values_doc = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
         harbor_doc = yaml.safe_load((ROOT / "infra/installationen/harbor.yaml").read_text(encoding="utf-8"))
         self.assertEqual(core_values_doc["spec"]["core"]["kernelChart"]["commit"], pin_commit)
@@ -784,7 +785,7 @@ class CoreHostChartTest(unittest.TestCase):
         self.assertEqual(vals["installation"]["clockMode"], "system")
         self.assertNotIn("streams", vals)
 
-        # nexus_v2@4f9c0c7 forge.declarations + pinned empty forge.oidc + installationAuthority.stockView + gate/publish.
+        # nexus_v2@0e625a6 forge.declarations + pinned empty forge.oidc + installationAuthority.stockView + gate/publish.
         self.assertEqual(vals["forge"]["repositories"], ["nordwind/declarations"])
         self.assertEqual(vals["forge"]["declarations"], "nordwind/declarations")
         self.assertEqual(vals["forge"]["oidc"], {"clientId": "", "scope": "", "tokenEndpoint": ""})
@@ -928,7 +929,7 @@ class CoreHostChartTest(unittest.TestCase):
         decl_props = {("declarations", k) for k in kernel_schema["properties"]["declarations"]["properties"]}
         pinned_decl = {("declarations", "gate"), ("declarations", "publish")}
         enterprise_decl = {p for p in ENTERPRISE_OWNED_KERNEL_PATHS if p[0] == "declarations"}
-        self.assertEqual(len(decl_props), 25)
+        self.assertEqual(len(decl_props), 26)
         self.assertEqual(pinned_decl & enterprise_decl, set())
         self.assertEqual(pinned_decl & KERNEL_OPTIONAL_DECLARED_PATHS, set())
         self.assertEqual(enterprise_decl & KERNEL_OPTIONAL_DECLARED_PATHS, set())
@@ -977,7 +978,7 @@ class CoreHostChartTest(unittest.TestCase):
             )
 
     def test_cross_render_against_pinned_nexus_v2_chart_bootstrap_layered_and_hostile(self):
-        """Cross-render Application/kernel valuesObject against pinned nexus_v2@4f9c0c7 kernel/deploy 0.2.16 with real
+        """Cross-render Application/kernel valuesObject against pinned nexus_v2@0e625a6 kernel/deploy 0.2.16 with real
         helm lint + helm template across (1) empty bootstrap (no enterprise.generated.yaml), (2) realistic W2
         enterprise.generated.yaml layered beneath valuesObject with publish/operatorCalls/gate, (3) hostile
         enterprise.generated.yaml defence-in-depth overrides, and (4) 0.2.16 closed declarations/resources/modules and
@@ -988,11 +989,11 @@ class CoreHostChartTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="nexus-kernel-cross-") as tmp:
             chart_dir, pin = materialize_pinned_kernel_chart(tmp)
             self.assertEqual(pin["repo"], "nexus_v2")
-            self.assertEqual(pin["commit"], "4f9c0c741503027fe1f36c061197fe02ca44ce5c")
-            self.assertEqual(pin["imageDigest"], "sha256:873761c403df299566c4f63fe7649578ae6800130ae2fa8204ef2da4f8f6b52c")
+            self.assertEqual(pin["commit"], "0e625a64baeb7be3c41774d5d42e74db463b8ab7")
+            self.assertEqual(pin["imageDigest"], "sha256:4b9327da32e8dba9313a71cb8ae7f77447f1ad793dc0e5482e785d2806f257f9")
             self.assertIs(pin["adapterSyncBundles"], True)
             self.assertIs(pin["kernelGeneration"], True)
-            self.assertEqual(yaml.safe_load((chart_dir / "Chart.yaml").read_text(encoding="utf-8"))["version"], "0.2.16")
+            self.assertEqual(yaml.safe_load((chart_dir / "Chart.yaml").read_text(encoding="utf-8"))["version"], "0.2.17")
 
             # 1. Bootstrap (no enterprise.generated.yaml): core-golden.yaml AND harbor.yaml Pass-2 valuesObject alone.
             bootstrap_vals = kernel_values(self.core_by_id[("Application", "argocd", "kernel")])
@@ -1042,7 +1043,7 @@ class CoreHostChartTest(unittest.TestCase):
             )
             self.assertEqual(len(boot_input["calls"]), 7)
 
-            # Harbor Pass-2 (including 5 enterprise dataClasses with 'besonders') lints and templates cleanly against nexus_v2@4f9c0c7.
+            # Harbor Pass-2 (including 5 enterprise dataClasses with 'besonders') lints and templates cleanly against nexus_v2@0e625a6.
             harbor_manifest = ROOT / "infra/installationen/harbor.yaml"
             harbor_p2_overlay = pathlib.Path(tmp) / "harbor-p2.yaml"
             harbor_p2_overlay.write_text(
@@ -2223,7 +2224,7 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotIn("adapter-", yaml.safe_dump(gw_from))
             self.assertNotIn("stream-", yaml.safe_dump(gw_from))
 
-            # Cross-render against pinned nexus_v2@4f9c0c7 kernel/deploy 0.2.16 chart: NetworkPolicy/t-node and W1 Gate classes pass.
+            # Cross-render against pinned nexus_v2@0e625a6 kernel/deploy 0.2.16 chart: NetworkPolicy/t-node and W1 Gate classes pass.
             chart_dir, _ = materialize_pinned_kernel_chart(tmp)
             vals_file = pathlib.Path(tmp) / "kernel-values.yaml"
             vals_file.write_text(yaml.safe_dump(vals), encoding="utf-8")
@@ -2298,7 +2299,7 @@ class CoreHostChartTest(unittest.TestCase):
     def test_kernel_modules_configmaps_mount_and_guards(self):
         """Verify optional spec.core.modules.configMaps pins Layer-2 modules.configMaps into Application/kernel,
         cross-renders a single read-only projected volume at /var/run/nexus/modules on the node container only
-        against pinned nexus-kernel 0.2.16, and fails closed on invalid or duplicate names."""
+        against pinned nexus-kernel 0.2.17, and fails closed on invalid or duplicate names."""
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
         kernel_schema = json.loads((KERNEL_CONTRACT_DIR / "values.schema.json").read_text(encoding="utf-8"))
         kernel_defaults = yaml.safe_load((KERNEL_CONTRACT_DIR / "values.yaml").read_text(encoding="utf-8"))
@@ -3769,7 +3770,7 @@ class CoreHostChartTest(unittest.TestCase):
                 [],
             )
 
-            # Materialize the real pinned nexus_v2@4f9c0c7 (0.2.16) chart with native N61 support.
+            # Materialize the real pinned nexus_v2@0e625a6 (0.2.16) chart with native N61 support.
             chart_dir, _ = materialize_pinned_kernel_chart(tmp)
             ext_schema = kernel_schema
             ext_defaults = kernel_defaults
@@ -4225,7 +4226,7 @@ class CoreHostChartTest(unittest.TestCase):
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True},
                 ),
                 (
-                    "mcp-admitted-on-live-c6e4c36a",
+                    "mcp-admitted-on-live-b7dbe6fd",
                     live_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
                     {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
@@ -5229,9 +5230,9 @@ class CoreHostChartTest(unittest.TestCase):
         base_cfg["spec"]["typ"] = "bau"
         base_cfg["spec"].setdefault("eintritt", {})["appDomain"] = "apps.nordwind.example"
         base_cfg["spec"]["core"]["allowStagingSyntheticKeys"] = True
-        base_cfg["spec"]["core"]["adapterChart"] = {"version": "0.2.0-c6e4c36", "digest": "sha256:" + "5" * 64}
+        base_cfg["spec"]["core"]["adapterChart"] = {"version": "0.2.0-b7dbe6f", "digest": "sha256:" + "5" * 64}
         base_cfg["spec"]["core"]["adapters"] = [{"name": "bestand", "port": 8443}]
-        base_cfg["spec"]["core"]["schedulerChart"] = {"version": "0.1.0-c6e4c36", "digest": "sha256:" + "6" * 64}
+        base_cfg["spec"]["core"]["schedulerChart"] = {"version": "0.1.0-b7dbe6f", "digest": "sha256:" + "6" * 64}
         base_cfg["spec"]["core"]["schedulers"] = [
             {"name": "ticker", "lifecycle": "active", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
             {"name": "paused", "lifecycle": "disabled", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
@@ -5529,7 +5530,7 @@ class CoreHostChartTest(unittest.TestCase):
             "kind": "schema-pg-rds",
             "rds": {
                 "ready": True,
-                "image": {"tag": "0.2.16-4f9c0c7", "digest": img_digest},
+                "image": {"tag": "0.2.17-0e625a6", "digest": img_digest},
                 "schemaConfigMap": "enterprise-schema-bundle",
                 "schemaFile": "schema-bundle.json",
                 "catalogConfigMap": "enterprise-catalog-bundle",
@@ -5789,7 +5790,7 @@ class CoreHostChartTest(unittest.TestCase):
                 "kind": "schema-pg-rds",
                 "rds": {
                     "ready": True,
-                    "image": {"tag": "0.2.16-4f9c0c7", "digest": "sha256:" + "e" * 64},
+                    "image": {"tag": "0.2.17-0e625a6", "digest": "sha256:" + "e" * 64},
                     "schemaConfigMap": "enterprise-schema-bundle",
                     "catalogConfigMap": "enterprise-catalog-bundle",
                     "catalogFile": "catalog.json",
@@ -6867,7 +6868,7 @@ class CoreHostChartTest(unittest.TestCase):
             ka_spec = {"core": {"keyList": {"list": {"keys": [ka("key:key-authority/sec-1", 2, "security")]}}}}
             no_ka_spec = {"core": {"keyList": {"list": {"keys": [{"id": "node-1", "kinds": ["gate"]}]}}}}
 
-            # Live repo PIN (c6e4c36, controllerKeyAuthority: true) unlocks both precondition and derived flag.
+            # Live repo PIN (b7dbe6f, controllerKeyAuthority: true) unlocks both precondition and derived flag.
             self.assertEqual(
                 eval_ka_tf(ka_spec, live_layer_pin),
                 {"type_valid": True, "commit_matches": True, "supported": True, "has_ka": True, "derived_ka": True},
@@ -7408,8 +7409,9 @@ class CoreHostChartTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="core-store2-189-") as td:
             td_path = pathlib.Path(td)
 
-            # 1. Day-0 (enabled: true, ready: false) on current 0.2.16 pin omits authorityStore from Application/kernel.
+            # 1. Pre-0.2.17 pin (derived.kernelSupportsAuthorityStore: false) with Day-0 omits authorityStore from Application/kernel.
             day0_ov = copy.deepcopy(base_core)
+            day0_ov.setdefault("derived", {})["kernelSupportsAuthorityStore"] = False
             day0_ov["spec"]["core"]["authorityStore"] = {"enabled": True, "ready": False}
             day0_path = td_path / "day0.yaml"
             day0_path.write_text(yaml.safe_dump(day0_ov), encoding="utf-8")
@@ -7568,7 +7570,12 @@ class CoreHostChartTest(unittest.TestCase):
 
             cur_schema = json.loads((ROOT / "infra/host/chart/ci/kernel-contract/values.schema.json").read_text(encoding="utf-8"))
             r_cur = eval_host_tf({"authorityStore": {"enabled": True}}, cur_schema)
-            self.assertEqual(r_cur, {"consistent": True, "supported": False, "shape_valid": True, "has_store": True, "ready": False, "prefixes_valid": True})
+            self.assertEqual(r_cur, {"consistent": True, "supported": True, "shape_valid": True, "has_store": True, "ready": False, "prefixes_valid": True})
+
+            legacy_schema = copy.deepcopy(cur_schema)
+            legacy_schema["properties"].pop("authorityStore", None)
+            r_legacy = eval_host_tf({"authorityStore": {"enabled": True}}, legacy_schema)
+            self.assertEqual(r_legacy, {"consistent": True, "supported": False, "shape_valid": True, "has_store": True, "ready": False, "prefixes_valid": True})
 
             part_schema = copy.deepcopy(cur_schema)
             part_schema["properties"]["authorityStore"] = {"type": "object", "properties": {"ledgerPrefix": {"type": "string"}}}
@@ -7594,6 +7601,78 @@ class CoreHostChartTest(unittest.TestCase):
 
             r_overlap = eval_host_tf({"authorityStore": {"enabled": True, "ledgerPrefix": "a/b", "identityLinkPrefix": "a/b/c"}}, full_schema)
             self.assertFalse(r_overlap["prefixes_valid"])
+
+    def test_host_chart_0158_normen_authority_directory_and_operator_calls(self):
+        """Host chart 0.1.58: opt-in spec.components.normen.authorityDirectory wires N21 SPIFFE mTLS
+        and least-privilege NetworkPolicies/CiliumNetworkPolicy + authority/directory operatorCalls."""
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="core-normen-authdir-") as td:
+            td_path = pathlib.Path(td)
+            ov = copy.deepcopy(base_core)
+            ov["spec"]["typ"] = "bau"
+            ov["spec"]["core"]["allowStagingSyntheticKeys"] = True
+            ov["spec"]["core"]["pgbouncer"] = {
+                "enabled": True,
+                "replicas": 1,
+                "defaultPoolSize": 6,
+                "minPoolSize": 0,
+                "reservePoolSize": 2,
+                "maxDbConnections": 12,
+                "maxClientConn": 100,
+            }
+            ov["spec"]["core"]["ruleStore"] = {
+                "ready": True,
+                "image": {
+                    "tag": "0.1.0-ad7c5dc",
+                    "digest": "sha256:7d331f4c50c544c260094b2523b3ec54e3cc3eb0230f9277f4a882834ee0c6b0",
+                },
+            }
+            ov["rueck"]["pgbouncerRuleStoreCa"] = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+            ov["spec"]["core"]["operatorCalls"] = [
+                {
+                    "subject": "spiffe://nordwind.example.org/ns/rule-store/sa/normen-api",
+                    "call": "authority/directory",
+                    "objectType": "werk",
+                },
+                {
+                    "subject": "spiffe://nordwind.example.org/ns/rule-store/sa/normen-api",
+                    "call": "authority/compare",
+                    "objectType": "werk",
+                },
+            ]
+            ov["spec"]["components"] = {
+                "normen": {
+                    "ready": True,
+                    "chart": {"version": "0.1.0-e9993bb", "digest": "sha256:" + "1" * 64},
+                    "images": {
+                        "api": {"tag": "0.1.0-e9993bb", "digest": "sha256:" + "2" * 64},
+                        "intake": {"tag": "0.1.0-e9993bb", "digest": "sha256:" + "3" * 64},
+                    },
+                    "stream": "alpha",
+                    "werkbankNamespace": "default",
+                    "replicas": 2,
+                    "authorityDirectory": {"enabled": True, "minEpoch": 1, "cacheTtlSec": 2, "forwardCallerBearer": False},
+                }
+            }
+            ov_path = td_path / "normen-authdir.yaml"
+            ov_path.write_text(yaml.safe_dump(ov), encoding="utf-8")
+            docs = by_id(render_helm(HOST_CHART, "argocd", MANIFEST, HOST_VALUES, ov_path))
+            normen_vo = docs[("Application", "argocd", "normen")]["spec"]["source"]["helm"]["valuesObject"]
+            self.assertEqual(normen_vo["authorityDirectory"]["enabled"], True)
+            self.assertEqual(normen_vo["authorityDirectory"]["url"], "https://nexus-kernel-node.core.svc.cluster.local:8443")
+            self.assertEqual(normen_vo["authorityDirectory"]["spiffeId"], "spiffe://nordwind.example.org/core/kernel")
+            self.assertIn(("CiliumNetworkPolicy", "rule-store", "normen-api-kernel-egress"), docs)
+            kernel_vo = docs[("Application", "argocd", "kernel")]["spec"]["sources"][1]["helm"]["valuesObject"]
+            self.assertTrue(
+                any(
+                    c.get("namespaceSelector", {}).get("matchLabels", {}).get("kubernetes.io/metadata.name") == "rule-store"
+                    and c.get("podSelector", {}).get("matchLabels", {}).get("app.kubernetes.io/name") == "normen-api"
+                    for c in kernel_vo["callers"]
+                )
+            )
+            self.assertTrue(
+                any(c["call"] == "authority/directory" and c["object_type"] == "werk" for c in kernel_vo["installationCalls"])
+            )
 
 
 if __name__ == "__main__":

@@ -257,7 +257,7 @@ class WorkspacesKeys(unittest.TestCase):
                 "maxRequestBytes": 10485760,
             },
         }
-        # Live pinned c6e4c36a layer-contract renders both receiving-side MCP objects (allow-app-mcp-ingress + allow-entry-mcp-backend).
+        # Live pinned b7dbe6fd layer-contract renders both receiving-side MCP objects (allow-app-mcp-ingress + allow-entry-mcp-backend).
         self.assertTrue(check.layer_contract_supports_mcp_ingress())
         self.assertEqual(findings(lambda spec: spec["eintritt"].update(appDomain="apps.nordwind.example", mcp=copy.deepcopy(valid_mcp))), [])
         with mock.patch.object(check, "layer_contract_supports_mcp_ingress", return_value=False):
@@ -845,7 +845,7 @@ class CoreKeys(unittest.TestCase):
             redigest(spec["core"])
         self.assertEqual(findings(valid_disjoint_rule_release_and_sequential_rotation), [])
 
-        # Issue #136 / NC-0b: revokedAfter KRL and dedicated witness kind are admitted on pinned 0.2.16 + c6e4c36a,
+        # Issue #136 / NC-0b: revokedAfter KRL and dedicated witness kind are admitted on pinned 0.2.16 + b7dbe6fd,
         # while invalid revokedAfter (< from, null, bad calendar) and mixed witness kinds fail closed.
         def valid_revoked_after_witness_and_revoked_rotation(spec):
             spec["core"] = sample_core()
@@ -2091,7 +2091,7 @@ class CoreKeys(unittest.TestCase):
                 },
             }
 
-        # Pinned layer c6e4c36a (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
+        # Pinned layer b7dbe6fd (charts/installation 0.1.6) isolates core-gateway under AppProject/workspace-gateway
         # alongside installation.budgets, so auth.secretName is admitted directly against the pinned schema.
         self.assertTrue(check.layer_schema_supports_gateway_appproject())
         self.assertEqual(findings(valid_models), [])
@@ -2161,7 +2161,7 @@ class CoreKeys(unittest.TestCase):
             check.schema_findings(bad_one_of_schema),
         )
 
-        # Schema, TLS, and ESO dual-writer guards directly on the pinned c6e4c36a schema.
+        # Schema, TLS, and ESO dual-writer guards directly on the pinned b7dbe6fd schema.
         def hosted_missing_auth(spec):
             valid_models(spec)
             spec["core"]["models"]["hosted"].pop("auth")
@@ -2549,7 +2549,7 @@ class CoreKeys(unittest.TestCase):
         from unittest import mock
 
         self.assertEqual(check.schema_findings(SCHEMA), [])
-        # Pinned layer schema (c6e4c36a) includes charts/adapter 0.2.0 + A9 + ResourceQuota for schema-pg-rds.
+        # Pinned layer schema (b7dbe6fd) includes charts/adapter 0.2.0 + A9 + ResourceQuota for schema-pg-rds.
         self.assertTrue(check.layer_schema_supports_schema_pg_rds())
         pin7 = check.layer_pin_commit()[:7]
 
@@ -2587,8 +2587,8 @@ class CoreKeys(unittest.TestCase):
                 self.assertFalse(check.layer_schema_supports_schema_pg_rds())
                 one(self, add_rds_adapter, "admits schema-pg-rds")
 
-            # Live pinned c6e4c36a layer schema admits kind: schema-pg-rds and enforces all positive & negative NIAC-1 checks.
-            with self.subTest(schema="live-c6e4c36a"):
+            # Live pinned b7dbe6fd layer schema admits kind: schema-pg-rds and enforces all positive & negative NIAC-1 checks.
+            with self.subTest(schema="live-b7dbe6fd"):
                 self.assertTrue(check.layer_schema_supports_schema_pg_rds())
                 self.assertEqual(findings(add_rds_adapter), [])
 
@@ -2676,7 +2676,7 @@ class CoreKeys(unittest.TestCase):
 
                 # Issue #174: pin-gated domain-neutral wave-2 sync-bundles mode (catalogConfigMap without catalogFile),
                 # catalogConfigMap != schemaConfigMap guard, 0-dataset minimal fixture, and legacy catalogFile guards.
-                # Live repo PIN.json pins sync-bundles-capable 0.2.16-4f9c0c7 (adapterSyncBundles: true).
+                # Live repo PIN.json pins sync-bundles-capable 0.2.17-0e625a6 (adapterSyncBundles: true).
                 self.assertTrue(check.adapter_supports_sync_bundles())
                 k_pin7 = json.loads(check.KERNEL_PIN.read_text(encoding="utf-8"))["commit"][:7]
 
@@ -2684,14 +2684,14 @@ class CoreKeys(unittest.TestCase):
                     add_rds_adapter(spec)
                     rds = spec["core"]["adapters"][0]["rds"]
                     rds.pop("catalogFile")
-                    rds["image"]["tag"] = f"0.2.16-{k_pin7}"
+                    rds["image"]["tag"] = f"0.2.17-{k_pin7}"
                 self.assertEqual(findings(sync_bundles_directory_mode_ok_on_live_pin), [])
 
                 def sync_bundles_same_schema_and_catalog_cm_refused(spec):
                     add_rds_adapter(spec)
                     rds = spec["core"]["adapters"][0]["rds"]
                     rds.pop("catalogFile")
-                    rds["image"]["tag"] = f"0.2.16-{k_pin7}"
+                    rds["image"]["tag"] = f"0.2.17-{k_pin7}"
                     rds["catalogConfigMap"] = "enterprise-schema-bundle"
                 one(self, sync_bundles_same_schema_and_catalog_cm_refused, "must differ from rds.schemaConfigMap in directory sync-bundles mode")
 
@@ -3038,7 +3038,7 @@ class CoreKeys(unittest.TestCase):
                     spec["core"]["schedulers"][0]["startCapabilities"] = [f"c-{i}" for i in range(17)]
                 one(self, too_many_start_caps, "$.spec.core.schedulers[0].startCapabilities")
 
-                # Scheduler projectCapabilities + readBindings admitted on live c6e4c36a schema, refused when schema lacks them.
+                # Scheduler projectCapabilities + readBindings admitted on live b7dbe6fd schema, refused when schema lacks them.
                 self.assertTrue(check.layer_schema_supports_scheduler_project_capabilities())
                 def with_proj_and_read(spec):
                     add_scheduler(spec)
@@ -4136,9 +4136,9 @@ class HarborExample(unittest.TestCase):
         # Host chart 0.1.51 Part B proverTools & allowedHold4CallbackSpiffeIds positive and fail-closed negative tests.
         def valid_bau_0151(spec):
             valid_bau_part_b(spec)
-            spec["core"]["adapterChart"] = {"version": "0.2.0-c6e4c36", "digest": "sha256:" + "5" * 64}
+            spec["core"]["adapterChart"] = {"version": "0.2.0-b7dbe6f", "digest": "sha256:" + "5" * 64}
             spec["core"]["adapters"] = [{"name": "bestand", "port": 8443}]
-            spec["core"]["schedulerChart"] = {"version": "0.1.0-c6e4c36", "digest": "sha256:" + "6" * 64}
+            spec["core"]["schedulerChart"] = {"version": "0.1.0-b7dbe6f", "digest": "sha256:" + "6" * 64}
             spec["core"]["schedulers"] = [
                 {"name": "ticker", "lifecycle": "active", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
                 {"name": "paused", "lifecycle": "disabled", "bindings": ["vertragsfrist"], "startCapabilities": ["vertragsfrist"], "adapters": [{"name": "bestand", "port": 8443}]},
@@ -4415,7 +4415,7 @@ class HarborExample(unittest.TestCase):
             redigest(spec["core"])
 
         # 0. Fail-closed layer-contract/PIN.json controllerKeyAuthority pin gate:
-        #    Live c6e4c36 PIN sets controllerKeyAuthority: true -> key-authority is unlocked on the live PIN,
+        #    Live b7dbe6f PIN sets controllerKeyAuthority: true -> key-authority is unlocked on the live PIN,
         #    while a locked (controllerKeyAuthority: false) PIN MUST still fail closed.
         self.assertEqual(check.layer_contract_key_authority_findings(), [])
         self.assertTrue(check.layer_supports_key_authority())
@@ -5059,8 +5059,8 @@ class HarborExample(unittest.TestCase):
 
         self.assertEqual(check.schema_findings(SCHEMA), [])
         self.assertEqual(check.kernel_contract_integrity_findings(), [])
-        # Current pinned nexus-kernel 0.2.16 does not yet declare authorityStore.*.
-        self.assertFalse(check.kernel_schema_supports_authority_store())
+        # Pinned nexus-kernel 0.2.17 declares the exact 9-field Store-2 authorityStore.* contract.
+        self.assertTrue(check.kernel_schema_supports_authority_store())
 
         # Day-0 (enabled: true, ready omitted or false) passes cleanly on bau and prod (with blobRetention: true).
         def day0_bau(spec):
@@ -5081,7 +5081,7 @@ class HarborExample(unittest.TestCase):
 
         self.assertEqual(findings(day0_custom_prefixes), [])
 
-        # Day-1 (ready: true) is refused fail-closed on the current 0.2.16 pin, and admitted once mocked pin supports all 9 fields.
+        # Day-1 (ready: true) is admitted on the pinned 0.2.17 schema, and refused fail-closed when mocked pre-0.2.17 pin lacks authorityStore.*.
         def day1_ready(spec):
             spec["core"] = sample_core()
             spec["core"].pop("keyList", None)
@@ -5089,20 +5089,20 @@ class HarborExample(unittest.TestCase):
             spec["core"]["signer"] = {"kms": True, "key": "node-1"}
             spec["core"]["authorityStore"] = {"enabled": True, "ready": True}
 
-        one(self, day1_ready, "defines authorityStore.*")
-        with mock.patch.object(check, "kernel_schema_supports_authority_store", return_value=True):
-            self.assertEqual(findings(day1_ready), [])
+        self.assertEqual(findings(day1_ready), [])
+        with mock.patch.object(check, "kernel_schema_supports_authority_store", return_value=False):
+            one(self, day1_ready, "defines authorityStore.*")
 
-            # ready: true requires enabled: true and kernelReady: true.
-            def ready_without_enabled(spec):
-                day1_ready(spec)
-                spec["core"]["authorityStore"]["enabled"] = False
-            one(self, ready_without_enabled, "requires spec.core.authorityStore.enabled: true")
+        # ready: true requires enabled: true and kernelReady: true.
+        def ready_without_enabled(spec):
+            day1_ready(spec)
+            spec["core"]["authorityStore"]["enabled"] = False
+        one(self, ready_without_enabled, "requires spec.core.authorityStore.enabled: true")
 
-            def ready_without_kernel_ready(spec):
-                day1_ready(spec)
-                spec["core"]["kernelReady"] = False
-            one(self, ready_without_kernel_ready, "requires spec.core.kernelReady: true")
+        def ready_without_kernel_ready(spec):
+            day1_ready(spec)
+            spec["core"]["kernelReady"] = False
+        one(self, ready_without_kernel_ready, "requires spec.core.kernelReady: true")
 
         # Negative prefix separation, reserved root, traversal, and prod blobRetention checks.
         for label, bad_auth, want in (

@@ -128,6 +128,52 @@
 {{- fail (printf "spec.components.normen.enterpriseBinding.configMapKey %q must be a safe ConfigMap key without path traversal" $ebKey) }}
 {{- end }}
 {{- end }}
+{{- /* Optional live N21 kernel authority directory pass-through (host chart 0.1.58). */ -}}
+{{- $hasAuthDir := hasKey $normen "authorityDirectory" }}
+{{- $authDirEnabled := false }}
+{{- $authDirMinEpoch := 1 }}
+{{- $authDirCacheTtl := 2 }}
+{{- $authDirFwdBearer := false }}
+{{- if $hasAuthDir }}
+{{- if not (kindIs "map" $normen.authorityDirectory) }}
+{{- fail "spec.components.normen.authorityDirectory must be a mapping" }}
+{{- end }}
+{{- $adCfg := $normen.authorityDirectory }}
+{{- range $ak, $_ := $adCfg }}
+{{- if not (has $ak (list "enabled" "minEpoch" "cacheTtlSec" "forwardCallerBearer")) }}
+{{- fail (printf "spec.components.normen.authorityDirectory contains unsupported key %q" $ak) }}
+{{- end }}
+{{- end }}
+{{- if or (not (hasKey $adCfg "enabled")) (not (kindIs "bool" $adCfg.enabled)) }}
+{{- fail "spec.components.normen.authorityDirectory.enabled must be a boolean" }}
+{{- end }}
+{{- $authDirEnabled = $adCfg.enabled }}
+{{- if hasKey $adCfg "minEpoch" }}
+{{- if not (or (kindIs "int" $adCfg.minEpoch) (kindIs "int64" $adCfg.minEpoch) (kindIs "float64" $adCfg.minEpoch)) }}
+{{- fail "spec.components.normen.authorityDirectory.minEpoch must be an integer >= 0" }}
+{{- end }}
+{{- $authDirMinEpoch = int $adCfg.minEpoch }}
+{{- if or (ne (float64 $authDirMinEpoch) (float64 $adCfg.minEpoch)) (lt $authDirMinEpoch 0) }}
+{{- fail "spec.components.normen.authorityDirectory.minEpoch must be an integer >= 0" }}
+{{- end }}
+{{- end }}
+{{- if hasKey $adCfg "cacheTtlSec" }}
+{{- if not (or (kindIs "int" $adCfg.cacheTtlSec) (kindIs "int64" $adCfg.cacheTtlSec) (kindIs "float64" $adCfg.cacheTtlSec)) }}
+{{- fail "spec.components.normen.authorityDirectory.cacheTtlSec must be a number in 0..30" }}
+{{- end }}
+{{- $ttlF := float64 $adCfg.cacheTtlSec }}
+{{- if or (lt $ttlF 0.0) (gt $ttlF 30.0) }}
+{{- fail "spec.components.normen.authorityDirectory.cacheTtlSec must be a number in 0..30" }}
+{{- end }}
+{{- $authDirCacheTtl = $adCfg.cacheTtlSec }}
+{{- end }}
+{{- if hasKey $adCfg "forwardCallerBearer" }}
+{{- if not (kindIs "bool" $adCfg.forwardCallerBearer) }}
+{{- fail "spec.components.normen.authorityDirectory.forwardCallerBearer must be a boolean" }}
+{{- end }}
+{{- $authDirFwdBearer = $adCfg.forwardCallerBearer }}
+{{- end }}
+{{- end }}
 {{- $primaryCorpusDir := dig "primaryCorpusDir" "" $seed }}
 {{- $primaryManifestSha := dig "primaryManifestSha256" "" $seed }}
 {{- $baselineContractsFile := dig "baselineContractsFile" "" $seed }}
@@ -542,6 +588,22 @@ spec:
           configMapName: {{ $ebCm | quote }}
           configMapKey: {{ $ebKey | quote }}
 {{- end }}
+{{- if $authDirEnabled }}
+        authorityDirectory:
+          enabled: true
+          url: "https://nexus-kernel-node.core.svc.cluster.local:8443"
+          spiffeId: {{ printf "spiffe://%s/%s" $trustDomain ($kernelPath | default "core/kernel") | quote }}
+          port: 8443
+          minEpoch: {{ $authDirMinEpoch }}
+          cacheTtlSec: {{ $authDirCacheTtl }}
+          forwardCallerBearer: {{ $authDirFwdBearer }}
+          networkPolicyPeer:
+            namespaceLabels:
+              kubernetes.io/metadata.name: core
+            podLabels:
+              app.kubernetes.io/name: nexus-kernel
+              app.kubernetes.io/component: node
+{{- end }}
         imagePullPolicy: IfNotPresent
         images:
           api: {{ $apiImage | quote }}
@@ -871,6 +933,49 @@ spec:
         - ports:
             - port: "8444"
               protocol: TCP
+{{- end }}
+{{- if $authDirEnabled }}
+---
+# Confine normen-api live N21 authority directory egress strictly to core/nexus-kernel-node:8443 and its DNS lookup (host chart 0.1.58).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: normen-api-kernel-egress
+  namespace: rule-store
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    app.kubernetes.io/part-of: rule-store
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: normen-api
+      app.kubernetes.io/instance: normen
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": core
+            "k8s:app.kubernetes.io/name": nexus-kernel
+            "k8s:app.kubernetes.io/component": node
+      toPorts:
+        - ports:
+            - port: "8443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            "k8s:k8s-app": kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchName: nexus-kernel-node.core.svc.cluster.local
 {{- end }}
 {{- if and $govEnabled $hasProverTools (ne ($.Values.spec.betrieb | default "wach") "schlaf") }}
 ---

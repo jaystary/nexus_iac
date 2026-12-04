@@ -48,15 +48,15 @@ spec:
     labelPrefix: workspaces.harbor.example
     installationReady: false
     installationChart:
-      commit: c6e4c36aef8b2516b151df2d1b3d32e551b94ab7
-      version: 0.1.6-c6e4c36
+      commit: b7dbe6fd3de68547c1cdc06441143e74ec4dffcb
+      version: 0.1.6-b7dbe6f
       digest: sha256:3333333333333333333333333333333333333333333333333333333333333333
     controller:
       namespace: ws-ctrl
       serviceAccount: workspace-controller-sa
       webhookSecretName: git-webhook-hmac
       image:
-        tag: 0.1.6-c6e4c36
+        tag: 0.1.6-b7dbe6f
         digest: sha256:4444444444444444444444444444444444444444444444444444444444444444
     catalogSources: []
     modelTokensPerDay: 10000000
@@ -82,7 +82,7 @@ spec:
       "0":
         vclusterVersion: 0.38.0
         boundaryChart:
-          version: 0.1.1-c6e4c36
+          version: 0.1.1-b7dbe6f
           digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
         kubernetesVersion: 1.36.6
         corednsVersion: 1.15.0
@@ -126,7 +126,7 @@ spec:
   factory: harbor
   host:
     chart:
-      version: 0.1.57
+      version: 0.1.58
       digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
     observability:
       version: 0.1.7
@@ -172,12 +172,12 @@ spec:
         name: host-node
         unit: node-s
     kernelChart:
-      commit: 4f9c0c741503027fe1f36c061197fe02ca44ce5c
-      version: 0.2.16
+      commit: 0e625a64baeb7be3c41774d5d42e74db463b8ab7
+      version: 0.2.17
       digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     kernelImage:
-      tag: 0.2.16-4f9c0c7
-      digest: sha256:873761c403df299566c4f63fe7649578ae6800130ae2fa8204ef2da4f8f6b52c
+      tag: 0.2.17-0e625a6
+      digest: sha256:4b9327da32e8dba9313a71cb8ae7f77447f1ad793dc0e5482e785d2806f257f9
     # Issue #45: AWS KMS Ed25519 signing under EKS Pod Identity; public key and digest flow from infra/datenbank.
     signer:
       kms: true
