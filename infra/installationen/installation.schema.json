@@ -1105,6 +1105,180 @@
                   }
                 }
               }
+            },
+            "werkbank": {
+              "description": "Optional Edge Gateway TCB configuration on Gateway/entry (docs/SPEC.md 4.4, Track 05): serves immutable digest-pinned Werkbank static bundles directly from Gateway/entry (retiring BFF -static-upstream) and optionally mounts the strict 3-route /kernel-direct allowlist (hold-v3-inspect, hold-v3-challenge, webauthn-list; HTTP 404 on all other /kernel-direct/* paths including webauthn-revoke) with CSRF enforcement, apps-login OIDC extAuth, RFC 8693 aud=kernel token exchange, and SPIFFE h2 backend TLS to core/nexus-kernel-node:8443. Absent renders zero objects and zero drift.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["streams"],
+              "x-optional": true,
+              "x-wirkung": {"kosten": "none on AWS; adds exact-hostname Werkbank HTTPRoutes and Edge Gateway TCB policies on Gateway/entry", "riskClass": 2, "aenderbar": "jederzeit"},
+              "properties": {
+                "entryPort": {
+                  "description": "External port browsers use to reach https://<stream>.<appDomain> for exact Origin CSRF enforcement on /kernel-direct (default 443; omitted from Origin when 443).",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 443,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "streams": {
+                  "description": "Streams receiving direct immutable Werkbank static bundle delivery and optional /kernel-direct routing on exact-hostname listener apps-<stream>.",
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "bffStaticProxyRetired", "staticBundle"],
+                    "properties": {
+                      "name": {
+                        "description": "RFC 1035 Stream name declared in spec.identity.streams (1..35 chars).",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 35,
+                        "pattern": "^[a-z]([a-z0-9-]{0,33}[a-z0-9])?$",
+                        "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                      },
+                      "bffStaticProxyRetired": {
+                        "description": "Must be true: affirms that the Stream BFF no longer proxies Werkbank static assets via -static-upstream so Gateway/entry is the sole static bundle TCB.",
+                        "type": "boolean",
+                        "const": true,
+                        "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                      },
+                      "staticBundle": {
+                        "description": "Immutable, digest-pinned static Werkbank bundle Service reached directly from Gateway/entry outside Stream namespaces.",
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["namespace", "service", "port", "podSelector", "digest"],
+                        "x-wirkung": {"kosten": "none on host; routes static asset requests directly from Gateway/entry to the immutable static bundle Service", "riskClass": 2, "aenderbar": "jederzeit"},
+                        "properties": {
+                          "namespace": {
+                            "description": "Non-Stream, non-reserved Kubernetes namespace hosting the immutable Werkbank static bundle Service.",
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 63,
+                            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                            "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "mit-neuaufbau"}
+                          },
+                          "service": {
+                            "description": "Kubernetes Service name in staticBundle.namespace serving the immutable Werkbank static bundle.",
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 63,
+                            "pattern": "^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$",
+                            "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                          },
+                          "port": {
+                            "description": "TCP port of the static bundle Service (1024..65535).",
+                            "type": "integer",
+                            "minimum": 1024,
+                            "maximum": 65535,
+                            "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                          },
+                          "digest": {
+                            "description": "Non-zero SHA-256 content digest pinning the immutable Werkbank static bundle image/artifact (stamped via X-Nexus-Werkbank-Bundle-Digest).",
+                            "type": "string",
+                            "pattern": "^sha256:[0-9a-f]{64}$",
+                            "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
+                            "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                          },
+                          "podSelector": {
+                            "description": "Non-empty Kubernetes label selector identifying the static bundle pods in staticBundle.namespace for NetworkPolicy ingress/egress.",
+                            "type": "object",
+                            "minProperties": 1,
+                            "propertyNames": {
+                              "type": "string",
+                              "maxLength": 317,
+                              "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*/)?[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$",
+                              "not": {"pattern": "^io\\.(kubernetes|cilium)\\."}
+                            },
+                            "additionalProperties": {
+                              "type": "string",
+                              "maxLength": 63,
+                              "pattern": "^([A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?)?$"
+                            },
+                            "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                          },
+                          "manageNamespace": {
+                            "description": "When true (default), the host chart renders the PodSecurity restricted Namespace and default-deny NetworkPolicy for staticBundle.namespace alongside receiving-side ingress and ReferenceGrant.",
+                            "type": "boolean",
+                            "default": true,
+                            "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "mit-neuaufbau"}
+                          },
+                          "spiffePath": {
+                            "description": "Optional non-Stream relative SPIFFE path of the static bundle workload under spec.trustDomain (forbids reserved paths per C9). When set, Gateway/entry originates SPIFFE TLS to the static bundle backend.",
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200,
+                            "pattern": "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$",
+                            "x-optional": true,
+                            "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "kernelDirect": {
+                  "description": "Optional strict 3-route /kernel-direct Edge Gateway TCB forwarding ONLY POST /kernel-direct/v1/hold-v3-inspect, /v1/hold-v3-challenge, and /v1/webauthn-list directly to core/nexus-kernel-node:8443 over SPIFFE h2 TLS with CSRF enforcement, apps-login extAuth, and RFC 8693 aud=kernel token exchange; all other /kernel-direct/* paths return HTTP 404.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["enabled"],
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none; opens Gateway/entry -> core/nexus-kernel-node:8443 and zentrale/keycloak:8443 NetworkPolicies when enabled", "riskClass": 3, "aenderbar": "jederzeit"},
+                  "if": {
+                    "properties": {"enabled": {"const": true}},
+                    "required": ["enabled"]
+                  },
+                  "then": {
+                    "required": ["tokenExchangeClientId", "tokenExchangeSecretName"]
+                  },
+                  "properties": {
+                    "enabled": {
+                      "description": "Enable the strict 3-route /kernel-direct allowlist on Gateway/entry (requires spec.core and spec.identity.realm).",
+                      "type": "boolean",
+                      "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                    },
+                    "tokenExchangeClientId": {
+                      "description": "Keycloak confidential client ID used by Gateway/entry for RFC 8693 session-to-kernel token exchange.",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "pattern": "^[A-Za-z0-9._-]+$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                    },
+                    "tokenExchangeSecretName": {
+                      "description": "Kubernetes Secret name in namespace agentgateway-system holding the Keycloak clientSecret for RFC 8693 token exchange.",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 63,
+                      "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "0.40 USD/month if synced from Secrets Manager", "riskClass": 3, "aenderbar": "jederzeit"}
+                    },
+                    "kernelAudience": {
+                      "description": "Target audience requested in RFC 8693 token exchange (defaults to spec.core.kernelAudience).",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "pattern": "^[A-Za-z0-9._:/-]+$",
+                      "x-optional": true,
+                      "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "jederzeit"}
+                    },
+                    "maxRequestBytes": {
+                      "description": "Fail-closed maximum request body size enforced on the 3 /kernel-direct POST routes (default 1048576 = 1 MiB).",
+                      "type": "integer",
+                      "minimum": 1024,
+                      "maximum": 1048576,
+                      "default": 1048576,
+                      "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                    }
+                  }
+                }
+              }
             }
           }
         },
@@ -1428,6 +1602,20 @@
                   "maximum": 4,
                   "default": 1,
                   "x-wirkung": {"kosten": "1..4 lightweight pods on system-ondemand", "riskClass": 2, "aenderbar": "jederzeit"}
+                },
+                "taskAllowedCallerSpiffeIds": {
+                  "description": "Optional list of automated budget circuit-breaker SPIFFE IDs authorized for ebene=task and token rows on kosten-api (forbids human/Werkbank /stream/*, /ns/stream-*, and /sa/bff|/sa/werkbank identities per ka-6837 / INV-2).",
+                  "type": "array",
+                  "minItems": 0,
+                  "maxItems": 16,
+                  "uniqueItems": true,
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "items": {
+                    "type": "string",
+                    "maxLength": 256,
+                    "pattern": "^spiffe://[a-z0-9]([a-z0-9.-]{0,253}[a-z0-9])?(/[A-Za-z0-9._-]+)+$"
+                  }
                 }
               }
             }
@@ -2569,6 +2757,23 @@
                         }
                       ]
                     }
+                  }
+                },
+                "estimator": {
+                  "description": "Optional N31 deterministic estimator backend (docs/SPEC.md 6.11, Track 04) mounted exclusively on internal Gateway/model-gateway-internal:9443 as POST /v1/estimator/estimate (rewritten to path, default /v1/di/estimate), enforcing source.spiffeId == core.kernelSpiffeId, 24h gateway-ratelimit, and backend header sanitization matching workspace-gateway-internal-backend-sanitize (transitive SPIFFE trust; never reachable from Stream-facing model-gateway:8443). Absent renders zero objects and zero drift.",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["host", "port"],
+                  "x-optional": true,
+                  "x-wirkung": {"kosten": "none on AWS; mounts kernel-only POST /v1/estimator/estimate route on model-gateway-internal:9443", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "properties": {
+                    "host": {"description": "Upstream DNS hostname for the deterministic estimator service (in-cluster <svc>.<ns>.svc[.cluster.local] outside reserved/stream namespaces or external; never an IPv4 literal).", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "not": {"pattern": "(^|\\.)[0-9]+$"}, "maxLength": 253, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "port": {"description": "Upstream TCP port of the deterministic estimator service.", "type": "integer", "minimum": 1, "maximum": 65535, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "path": {"description": "Upstream HTTP path rewritten from /v1/estimator/estimate (default /v1/di/estimate).", "type": "string", "pattern": "^/[A-Za-z0-9._/-]{1,127}$", "default": "/v1/di/estimate", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "tls": {"description": "Originate TLS to the estimator backend (default true; SPIFFE h2 TLS is enforced whenever spiffePath is set).", "type": "boolean", "default": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "spiffePath": {"description": "Optional non-Stream relative SPIFFE path of the estimator service under spec.trustDomain (forbids reserved paths per C9). When set, model-gateway-internal originates SPIFFE h2 mTLS verifying spiffe://<trustDomain>/<spiffePath>.", "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$", "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "dailyRequestLimit": {"description": "24-hour global request budget enforced by gateway-ratelimit (FailClosed) for POST /v1/estimator/estimate (default 50000).", "type": "integer", "minimum": 1, "maximum": 10000000, "default": 50000, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "maxRequestBytes": {"description": "Fail-closed maximum request body size for POST /v1/estimator/estimate (default 131072 = 128 KiB).", "type": "integer", "minimum": 1024, "maximum": 1048576, "default": 131072, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
                   }
                 }
               }

@@ -108,6 +108,8 @@ locals {
     try(local.spec.eintritt.appDomain, null) != null ? [yamlencode({ applicationsEnabled = true })] : [],
     # The agentgateway controller fetches and rotates Keycloak JWKS when MCP entry is enabled (docs/SPEC.md 4.4, Issue #127).
     try(local.spec.eintritt.mcp, null) != null ? [yamlencode({ mcpEnabled = true })] : [],
+    # Gateway/entry proxy pods perform RFC 8693 session-to-kernel token exchange when Werkbank /kernel-direct is enabled (docs/SPEC.md 4.4, Track 05).
+    try(local.spec.eintritt.werkbank.kernelDirect.enabled, false) ? [yamlencode({ werkbankKernelDirectEnabled = true })] : [],
     # The cost ledger's publisher reads the declaration repository (templates/grundlage-netz.yaml, docs/SPEC.md 6.12).
     try(local.spec.kosten, null) != null ? [yamlencode({ kostenEnabled = true })] : [],
     # Normen Part B governance PR publisher opens PRs in Forgejo 8444 (templates/grundlage-netz.yaml, Issue #154).

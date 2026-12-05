@@ -1,0 +1,109 @@
+schemaVersion: "privacy-policy/v2"
+kMinimum: 5
+requireBetriebsvereinbarung: true
+dominanceRules:
+  - { topN: 1, maxSharePpm: 400000 }  # (1, 40%) evaluated strictly inside enclave -> dominanceOk: bool
+  - { topN: 2, maxSharePpm: 650000 }  # (2, 65%) evaluated strictly inside enclave -> dominanceOk: bool
+pRuleMinIntervalHalfWidthPpm: 150000  # p = 15% closed-form exact-integer interval audit
+derivedFollowsSource: true            # Verrechnungssatz, planMinuten, ILV ka-943*, TDABC, personalbewegung
+tierATeamCadence: "annual"            # monthly strictly at company (gesellschaft) level
+tierATeamDisclosureBandCent: 100000   # deterministic 1,000 EUR rounding strictly at non-accounting team views
+tierAAiHumanCadence: "monthly"        # ka-6837 / workspace compute: org-unit >= 5, zero tokens in Werkbank
+unicodeNormalizationPythonGo: "NFKC_UTS39_CONFUSABLE_ASCII_FOLD"
+sqlRustKeyEnforcement: "STRICT_ASCII_ALLOWLIST_DENY_UNKNOWN_FIELDS"
+allowedOverheadProcessFamilies:       # default-deny Art. 9 / HR isolation allowlist
+  - leistungsanfrage
+  - rechnung
+  - kostenrechnung
+  - kalkulation
+  - arbeitsmittel
+  - einsatz
+  - angebot
+forbiddenArt9AndHrEventTypes:
+  - krankmeldung
+  - krankmeldung-verlaengert
+  - gesund-gemeldet
+  - eau-bereit
+  - personalantrag
+  - abwesenheit
+  - onboarding
+  - offboarding
+  - arbeitsvertrag
+  - personal
+forbiddenPersonExactKeys:
+  - person
+  - person_id
+  - personid
+  - personref
+  - mitarbeiter
+  - mitarbeiter_id
+  - employee
+  - employee_id
+  - benutzer
+  - user
+  - user_id
+  - username
+  - sub
+  - subject
+  - account
+  - account_id
+  - principal
+  - agent
+  - agent_id
+  - session
+  - session_id
+  - sandbox
+  - sandbox_id
+  - owner
+  - assignee
+  - reviewer
+  - approver
+  - requestedby
+  - approvedby
+  - createdby
+  - lastmodifiedby
+  - signer
+  - email
+  - vorname
+  - nachname
+forbiddenSurveillanceKeys:
+  - dwell_time
+  - dwell_ms
+  - verweildauer
+  - handle_time
+  - bearbeitungszeit
+  - reaktionszeit
+  - processing_speed
+  - speed
+  - velocity
+  - latency_per_person
+  - response_time_ms
+  - score
+  - performance_score
+  - reviewer_score
+  - leistungsbewertung
+  - ranking
+  - rangliste
+  - rating
+  - bewertung
+  - per_person_cost
+  - cost_per_employee
+  - kosten_pro_person
+  - kosten_je_mitarbeiter
+  - krankenstand
+  - fehlzeiten
+  - kirchensteuer
+  - schwerbehinderung
+forbiddenTimingKeys: # aligned with nexus_v2 lineage.rs:2296-2304
+  - t_tx_ms
+  - t_admit_ms
+  - timestamp_ms
+  - epoch
+  - state_epoch
+  - intra_day_index
+  - tlog_leaf_index
+explicitSafeAccountingKeys:
+  - personalaufwand
+  - personalbewegung
+  - personalkosten_cent
+  - personentage

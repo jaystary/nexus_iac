@@ -1,0 +1,709 @@
+{{- /* Edge Gateway TCB for Werkbank direct immutable static bundle delivery and strict 3-route /kernel-direct
+     allowlist on Gateway/entry (docs/SPEC.md 4.4, Track 05).
+     Rendered strictly when spec.eintritt.werkbank is declared; absent renders zero objects and zero drift.
+     When kernelDirect.enabled is true:
+       - ONLY POST /kernel-direct/v1/hold-v3-inspect, /v1/hold-v3-challenge, and /v1/webauthn-list are rewritten
+         and forwarded to core/Service/nexus-kernel-node:8443 over SPIFFE h2 TLS.
+       - All other /kernel-direct/* paths (including /v1/webauthn-revoke and /v1/hold-v3-open) match
+         kernel-direct-deny and return HTTP 404 directly from Gateway/entry.
+       - Each allowed route enforces CSRF (POST, application/json, Sec-Fetch-Site: same-origin, exact Origin),
+         apps-login OIDC extAuth (FailClosed), and RFC 8693 aud=kernel token exchange against Keycloak. */ -}}
+{{- $eintritt := .Values.spec.eintritt | default dict }}
+{{- $wb := $eintritt.werkbank }}
+{{- if $wb }}
+{{- $domain := required "spec.eintritt.domain is required with spec.eintritt.werkbank" $eintritt.domain }}
+{{- $appDomain := required "spec.eintritt.appDomain is required with spec.eintritt.werkbank" $eintritt.appDomain }}
+{{- $connect := (.Values.spec.workspaces | default dict).connect | default dict }}
+{{- $entryPort := int ($wb.entryPort | default ($connect.entryPort | default 443)) }}
+{{- if or (lt $entryPort 1) (gt $entryPort 65535) }}
+{{- fail (printf "spec.eintritt.werkbank.entryPort %d must be in 1..=65535" $entryPort) }}
+{{- end }}
+{{- $streams := $wb.streams | default list }}
+{{- if or (eq (len $streams) 0) (gt (len $streams) 32) }}
+{{- fail "spec.eintritt.werkbank.streams must contain between 1 and 32 entries" }}
+{{- end }}
+{{- $_ := include "eintritt.checkListenerBudget" . }}
+{{- $idStreams := (.Values.spec.identity | default dict).streams | default list }}
+{{- $ctrlNs := dig "workspaces" "controller" "namespace" "" .Values.spec }}
+{{- $reservedNs := list "agentgateway-system" "argocd" "cert-manager" "core" "core-gateway" "default" "external-secrets" "karpenter" "kata-system" "kosten" "kube-node-lease" "kube-public" "kube-system" "observability" "rule-store" "spire" "zentrale" }}
+{{- $zeroDigest := "sha256:0000000000000000000000000000000000000000000000000000000000000000" }}
+{{- $core := .Values.spec.core | default dict }}
+{{- $kernelPath := $core.kernelPath | default "core/kernel" }}
+{{- $ctrlPath := $core.controllerPath | default "core/workspace-controller" }}
+{{- $kd := $wb.kernelDirect | default dict }}
+{{- $kdEnabled := eq (dig "enabled" false $kd) true }}
+{{- $hasZentraleCa := not (contains "<<rueck:" ((.Values.rueck | default dict).zentraleCa | default "<<rueck:zentraleCa>>")) }}
+{{- $mcp := $eintritt.mcp }}
+{{- $broker := ($mcp | default dict).intakeBroker }}
+{{- $normenIntakeStream := include "eintritt.normenIntakeStream" . }}
+{{- $mcpNames := list }}
+{{- range $ms := (($mcp | default dict).streams | default list) }}
+  {{- if $ms.name }}{{- $mcpNames = append $mcpNames $ms.name }}{{- end }}
+{{- end }}
+{{- $identityHost := $eintritt.identityHost | default "keycloak.zentrale.svc.cluster.local" }}
+{{- $realm := "" }}
+{{- $td := .Values.installation.trustDomain | default "" }}
+{{- $kernelSpiffeId := "" }}
+{{- $kernelAudience := "" }}
+{{- $kdClientId := "" }}
+{{- $kdSecretName := "" }}
+{{- $kdMaxBytes := 1048576 }}
+{{- if $kdEnabled }}
+  {{- if not .Values.spec.core }}
+  {{- fail "spec.eintritt.werkbank.kernelDirect.enabled: true requires spec.core" }}
+  {{- end }}
+  {{- $td = required "installation.trustDomain is required with spec.eintritt.werkbank.kernelDirect.enabled: true" .Values.installation.trustDomain }}
+  {{- $realm = required "spec.identity.realm is required with spec.eintritt.werkbank.kernelDirect.enabled: true" ((.Values.spec.identity | default dict).realm) }}
+  {{- $kdClientId = required "spec.eintritt.werkbank.kernelDirect.tokenExchangeClientId is required when kernelDirect.enabled is true" $kd.tokenExchangeClientId }}
+  {{- $kdSecretName = required "spec.eintritt.werkbank.kernelDirect.tokenExchangeSecretName is required when kernelDirect.enabled is true" $kd.tokenExchangeSecretName }}
+  {{- $kernelAudience = $kd.kernelAudience | default (required "spec.core.kernelAudience is required with kernelDirect" $core.kernelAudience) }}
+  {{- $kernelSpiffeId = printf "spiffe://%s/%s" $td $kernelPath }}
+  {{- if hasKey $kd "maxRequestBytes" }}
+  {{- $kdMaxBytes = int $kd.maxRequestBytes }}
+  {{- end }}
+  {{- if or (lt $kdMaxBytes 1024) (gt $kdMaxBytes 1048576) }}
+  {{- fail (printf "spec.eintritt.werkbank.kernelDirect.maxRequestBytes %d must be in 1024..=1048576" $kdMaxBytes) }}
+  {{- end }}
+{{- end }}
+{{- $seenStreams := dict }}
+{{- $bundleSpiffeIds := dict }}
+{{- range $idx, $ws := $streams }}
+  {{- $sName := required (printf "spec.eintritt.werkbank.streams[%d].name is required" $idx) $ws.name }}
+  {{- if not (regexMatch "^[a-z]([a-z0-9-]{0,33}[a-z0-9])?$" $sName) }}
+  {{- fail (printf "spec.eintritt.werkbank.streams[%d].name %q must be a 1..=35 char RFC 1035 label" $idx $sName) }}
+  {{- end }}
+  {{- if hasKey $seenStreams $sName }}
+  {{- fail (printf "spec.eintritt.werkbank.streams duplicates stream %q" $sName) }}
+  {{- end }}
+  {{- $_ := set $seenStreams $sName true }}
+  {{- if and (gt (len $idStreams) 0) (not (has $sName $idStreams)) }}
+  {{- fail (printf "spec.eintritt.werkbank.streams[%d].name %q is not declared in spec.identity.streams" $idx $sName) }}
+  {{- end }}
+  {{- if ne $ws.bffStaticProxyRetired true }}
+  {{- fail (printf "spec.eintritt.werkbank.streams[%d].bffStaticProxyRetired must be true (retire legacy BFF -static-upstream)" $idx) }}
+  {{- end }}
+  {{- $sb := required (printf "spec.eintritt.werkbank.streams[%d].staticBundle is required" $idx) $ws.staticBundle }}
+  {{- $sbNs := required (printf "spec.eintritt.werkbank.streams[%d].staticBundle.namespace is required" $idx) $sb.namespace }}
+  {{- if or (has $sbNs $reservedNs) (and $ctrlNs (eq $sbNs $ctrlNs)) (hasPrefix "stream-" $sbNs) (hasPrefix "adapter-" $sbNs) (hasPrefix "scheduler-" $sbNs) }}
+  {{- fail (printf "spec.eintritt.werkbank.streams[%d].staticBundle.namespace %q must not target a reserved host, controller, stream-*, adapter-*, or scheduler-* namespace" $idx $sbNs) }}
+  {{- end }}
+  {{- $sbPort := int (required (printf "spec.eintritt.werkbank.streams[%d].staticBundle.port is required" $idx) $sb.port) }}
+  {{- if or (lt $sbPort 1024) (gt $sbPort 65535) }}
+  {{- fail (printf "spec.eintritt.werkbank.streams[%d].staticBundle.port %d must be in 1024..=65535" $idx $sbPort) }}
+  {{- end }}
+  {{- if or (not (regexMatch "^sha256:[0-9a-f]{64}$" ($sb.digest | default ""))) (eq $sb.digest $zeroDigest) }}
+  {{- fail (printf "spec.eintritt.werkbank.streams[%d].staticBundle.digest must be a non-zero sha256:<64 hex> digest" $idx) }}
+  {{- end }}
+  {{- if or (not (kindIs "map" $sb.podSelector)) (eq (len $sb.podSelector) 0) }}
+  {{- fail (printf "spec.eintritt.werkbank.streams[%d].staticBundle.podSelector must be a non-empty label map" $idx) }}
+  {{- end }}
+  {{- range $k, $_ := $sb.podSelector }}
+  {{- if regexMatch "^io\\.(kubernetes|cilium)\\." $k }}
+  {{- fail (printf "spec.eintritt.werkbank.streams[%d].staticBundle.podSelector forbids reserved label key %q" $idx $k) }}
+  {{- end }}
+  {{- end }}
+  {{- if and (hasKey $sb "spiffePath") (not (empty $sb.spiffePath)) }}
+    {{- $p := toString $sb.spiffePath }}
+    {{- if or (gt (len $p) 200) (not (regexMatch "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$" $p)) }}
+    {{- fail (printf "spec.eintritt.werkbank.streams[%d].staticBundle.spiffePath %q must be a valid relative SPIFFE path" $idx $p) }}
+    {{- end }}
+    {{- $segs := splitList "/" $p }}
+    {{- range $seg := $segs }}
+    {{- if or (eq $seg "") (eq $seg ".") (eq $seg "..") }}
+    {{- fail (printf "spec.eintritt.werkbank.streams[%d].staticBundle.spiffePath %q must not contain dot segments" $idx $p) }}
+    {{- end }}
+    {{- end }}
+    {{- $first := lower (index $segs 0) }}
+    {{- if has $first (list "stream" "adapter" "scheduler") }}
+    {{- fail (printf "spec.eintritt.werkbank.streams[%d].staticBundle.spiffePath %q must not target reserved %s/ path (C9)" $idx $p $first) }}
+    {{- end }}
+    {{- $reservedExact := list "entry/gateway" "core/gateway" "core/gateway-internal" (lower $kernelPath) (lower $ctrlPath) }}
+    {{- if has (lower $p) $reservedExact }}
+    {{- fail (printf "spec.eintritt.werkbank.streams[%d].staticBundle.spiffePath %q must not target reserved platform SPIFFE path" $idx $p) }}
+    {{- end }}
+    {{- $sbTd := required "installation.trustDomain is required with staticBundle.spiffePath" $.Values.installation.trustDomain }}
+    {{- $sbUri := printf "spiffe://%s/%s" $sbTd $p }}
+    {{- if gt (len $sbUri) 256 }}
+    {{- fail (printf "spec.eintritt.werkbank.streams[%d].staticBundle.spiffePath exceeds 256-char SPIFFE URI limit" $idx) }}
+    {{- end }}
+    {{- $_ := set $bundleSpiffeIds $sName $sbUri }}
+  {{- end }}
+{{- end }}
+{{- if or (not $kdEnabled) $hasZentraleCa }}
+{{- if and $kdEnabled (not $mcp) }}
+# Renewable private CA trust for Keycloak token exchange on Gateway/entry (when spec.eintritt.mcp is absent).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: entry-identity-ca
+  namespace: agentgateway-system
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+data:
+  ca.crt: |
+{{ ((.Values.rueck | default dict).zentraleCa | default "<<rueck:zentraleCa>>") | trim | indent 4 }}
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: entry-identity-jwks
+  namespace: agentgateway-system
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  static:
+    host: {{ $identityHost | quote }}
+    port: 8443
+  policies:
+    tls:
+      sni: {{ $identityHost | quote }}
+      caCertificateRefs:
+        - kind: ConfigMap
+          name: entry-identity-ca
+          key: ca.crt
+---
+{{- end }}
+{{- $renderedNs := dict }}
+{{- $renderedTarget := dict }}
+{{- $targetIdx := 0 }}
+{{- range $idx, $ws := $streams }}
+{{- $sName := $ws.name }}
+{{- $sb := $ws.staticBundle }}
+{{- $sbManageNs := true }}
+{{- if hasKey $sb "manageNamespace" }}{{- $sbManageNs = $sb.manageNamespace }}{{- end }}
+{{- $sbSpiffeId := index $bundleSpiffeIds $sName | default "" }}
+{{- $appsHost := printf "%s.%s" $sName $appDomain }}
+{{- $expectedOrigin := ternary (printf "https://%s" $appsHost) (printf "https://%s:%d" $appsHost $entryPort) (eq $entryPort 443) }}
+{{- $hasMcpAppsListener := and $broker $hasZentraleCa (has $sName $mcpNames) }}
+{{- $hasNormenAppsListener := eq $sName $normenIntakeStream }}
+{{- if gt $idx 0 }}
+---
+{{- end }}
+# Direct immutable Werkbank static bundle delivery from Gateway/entry (retires legacy BFF -static-upstream, Track 05).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ printf "entry-apps-werkbank-static-%s" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    {{ printf "%s/stream" $.Values.installation.labelPrefix | quote }}: {{ $sName | quote }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ printf "apps-%s" $sName | quote }}
+  hostnames:
+    - {{ $appsHost | quote }}
+  rules:
+    - name: werkbank-static
+      matches:
+        - path: {type: Exact, value: /}
+          method: GET
+        - path: {type: Exact, value: /}
+          method: HEAD
+        - path: {type: Exact, value: /index.html}
+          method: GET
+        - path: {type: Exact, value: /index.html}
+          method: HEAD
+        - path: {type: PathPrefix, value: /assets/}
+          method: GET
+        - path: {type: PathPrefix, value: /assets/}
+          method: HEAD
+        - path: {type: PathPrefix, value: /werkbank}
+          method: GET
+        - path: {type: PathPrefix, value: /werkbank}
+          method: HEAD
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: {{ $sb.service | quote }}
+          namespace: {{ $sb.namespace | quote }}
+          port: {{ int $sb.port }}
+---
+# Static bundle TCB policy: read-only GET/HEAD, strip session cookies/bearer tokens, stamp pinned digest + security headers.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-werkbank-static-%s-policy" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ printf "entry-apps-werkbank-static-%s" $sName | quote }}
+      sectionName: werkbank-static
+  traffic:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+          - "(request.method == 'GET' || request.method == 'HEAD') && !('upgrade' in request.headers) && !request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))')"
+    headerModifiers:
+      request:
+        remove:
+          - authorization
+          - proxy-authorization
+          - cookie
+      response:
+        set:
+          - name: x-nexus-werkbank-bundle-digest
+            value: {{ $sb.digest | quote }}
+          - name: x-content-type-options
+            value: "nosniff"
+          - name: x-frame-options
+            value: "DENY"
+          - name: referrer-policy
+            value: "no-referrer"
+  {{- if $sbSpiffeId }}
+  backend:
+    tls:
+      certificateSource: SPIFFE
+      verifySubjectAltNames:
+        - {{ $sbSpiffeId | quote }}
+  {{- end }}
+{{- if and $sbManageNs (not (hasKey $renderedNs $sb.namespace)) }}
+{{- $_ := set $renderedNs $sb.namespace true }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $sb.namespace | quote }}
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v{{ $.Values.spec.kubernetes.minor }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: werkbank-static-default-deny
+  namespace: {{ $sb.namespace | quote }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+{{- end }}
+{{- $tKey := printf "%s:%s:%d" $sb.namespace $sb.service (int $sb.port) }}
+{{- if not (hasKey $renderedTarget $tKey) }}
+{{- $_ := set $renderedTarget $tKey true }}
+{{- $targetIdx = add $targetIdx 1 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ printf "allow-entry-to-werkbank-static-%d" $targetIdx | quote }}
+  namespace: {{ $sb.namespace | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+spec:
+  podSelector:
+    matchLabels:
+      {{- range $k := keys $sb.podSelector | sortAlpha }}
+      {{ $k | quote }}: {{ index $sb.podSelector $k | quote }}
+      {{- end }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentgateway-system
+          podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: entry
+      ports:
+        - protocol: TCP
+          port: {{ int $sb.port }}
+---
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: {{ printf "allow-entry-werkbank-static-%d" $targetIdx | quote }}
+  namespace: {{ $sb.namespace | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: agentgateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: {{ $sb.service | quote }}
+{{- end }}
+{{- if $kdEnabled }}
+---
+# Strict 3-route /kernel-direct Edge Gateway TCB (Track 05): forwards ONLY hold-v3-inspect, hold-v3-challenge,
+# and webauthn-list directly to core/nexus-kernel-node:8443; ALL other /kernel-direct/* paths return HTTP 404.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ printf "entry-apps-kernel-direct-%s" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+    {{ printf "%s/stream" $.Values.installation.labelPrefix | quote }}: {{ $sName | quote }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ printf "apps-%s" $sName | quote }}
+  hostnames:
+    - {{ $appsHost | quote }}
+  rules:
+    - name: hold-v3-inspect
+      matches:
+        - path:
+            type: Exact
+            value: /kernel-direct/v1/hold-v3-inspect
+          method: POST
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /v1/hold-v3-inspect
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: nexus-kernel-node
+          namespace: core
+          port: 8443
+    - name: hold-v3-challenge
+      matches:
+        - path:
+            type: Exact
+            value: /kernel-direct/v1/hold-v3-challenge
+          method: POST
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /v1/hold-v3-challenge
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: nexus-kernel-node
+          namespace: core
+          port: 8443
+    - name: webauthn-list
+      matches:
+        - path:
+            type: Exact
+            value: /kernel-direct/v1/webauthn-list
+          method: POST
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /v1/webauthn-list
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: nexus-kernel-node
+          namespace: core
+          port: 8443
+    - name: kernel-direct-deny
+      matches:
+        - path:
+            type: PathPrefix
+            value: /kernel-direct
+---
+# Explicit fail-closed HTTP 404 directResponse for all unallowlisted /kernel-direct/* paths (incl. /v1/webauthn-revoke).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-kernel-direct-%s-deny" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ printf "entry-apps-kernel-direct-%s" $sName | quote }}
+      sectionName: kernel-direct-deny
+  traffic:
+    directResponse:
+      status: 404
+      headers:
+        - name: content-type
+          value: "'application/json'"
+        - name: cache-control
+          value: "'no-store'"
+      body: '{"error":"kernel_direct_route_not_allowed"}'
+---
+# Strict CSRF + OIDC session extAuth (apps-login) + RFC 8693 aud=kernel token exchange + SPIFFE h2 backend TLS
+# targeting ONLY the 3 allowlisted /kernel-direct POST routes.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-kernel-direct-%s-policy" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ printf "entry-apps-kernel-direct-%s" $sName | quote }}
+      sectionName: hold-v3-inspect
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ printf "entry-apps-kernel-direct-%s" $sName | quote }}
+      sectionName: hold-v3-challenge
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ printf "entry-apps-kernel-direct-%s" $sName | quote }}
+      sectionName: webauthn-list
+  traffic:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+          - {{ printf "request.method == 'POST' && !('upgrade' in request.headers) && !request.path.matches('(?i)(//|(^|/)([.]|%%2e){1,2}(/|$))') && ('content-type' in request.headers) && request.headers['content-type'].matches('(?i)^application/json(\\\\s*;\\\\s*charset=utf-8)?$') && ('sec-fetch-site' in request.headers) && request.headers['sec-fetch-site'] == 'same-origin' && ('origin' in request.headers) && request.headers['origin'] == '%s'" $expectedOrigin | quote }}
+    buffer:
+      request:
+        maxBytes: {{ $kdMaxBytes }}
+        failureMode: FailClosed
+    headerModifiers:
+      request:
+        remove:
+          - authorization
+          - proxy-authorization
+    extAuth:
+      backendRef:
+        group: ""
+        kind: Service
+        name: apps-login
+        namespace: {{ printf "stream-%s" $sName | quote }}
+        port: 4180
+      failureMode: FailClosed
+      http:
+        path: "'/oauth2/auth'"
+        allowedRequestHeaders:
+          - cookie
+        allowedResponseHeaders:
+          - x-forwarded-access-token
+  backend:
+    auth:
+      oauthTokenExchange:
+        grantType: TokenExchange
+        requestedTokenType: AccessToken
+        backendRef:
+          group: agentgateway.dev
+          kind: AgentgatewayBackend
+          name: entry-identity-jwks
+        path: {{ printf "/realms/%s/protocol/openid-connect/token" $realm | quote }}
+        clientAuth:
+          clientId: {{ $kdClientId | quote }}
+          method: ClientSecretBasic
+          secretRef:
+            name: {{ $kdSecretName | quote }}
+        subjectToken:
+          source:
+            header:
+              name: x-forwarded-access-token
+          tokenType: AccessToken
+        audiences:
+          - {{ $kernelAudience | quote }}
+        scopes:
+          - openid
+        additionalParams:
+          nexus_channel: "'first-party'"
+        location:
+          header:
+            name: authorization
+            prefix: "Bearer "
+    transformation:
+      request:
+        remove:
+          - cookie
+          - x-forwarded-access-token
+          - x-forwarded-user
+          - x-forwarded-groups
+          - x-forwarded-email
+          - x-forwarded-preferred-username
+    tls:
+      certificateSource: SPIFFE
+      alpnProtocols:
+        - h2
+      verifySubjectAltNames:
+        - {{ $kernelSpiffeId | quote }}
+---
+# Cross-namespace grant admitting AgentgatewayPolicy extAuth in agentgateway-system strictly to Service/apps-login.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-entry-extauth-apps-login
+  namespace: {{ printf "stream-%s" $sName | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+spec:
+  from:
+    - group: agentgateway.dev
+      kind: AgentgatewayPolicy
+      namespace: agentgateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: apps-login
+{{- end }}
+{{- if and (not $hasMcpAppsListener) (not $hasNormenAppsListener) }}
+---
+# PreRouting header sanitization on exact-hostname apps-{{ $sName }} listener when neither mcp nor normen created one.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-%s-headers" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ printf "apps-%s" $sName | quote }}
+  traffic:
+    phase: PreRouting
+    transformation:
+      conditional:
+        - condition: "request.path.matches('(?i)(^/kernel-direct(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"
+          policy:
+            request:
+              set:
+                - name: x-forwarded-for
+                  value: "string(source.address)"
+                - name: x-forwarded-host
+                  value: "request.host"
+                - name: x-forwarded-proto
+                  value: '"https"'
+              remove:
+                - forwarded
+                - x-forwarded-uri
+                - x-forwarded-port
+                - x-real-ip
+                - x-forwarded-user
+                - x-forwarded-groups
+                - x-forwarded-email
+                - x-forwarded-preferred-username
+                - x-forwarded-client-cert
+                - x-forwarded-access-token
+                - authorization
+                - proxy-authorization
+                - upgrade
+        - policy:
+            request:
+              set:
+                - name: x-forwarded-for
+                  value: "string(source.address)"
+                - name: x-forwarded-host
+                  value: "request.host"
+                - name: x-forwarded-proto
+                  value: '"https"'
+              remove:
+                - forwarded
+                - x-forwarded-uri
+                - x-forwarded-port
+                - x-real-ip
+                - x-forwarded-user
+                - x-forwarded-groups
+                - x-forwarded-email
+                - x-forwarded-preferred-username
+                - x-forwarded-client-cert
+                - x-forwarded-access-token
+---
+# Fail-closed listener guard rejecting non-canonical // and dot-segment paths on apps-{{ $sName }}.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-%s-fail-closed" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ printf "apps-%s" $sName | quote }}
+  strategy:
+    inheritance: Override
+  traffic:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+          - "!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))')"
+{{- end }}
+{{- end }}
+{{- if $kdEnabled }}
+---
+# Cross-namespace backendRef grant admitting HTTPRoutes in agentgateway-system strictly to Service/core/nexus-kernel-node.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-entry-kernel-direct
+  namespace: core
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: agentgateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: nexus-kernel-node
+{{- if and (not (and $broker $hasZentraleCa)) (not $normenIntakeStream) }}
+---
+# Belt-and-suspenders guard on wildcard apps (*.{{ $appDomain }}) listener denying /kernel-direct before apps-login.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: entry-apps-wildcard-fail-closed
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: apps
+  strategy:
+    inheritance: Override
+  traffic:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+          - "!request.path.matches('(?i)(^/kernel-direct(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

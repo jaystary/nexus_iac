@@ -1,0 +1,198 @@
+{{- /* N31 deterministic estimator route on internal Gateway/model-gateway-internal:9443 (docs/SPEC.md 6.11, Track 04).
+     Strictly opt-in: absent spec.core or spec.core.models.estimator renders zero objects and zero drift.
+     Transitive SPIFFE trust contract (aligned with workspace-gateway-internal-backend-sanitize and
+     workspace-gateway-internal-guards): model-gateway-internal authenticates caller source.spiffeId == core.kernelSpiffeId,
+     enforces FailClosed 24h gateway-ratelimit, and strips authorization / x-nexus-* / x-agw-verified-* headers before
+     forwarding over SPIFFE h2 mTLS (as spiffe://<trustDomain>/core/gateway-internal) to POST <path> (default /v1/di/estimate). */ -}}
+{{- if .Values.spec.core }}
+{{- $est := dig "models" "estimator" nil .Values.spec.core }}
+{{- if $est }}
+{{- $td := required "installation.trustDomain is required with spec.core.models.estimator" .Values.installation.trustDomain }}
+{{- $core := .Values.spec.core }}
+{{- $kernelPath := $core.kernelPath | default "core/kernel" }}
+{{- $ctrlPath := $core.controllerPath | default "core/workspace-controller" }}
+{{- $kernelSpiffeId := printf "spiffe://%s/%s" $td $kernelPath }}
+{{- $estHost := required "spec.core.models.estimator.host is required" $est.host }}
+{{- if or (not (kindIs "string" $estHost)) (gt (len $estHost) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$" $estHost)) (regexMatch "(^|\\.)[0-9]+$" $estHost) }}
+{{- fail (printf "spec.core.models.estimator.host %q must be a canonical lowercase RFC 1123 DNS hostname" $estHost) }}
+{{- end }}
+{{- $estPort := int (required "spec.core.models.estimator.port is required" $est.port) }}
+{{- if or (lt $estPort 1) (gt $estPort 65535) }}
+{{- fail (printf "spec.core.models.estimator.port %d must be in 1..=65535" $estPort) }}
+{{- end }}
+{{- $estPath := $est.path | default "/v1/di/estimate" }}
+{{- if or (not (kindIs "string" $estPath)) (not (regexMatch "^/[A-Za-z0-9._/-]{1,127}$" $estPath)) (contains "//" $estPath) (regexMatch "(^|/)\\.{1,2}(/|$)" $estPath) }}
+{{- fail (printf "spec.core.models.estimator.path %q must be a canonical absolute HTTP path without // or dot segments" $estPath) }}
+{{- end }}
+{{- $estTls := true }}
+{{- if hasKey $est "tls" }}{{- $estTls = $est.tls }}{{- end }}
+{{- $estSpiffeId := "" }}
+{{- if and (hasKey $est "spiffePath") (not (empty $est.spiffePath)) }}
+{{- $p := toString $est.spiffePath }}
+{{- if or (gt (len $p) 200) (not (regexMatch "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$" $p)) }}
+{{- fail (printf "spec.core.models.estimator.spiffePath %q must be a valid relative SPIFFE path (<= 200 chars)" $p) }}
+{{- end }}
+{{- $segs := splitList "/" $p }}
+{{- range $seg := $segs }}
+{{- if or (eq $seg "") (eq $seg ".") (eq $seg "..") }}
+{{- fail (printf "spec.core.models.estimator.spiffePath %q must not contain empty or dot segments" $p) }}
+{{- end }}
+{{- end }}
+{{- $first := lower (index $segs 0) }}
+{{- if has $first (list "stream" "adapter" "scheduler") }}
+{{- fail (printf "spec.core.models.estimator.spiffePath %q must not target reserved %s/ SPIFFE path (C9)" $p $first) }}
+{{- end }}
+{{- $reservedExact := list "entry/gateway" "core/gateway" "core/gateway-internal" (lower $kernelPath) (lower $ctrlPath) }}
+{{- if has (lower $p) $reservedExact }}
+{{- fail (printf "spec.core.models.estimator.spiffePath %q must not target reserved platform SPIFFE path" $p) }}
+{{- end }}
+{{- if not $estTls }}
+{{- fail "spec.core.models.estimator cannot set tls: false together with spiffePath" }}
+{{- end }}
+{{- $estSpiffeId = printf "spiffe://%s/%s" $td $p }}
+{{- if gt (len $estSpiffeId) 256 }}
+{{- fail (printf "spec.core.models.estimator.spiffePath renders SPIFFE URI %q exceeding 256 chars" $estSpiffeId) }}
+{{- end }}
+{{- end }}
+{{- $dailyLimit := int ($est.dailyRequestLimit | default 50000) }}
+{{- if or (lt $dailyLimit 1) (gt $dailyLimit 10000000) }}
+{{- fail (printf "spec.core.models.estimator.dailyRequestLimit %d must be in 1..=10000000" $dailyLimit) }}
+{{- end }}
+{{- $maxBytes := int ($est.maxRequestBytes | default 131072) }}
+{{- if or (lt $maxBytes 1024) (gt $maxBytes 1048576) }}
+{{- fail (printf "spec.core.models.estimator.maxRequestBytes %d must be in 1024..=1048576" $maxBytes) }}
+{{- end }}
+# Dedicated static backend for N31 deterministic estimator service (never reachable from Stream-facing model-gateway:8443).
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: estimator-service
+  namespace: core-gateway
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  static:
+    host: {{ $estHost | quote }}
+    port: {{ $estPort }}
+  {{- if or $estSpiffeId $estTls }}
+  policies:
+    tls:
+      {{- if $estSpiffeId }}
+      certificateSource: SPIFFE
+      alpnProtocols:
+        - h2
+      verifySubjectAltNames:
+        - {{ $estSpiffeId | quote }}
+      {{- else }}
+      sni: {{ $estHost | quote }}
+      alpnProtocols:
+        - h2
+      {{- end }}
+  {{- end }}
+---
+# Kernel-only N31 estimator route on disjoint internal Gateway/model-gateway-internal:9443 (sectionName: kernel-mtls).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: core-gateway-internal-estimator
+  namespace: core-gateway
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: model-gateway-internal
+      sectionName: kernel-mtls
+  rules:
+    - name: estimator-estimate
+      matches:
+        - path:
+            type: Exact
+            value: /v1/estimator/estimate
+          method: POST
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: {{ $estPath | quote }}
+      backendRefs:
+        - group: agentgateway.dev
+          kind: AgentgatewayBackend
+          name: estimator-service
+---
+# Transitive SPIFFE trust + 24h RLS + backend header sanitization (matching workspace-gateway-internal-backend-sanitize):
+# verifies source.spiffeId == core.kernelSpiffeId, enforces FailClosed 24h gateway-ratelimit, bounds body size,
+# and strips authorization, x-nexus-*, and x-agw-verified-* before forwarding to the estimator over SPIFFE h2 mTLS.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: core-gateway-internal-estimator
+  namespace: core-gateway
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/agent: bootstrap
+    fabrik.example.org/factory: {{ .Values.installation.factory }}
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+    fabrik.example.org/stream: plattform
+    fabrik.example.org/task: t-1125-core
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: core-gateway-internal-estimator
+      sectionName: estimator-estimate
+  traffic:
+    authorization:
+      action: Require
+      policy:
+        matchExpressions:
+          - {{ printf "has(source.spiffeId) && source.spiffeId == '%s' && request.method == 'POST' && request.path == '/v1/estimator/estimate' && !('upgrade' in request.headers)" $kernelSpiffeId | quote }}
+    buffer:
+      request:
+        maxBytes: {{ $maxBytes }}
+        failureMode: FailClosed
+    rateLimit:
+      global:
+        domain: workspace-tokens
+        failureMode: FailClosed
+        backendRef:
+          group: ""
+          kind: Service
+          name: gateway-ratelimit
+          port: 8081
+        descriptors:
+          - unit: Requests
+            entries:
+              - name: installation
+                expression: "'estimator'"
+            limitOverride: {{ printf "'{\"unit\":\"day\",\"requestsPerUnit\":%d}'" $dailyLimit | quote }}
+  backend:
+    transformation:
+      request:
+        remove:
+          - authorization
+          - x-nexus-stream
+          - x-nexus-epic
+          - x-nexus-task
+          - x-nexus-data-class
+          - x-agw-verified-stream
+          - x-agw-verified-epic
+          - x-agw-verified-task
+          - x-agw-verified-data-class
+{{- end }}
+{{- end }}

@@ -125,6 +125,48 @@ spec:
               app.kubernetes.io/instance: normen
       ports: [{protocol: TCP, port: {{ include "eintritt.normenIntakeUploadPort" . }}}]
     {{- end }}
+    {{- with (.Values.spec.eintritt | default dict).werkbank }}
+    {{- $wbSeen := dict }}
+    {{- range $ws := (.streams | default list) }}
+    {{- $sb := $ws.staticBundle }}
+    {{- $sbKey := printf "%s:%s:%d" $sb.namespace $sb.service (int $sb.port) }}
+    {{- if not (hasKey $wbSeen $sbKey) }}
+    {{- $_ := set $wbSeen $sbKey true }}
+    # Direct immutable Werkbank static bundle Service (bypasses BFF -static-upstream, SPEC 4.4, Track 05).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $sb.namespace | quote }}
+          podSelector:
+            matchLabels:
+              {{- range $k := keys $sb.podSelector | sortAlpha }}
+              {{ $k | quote }}: {{ index $sb.podSelector $k | quote }}
+              {{- end }}
+      ports: [{protocol: TCP, port: {{ int $sb.port }}}]
+    {{- end }}
+    {{- end }}
+    {{- if eq (dig "kernelDirect" "enabled" false .) true }}
+    # Strict 3-route /kernel-direct Edge Gateway TCB: SPIFFE h2 backend hop to core/nexus-kernel-node:8443
+    # and RFC 8693 session-to-kernel token exchange against zentrale/keycloak:8443 (SPEC 4.4, Track 05).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: core
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nexus-kernel
+              app.kubernetes.io/component: node
+      ports: [{protocol: TCP, port: 8443}]
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: zentrale
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: keycloak
+      ports: [{protocol: TCP, port: 8443}]
+    {{- end }}
+    {{- end }}
     - to:
         - ipBlock: {cidr: {{ .Values.installation.kubeDns }}/32}
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}

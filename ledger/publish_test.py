@@ -686,6 +686,75 @@ class Publisher(unittest.TestCase):
         finally:
             ledger.CELL, ledger.FACTORY = orig_cell, orig_factory
 
+    def test_signed_mtd_ceil_delta_negative_counterexample_and_aufstellung_manifest(self):
+        # Exact counterexample: 10 daily rows of $0.005 (0.5c) each -> each day ROUND_HALF_UP = 1c (sum = 10c),
+        # while monthly exact sum = $0.050 -> ROUND_CEILING = 5c -> signed mtd_ceil_delta_cent == -5!
+        lines = [
+            _line(f"2026-11-{day:02d}", "board-item", "model", False, "alpha", "acme/declarations", 17, "fixture-fast",
+                  "USD", "0.005", "1000", "0", "200", "1200")
+            for day in range(1, 11)
+        ] + [
+            _line(f"2026-11-{day:02d}", "idle", "", True, "", "", 0, "", "USD", "1.00")
+            for day in range(1, 11)
+        ]
+        bills = [[f"2026-11-{day:02d}", "USD", "1.00"] for day in range(1, 11)]
+        day_statements = publish.statements(lines, bills, SNAPSHOT, "2026-11-21T06:20:00+00:00", "2026-11-21", True)
+        ws_days = publish.workspace_cost_statements(day_statements, SNAPSHOT, True, target_currency="USD")
+        mtd = publish.mtd_epic_spend(
+            ws_days, "2026-11", "USD", "2026-11-21T06:20:00+00:00", True,
+            snapshot_id=SNAPSHOT["manifest_sha256"], source_statements=day_statements, as_of_date="2026-11-21",
+        )
+        self.assertEqual(mtd["totalCents"], 5)
+        self.assertEqual(mtd["mtd_ceil_delta_cent"], -5)
+        self.assertEqual(mtd["mtdCeilDeltaCents"], -5)
+
+        manifest = publish.aufstellung_manifest(
+            "2026-11", "werk", day_statements, ws_days, mtd, SNAPSHOT, "2026-11-21T06:20:00+00:00", True,
+            target_currency="USD", as_of_date="2026-11-21",
+        )
+        self.assertEqual(manifest["schema"], "kosten-aufstellung-manifest/v1")
+        self.assertEqual(manifest["billedCostCents"], 1000)
+        self.assertEqual(manifest["effectiveCostCents"], 1005)
+        self.assertEqual(manifest["aiModelCents"], 5)
+        self.assertEqual(manifest["overheadCents"]["idle"], 1000)
+        self.assertEqual(manifest["overheadCents"]["total"], 1000)
+        self.assertEqual(manifest["mtd_ceil_delta_cent"], -5)
+        self.assertEqual(manifest["mtdCeilDeltaCents"], -5)
+        self.assertEqual(manifest["kursdifferenz_cent"], 0)
+        self.assertEqual(len(manifest["days"]), 10)
+        self.assertEqual(manifest["ka6837Compliance"]["cadence"], "monthly")
+        self.assertEqual(manifest["ka6837Compliance"]["orgBoundMinK"], 5)
+        self.assertIs(manifest["ka6837Compliance"]["orgBoundOnly"], True)
+        self.assertIs(manifest["ka6837Compliance"]["humanTokensExposed"], False)
+
+        # Multi-rate FX produces signed non-zero kursdifferenz_cent reconciling daily FX vs month-close FX.
+        fx_sched = [
+            {"von": "USD", "nach": "EUR", "kurs": 0.90, "quelle": "ECB Nov 1", "datum": "2026-11-01"},
+            {"von": "USD", "nach": "EUR", "kurs": 0.95, "quelle": "ECB Nov 6", "datum": "2026-11-06"},
+        ]
+        ws_eur = publish.workspace_cost_statements(day_statements, SNAPSHOT, True, target_currency="EUR", fx=fx_sched)
+        mtd_eur = publish.mtd_epic_spend(
+            ws_eur, "2026-11", "EUR", "2026-11-21T06:20:00+00:00", True,
+            snapshot_id=SNAPSHOT["manifest_sha256"], fx=fx_sched, source_statements=day_statements, as_of_date="2026-11-21",
+        )
+        manifest_eur = publish.aufstellung_manifest(
+            "2026-11", "werk", day_statements, ws_eur, mtd_eur, SNAPSHOT, "2026-11-21T06:20:00+00:00", True,
+            target_currency="EUR", fx=fx_sched, as_of_date="2026-11-21",
+        )
+        # Days 1-5 at 0.90 (5.025*0.90=4.5225) + days 6-10 at 0.95 (5.025*0.95=4.77375) = 9.29625 EUR -> 930c
+        # Close FX at 0.95 on all 10.05 USD = 9.5475 EUR -> 955c -> kursdifferenz_cent == 930 - 955 == -25c.
+        self.assertEqual(manifest_eur["effectiveCostCents"], 930)
+        self.assertEqual(manifest_eur["kursdifferenz_cent"], -25)
+        self.assertEqual(manifest_eur["kursdifferenzCents"], -25)
+
+        # publish() fails closed on any privacy-policy/v2 violation (including Cyrillic homoglyphs).
+        class DummyS3:
+            def get_object(self, **_):
+                raise RuntimeError("should not reach S3")
+
+        with self.assertRaises(ValueError):
+            publish.publish(DummyS3(), {"kosten/werk/bad.json": {"r\u0435viewer_score": 1}})
+
 
 if __name__ == "__main__":
     unittest.main()

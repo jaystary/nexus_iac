@@ -26,6 +26,7 @@ import api_server  # noqa: E402
 PLACEHOLDER_ACCOUNT = "999988887777"
 TRUST_DOMAIN = "nordwind.example.org"
 ALLOWED_CALLER = f"spiffe://{TRUST_DOMAIN}/stream/alpha"
+CIRCUIT_BREAKER_CALLER = f"spiffe://{TRUST_DOMAIN}/core/workspace-controller"
 FOREIGN_CALLER = f"spiffe://{TRUST_DOMAIN}/stream/beta"
 SERVER_SPIFFE_ID = f"spiffe://{TRUST_DOMAIN}/ns/kosten/sa/kosten-api"
 
@@ -150,6 +151,7 @@ def make_config(**overrides) -> api_server.ApiConfig:
         "region": "eu-central-1",
         "expected_bucket_owner": PLACEHOLDER_ACCOUNT,
         "allowed_caller_spiffe_ids": frozenset({ALLOWED_CALLER}),
+        "task_allowed_caller_spiffe_ids": frozenset({CIRCUIT_BREAKER_CALLER}),
         "default_currency": "USD",
         "cache_ttl_seconds": 300,
         "cache_max_entries": 256,
@@ -215,6 +217,7 @@ def _generate_pki(dest: Path, cn_suffix: str = "1") -> dict[str, Path]:
 
     srv_crt, srv_key = issue("svid", f"URI:{SERVER_SPIFFE_ID},DNS:localhost,IP:127.0.0.1", "serverAuth")
     ok_crt, ok_key = issue("client-ok", f"URI:{ALLOWED_CALLER}", "clientAuth")
+    cb_crt, cb_key = issue("client-cb", f"URI:{CIRCUIT_BREAKER_CALLER}", "clientAuth")
     bad_crt, bad_key = issue("client-foreign", f"URI:{FOREIGN_CALLER}", "clientAuth")
     multi_crt, multi_key = issue("client-multi", f"URI:{ALLOWED_CALLER},URI:{FOREIGN_CALLER}", "clientAuth")
     return {
@@ -223,6 +226,8 @@ def _generate_pki(dest: Path, cn_suffix: str = "1") -> dict[str, Path]:
         "key": srv_key,
         "ok_crt": ok_crt,
         "ok_key": ok_key,
+        "cb_crt": cb_crt,
+        "cb_key": cb_key,
         "bad_crt": bad_crt,
         "bad_key": bad_key,
         "multi_crt": multi_crt,
@@ -241,6 +246,7 @@ class ConfigValidationTests(unittest.TestCase):
                 "region": "eu-central-1",
                 "expectedBucketOwner": PLACEHOLDER_ACCOUNT,
                 "allowedCallerSpiffeIds": [ALLOWED_CALLER],
+                "taskAllowedCallerSpiffeIds": [CIRCUIT_BREAKER_CALLER],
                 "defaultCurrency": "EUR",
             }
             cfg_path.write_text(json.dumps(base), encoding="utf-8")
@@ -248,6 +254,7 @@ class ConfigValidationTests(unittest.TestCase):
             self.assertEqual(cfg.factory, "werk")
             self.assertEqual(cfg.default_currency, "EUR")
             self.assertEqual(cfg.allowed_caller_spiffe_ids, frozenset({ALLOWED_CALLER}))
+            self.assertEqual(cfg.task_allowed_caller_spiffe_ids, frozenset({CIRCUIT_BREAKER_CALLER}))
 
             overridden = api_server.load_config(cfg_path, cli_allowed_spiffe_ids=[FOREIGN_CALLER])
             self.assertEqual(overridden.allowed_caller_spiffe_ids, frozenset({FOREIGN_CALLER}))
@@ -270,6 +277,10 @@ class ConfigValidationTests(unittest.TestCase):
             {**base, "allowedCallerSpiffeIds": []},
             {**base, "allowedCallerSpiffeIds": ["https://example.org/stream/alpha"]},
             {**base, "allowedCallerSpiffeIds": [f"spiffe://{TRUST_DOMAIN}/stream/../alpha"]},
+            # Human/Werkbank stream workloads must NEVER be admitted to ebene=task!
+            {**base, "taskAllowedCallerSpiffeIds": [ALLOWED_CALLER]},
+            {**base, "taskAllowedCallerSpiffeIds": [f"spiffe://{TRUST_DOMAIN}/ns/stream-alpha/sa/bff"]},
+            {**base, "taskAllowedCallerSpiffeIds": ["https://example.org/core/cb"]},
             {**base, "cacheTtlSeconds": 0},
             {**base, "cacheMaxEntries": 2},
         ]
@@ -333,14 +344,38 @@ class CostReaderTests(unittest.TestCase):
                 "schema": "workspace-epic-spend/v1",
                 "month": "2026-12",
                 "provisional": True,
+                "mtdCeilDeltaCents": -5,
+                "mtd_ceil_delta_cent": -5,
             }).encode("utf-8"),
             "kosten/werk/aufstellung/mtd/2026-09.json": json.dumps({
                 "schema": "workspace-epic-spend/v1",
                 "month": "2026-09",
                 "provisional": False,
             }).encode("utf-8"),
-            # Non-daily objects under aufstellung/ must not pollute availableDates
-            "kosten/werk/aufstellung/2026-12-01.json": b'{"version":1}',
+            # Reconciled aufstellung daily & manifest objects (must not pollute /days availableDates)
+            "kosten/werk/aufstellung/2026-12-01.json": json.dumps({
+                "version": 1,
+                "tag": "2026-12-01",
+                "provisional": True,
+                "linien": [
+                    {"linie": "idle", "waehrung": "USD", "betrag": "10.00", "im_cur": True},
+                    {"linie": "core-and-zentrale", "waehrung": "USD", "betrag": "4.25", "im_cur": True},
+                    {"linie": "network", "waehrung": "USD", "betrag": "1.75", "im_cur": True},
+                    {"linie": "fixed", "waehrung": "USD", "betrag": "2.00", "im_cur": True},
+                    {"linie": "scad-residual", "waehrung": "USD", "betrag": "0.50", "im_cur": True},
+                    {"linie": "board-item", "kosten_art": "model", "waehrung": "USD", "betrag": "5.50", "im_cur": True},
+                    {"linie": "board-item", "kosten_art": "model", "waehrung": "USD", "betrag": "0.75", "im_cur": False},
+                ],
+            }).encode("utf-8"),
+            "kosten/werk/aufstellung/manifest.json": json.dumps({
+                "schema": "kosten-aufstellung-manifest/v1",
+                "month": "2026-12",
+                "provisional": True,
+                "mtdCeilDeltaCents": -5,
+                "mtd_ceil_delta_cent": -5,
+                "kursdifferenzCents": -25,
+                "kursdifferenz_cent": -25,
+            }).encode("utf-8"),
         }
 
     def test_meta_and_default_latest_month_range(self):
@@ -356,8 +391,8 @@ class CostReaderTests(unittest.TestCase):
         self.assertEqual(meta["earliestDate"], "2026-10-10")
         self.assertEqual(meta["latestDate"], "2026-12-02")
 
-        # Default range when von & bis are omitted: earliest..latest of latest available month (2026-12).
-        days = reader.get_days()
+        # Default human/Werkbank caller: zero human-facing token keys, exact 12-decimal totals.
+        days = reader.get_days(caller_spiffe_id=ALLOWED_CALLER)
         self.assertEqual(days["schemaVersion"], "kosten-api-days/v1")
         self.assertEqual(days["ebene"], "factory")
         self.assertEqual(days["von"], "2026-12-01")
@@ -368,14 +403,22 @@ class CostReaderTests(unittest.TestCase):
         self.assertEqual(days["coverage"], "teilweise")
         self.assertEqual(days["missingDates"], [])
         self.assertEqual(days["streams"], ["alpha", "gamma", "unzugeordnet"])
-        # Exact 12-decimal sum without binary float drift or scientific notation.
+        self.assertEqual(days["ka6837Compliance"], {
+            "cadence": "monthly",
+            "orgBoundMinK": 5,
+            "orgBoundOnly": True,
+            "humanTokensExposed": False,
+        })
+        # Exact 12-decimal sum without binary float drift or scientific notation; NO tokens key for human callers.
         self.assertEqual(days["totals"], {
             "currency": "USD",
             "amount": "2.949649" + "899058",
             "billed": "2.930000" + "000003",
             "estimated": "0.019649" + "899055",
-            "tokens": "1200",
         })
+        self.assertNotIn("tokens", days["totals"])
+        self.assertTrue(all("tokens" not in d for d in days["daily"]))
+        self.assertTrue(all("tokens" not in i for i in days["items"]))
         self.assertEqual(len(days["daily"]), 2)
         self.assertEqual(days["daily"][0]["date"], "2026-12-01")
         self.assertEqual(days["daily"][1]["date"], "2026-12-02")
@@ -398,8 +441,21 @@ class CostReaderTests(unittest.TestCase):
         s3 = FakeS3(self._sample_objects())
         reader = api_server.CostReader(make_config(), s3, today_fn=lambda: date(2026, 12, 3))
 
-        # ebene=stream without streamFilter: per-Stream rows across Nov 30 .. Dec 1 (0.1 + 0.2 exact == 0.3!).
-        res_all = reader.get_days(ebene="stream", von="2026-11-30", bis="2026-12-01")
+        # Human/Werkbank stream caller is FORBIDDEN on ebene=task and receives no per-task rows or tokens!
+        with self.assertRaises(api_server.ForbiddenError):
+            reader.get_days(ebene="task", von="2026-11-30", bis="2026-12-01", caller_spiffe_id=ALLOWED_CALLER)
+        res_human_alpha = reader.get_days(
+            ebene="stream", von="2026-11-30", bis="2026-12-01", stream="alpha", caller_spiffe_id=ALLOWED_CALLER
+        )
+        self.assertEqual(len(res_human_alpha["items"]), 1)
+        self.assertEqual(res_human_alpha["items"][0]["ebene"], "stream")
+        self.assertEqual(res_human_alpha["items"][0]["task"], "")
+        self.assertNotIn("tokens", res_human_alpha["totals"])
+
+        # Automated budget circuit-breaker caller receives exact 12-decimal totals, per-task rows, and tokens.
+        res_all = reader.get_days(
+            ebene="stream", von="2026-11-30", bis="2026-12-01", caller_spiffe_id=CIRCUIT_BREAKER_CALLER
+        )
         alpha_row = next(i for i in res_all["items"] if i["stream"] == "alpha")
         self.assertEqual(alpha_row["ebene"], "stream")
         self.assertEqual(alpha_row["task"], "")
@@ -409,8 +465,10 @@ class CostReaderTests(unittest.TestCase):
         self.assertEqual(alpha_row["tokens"], "1700")
         self.assertEqual(alpha_row["days"], 2)
 
-        # ebene=stream WITH stream=alpha: per-(stream, task) rows AND totals/daily scoped strictly to alpha!
-        res_alpha = reader.get_days(ebene="stream", von="2026-11-30", bis="2026-12-01", stream="alpha")
+        # ebene=stream WITH stream=alpha (circuit breaker): per-(stream, task) rows AND totals/daily scoped strictly to alpha!
+        res_alpha = reader.get_days(
+            ebene="stream", von="2026-11-30", bis="2026-12-01", stream="alpha", caller_spiffe_id=CIRCUIT_BREAKER_CALLER
+        )
         self.assertEqual(res_alpha["streamFilter"], "alpha")
         self.assertEqual(res_alpha["totals"], {
             "currency": "USD",
@@ -429,16 +487,69 @@ class CostReaderTests(unittest.TestCase):
             ],
         )
 
-        # ebene=task without streamFilter: all (stream, task) rows across both days.
-        res_tasks = reader.get_days(ebene="task", von="2026-11-30", bis="2026-12-01")
+        # ebene=task without streamFilter (circuit breaker): all (stream, task) rows across both days.
+        res_tasks = reader.get_days(
+            ebene="task", von="2026-11-30", bis="2026-12-01", caller_spiffe_id=CIRCUIT_BREAKER_CALLER
+        )
         self.assertTrue(all(i["ebene"] == "task" and i["task"] != "" for i in res_tasks["items"]))
         self.assertEqual(len(res_tasks["items"]), 5)
 
-        # ebene=task with stream=unzugeordnet (explicitly allowed RFC-1035 / unzugeordnet).
-        res_unzug = reader.get_days(ebene="task", von="2026-11-30", bis="2026-12-01", stream="unzugeordnet")
+        # ebene=task with stream=unzugeordnet (circuit breaker).
+        res_unzug = reader.get_days(
+            ebene="task", von="2026-11-30", bis="2026-12-01", stream="unzugeordnet", caller_spiffe_id=CIRCUIT_BREAKER_CALLER
+        )
         self.assertEqual(res_unzug["totals"]["amount"], "3.33")
         self.assertEqual(len(res_unzug["items"]), 1)
         self.assertEqual(res_unzug["items"][0]["stream"], "unzugeordnet")
+
+    def test_aufstellung_reconciliation_and_ka6837_compliance(self):
+        s3 = FakeS3(self._sample_objects())
+        reader = api_server.CostReader(make_config(), s3, today_fn=lambda: date(2026, 12, 3))
+
+        res = reader.get_aufstellung(ebene="linie", von="2026-12-01", bis="2026-12-01")
+        self.assertEqual(res["schemaVersion"], "kosten-api-aufstellung/v1")
+        self.assertEqual(res["ebene"], "linie")
+        # billed = 10.00 + 4.25 + 1.75 + 2.00 + 0.50 + 5.50 = 24.00 -> 2400 cents
+        # effective = 24.00 + 0.75 = 24.75 -> 2475 cents (deltas kept separate!)
+        self.assertEqual(res["billedCostCents"], 2400)
+        self.assertEqual(res["effectiveCostCents"], 2475)
+        self.assertEqual(res["aiModelCents"], 625)
+        self.assertEqual(res["overheadCents"], {
+            "idle": 1000,
+            "core-and-zentrale": 425,
+            "network": 175,
+            "fixed": 200,
+            "scad-residual": 50,
+            "total": 1850,
+        })
+        self.assertEqual(res["mtdCeilDeltaCents"], -5)
+        self.assertEqual(res["kursdifferenzCents"], -25)
+        self.assertEqual(res["monthlyKa6837"], [{
+            "month": "2026-12",
+            "aiModelCents": 625,
+            "cadence": "monthly",
+            "orgBoundMinK": 5,
+            "orgBoundOnly": True,
+        }])
+        self.assertEqual(len(res["lines"]), 6)
+        self.assertNotIn("tokens", json.dumps(res))
+
+        # Invalid ebene rejected on /aufstellung
+        with self.assertRaises(api_server.BadRequestError):
+            reader.get_aufstellung(ebene="task", von="2026-12-01", bis="2026-12-01")
+
+        # Cyrillic confusable key in aufstellung fails closed via vendored privacy_gen!
+        bad_objs = dict(self._sample_objects())
+        bad_objs["kosten/werk/aufstellung/2026-12-01.json"] = json.dumps({
+            "version": 1,
+            "tag": "2026-12-01",
+            "provisional": True,
+            "r\u0435viewer_score": 1,
+            "linien": [],
+        }).encode("utf-8")
+        bad_reader = api_server.CostReader(make_config(), FakeS3(bad_objs), today_fn=lambda: date(2026, 12, 3))
+        with self.assertRaises(api_server.IntegrityError):
+            bad_reader.get_aufstellung(ebene="factory", von="2026-12-01", bis="2026-12-01")
 
     def test_coverage_and_provisional_rules(self):
         objs = self._sample_objects()
@@ -515,6 +626,9 @@ class CostReaderTests(unittest.TestCase):
             ("nested-person-id", make_daily_doc("2026-12-01", [{**make_item("alpha", "t-1", "1"), "person_id": "x"}])),
             ("nested-mitarbeiter", make_daily_doc("2026-12-01", [{**make_item("alpha", "t-1", "1"), "mitarbeiterName": "x"}])),
             ("nested-agent", make_daily_doc("2026-12-01", [{**make_item("alpha", "t-1", "1"), "agent_uid": "a1"}])),
+            ("cyrillic-homoglyph-reviewer", make_daily_doc("2026-12-01", [{**make_item("alpha", "t-1", "1"), "r\u0435viewer_score": "1"}])),
+            ("forbidden-verweildauer", make_daily_doc("2026-12-01", [{**make_item("alpha", "t-1", "1"), "verweildauer_s": "10"}])),
+            ("forbidden-krankmeldung", make_daily_doc("2026-12-01", [{**make_item("alpha", "t-1", "1"), "krankmeldung": "0"}])),
             ("value-email", make_daily_doc("2026-12-01", [make_item("alpha", "t-1", "1")], extra={"note": "alice@example.org"})),
             ("value-person-prefix", make_daily_doc("2026-12-01", [make_item("alpha", "t-1", "1")], extra={"note": "person:42"})),
             ("value-person-id", make_daily_doc("2026-12-01", [make_item("alpha", "t-1", "1")], extra={"note": "p-0042"})),
@@ -600,16 +714,36 @@ class LiveMTLSAndProbeServerTests(unittest.TestCase):
         cls.s3 = FakeS3({
             "kosten/werk/2026-12-01.json": make_daily_doc(
                 "2026-12-01",
-                [make_item("alpha", "t-1", "1.50"), make_item("beta", "t-2", "0.50")],
+                [make_item("alpha", "t-1", "1.50", tokens="500"), make_item("beta", "t-2", "0.50", tokens="250")],
                 abdeckung="vollstaendig",
             ),
+            "kosten/werk/aufstellung/2026-12-01.json": json.dumps({
+                "version": 1,
+                "tag": "2026-12-01",
+                "provisional": True,
+                "linien": [
+                    {"linie": "idle", "waehrung": "USD", "betrag": "3.00", "im_cur": True},
+                    {"linie": "board-item", "kosten_art": "model", "waehrung": "USD", "betrag": "2.00", "im_cur": True},
+                ],
+            }).encode("utf-8"),
+            "kosten/werk/aufstellung/manifest.json": json.dumps({
+                "schema": "kosten-aufstellung-manifest/v1",
+                "month": "2026-12",
+                "provisional": True,
+                "mtdCeilDeltaCents": -5,
+                "kursdifferenzCents": -25,
+            }).encode("utf-8"),
         })
         cls.cfg = make_config()
         cls.reader = api_server.CostReader(cls.cfg, cls.s3, today_fn=lambda: date(2026, 12, 3))
         cls.reloader = api_server.SvidReloader(cls.cert_dir)
         cls.api_srv = api_server.ReloadingMTLSHTTPServer(
             ("127.0.0.1", 0),
-            api_server._make_api_handler(cls.reader, cls.cfg.allowed_caller_spiffe_ids),
+            api_server._make_api_handler(
+                cls.reader,
+                cls.cfg.allowed_caller_spiffe_ids,
+                cls.cfg.task_allowed_caller_spiffe_ids,
+            ),
             cls.reloader,
         )
         cls.probe_srv = api_server.ProbeHTTPServer(("127.0.0.1", 0), api_server._make_probe_handler(cls.reloader))
@@ -694,6 +828,35 @@ class LiveMTLSAndProbeServerTests(unittest.TestCase):
         )
         self.assertEqual(st, 200)
         self.assertEqual(days["totals"]["amount"], "2")
+        self.assertNotIn("tokens", days["totals"])
+
+        # 1b. /v1/kosten/aufstellung returns reconciled cents, signed deltas, and monthly ka-6837 compliance.
+        st, _, auf = self._https_request(
+            "GET", "/v1/kosten/aufstellung?ebene=linie&von=2026-12-01&bis=2026-12-01",
+            ca=self.pki1["bundle"], cert=self.pki1["ok_crt"], key=self.pki1["ok_key"],
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(auf["schemaVersion"], "kosten-api-aufstellung/v1")
+        self.assertEqual(auf["billedCostCents"], 500)
+        self.assertEqual(auf["effectiveCostCents"], 500)
+        self.assertEqual(auf["aiModelCents"], 200)
+        self.assertEqual(auf["mtdCeilDeltaCents"], -5)
+        self.assertEqual(auf["kursdifferenzCents"], -25)
+
+        # 1c. Human/Stream caller is forbidden (403) on ebene=task; circuit-breaker caller succeeds (200) with tokens.
+        st, _, forbidden_task = self._https_request(
+            "GET", "/v1/kosten/days?ebene=task&von=2026-12-01&bis=2026-12-01",
+            ca=self.pki1["bundle"], cert=self.pki1["ok_crt"], key=self.pki1["ok_key"],
+        )
+        self.assertEqual(st, 403)
+        self.assertEqual(forbidden_task["error"], "forbidden")
+
+        st, _, cb_task = self._https_request(
+            "GET", "/v1/kosten/days?ebene=task&von=2026-12-01&bis=2026-12-01",
+            ca=self.pki1["bundle"], cert=self.pki1["cb_crt"], key=self.pki1["cb_key"],
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(cb_task["totals"]["tokens"], "750")
 
         # 2. Bad query params -> 400; unknown path -> 404; non-GET -> 405.
         st, _, _ = self._https_request(

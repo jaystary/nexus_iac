@@ -856,7 +856,11 @@ spec:
       action: Require
       policy:
         matchExpressions:
-          - {{ if $normenIntakeStream }}"!request.path.matches('(?i)(^/uploads/|^/normen-uploads(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"{{ else }}"!request.path.matches('(?i)(^/uploads/|//|(^|/)([.]|%2e){1,2}(/|$))')"{{ end }}
+          {{- $kdWildcard := eq (dig "werkbank" "kernelDirect" "enabled" false $eintritt) true }}
+          {{- $wcPrefixes := list "^/uploads/" }}
+          {{- if $normenIntakeStream }}{{- $wcPrefixes = append $wcPrefixes "^/normen-uploads(/|$)" }}{{- end }}
+          {{- if $kdWildcard }}{{- $wcPrefixes = append $wcPrefixes "^/kernel-direct(/|$)" }}{{- end }}
+          - {{ printf "!request.path.matches('(?i)(%s|//|(^|/)([.]|%%2e){1,2}(/|$))')" (join "|" $wcPrefixes) | quote }}
 {{- if $brokerManageNs }}
 ---
 apiVersion: v1

@@ -271,6 +271,7 @@ spec:
       action: Require
       policy:
         matchExpressions:
-          - "!request.path.matches('(?i)(^/normen-uploads(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"
+          {{- $kdWildcard := eq (dig "werkbank" "kernelDirect" "enabled" false $eintritt) true }}
+          - {{ if $kdWildcard }}"!request.path.matches('(?i)(^/normen-uploads(/|$)|^/kernel-direct(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"{{ else }}"!request.path.matches('(?i)(^/normen-uploads(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"{{ end }}
 {{- end }}
 {{- end }}

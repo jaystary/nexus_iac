@@ -43,7 +43,7 @@ Options and effects are read there, not in code. Git ignores every manifest but 
 | `spec.lebensdauer` | `dauerhaft`, or the date from which only the teardown is allowed | `dauerhaft` or `YYYY-MM-DD` | any time |
 | `spec.factory` | the installation's Factory | DNS label | never |
 | `spec.argocd` | reconciliation times of Argo CD (`infra/cell-addons`, `argocd-cm`): `reconciliationTimeout` and optional `reconciliationJitter` | optional; `reconciliationTimeout` `10s` to `300s` (or `1m` to `5m`, default `60s`), `reconciliationJitter` `0s` to `120s` (or `1m` to `2m`, at most `reconciliationTimeout`, left out without the key) | any time |
-| `spec.host` | ECR version and digest pins for the host chart (`0.1.58`) and observability chart (`0.1.7`) | optional object (`chart`, `observability`) | any time |
+| `spec.host` | ECR version and digest pins for the host chart (`0.1.59`) and observability chart (`0.1.7`) | optional object (`chart`, `observability`) | any time |
 | `spec.datenbank` | Zentrale RDS PostgreSQL instance: `klasse`, `version` (`18+` for `schema-pg-rds` / `rule_store`), `speicherGb`, `gp3Iops`, `multiAz` (default `true` on `prod`, `false` forbidden on `prod`), `sicherungTage`, `endpunkt` | optional object (details in [`infra/datenbank/README.md`](../datenbank/README.md)) | with a rebuild |
 | `spec.identity` | Keycloak realm, group claim and scheme, controller client, listed Streams, and synthetic probe user | optional object (details in [`infra/zentrale/keycloak/README.md`](../zentrale/keycloak/README.md)) | with a rebuild |
 | `spec.eintritt` | Entry gateway domains (`domain`, `appDomain`, `identityHost`) and optional `mcp` entry/intake-broker routing | optional object | with a rebuild |
