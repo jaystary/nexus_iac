@@ -42,7 +42,11 @@ where table_schema = {{ literal(ref('kosten_ereignis').schema) }}
         or lower(column_name) like '%schwerbehinderung%'
         or lower(column_name) like '%krankmeldung%'
         or lower(column_name) in (
-            'sub', 'account', 'account_id', 'requestedby', 'approvedby', 'createdby', 'lastmodifiedby',
+            'sub', 'account', 'account_id', 'accountid', 'requestedby', 'requested_by', 'approvedby', 'approved_by',
+            'createdby', 'created_by', 'lastmodifiedby', 'last_modified_by',
+            'mail', 'author', 'committer', 'bearbeiter', 'firstname', 'first_name', 'lastname', 'last_name',
+            'fullname', 'full_name', 'requester', 'requesteraccount', 'requester_account', 'actor', 'actorid',
+            'actor_id', 'personalnummer', 'sozialversicherung', 'iban',
             'speed', 'velocity', 'response_time_ms', 'score', 'performance_score', 'ranking', 'rating',
             't_tx_ms', 't_admit_ms', 'timestamp_ms', 'epoch', 'state_epoch', 'intra_day_index', 'tlog_leaf_index',
             'gesund_gemeldet', 'eau_bereit', 'personalantrag', 'abwesenheit', 'onboarding', 'offboarding',
@@ -99,7 +103,11 @@ where lower(table_catalog) = lower({{ literal(target.database) }})
         or lower(column_name) like '%schwerbehinderung%'
         or lower(column_name) like '%krankmeldung%'
         or lower(column_name) in (
-            'sub', 'account', 'account_id', 'requestedby', 'approvedby', 'createdby', 'lastmodifiedby',
+            'sub', 'account', 'account_id', 'accountid', 'requestedby', 'requested_by', 'approvedby', 'approved_by',
+            'createdby', 'created_by', 'lastmodifiedby', 'last_modified_by',
+            'mail', 'author', 'committer', 'bearbeiter', 'firstname', 'first_name', 'lastname', 'last_name',
+            'fullname', 'full_name', 'requester', 'requesteraccount', 'requester_account', 'actor', 'actorid',
+            'actor_id', 'personalnummer', 'sozialversicherung', 'iban',
             'speed', 'velocity', 'response_time_ms', 'score', 'performance_score', 'ranking', 'rating',
             't_tx_ms', 't_admit_ms', 'timestamp_ms', 'epoch', 'state_epoch', 'intra_day_index', 'tlog_leaf_index',
             'gesund_gemeldet', 'eau_bereit', 'personalantrag', 'abwesenheit', 'onboarding', 'offboarding',

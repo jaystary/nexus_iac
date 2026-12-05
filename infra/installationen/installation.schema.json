@@ -1151,8 +1151,8 @@
                         "description": "Immutable, digest-pinned static Werkbank bundle Service reached directly from Gateway/entry outside Stream namespaces.",
                         "type": "object",
                         "additionalProperties": false,
-                        "required": ["namespace", "service", "port", "podSelector", "digest"],
-                        "x-wirkung": {"kosten": "none on host; routes static asset requests directly from Gateway/entry to the immutable static bundle Service", "riskClass": 2, "aenderbar": "jederzeit"},
+                        "required": ["namespace", "service", "port", "podSelector", "image", "digest"],
+                        "x-wirkung": {"kosten": "none on host; routes static asset requests directly from Gateway/entry to the immutable static bundle Service and pins its container image digest via ValidatingAdmissionPolicy", "riskClass": 2, "aenderbar": "jederzeit"},
                         "properties": {
                           "namespace": {
                             "description": "Non-Stream, non-reserved Kubernetes namespace hosting the immutable Werkbank static bundle Service.",
@@ -1177,8 +1177,15 @@
                             "maximum": 65535,
                             "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
                           },
+                          "image": {
+                            "description": "Full digest-pinned container image reference (<registry>/<repo>@sha256:<64 hex>) enforced at Kubernetes admission via ValidatingAdmissionPolicy on staticBundle pods; its @sha256:... suffix must equal staticBundle.digest.",
+                            "type": "string",
+                            "maxLength": 384,
+                            "pattern": "^[a-z0-9][a-z0-9.:/_-]*@sha256:[0-9a-f]{64}$",
+                            "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                          },
                           "digest": {
-                            "description": "Non-zero SHA-256 content digest pinning the immutable Werkbank static bundle image/artifact (stamped via X-Nexus-Werkbank-Bundle-Digest).",
+                            "description": "Non-zero SHA-256 content digest pinning the immutable Werkbank static bundle image (must equal the @sha256:... suffix of staticBundle.image; enforced by ValidatingAdmissionPolicy and stamped via X-Nexus-Werkbank-Bundle-Digest).",
                             "type": "string",
                             "pattern": "^sha256:[0-9a-f]{64}$",
                             "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
@@ -1603,18 +1610,52 @@
                   "default": 1,
                   "x-wirkung": {"kosten": "1..4 lightweight pods on system-ondemand", "riskClass": 2, "aenderbar": "jederzeit"}
                 },
-                "taskAllowedCallerSpiffeIds": {
-                  "description": "Optional list of automated budget circuit-breaker SPIFFE IDs authorized for ebene=task and token rows on kosten-api (forbids human/Werkbank /stream/*, /ns/stream-*, and /sa/bff|/sa/werkbank identities per ka-6837 / INV-2).",
+                "taskCircuitBreakers": {
+                  "description": "Optional list of automated budget circuit-breaker workloads authorized for ebene=task and token rows on kosten-api (strict positive SPIFFE allowlist for workspace-controller/budget-circuit-breaker/kernel identities paired with explicit NetworkPolicy ingress namespace and podSelector; forbids human/Werkbank/Stream workloads per ka-6837 / INV-2).",
                   "type": "array",
                   "minItems": 0,
                   "maxItems": 16,
-                  "uniqueItems": true,
                   "x-optional": true,
-                  "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "x-wirkung": {"kosten": "none; adds explicit NetworkPolicy ingress peers to kosten/kosten-api-ingress and allowlists each SPIFFE ID in kosten-api-config", "riskClass": 2, "aenderbar": "jederzeit"},
                   "items": {
-                    "type": "string",
-                    "maxLength": 256,
-                    "pattern": "^spiffe://[a-z0-9]([a-z0-9.-]{0,253}[a-z0-9])?(/[A-Za-z0-9._-]+)+$"
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["spiffeId", "namespace", "podSelector"],
+                    "properties": {
+                      "spiffeId": {
+                        "description": "Exact automated budget circuit-breaker SPIFFE ID under a strict positive allowlist (core/{workspace-controller,budget-circuit-breaker,kernel} or ns/<ns>/sa/{workspace-controller,budget-circuit-breaker}).",
+                        "type": "string",
+                        "maxLength": 256,
+                        "pattern": "^spiffe://[a-z0-9]([a-z0-9.-]{0,253}[a-z0-9])?/(core/(workspace-controller|budget-circuit-breaker|kernel)|ns/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?/sa/(workspace-controller|budget-circuit-breaker))$",
+                        "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                      },
+                      "namespace": {
+                        "description": "Non-Stream Kubernetes namespace hosting the circuit-breaker pods admitted by NetworkPolicy/kosten/kosten-api-ingress.",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 63,
+                        "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                        "not": {"pattern": "^(stream-|kube-system$)"},
+                        "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                      },
+                      "podSelector": {
+                        "description": "Non-empty Kubernetes label selector identifying the circuit-breaker pods in namespace for NetworkPolicy/kosten/kosten-api-ingress.",
+                        "type": "object",
+                        "minProperties": 1,
+                        "propertyNames": {
+                          "type": "string",
+                          "maxLength": 317,
+                          "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*/)?[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$",
+                          "not": {"pattern": "^io\\.(kubernetes|cilium)\\."}
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "maxLength": 63,
+                          "pattern": "^([A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?)?$"
+                        },
+                        "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}
+                      }
+                    }
                   }
                 }
               }
@@ -2760,18 +2801,17 @@
                   }
                 },
                 "estimator": {
-                  "description": "Optional N31 deterministic estimator backend (docs/SPEC.md 6.11, Track 04) mounted exclusively on internal Gateway/model-gateway-internal:9443 as POST /v1/estimator/estimate (rewritten to path, default /v1/di/estimate), enforcing source.spiffeId == core.kernelSpiffeId, 24h gateway-ratelimit, and backend header sanitization matching workspace-gateway-internal-backend-sanitize (transitive SPIFFE trust; never reachable from Stream-facing model-gateway:8443). Absent renders zero objects and zero drift.",
+                  "description": "Optional N31 deterministic estimator backend (docs/SPEC.md 6.11, Track 04) mounted exclusively on internal Gateway/model-gateway-internal:9443 as POST /v1/estimator/estimate (rewritten to path, default /v1/di/estimate), unconditionally enforcing SPIFFE h2 mTLS (required spiffePath; no plaintext mode), source.spiffeId == core.kernelSpiffeId, FailClosed 24h gateway-ratelimit, and backend header sanitization matching workspace-gateway-internal-backend-sanitize (transitive SPIFFE trust; never reachable from Stream-facing model-gateway:8443). Absent renders zero objects and zero drift.",
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["host", "port"],
+                  "required": ["host", "port", "spiffePath"],
                   "x-optional": true,
-                  "x-wirkung": {"kosten": "none on AWS; mounts kernel-only POST /v1/estimator/estimate route on model-gateway-internal:9443", "riskClass": 2, "aenderbar": "jederzeit"},
+                  "x-wirkung": {"kosten": "none on AWS; mounts kernel-only POST /v1/estimator/estimate route on model-gateway-internal:9443 over mandatory SPIFFE h2 mTLS", "riskClass": 2, "aenderbar": "jederzeit"},
                   "properties": {
                     "host": {"description": "Upstream DNS hostname for the deterministic estimator service (in-cluster <svc>.<ns>.svc[.cluster.local] outside reserved/stream namespaces or external; never an IPv4 literal).", "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "not": {"pattern": "(^|\\.)[0-9]+$"}, "maxLength": 253, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "port": {"description": "Upstream TCP port of the deterministic estimator service.", "type": "integer", "minimum": 1, "maximum": 65535, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "path": {"description": "Upstream HTTP path rewritten from /v1/estimator/estimate (default /v1/di/estimate).", "type": "string", "pattern": "^/[A-Za-z0-9._/-]{1,127}$", "default": "/v1/di/estimate", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                    "tls": {"description": "Originate TLS to the estimator backend (default true; SPIFFE h2 TLS is enforced whenever spiffePath is set).", "type": "boolean", "default": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
-                    "spiffePath": {"description": "Optional non-Stream relative SPIFFE path of the estimator service under spec.trustDomain (forbids reserved paths per C9). When set, model-gateway-internal originates SPIFFE h2 mTLS verifying spiffe://<trustDomain>/<spiffePath>.", "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$", "x-optional": true, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
+                    "spiffePath": {"description": "Required non-Stream relative SPIFFE path of the estimator service under spec.trustDomain (forbids reserved paths per C9). model-gateway-internal unconditionally originates SPIFFE h2 mTLS verifying spiffe://<trustDomain>/<spiffePath>.", "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$", "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "dailyRequestLimit": {"description": "24-hour global request budget enforced by gateway-ratelimit (FailClosed) for POST /v1/estimator/estimate (default 50000).", "type": "integer", "minimum": 1, "maximum": 10000000, "default": 50000, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}},
                     "maxRequestBytes": {"description": "Fail-closed maximum request body size for POST /v1/estimator/estimate (default 131072 = 128 KiB).", "type": "integer", "minimum": 1024, "maximum": 1048576, "default": 131072, "x-wirkung": {"kosten": "none", "riskClass": 2, "aenderbar": "jederzeit"}}
                   }

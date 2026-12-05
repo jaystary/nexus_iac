@@ -1,13 +1,18 @@
 {{- /* Edge Gateway TCB for Werkbank direct immutable static bundle delivery and strict 3-route /kernel-direct
-     allowlist on Gateway/entry (docs/SPEC.md 4.4, Track 05).
+     allowlist on Gateway/entry (docs/SPEC.md 4.4, Track 05, Issue #199).
      Rendered strictly when spec.eintritt.werkbank is declared; absent renders zero objects and zero drift.
      When kernelDirect.enabled is true:
        - ONLY POST /kernel-direct/v1/hold-v3-inspect, /v1/hold-v3-challenge, and /v1/webauthn-list are rewritten
          and forwarded to core/Service/nexus-kernel-node:8443 over SPIFFE h2 TLS.
-       - All other /kernel-direct/* paths (including /v1/webauthn-revoke and /v1/hold-v3-open) match
-         kernel-direct-deny and return HTTP 404 directly from Gateway/entry.
-       - Each allowed route enforces CSRF (POST, application/json, Sec-Fetch-Site: same-origin, exact Origin),
-         apps-login OIDC extAuth (FailClosed), and RFC 8693 aud=kernel token exchange against Keycloak. */ -}}
+       - All other lowercase /kernel-direct/* paths (including /v1/webauthn-revoke and /v1/hold-v3-open) match
+         kernel-direct-deny (zero backendRefs) and return HTTP 404 directly from Gateway/entry.
+       - Listener-level Override policy entry-apps-<stream>-fail-closed (via shared eintritt.werkbankAppsAuthClause
+         across werkbank.yaml, mcp.yaml, and normen-uploads.yaml) authoritatively enforces CSRF (POST,
+         application/json, Sec-Fetch-Site: same-origin, exact Origin) and rejects case-variant /Kernel-Direct/*
+         so route-level authorization can never be shadowed by listener Override inheritance.
+       - apps-login requires --set-xauthrequest=true so /oauth2/auth emits X-Auth-Request-Access-Token,
+         which Gateway/entry exchanges via RFC 8693 (Keycloak confidential client + human & nexus_channel mappers,
+         clientSecret synced via ExternalSecret/<tokenExchangeSecretName>) into an aud=kernel Bearer JWT. */ -}}
 {{- $eintritt := .Values.spec.eintritt | default dict }}
 {{- $wb := $eintritt.werkbank }}
 {{- if $wb }}
@@ -94,6 +99,10 @@
   {{- if or (not (regexMatch "^sha256:[0-9a-f]{64}$" ($sb.digest | default ""))) (eq $sb.digest $zeroDigest) }}
   {{- fail (printf "spec.eintritt.werkbank.streams[%d].staticBundle.digest must be a non-zero sha256:<64 hex> digest" $idx) }}
   {{- end }}
+  {{- $sbImg := required (printf "spec.eintritt.werkbank.streams[%d].staticBundle.image is required (digest-pinned image enforced by ValidatingAdmissionPolicy)" $idx) $sb.image }}
+  {{- if or (not (kindIs "string" $sbImg)) (not (regexMatch "^[a-z0-9][a-z0-9.:/_-]*@sha256:[0-9a-f]{64}$" $sbImg)) (not (hasSuffix (printf "@%s" $sb.digest) $sbImg)) }}
+  {{- fail (printf "spec.eintritt.werkbank.streams[%d].staticBundle.image %q must be digest-pinned ending in @%s" $idx (toString $sbImg) $sb.digest) }}
+  {{- end }}
   {{- if or (not (kindIs "map" $sb.podSelector)) (eq (len $sb.podSelector) 0) }}
   {{- fail (printf "spec.eintritt.werkbank.streams[%d].staticBundle.podSelector must be a non-empty label map" $idx) }}
   {{- end }}
@@ -163,9 +172,91 @@ spec:
           key: ca.crt
 ---
 {{- end }}
+{{- if $kdEnabled }}
+# External Secrets Operator access in agentgateway-system syncing Keycloak's confidential RFC 8693 clientSecret
+# written by infra/zentrale/keycloak (fabrik/<factory>/<installation>/agentgateway-system/<tokenExchangeSecretName>).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-secrets
+  namespace: agentgateway-system
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::{{ .Values.installation.konto }}:role/{{ .Values.installation.name }}-eso-agentgateway-system
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: external-secrets-token
+  namespace: agentgateway-system
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [external-secrets]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: external-secrets-token
+  namespace: agentgateway-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: external-secrets-token
+subjects:
+  - kind: ServiceAccount
+    name: external-secrets
+    namespace: external-secrets
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: secrets-manager
+  namespace: agentgateway-system
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+      region: {{ .Values.installation.region }}
+      auth:
+        jwt:
+          serviceAccountRef:
+            name: external-secrets
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $kdSecretName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: secrets-manager
+  target:
+    name: {{ $kdSecretName | quote }}
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      type: Opaque
+      data:
+        clientSecret: '{{ `{{ .clientSecret }}` }}'
+  data:
+    - secretKey: clientSecret
+      remoteRef:
+        key: {{ printf "%s/agentgateway-system/%s" .Values.installation.secretPraefix $kdSecretName | quote }}
+        property: clientSecret
+---
+{{- end }}
 {{- $renderedNs := dict }}
 {{- $renderedTarget := dict }}
 {{- $targetIdx := 0 }}
+{{- $cspHeader := "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'" }}
 {{- range $idx, $ws := $streams }}
 {{- $sName := $ws.name }}
 {{- $sb := $ws.staticBundle }}
@@ -173,9 +264,9 @@ spec:
 {{- if hasKey $sb "manageNamespace" }}{{- $sbManageNs = $sb.manageNamespace }}{{- end }}
 {{- $sbSpiffeId := index $bundleSpiffeIds $sName | default "" }}
 {{- $appsHost := printf "%s.%s" $sName $appDomain }}
-{{- $expectedOrigin := ternary (printf "https://%s" $appsHost) (printf "https://%s:%d" $appsHost $entryPort) (eq $entryPort 443) }}
 {{- $hasMcpAppsListener := and $broker $hasZentraleCa (has $sName $mcpNames) }}
 {{- $hasNormenAppsListener := eq $sName $normenIntakeStream }}
+{{- $kdAuthClause := include "eintritt.werkbankAppsAuthClause" (dict "ctx" $ "stream" $sName) }}
 {{- if gt $idx 0 }}
 ---
 {{- end }}
@@ -199,7 +290,19 @@ spec:
   hostnames:
     - {{ $appsHost | quote }}
   rules:
-    - name: werkbank-static
+    - name: werkbank-static-assets
+      matches:
+        - path: {type: PathPrefix, value: /assets/}
+          method: GET
+        - path: {type: PathPrefix, value: /assets/}
+          method: HEAD
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: {{ $sb.service | quote }}
+          namespace: {{ $sb.namespace | quote }}
+          port: {{ int $sb.port }}
+    - name: werkbank-static-html
       matches:
         - path: {type: Exact, value: /}
           method: GET
@@ -208,10 +311,6 @@ spec:
         - path: {type: Exact, value: /index.html}
           method: GET
         - path: {type: Exact, value: /index.html}
-          method: HEAD
-        - path: {type: PathPrefix, value: /assets/}
-          method: GET
-        - path: {type: PathPrefix, value: /assets/}
           method: HEAD
         - path: {type: PathPrefix, value: /werkbank}
           method: GET
@@ -224,11 +323,11 @@ spec:
           namespace: {{ $sb.namespace | quote }}
           port: {{ int $sb.port }}
 ---
-# Static bundle TCB policy: read-only GET/HEAD, strip session cookies/bearer tokens, stamp pinned digest + security headers.
+# Static asset TCB policy (/assets/*): strip session credentials, stamp admission-enforced digest, CSP, HSTS, and immutable cache headers.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
-  name: {{ printf "entry-apps-werkbank-static-%s-policy" $sName | quote }}
+  name: {{ printf "entry-apps-werkbank-static-%s-assets-policy" $sName | quote }}
   namespace: agentgateway-system
   annotations:
     argocd.argoproj.io/sync-options: Prune=true
@@ -239,23 +338,73 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: {{ printf "entry-apps-werkbank-static-%s" $sName | quote }}
-      sectionName: werkbank-static
+      sectionName: werkbank-static-assets
   traffic:
-    authorization:
-      action: Require
-      policy:
-        matchExpressions:
-          - "(request.method == 'GET' || request.method == 'HEAD') && !('upgrade' in request.headers) && !request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))')"
     headerModifiers:
       request:
         remove:
           - authorization
           - proxy-authorization
           - cookie
+          - x-auth-request-access-token
       response:
         set:
           - name: x-nexus-werkbank-bundle-digest
             value: {{ $sb.digest | quote }}
+          - name: content-security-policy
+            value: {{ $cspHeader | quote }}
+          - name: strict-transport-security
+            value: "max-age=63072000; includeSubDomains"
+          - name: cache-control
+            value: "public, max-age=31536000, immutable"
+          - name: x-content-type-options
+            value: "nosniff"
+          - name: x-frame-options
+            value: "DENY"
+          - name: referrer-policy
+            value: "no-referrer"
+  {{- if $sbSpiffeId }}
+  backend:
+    tls:
+      certificateSource: SPIFFE
+      verifySubjectAltNames:
+        - {{ $sbSpiffeId | quote }}
+  {{- end }}
+---
+# Static HTML shell TCB policy (/, /index.html, /werkbank*): strip session credentials, stamp admission-enforced digest, CSP, HSTS, and no-store cache headers.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-werkbank-static-%s-html-policy" $sName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ printf "entry-apps-werkbank-static-%s" $sName | quote }}
+      sectionName: werkbank-static-html
+  traffic:
+    headerModifiers:
+      request:
+        remove:
+          - authorization
+          - proxy-authorization
+          - cookie
+          - x-auth-request-access-token
+      response:
+        set:
+          - name: x-nexus-werkbank-bundle-digest
+            value: {{ $sb.digest | quote }}
+          - name: content-security-policy
+            value: {{ $cspHeader | quote }}
+          - name: strict-transport-security
+            value: "max-age=63072000; includeSubDomains"
+          - name: cache-control
+            value: "no-cache, no-store, must-revalidate"
           - name: x-content-type-options
             value: "nosniff"
           - name: x-frame-options
@@ -294,6 +443,47 @@ spec:
 {{- if not (hasKey $renderedTarget $tKey) }}
 {{- $_ := set $renderedTarget $tKey true }}
 {{- $targetIdx = add $targetIdx 1 }}
+---
+# Admission-time cryptographic pin enforcing that every container in staticBundle pods runs exact digest-pinned image {{ $sb.image }}.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ printf "werkbank-static-image-pin-%d" $targetIdx | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ $sb.namespace | quote }}
+    objectSelector:
+      matchLabels:
+        {{- range $k := keys $sb.podSelector | sortAlpha }}
+        {{ $k | quote }}: {{ index $sb.podSelector $k | quote }}
+        {{- end }}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: {{ printf "object.spec.containers.all(c, c.image == '%s') && (!has(object.spec.initContainers) || object.spec.initContainers.all(c, c.image == '%s'))" $sb.image $sb.image | quote }}
+      message: {{ printf "Werkbank static bundle pods in namespace %s must run exact pinned image %s" $sb.namespace $sb.image | quote }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ printf "werkbank-static-image-pin-%d" $targetIdx | quote }}
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  policyName: {{ printf "werkbank-static-image-pin-%d" $targetIdx | quote }}
+  validationActions: [Deny]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -447,8 +637,11 @@ spec:
           value: "'no-store'"
       body: '{"error":"kernel_direct_route_not_allowed"}'
 ---
-# Strict CSRF + OIDC session extAuth (apps-login) + RFC 8693 aud=kernel token exchange + SPIFFE h2 backend TLS
-# targeting ONLY the 3 allowlisted /kernel-direct POST routes.
+# OIDC session extAuth (apps-login --set-xauthrequest=true -> X-Auth-Request-Access-Token) + RFC 8693 aud=kernel
+# token exchange + SPIFFE h2 backend TLS targeting ONLY the 3 allowlisted /kernel-direct POST routes.
+# Note: CSRF (POST, application/json, Sec-Fetch-Site: same-origin, exact Origin) and case-variant denial are
+# enforced authoritatively at listener Override policy entry-apps-{{ $sName }}-fail-closed so Override inheritance
+# never shadows route-level authorization.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -473,11 +666,6 @@ spec:
       name: {{ printf "entry-apps-kernel-direct-%s" $sName | quote }}
       sectionName: webauthn-list
   traffic:
-    authorization:
-      action: Require
-      policy:
-        matchExpressions:
-          - {{ printf "request.method == 'POST' && !('upgrade' in request.headers) && !request.path.matches('(?i)(//|(^|/)([.]|%%2e){1,2}(/|$))') && ('content-type' in request.headers) && request.headers['content-type'].matches('(?i)^application/json(\\\\s*;\\\\s*charset=utf-8)?$') && ('sec-fetch-site' in request.headers) && request.headers['sec-fetch-site'] == 'same-origin' && ('origin' in request.headers) && request.headers['origin'] == '%s'" $expectedOrigin | quote }}
     buffer:
       request:
         maxBytes: {{ $kdMaxBytes }}
@@ -487,6 +675,7 @@ spec:
         remove:
           - authorization
           - proxy-authorization
+          - x-auth-request-access-token
     extAuth:
       backendRef:
         group: ""
@@ -500,7 +689,7 @@ spec:
         allowedRequestHeaders:
           - cookie
         allowedResponseHeaders:
-          - x-forwarded-access-token
+          - x-auth-request-access-token
   backend:
     auth:
       oauthTokenExchange:
@@ -519,7 +708,7 @@ spec:
         subjectToken:
           source:
             header:
-              name: x-forwarded-access-token
+              name: x-auth-request-access-token
           tokenType: AccessToken
         audiences:
           - {{ $kernelAudience | quote }}
@@ -535,6 +724,11 @@ spec:
       request:
         remove:
           - cookie
+          - x-auth-request-access-token
+          - x-auth-request-user
+          - x-auth-request-groups
+          - x-auth-request-email
+          - x-auth-request-preferred-username
           - x-forwarded-access-token
           - x-forwarded-user
           - x-forwarded-groups
@@ -608,6 +802,7 @@ spec:
                 - x-forwarded-preferred-username
                 - x-forwarded-client-cert
                 - x-forwarded-access-token
+                - x-auth-request-access-token
                 - authorization
                 - proxy-authorization
                 - upgrade
@@ -631,8 +826,10 @@ spec:
                 - x-forwarded-preferred-username
                 - x-forwarded-client-cert
                 - x-forwarded-access-token
+                - x-auth-request-access-token
 ---
-# Fail-closed listener guard rejecting non-canonical // and dot-segment paths on apps-{{ $sName }}.
+# Authoritative listener-level Override guard on apps-{{ $sName }} rejecting non-canonical paths and enforcing
+# strict /kernel-direct CSRF + case-variant denial directly at Override level (never shadowed).
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -655,7 +852,7 @@ spec:
       action: Require
       policy:
         matchExpressions:
-          - "!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))')"
+          - {{ printf "!request.path.matches('(?i)(//|(^|/)([.]|%%2e){1,2}(/|$))')%s" $kdAuthClause | quote }}
 {{- end }}
 {{- end }}
 {{- if $kdEnabled }}

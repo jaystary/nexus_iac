@@ -14,6 +14,7 @@ plus single-writer handoff of the current UTC month's workspace-epic-spend/v1 in
 """
 
 import base64
+import calendar
 import decimal
 import hashlib
 import json
@@ -127,6 +128,13 @@ def months(today):
 def month_end(month):
     year, number = map(int, month.split("-"))
     return datetime(year + number // 12, number % 12 + 1, 1).date()
+
+
+def month_close_day(month):
+    """Exact calendar last day of billing month YYYY-MM (e.g. '2026-11' -> '2026-11-30') for month-close FX."""
+    year, number = map(int, month.split("-"))
+    last_day = calendar.monthrange(year, number)[1]
+    return f"{year:04d}-{number:02d}-{last_day:02d}"
 
 
 def utc(value):
@@ -757,9 +765,9 @@ def aufstellung_manifest(
     fx=None,
     as_of_date=None,
 ):
-    """Builds ``kosten/<factory>/aufstellung/manifest.json`` reconciling billed/effective costs,
-    shared overhead, signed ``mtd_ceil_delta_cent`` (budget artifact excluded from P&L), signed
-    ``kursdifferenz_cent`` (daily FX vs month-close FX), and vendored privacy policy SHA-256."""
+    """Builds per-month ``kosten/<factory>/aufstellung/manifest/<YYYY-MM>.json`` reconciling billed/effective costs,
+    per-linie totals, shared overhead, signed ``mtd_ceil_delta_cent`` (budget artifact excluded from P&L), signed
+    ``kursdifferenz_cent`` (daily FX vs billing-month-end close FX), and vendored privacy policy SHA-256."""
     privacy_gen.verify_vendor_policy_digest()
     if target_currency not in ledger.CURRENCIES:
         raise ValueError("target currency must be USD or EUR")
@@ -767,12 +775,15 @@ def aufstellung_manifest(
         raise ValueError("invalid billing month")
 
     through_date = max(day_statements) if day_statements else None
-    close_date = as_of_date or through_date
+    # Always look up month-close FX as of the billing month's calendar last day so restatement rebuilds
+    # in month+1 never shift historical month kursdifferenz to month+1's exchange rate.
+    close_date = month_close_day(month)
     month_billed_exact = decimal.Decimal(0)
     month_effective_exact = decimal.Decimal(0)
     month_close_fx_exact = decimal.Decimal(0)
     month_ai_model_exact = decimal.Decimal(0)
     month_overhead_exact = {k: decimal.Decimal(0) for k in OVERHEAD_LINES}
+    month_by_line = {}
     days_out = []
 
     for tag, sdoc in sorted(day_statements.items()):
@@ -796,6 +807,13 @@ def aufstellung_manifest(
             linie = item.get("linie")
             if linie in day_overhead:
                 day_overhead[linie] = EXACT.add(day_overhead[linie], conv_daily)
+            if linie:
+                l_acc = month_by_line.setdefault(
+                    linie, {"billed": decimal.Decimal(0), "effective": decimal.Decimal(0)}
+                )
+                l_acc["effective"] = EXACT.add(l_acc["effective"], conv_daily)
+                if item.get("im_cur"):
+                    l_acc["billed"] = EXACT.add(l_acc["billed"], conv_daily)
         month_billed_exact = EXACT.add(month_billed_exact, day_billed)
         month_effective_exact = EXACT.add(month_effective_exact, day_effective)
         month_ai_model_exact = EXACT.add(month_ai_model_exact, day_ai_model)
@@ -824,12 +842,21 @@ def aufstellung_manifest(
     raw_delta = mtd_doc.get("mtd_ceil_delta_cent", mtd_doc.get("mtdCeilDeltaCents", 0))
     if isinstance(raw_delta, bool) or not isinstance(raw_delta, int):
         raise ValueError("mtd_ceil_delta_cent must be a signed integer")
+    lines_out = [
+        {
+            "linie": linie,
+            "billedCostCents": to_cents(acc["billed"]),
+            "effectiveCostCents": to_cents(acc["effective"]),
+        }
+        for linie, acc in sorted(month_by_line.items())
+    ]
 
     doc = {
         "schema": "kosten-aufstellung-manifest/v1",
         "installation": ledger.CELL,
         "factory": factory,
         "month": month,
+        "closeDate": close_date,
         "currency": target_currency,
         "stand": stand,
         "throughDate": through_date,
@@ -840,6 +867,7 @@ def aufstellung_manifest(
         "effectiveCostCents": effective_total_cents,
         "aiModelCents": ai_model_total_cents,
         "overheadCents": overhead_totals,
+        "lines": lines_out,
         "mtd_ceil_delta_cent": raw_delta,
         "mtdCeilDeltaCents": raw_delta,
         "kursdifferenz_cent": kursdifferenz_cent,
@@ -847,9 +875,10 @@ def aufstellung_manifest(
         "privacyPolicySha256": privacy_gen.VENDOR_POLICY_SHA256,
         "ka6837Compliance": {
             "cadence": privacy_gen.TIER_A_AI_HUMAN_CADENCE,
-            "orgBoundMinK": privacy_gen.K_MINIMUM,
-            "orgBoundOnly": True,
+            "minCohortKRequired": privacy_gen.K_MINIMUM,
+            "orgRosterKVerified": False,
             "humanTokensExposed": False,
+            "dailyAiBreakdownExposed": False,
         },
         "days": days_out,
     }
@@ -995,7 +1024,7 @@ def run_month(clients, work, run_id, month, provisional, references, today, excl
                 )
                 mtd_docs = {
                     f"kosten/{factory}/aufstellung/mtd/{month}.json": empty_mtd,
-                    f"kosten/{factory}/aufstellung/manifest.json": empty_manifest,
+                    f"kosten/{factory}/aufstellung/manifest/{month}.json": empty_manifest,
                 }
                 evidence["written"], evidence["unchanged"] = publish(s3, mtd_docs)
                 evidence["configmap"] = upsert_cm(empty_mtd)
@@ -1047,11 +1076,12 @@ def run_month(clients, work, run_id, month, provisional, references, today, excl
             month, factory, day_statements, ws_statements, mtd_doc, snapshot, stand, provisional,
             target_currency=ledger.TARGET_CURRENCY, fx=ledger.FX_RATE, as_of_date=today,
         )
-        # Write daily statements BEFORE MTD summary and manifest (and ConfigMap last) so readers never see MTD ahead of day files.
+        # Write daily statements BEFORE per-month MTD summary and manifest (and ConfigMap last) so readers never see MTD ahead of day files.
         written_days, unchanged_days = publish(s3, daily_docs)
-        summary_docs = {f"kosten/{factory}/aufstellung/mtd/{month}.json": mtd_doc}
-        if current_month is None or current_month == month:
-            summary_docs[f"kosten/{factory}/aufstellung/manifest.json"] = manifest_doc
+        summary_docs = {
+            f"kosten/{factory}/aufstellung/mtd/{month}.json": mtd_doc,
+            f"kosten/{factory}/aufstellung/manifest/{month}.json": manifest_doc,
+        }
         written_mtd, unchanged_mtd = publish(s3, summary_docs)
         evidence["written"] = written_days + written_mtd
         evidence["unchanged"] = unchanged_days + unchanged_mtd
@@ -1152,7 +1182,7 @@ def main():
             )
             mtd_docs = {
                 f"kosten/{ledger.FACTORY}/aufstellung/mtd/{current_month}.json": empty_mtd,
-                f"kosten/{ledger.FACTORY}/aufstellung/manifest.json": empty_manifest,
+                f"kosten/{ledger.FACTORY}/aufstellung/manifest/{current_month}.json": empty_manifest,
             }
             written, unchanged = publish(clients["s3"], mtd_docs)
             cm_state = upsert_spend_configmap(empty_mtd)

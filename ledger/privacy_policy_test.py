@@ -98,27 +98,43 @@ class VendoredPrivacyPolicyTests(unittest.TestCase):
                 privacy_gen.scan_json_privacy({"art": ev})
 
     def test_sql_macro_syncs_vendor_policy_keys(self) -> None:
+        import re
+
         sql = (HERE / "macros" / "privacy.sql").read_text(encoding="utf-8").lower()
-        for safe_key in privacy_gen.EXPLICIT_SAFE_ACCOUNTING_KEYS:
-            self.assertIn(safe_key, sql)
-        for token in (
-            "mitarbeiter",
-            "employee",
-            "reviewer",
-            "contributor",
-            "verweildauer",
-            "bearbeitungszeit",
-            "leistungsbewertung",
-            "krankenstand",
-            "kirchensteuer",
-            "schwerbehinderung",
-            "t_tx_ms",
-            "intra_day_index",
-            "tlog_leaf_index",
-            "krankmeldung",
-            "[^ -~]",
-        ):
-            self.assertIn(token, sql, f"ledger/macros/privacy.sql missing {token!r}")
+        # Split into the two macros so we verify parity across BOTH privacy_query() and person_columns_query().
+        parts = sql.split("{% macro ")
+        self.assertEqual(len(parts), 3, "expected exactly privacy_query and person_columns_query macros")
+        macros = parts[1:]
+
+        all_policy_keys = (
+            privacy_gen.FORBIDDEN_PERSON_EXACT_KEYS
+            | privacy_gen.FORBIDDEN_SURVEILLANCE_KEYS
+            | privacy_gen.FORBIDDEN_TIMING_KEYS
+            | privacy_gen.FORBIDDEN_ART9_AND_HR_EVENT_TYPES
+            | privacy_gen._EXTRA_FORBIDDEN_EXACT_COMPACT
+        )
+
+        for idx, macro_body in enumerate(macros):
+            for safe_key in privacy_gen.EXPLICIT_SAFE_ACCOUNTING_KEYS:
+                self.assertIn(safe_key, macro_body)
+            self.assertIn("[^ -~]", macro_body)
+            like_subs = set(re.findall(r"like '%([^']+)%'", macro_body))
+            in_block_match = re.search(r"in\s*\(([^)]+)\)", macro_body.split("and (", 1)[1], re.S)
+            self.assertIsNotNone(in_block_match, f"macro[{idx}] missing exact-key IN clause")
+            exact_keys = set(re.findall(r"'([^']+)'", in_block_match.group(1)))
+
+            for sub in privacy_gen.FORBIDDEN_SUBSTRINGS:
+                self.assertTrue(
+                    any(ls in sub for ls in like_subs),
+                    f"macro[{idx}] missing LIKE clause covering forbidden substring {sub!r}",
+                )
+            for key in sorted(all_policy_keys):
+                sql_col = key.replace("-", "_").lower()
+                matched = (sql_col in exact_keys) or any(ls in sql_col for ls in like_subs)
+                self.assertTrue(
+                    matched,
+                    f"macro[{idx}] does not catch privacy_gen forbidden key {key!r} (sql column {sql_col!r})",
+                )
 
 
 if __name__ == "__main__":

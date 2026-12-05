@@ -452,6 +452,9 @@ spec:
                 - x-forwarded-preferred-username
                 - x-forwarded-client-cert
                 - x-forwarded-access-token
+                {{- if $hasAppsKernelDirect }}
+                - x-auth-request-access-token
+                {{- end }}
                 - authorization
                 - proxy-authorization
                 - cookie
@@ -476,6 +479,9 @@ spec:
                 - x-forwarded-preferred-username
                 - x-forwarded-client-cert
                 - x-forwarded-access-token
+                {{- if $hasAppsKernelDirect }}
+                - x-auth-request-access-token
+                {{- end }}
       {{- else }}
       request:
         set:
