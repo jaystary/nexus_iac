@@ -410,6 +410,39 @@ class EdgeAndEstimatorContractTests(unittest.TestCase):
         self.assertIn("x-auth-request-access-token", kd_conds[0]["policy"]["request"]["remove"])
         self.assertNotIn("cookie", kd_conds[0]["policy"]["request"]["remove"])
 
+        # M-B: Wildcard apps + exact apps-<stream> listeners (incl. non-Werkbank MCP-only streams) strip all 5 X-Auth-Request-* headers.
+        multi_ov = _sample_werkbank_overlay(kernel_direct=True, entry_port=443, with_mcp=True)
+        multi_ov["spec"]["identity"]["streams"].append("beta")
+        multi_ov["spec"]["eintritt"]["mcp"]["streams"].append(
+            {"name": "beta", "namespace": "mcp", "service": "app-mcp", "port": 8081}
+        )
+        multi_docs = _render_core_overlay(multi_ov)
+        _assert_unique_objects(multi_docs)
+        _validate_crds_with_jv(multi_docs)
+        multi_idx = by_id(multi_docs)
+        expected_resp_rm = {
+            "x-auth-request-access-token",
+            "x-auth-request-user",
+            "x-auth-request-email",
+            "x-auth-request-groups",
+            "x-auth-request-preferred-username",
+        }
+        wc_san = multi_idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-wildcard-response-sanitize")]
+        self.assertEqual(
+            wc_san["spec"]["targetRefs"],
+            [{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "entry", "sectionName": "apps"}],
+        )
+        self.assertTrue(expected_resp_rm.issubset(set(wc_san["spec"]["traffic"]["headerModifiers"]["response"]["remove"])))
+        for sname in ("alpha", "beta"):
+            s_san = multi_idx[("AgentgatewayPolicy", "agentgateway-system", f"entry-apps-{sname}-response-sanitize")]
+            self.assertEqual(
+                s_san["spec"]["targetRefs"],
+                [{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "entry", "sectionName": f"apps-{sname}"}],
+            )
+            self.assertTrue(expected_resp_rm.issubset(set(s_san["spec"]["traffic"]["headerModifiers"]["response"]["remove"])))
+            up_pol = multi_idx[("AgentgatewayPolicy", "agentgateway-system", f"entry-apps-uploads-{sname}-policy")]
+            self.assertTrue(expected_resp_rm.issubset(set(up_pol["spec"]["traffic"]["headerModifiers"]["response"]["remove"])))
+
         # Render zentrale WITH werkbankKernelDirectEnabled=true and verify zero dead hops!
         z_vals_base = yaml.safe_load(ZENTRALE_VALUES.read_text(encoding="utf-8"))
         z_vals_ok = copy.deepcopy(z_vals_base)

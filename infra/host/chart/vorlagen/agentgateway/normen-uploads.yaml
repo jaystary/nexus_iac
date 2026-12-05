@@ -74,6 +74,15 @@ spec:
           - authorization
           - proxy-authorization
           - cookie
+      {{- if eq (dig "werkbank" "kernelDirect" "enabled" false $eintritt) true }}
+      response:
+        remove:
+          - x-auth-request-access-token
+          - x-auth-request-user
+          - x-auth-request-email
+          - x-auth-request-groups
+          - x-auth-request-preferred-username
+      {{- end }}
     buffer:
       request:
         maxBytes: {{ $maxBytes }}

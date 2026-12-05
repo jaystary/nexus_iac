@@ -776,33 +776,6 @@ spec:
     - group: ""
       kind: Service
       name: apps-login
----
-# Listener-level response sanitization on apps-{{ $sName }} stripping oauth2-proxy --set-xauthrequest=true
-# X-Auth-Request-* response headers so bearer tokens and identity claims never leak to browser same-origin JS.
-apiVersion: agentgateway.dev/v1alpha1
-kind: AgentgatewayPolicy
-metadata:
-  name: {{ printf "entry-apps-%s-response-sanitize" $sName | quote }}
-  namespace: agentgateway-system
-  annotations:
-    argocd.argoproj.io/sync-options: Prune=true
-  labels:
-    fabrik.example.org/installation: {{ $.Values.installation.name }}
-spec:
-  targetRefs:
-    - group: gateway.networking.k8s.io
-      kind: Gateway
-      name: entry
-      sectionName: {{ printf "apps-%s" $sName | quote }}
-  traffic:
-    headerModifiers:
-      response:
-        remove:
-          - x-auth-request-access-token
-          - x-auth-request-user
-          - x-auth-request-email
-          - x-auth-request-groups
-          - x-auth-request-preferred-username
 {{- end }}
 {{- if and (not $hasMcpAppsListener) (not $hasNormenAppsListener) }}
 ---
@@ -919,6 +892,82 @@ spec:
     - group: ""
       kind: Service
       name: nexus-kernel-node
+---
+# Wildcard apps (*.{{ $appDomain }}) response sanitization stripping oauth2-proxy --set-xauthrequest=true
+# X-Auth-Request-* response headers on every non-werkbank Stream so bearer tokens never leak to browser JS.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: entry-apps-wildcard-response-sanitize
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ .Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: apps
+  traffic:
+    headerModifiers:
+      response:
+        remove:
+          - x-auth-request-access-token
+          - x-auth-request-user
+          - x-auth-request-email
+          - x-auth-request-groups
+          - x-auth-request-preferred-username
+{{- $allAppsListeners := list }}
+{{- $seenAppsListeners := dict }}
+{{- range $ws := $streams }}
+  {{- if not (hasKey $seenAppsListeners $ws.name) }}
+    {{- $_ := set $seenAppsListeners $ws.name true }}
+    {{- $allAppsListeners = append $allAppsListeners $ws.name }}
+  {{- end }}
+{{- end }}
+{{- if and $broker $hasZentraleCa }}
+  {{- range $msName := $mcpNames }}
+    {{- if not (hasKey $seenAppsListeners $msName) }}
+      {{- $_ := set $seenAppsListeners $msName true }}
+      {{- $allAppsListeners = append $allAppsListeners $msName }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- if and $normenIntakeStream (not (hasKey $seenAppsListeners $normenIntakeStream)) }}
+  {{- $_ := set $seenAppsListeners $normenIntakeStream true }}
+  {{- $allAppsListeners = append $allAppsListeners $normenIntakeStream }}
+{{- end }}
+{{- range $alName := $allAppsListeners }}
+---
+# Listener-level response sanitization on apps-{{ $alName }} stripping oauth2-proxy --set-xauthrequest=true
+# X-Auth-Request-* response headers across Werkbank, MCP, and Normen exact-hostname listeners.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: {{ printf "entry-apps-%s-response-sanitize" $alName | quote }}
+  namespace: agentgateway-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=true
+  labels:
+    fabrik.example.org/installation: {{ $.Values.installation.name }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: entry
+      sectionName: {{ printf "apps-%s" $alName | quote }}
+  traffic:
+    headerModifiers:
+      response:
+        remove:
+          - x-auth-request-access-token
+          - x-auth-request-user
+          - x-auth-request-email
+          - x-auth-request-groups
+          - x-auth-request-preferred-username
+{{- end }}
 {{- if and (not (and $broker $hasZentraleCa)) (not $normenIntakeStream) }}
 ---
 # Belt-and-suspenders guard on wildcard apps (*.{{ $appDomain }}) listener denying /kernel-direct before apps-login.
