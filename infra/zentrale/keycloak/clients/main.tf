@@ -174,13 +174,14 @@ locals {
   forge_oidc_optional_scopes = tolist(local.forge_oidc_custom_scope_name != null ? [local.forge_oidc_custom_scope_name] : [])
 
   # Optional spec.eintritt.werkbank.kernelDirect confidential RFC 8693 token-exchange client (Track 05, Issue #199).
-  werkbank_kd_enabled         = try(var.werkbank_kernel_direct.enabled, false) == true
-  werkbank_kd_client_id       = local.werkbank_kd_enabled ? try(var.werkbank_kernel_direct.tokenExchangeClientId, null) : null
-  werkbank_kd_secret_name     = local.werkbank_kd_enabled ? try(var.werkbank_kernel_direct.tokenExchangeSecretName, null) : null
-  werkbank_kd_audience_raw    = local.werkbank_kd_enabled ? try(var.werkbank_kernel_direct.kernelAudience, null) : null
-  werkbank_kd_audience        = local.werkbank_kd_enabled ? (local.werkbank_kd_audience_raw != null ? local.werkbank_kd_audience_raw : var.kernel_audience) : null
-  werkbank_kd_default_scopes  = tolist(["basic"])
-  werkbank_kd_optional_scopes = tolist([])
+  werkbank_kd_enabled            = try(var.werkbank_kernel_direct.enabled, false) == true
+  werkbank_kd_client_id          = local.werkbank_kd_enabled ? try(var.werkbank_kernel_direct.tokenExchangeClientId, null) : null
+  werkbank_kd_secret_name        = local.werkbank_kd_enabled ? try(var.werkbank_kernel_direct.tokenExchangeSecretName, null) : null
+  werkbank_kd_audience_raw       = local.werkbank_kd_enabled ? try(var.werkbank_kernel_direct.kernelAudience, null) : null
+  werkbank_kd_audience           = local.werkbank_kd_enabled ? (local.werkbank_kd_audience_raw != null ? local.werkbank_kd_audience_raw : var.kernel_audience) : null
+  werkbank_kd_default_scopes     = tolist(["basic"])
+  werkbank_kd_optional_scopes    = tolist([])
+  werkbank_kd_subject_scope_name = local.werkbank_kd_enabled && local.werkbank_kd_client_id != null ? "${local.werkbank_kd_client_id}-subject" : null
 
   werkbank_kd_client_id_valid = !local.werkbank_kd_enabled || (
     local.werkbank_kd_client_id != null &&
@@ -333,6 +334,11 @@ output "werkbank_kernel_direct_default_scopes" {
 output "werkbank_kernel_direct_optional_scopes" {
   description = "Exhaustive optional scopes for werkbank_kernel_direct (strictly [])."
   value       = local.werkbank_kd_optional_scopes
+}
+
+output "werkbank_kernel_direct_subject_scope_name" {
+  description = "Realm client scope stamping aud=<tokenExchangeClientId> on stream-*-apps subject tokens for Keycloak V2 RFC 8693 token exchange."
+  value       = local.werkbank_kd_subject_scope_name
 }
 
 output "findings" {

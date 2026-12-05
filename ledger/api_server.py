@@ -785,7 +785,7 @@ class CostReader:
                     "currency": self.config.default_currency,
                     "provisional": False,
                     "coverage": "fehlend",
-                    "aiModelDailySuppressed": not is_circuit_breaker,
+                    "gatewayEstimatesSuppressed": not is_circuit_breaker,
                     "availableDates": available_dates,
                     "availableMonths": available_months,
                     "missingDates": [],
@@ -978,7 +978,7 @@ class CostReader:
             "currency": currency,
             "provisional": overall_provisional,
             "coverage": overall_coverage,
-            "aiModelDailySuppressed": not is_circuit_breaker,
+            "gatewayEstimatesSuppressed": not is_circuit_breaker,
             "availableDates": available_dates,
             "availableMonths": available_months,
             "missingDates": missing_dates,
@@ -998,13 +998,19 @@ class CostReader:
         ebene: str | None = None,
         von: str | None = None,
         bis: str | None = None,
+        caller_spiffe_id: str | None = None,
     ) -> dict:
         """Return reconciled shared overhead, billed/effective cents, signed mtdCeilDeltaCents &
-        kursdifferenzCents, and monthly ka-6837 AI spend (enforcing whole calendar month ranges,
-        per-month manifests in a single unified currency, and zero contributor IDs or token rows)."""
+        kursdifferenzCents, and monthly ka-6837 AI spend (enforcing whole closed calendar month ranges
+        for non-circuit-breaker callers, per-month manifests in a single unified currency, and zero
+        contributor IDs or token rows)."""
         level = "factory" if (ebene is None or ebene == "") else ebene
         if level not in VALID_AUFSTELLUNG_EBENEN:
             raise BadRequestError("ebene for /v1/kosten/aufstellung must be factory or linie")
+
+        is_circuit_breaker = (
+            caller_spiffe_id is not None and caller_spiffe_id in self.config.task_allowed_caller_spiffe_ids
+        )
 
         von_s = "" if von is None else von
         bis_s = "" if bis is None else bis
@@ -1013,42 +1019,64 @@ class CostReader:
 
         available_dates, available_months = self._get_aufstellung_index()
         available_set = set(available_dates)
+        today_utc = self._today_fn()
+
+        def _empty_aufstellung(*, open_month_withheld: bool = False) -> dict:
+            empty_overhead = {k: 0 for k in OVERHEAD_LINES}
+            empty_overhead["total"] = 0
+            resp_empty: dict[str, object] = {
+                "schemaVersion": SCHEMA_AUFSTELLUNG,
+                "factory": self.config.factory,
+                "installation": self.config.installation,
+                "ebene": level,
+                "von": "",
+                "bis": "",
+                "currency": self.config.default_currency,
+                "provisional": False,
+                "openMonthWithheld": open_month_withheld,
+                "availableDates": available_dates,
+                "availableMonths": available_months,
+                "missingDates": [],
+                "billedCostCents": 0,
+                "effectiveCostCents": 0,
+                "aiModelCents": None if open_month_withheld else 0,
+                "overheadCents": empty_overhead,
+                "mtdCeilDeltaCents": None,
+                "kursdifferenzCents": None,
+                "monthlyKa6837": [],
+                "lines": [],
+                "ka6837Compliance": _ka6837_compliance_metadata(),
+                "privacyPolicySha256": privacy_gen.VENDOR_POLICY_SHA256,
+                "sources": [],
+            }
+            reject_person_data(resp_empty)
+            return resp_empty
 
         if not von_s and not bis_s:
-            if available_months:
-                latest_month = available_months[-1]
-                m_start, m_end = _month_bounds(latest_month)
-                von_s = m_start.isoformat()
-                bis_s = m_end.isoformat()
+            if not available_months:
+                return _empty_aufstellung(open_month_withheld=False)
+            if is_circuit_breaker:
+                selected_month = available_months[-1]
             else:
-                empty_overhead = {k: 0 for k in OVERHEAD_LINES}
-                empty_overhead["total"] = 0
-                resp = {
-                    "schemaVersion": SCHEMA_AUFSTELLUNG,
-                    "factory": self.config.factory,
-                    "installation": self.config.installation,
-                    "ebene": level,
-                    "von": "",
-                    "bis": "",
-                    "currency": self.config.default_currency,
-                    "provisional": False,
-                    "availableDates": available_dates,
-                    "availableMonths": available_months,
-                    "missingDates": [],
-                    "billedCostCents": 0,
-                    "effectiveCostCents": 0,
-                    "aiModelCents": 0,
-                    "overheadCents": empty_overhead,
-                    "mtdCeilDeltaCents": None,
-                    "kursdifferenzCents": None,
-                    "monthlyKa6837": [],
-                    "lines": [],
-                    "ka6837Compliance": _ka6837_compliance_metadata(),
-                    "privacyPolicySha256": privacy_gen.VENDOR_POLICY_SHA256,
-                    "sources": [],
-                }
-                reject_person_data(resp)
-                return resp
+                closed_months: list[str] = []
+                for cand_m in available_months:
+                    _, cand_end = _month_bounds(cand_m)
+                    if today_utc <= cand_end:
+                        continue
+                    cand_manifest = self._get_aufstellung_manifest(cand_m)
+                    if cand_manifest is not None:
+                        through_s = cand_manifest.get("throughDate")
+                        if not isinstance(through_s, str) or through_s < cand_end.isoformat():
+                            continue
+                    elif cand_end.isoformat() not in available_set:
+                        continue
+                    closed_months.append(cand_m)
+                if not closed_months:
+                    return _empty_aufstellung(open_month_withheld=True)
+                selected_month = closed_months[-1]
+            m_start, m_end = _month_bounds(selected_month)
+            von_s = m_start.isoformat()
+            bis_s = m_end.isoformat()
 
         d_von = parse_calendar_date(von_s, "von")
         d_bis = parse_calendar_date(bis_s, "bis")
@@ -1065,12 +1093,29 @@ class CostReader:
 
         requested_dates = [(d_von + timedelta(days=i)).isoformat() for i in range(span)]
         covered_months = sorted({d[:7] for d in requested_dates})
-        today_utc = self._today_fn()
+
+        if not is_circuit_breaker:
+            for m_str in covered_months:
+                _, m_end = _month_bounds(m_str)
+                if today_utc <= m_end:
+                    raise BadRequestError(
+                        f"aufstellung month {m_str} is still open; non-circuit-breaker callers may only query closed calendar months"
+                    )
 
         manifests: dict[str, dict | None] = {m: self._get_aufstellung_manifest(m) for m in covered_months}
         all_have_manifests = bool(covered_months) and all(manifests[m] is not None for m in covered_months)
 
         if all_have_manifests:
+            if not is_circuit_breaker:
+                for m_str in covered_months:
+                    mdoc_chk = manifests[m_str]
+                    assert mdoc_chk is not None
+                    _, m_end = _month_bounds(m_str)
+                    through_s = mdoc_chk.get("throughDate")
+                    if not isinstance(through_s, str) or through_s < m_end.isoformat():
+                        raise BadRequestError(
+                            f"aufstellung month {m_str} manifest is incomplete (throughDate={through_s!r} < {m_end.isoformat()}); closed month required for non-circuit-breaker callers"
+                        )
             manifest_currencies = {manifests[m]["currency"] for m in covered_months}  # type: ignore[index]
             if len(manifest_currencies) > 1:
                 raise IntegrityError(f"mixed currencies across aufstellung manifests: {sorted(manifest_currencies)}")
@@ -1085,6 +1130,7 @@ class CostReader:
             monthly_ka6837 = []
             sources_out: list[dict] = []
             any_provisional = False
+            manifest_day_dates: set[str] = set()
 
             for m_str in covered_months:
                 mdoc = manifests[m_str]
@@ -1099,6 +1145,9 @@ class CostReader:
                 kursdifferenz_cents += int(mdoc.get("kursdifferenzCents", mdoc.get("kursdifferenz_cent", 0)))
                 if mdoc["provisional"]:
                     any_provisional = True
+                for d_row in mdoc.get("days") or ():
+                    if isinstance(d_row, dict) and isinstance(d_row.get("date"), str):
+                        manifest_day_dates.add(d_row["date"])
                 for row in mdoc.get("lines") or ():
                     acc = by_line_cents.setdefault(row["linie"], {"billed": 0, "effective": 0})
                     acc["billed"] += int(row["billedCostCents"])
@@ -1127,6 +1176,7 @@ class CostReader:
                         "effectiveCostCents": by_line_cents[linie]["effective"],
                     })
 
+            manifest_missing_dates = [d for d in requested_dates if d not in manifest_day_dates]
             overall_provisional = any_provisional or any(
                 (today_utc - date.fromisoformat(d)).days <= RESTATE_DAYS for d in requested_dates
             )
@@ -1141,7 +1191,7 @@ class CostReader:
                 "provisional": overall_provisional,
                 "availableDates": available_dates,
                 "availableMonths": available_months,
-                "missingDates": [],
+                "missingDates": manifest_missing_dates,
                 "billedCostCents": billed_cents,
                 "effectiveCostCents": effective_cents,
                 "aiModelCents": ai_model_cents,
@@ -1159,6 +1209,13 @@ class CostReader:
 
         # Fallback when per-month reconciled manifests are absent for one or more months:
         # read raw daily aufstellung/<day>.json files in a single unified currency and refuse currency mixing.
+        if not is_circuit_breaker:
+            for m_str in covered_months:
+                _, m_end = _month_bounds(m_str)
+                if m_end.isoformat() not in available_set:
+                    raise BadRequestError(
+                        f"aufstellung month {m_str} lacks final day {m_end.isoformat()}; closed month required for non-circuit-breaker callers"
+                    )
         missing_dates: list[str] = []
         loaded_days: list[dict] = []
         for d_str in requested_dates:
@@ -1445,6 +1502,7 @@ def _make_api_handler(
                         ebene=params.get("ebene"),
                         von=params.get("von"),
                         bis=params.get("bis"),
+                        caller_spiffe_id=peer_id,
                     )
                 else:
                     params = {}

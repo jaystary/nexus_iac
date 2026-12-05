@@ -824,7 +824,6 @@ def aufstellung_manifest(
             "aufstellungKey": f"kosten/{factory}/aufstellung/{tag}.json",
             "billedCostCents": to_cents(day_billed),
             "effectiveCostCents": to_cents(day_effective),
-            "aiModelCents": to_cents(day_ai_model),
             "overheadCents": {k: to_cents(day_overhead[k]) for k in OVERHEAD_LINES},
             "provisional": provisional,
         }

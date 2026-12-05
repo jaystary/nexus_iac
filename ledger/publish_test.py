@@ -727,6 +727,7 @@ class Publisher(unittest.TestCase):
         self.assertEqual(manifest["mtdCeilDeltaCents"], -5)
         self.assertEqual(manifest["kursdifferenz_cent"], 0)
         self.assertEqual(len(manifest["days"]), 10)
+        self.assertTrue(all("aiModelCents" not in d for d in manifest["days"]))
         self.assertEqual(manifest["ka6837Compliance"], {
             "cadence": "monthly",
             "minCohortKRequired": 5,

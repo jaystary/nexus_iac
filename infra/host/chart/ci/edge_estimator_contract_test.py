@@ -294,6 +294,39 @@ class EdgeAndEstimatorContractTests(unittest.TestCase):
         )
         self.assertNotIn("authorization", kd_pol["spec"]["traffic"])
 
+        # M-C: Route-level traffic.headerModifiers.request.remove MUST NOT strip x-auth-request-access-token
+        # (PreRouting strips client-supplied copies; stripping at route level would wipe extAuth's token before token exchange!).
+        kd_req_rm = kd_pol["spec"]["traffic"]["headerModifiers"]["request"]["remove"]
+        self.assertNotIn("x-auth-request-access-token", kd_req_rm)
+        self.assertIn("authorization", kd_req_rm)
+        self.assertIn("proxy-authorization", kd_req_rm)
+        hdr_pol = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-headers")]
+        kd_pre_conds = [
+            c for c in hdr_pol["spec"]["traffic"]["transformation"]["conditional"] if "/kernel-direct" in c.get("condition", "")
+        ]
+        self.assertEqual(len(kd_pre_conds), 1)
+        self.assertIn("x-auth-request-access-token", kd_pre_conds[0]["policy"]["request"]["remove"])
+
+        # M-B: Listener-level response sanitization AND route-level response modifiers strip all 5 X-Auth-Request-*
+        # oauth2-proxy headers so --set-xauthrequest=true never leaks bearer tokens or user claims to same-origin JS.
+        expected_resp_rm = {
+            "x-auth-request-access-token",
+            "x-auth-request-user",
+            "x-auth-request-email",
+            "x-auth-request-groups",
+            "x-auth-request-preferred-username",
+        }
+        resp_san = idx[("AgentgatewayPolicy", "agentgateway-system", "entry-apps-alpha-response-sanitize")]
+        self.assertEqual(
+            resp_san["spec"]["targetRefs"],
+            [{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "entry", "sectionName": "apps-alpha"}],
+        )
+        self.assertTrue(expected_resp_rm.issubset(set(resp_san["spec"]["traffic"]["headerModifiers"]["response"]["remove"])))
+        self.assertTrue(expected_resp_rm.issubset(set(kd_pol["spec"]["traffic"]["headerModifiers"]["response"]["remove"])))
+        for pol_name in ("entry-apps-werkbank-static-alpha-assets-policy", "entry-apps-werkbank-static-alpha-html-policy"):
+            p = idx[("AgentgatewayPolicy", "agentgateway-system", pol_name)]
+            self.assertTrue(expected_resp_rm.issubset(set(p["spec"]["traffic"]["headerModifiers"]["response"]["remove"])))
+
         # M1: apps-login --set-xauthrequest=true -> x-auth-request-access-token + ESO ExternalSecret + RFC 8693 aud=kernel + SPIFFE h2.
         ext = kd_pol["spec"]["traffic"]["extAuth"]
         self.assertEqual(ext["failureMode"], "FailClosed")
@@ -328,7 +361,8 @@ class EdgeAndEstimatorContractTests(unittest.TestCase):
             ["spiffe://nordwind.example.org/core/kernel"],
         )
 
-        # Verify infra/zentrale/keycloak/main.tf provisions write-only secret, confidential client, and all 4 kernel mappers.
+        # Verify infra/zentrale/keycloak/main.tf provisions write-only secret, confidential client, all 4 kernel mappers,
+        # and the reusable Keycloak V2 RFC 8693 subject-audience client scope for stream-*-apps tokens.
         kc_tf = (ROOT / "infra/zentrale/keycloak/main.tf").read_text(encoding="utf-8")
         self.assertIn('resource "aws_secretsmanager_secret" "werkbank_kernel_direct"', kc_tf)
         self.assertIn('resource "keycloak_openid_client" "werkbank_kernel_direct"', kc_tf)
@@ -337,6 +371,9 @@ class EdgeAndEstimatorContractTests(unittest.TestCase):
         self.assertIn('resource "keycloak_openid_group_membership_protocol_mapper" "werkbank_kernel_direct_roles"', kc_tf)
         self.assertIn('resource "keycloak_openid_hardcoded_claim_protocol_mapper" "werkbank_kernel_direct_human"', kc_tf)
         self.assertIn('resource "keycloak_openid_hardcoded_claim_protocol_mapper" "werkbank_kernel_direct_channel"', kc_tf)
+        self.assertIn('resource "keycloak_openid_client_scope" "werkbank_kernel_direct_subject"', kc_tf)
+        self.assertIn('resource "keycloak_openid_audience_protocol_mapper" "werkbank_kernel_direct_subject"', kc_tf)
+        self.assertRegex(kc_tf, r"included_client_audience\s*=\s*keycloak_openid_client\.werkbank_kernel_direct\[0\]\.client_id")
 
         # 5. ReferenceGrants and kernel caller ingress parity.
         self.assertIn(("ReferenceGrant", "core", "allow-entry-kernel-direct"), idx)

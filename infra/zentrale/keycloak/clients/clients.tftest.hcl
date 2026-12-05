@@ -319,6 +319,10 @@ run "werkbank_kernel_direct_valid_defaults_to_core_kernel_audience" {
     condition     = output.werkbank_kernel_direct_default_scopes == tolist(["basic"]) && length(output.werkbank_kernel_direct_optional_scopes) == 0
     error_message = "werkbank_kernel_direct scopes must be strictly default [basic] and optional []."
   }
+  assert {
+    condition     = output.werkbank_kernel_direct_subject_scope_name == "werkbank-kernel-direct-subject"
+    error_message = "werkbank_kernel_direct_subject_scope_name must equal <tokenExchangeClientId>-subject."
+  }
 }
 
 run "werkbank_kernel_direct_disabled_is_noop" {
@@ -331,7 +335,7 @@ run "werkbank_kernel_direct_disabled_is_noop" {
   }
 
   assert {
-    condition     = output.valid && !output.werkbank_kernel_direct_enabled && output.werkbank_kernel_direct_client_id == null
+    condition     = output.valid && !output.werkbank_kernel_direct_enabled && output.werkbank_kernel_direct_client_id == null && output.werkbank_kernel_direct_subject_scope_name == null
     error_message = "Disabled werkbank_kernel_direct must be a valid no-op."
   }
 }

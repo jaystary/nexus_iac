@@ -981,6 +981,26 @@ resource "keycloak_openid_client_optional_scopes" "werkbank_kernel_direct" {
   optional_scopes = module.clients.werkbank_kernel_direct_optional_scopes
 }
 
+# Reusable client scope stamping aud=<tokenExchangeClientId> on stream-<name>-apps subject tokens so Keycloak V2
+# standard token exchange (RFC 8693) accepts the subject token before exchanging it for aud=<kernelAudience>.
+resource "keycloak_openid_client_scope" "werkbank_kernel_direct_subject" {
+  count                  = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  realm_id               = keycloak_realm.realm.id
+  name                   = module.clients.werkbank_kernel_direct_subject_scope_name
+  include_in_token_scope = false
+}
+
+resource "keycloak_openid_audience_protocol_mapper" "werkbank_kernel_direct_subject" {
+  count                      = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  realm_id                   = keycloak_realm.realm.id
+  client_scope_id            = keycloak_openid_client_scope.werkbank_kernel_direct_subject[0].id
+  name                       = "werkbank-kernel-direct-subject-audience"
+  included_client_audience   = keycloak_openid_client.werkbank_kernel_direct[0].client_id
+  add_to_id_token            = false
+  add_to_access_token        = true
+  add_to_token_introspection = false
+}
+
 # Optional D19 bearerOnly realm client for spec.components.normen.audience (Issue #153, disjoint from kernelAudience).
 ephemeral "aws_secretsmanager_random_password" "normen_audience" {
   count           = local.normen_audience == null ? 0 : 1
