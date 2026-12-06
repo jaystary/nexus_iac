@@ -280,7 +280,14 @@ class SpiegelPolicyAndIsolationGuard(unittest.TestCase):
                 want_push = [f"{ecr_prefix}{r}" for r in expected_repos]
                 for r in want_push:
                     self.assertNotIn("paket/", r)
-                    for own in ("nexus-workspaces", "nexus-v2", "nexus-iac", "nexus-normen"):
+                    for own in (
+                        "nexus-workspaces",
+                        "nexus-v2",
+                        "nexus-iac",
+                        "nexus-normen",
+                        "nexus-enterprise",
+                        "nexus-decision-intelligence",
+                    ):
                         self.assertNotIn(f"spiegel/{own}", r)
                     self.assertFalse(r.endswith("*"))
 
@@ -357,7 +364,17 @@ class SpiegelPolicyAndIsolationGuard(unittest.TestCase):
                         {
                             "Effect": "Deny",
                             "Action": EXPECTED_ECR_ACTIONS,
-                            "Resource": [f"{ecr_prefix}spiegel/{own}/*" for own in ("nexus-workspaces", "nexus-v2", "nexus-iac", "nexus-normen")],
+                            "Resource": [
+                                f"{ecr_prefix}spiegel/{own}/*"
+                                for own in (
+                                    "nexus-workspaces",
+                                    "nexus-v2",
+                                    "nexus-iac",
+                                    "nexus-normen",
+                                    "nexus-enterprise",
+                                    "nexus-decision-intelligence",
+                                )
+                            ],
                         },
                     ],
                 )
@@ -608,6 +625,62 @@ class SpiegelPolicyAndIsolationGuard(unittest.TestCase):
                     ]
                     for repo in workbench_repos:
                         self.assertIn(repo, data["ecr_repos"])
+                        arn = f"{ecr_prefix}{repo}"
+                        self.assertNotIn(arn, role_allow_resources)
+                        self.assertFalse(any(fnmatch.fnmatchcase(arn, pat) for pat in role_allow_resources), arn)
+                        self.assertTrue(any(fnmatch.fnmatchcase(arn, pat) for pat in boundary_deny_patterns), arn)
+
+    def test_core_enterprise_and_di_ecr_repositories_and_isolation(self):
+        """Enterprise and decision-intelligence ECR repos are gated strictly on spec.core and denied to CodeBuild."""
+        enterprise_repos = (
+            "spiegel/nexus-enterprise/charts/werkbank",
+            "spiegel/nexus-enterprise/charts/intake-broker",
+            "spiegel/nexus-enterprise/werkbank-bff",
+            "spiegel/nexus-enterprise/werkbank-spa",
+            "spiegel/nexus-enterprise/mcp",
+            "spiegel/nexus-enterprise/schedule-ticker",
+            "spiegel/nexus-enterprise/intake-broker",
+            "spiegel/nexus-enterprise/dokument-leser",
+        )
+        di_repos = (
+            "spiegel/nexus-decision-intelligence/charts/nexus-di",
+            "spiegel/nexus-decision-intelligence/nexus-di-gateway",
+            "spiegel/nexus-decision-intelligence/nexus-di-verifier",
+            "spiegel/nexus-decision-intelligence/nexus-di-distiller",
+            "spiegel/nexus-decision-intelligence/nexus-di-lab",
+            "spiegel/nexus-decision-intelligence/nexus-di-renderer",
+            "spiegel/nexus-decision-intelligence/nexus-di-ui",
+        )
+        all_core_own_repos = enterprise_repos + di_repos
+
+        for core in (False, True):
+            for inst, region, pfad in (
+                ("nordwind", "eu-central-1", "nordwind/"),
+                ("suedwind", "eu-west-1", "suedwind/"),
+            ):
+                with self.subTest(core=core, inst=inst, region=region, pfad=pfad):
+                    data = evaluate_spiegel_tf(inst, region, pfad, core=core)
+                    ecr_prefix = f"arn:aws:ecr:{region}:999988887777:repository/{pfad}"
+                    role_allow_resources = [
+                        res
+                        for stmt in data["role_policy"]["Statement"]
+                        if stmt.get("Effect") == "Allow" and stmt.get("Action") == EXPECTED_ECR_ACTIONS
+                        for res in (stmt["Resource"] if isinstance(stmt["Resource"], list) else [stmt["Resource"]])
+                    ]
+                    boundary_deny_patterns = [
+                        res
+                        for stmt in data["boundary_policy"]["Statement"]
+                        if stmt.get("Effect") == "Deny" and stmt.get("Action") == EXPECTED_ECR_ACTIONS
+                        for res in (stmt["Resource"] if isinstance(stmt["Resource"], list) else [stmt["Resource"]])
+                    ]
+                    # AWS IAM managed policy size limit (6144 chars excluding whitespace).
+                    compact_boundary = json.dumps(data["boundary_policy"], separators=(",", ":"))
+                    self.assertLess(len(compact_boundary), 6144)
+                    for repo in all_core_own_repos:
+                        if core:
+                            self.assertIn(repo, data["ecr_repos"])
+                        else:
+                            self.assertNotIn(repo, data["ecr_repos"])
                         arn = f"{ecr_prefix}{repo}"
                         self.assertNotIn(arn, role_allow_resources)
                         self.assertFalse(any(fnmatch.fnmatchcase(arn, pat) for pat in role_allow_resources), arn)

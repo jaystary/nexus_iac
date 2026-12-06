@@ -10,6 +10,27 @@ locals {
   spiegel_repos = toset([for i in local.spiegel : "spiegel/${regex("^([^@]+):[^:/@]+@sha256:[0-9a-f]{64}$", i)[0]}"])
   # The cost ledger's publisher, built from ledger/Dockerfile by hand (tools/ausrollen/ausserhalb-iac.md, Issue #86).
   kosten_abbild = local.kosten ? ["spiegel/nexus-iac/kosten-publisher"] : []
+  # Enterprise and decision-intelligence OCI artifacts built from nexus-enterprise and nexus-decision-intelligence
+  # until published to an upstream registry (SPEC 4.9); created strictly when spec.core is declared.
+  core_enterprise_repos = [
+    "spiegel/nexus-enterprise/charts/werkbank",
+    "spiegel/nexus-enterprise/charts/intake-broker",
+    "spiegel/nexus-enterprise/werkbank-bff",
+    "spiegel/nexus-enterprise/werkbank-spa",
+    "spiegel/nexus-enterprise/mcp",
+    "spiegel/nexus-enterprise/schedule-ticker",
+    "spiegel/nexus-enterprise/intake-broker",
+    "spiegel/nexus-enterprise/dokument-leser",
+  ]
+  core_di_repos = [
+    "spiegel/nexus-decision-intelligence/charts/nexus-di",
+    "spiegel/nexus-decision-intelligence/nexus-di-gateway",
+    "spiegel/nexus-decision-intelligence/nexus-di-verifier",
+    "spiegel/nexus-decision-intelligence/nexus-di-distiller",
+    "spiegel/nexus-decision-intelligence/nexus-di-lab",
+    "spiegel/nexus-decision-intelligence/nexus-di-renderer",
+    "spiegel/nexus-decision-intelligence/nexus-di-ui",
+  ]
   ecr_repos = setunion(local.spiegel_repos, concat([
     "paket/host-chart",
     "paket/observability",
@@ -24,7 +45,7 @@ locals {
     # Kernel OCI artifacts built from nexus_v2 until published to an upstream registry (SPEC 4.11, Issue #13).
     "spiegel/nexus-v2/charts/nexus-kernel",
     "spiegel/nexus-v2/kernel-node",
-  ], try(local.spec.core, null) != null ? ["spiegel/nexus-workspaces/charts/adapter", "spiegel/nexus-workspaces/charts/scheduler", "spiegel/nexus-v2/schema-pg-adapter", "spiegel/nexus-normen/rule-store-ddl"] : [], try(local.spec.components.normen, null) != null ? ["spiegel/nexus-normen/charts/normen", "spiegel/nexus-normen/normen-api", "spiegel/nexus-normen/normen-intake"] : [], local.kosten_abbild))
+  ], try(local.spec.core, null) != null ? concat(["spiegel/nexus-workspaces/charts/adapter", "spiegel/nexus-workspaces/charts/scheduler", "spiegel/nexus-v2/schema-pg-adapter", "spiegel/nexus-normen/rule-store-ddl"], local.core_enterprise_repos, local.core_di_repos) : [], try(local.spec.components.normen, null) != null ? ["spiegel/nexus-normen/charts/normen", "spiegel/nexus-normen/normen-api", "spiegel/nexus-normen/normen-intake"] : [], local.kosten_abbild))
   # The base every image and chart reference starts with: the ECR host and the installation's pfad, without a trailing slash.
   registry = trimsuffix("${local.spec.account}.dkr.ecr.${local.spec.region}.amazonaws.com/${local.ecr_praefix}", "/")
 }
@@ -63,9 +84,9 @@ locals {
   spiegel_projekt  = "${local.name}-spiegel"
   spiegel_ecr      = "arn:aws:ecr:${local.spec.region}:${local.spec.account}:repository/${local.ecr_praefix}"
   # One ARN per repository of a line of images.txt: the installation's own artifacts under spiegel/ (nexus-workspaces,
-  # nexus-v2, nexus-iac, nexus-normen) are not the build's to write.
+  # nexus-v2, nexus-iac, nexus-normen, nexus-enterprise, nexus-decision-intelligence) are not the build's to write.
   spiegel_push    = [for r in sort(tolist(local.spiegel_repos)) : "${local.spiegel_ecr}${r}"]
-  spiegel_eigene  = [for r in ["nexus-workspaces", "nexus-v2", "nexus-iac", "nexus-normen"] : "${local.spiegel_ecr}spiegel/${r}/*"]
+  spiegel_eigene  = [for r in ["nexus-workspaces", "nexus-v2", "nexus-iac", "nexus-normen", "nexus-enterprise", "nexus-decision-intelligence"] : "${local.spiegel_ecr}spiegel/${r}/*"]
   spiegel_ecr_tun = ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage"]
   # The rest of the role's rights, in the form of the CodeBuild guide (Using identity-based policies for AWS CodeBuild,
   # "Allow CodeBuild access to AWS services required to create a VPC network interface", read 2026-11-26). CodeBuild checks

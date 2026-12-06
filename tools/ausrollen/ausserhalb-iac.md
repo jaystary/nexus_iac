@@ -4664,3 +4664,39 @@ A proxy that crash-looped before step 2a (step 6 run first, or a Stream that dec
   1. Add `agentgateway-system: []` under `uebernahme:` in `infra/external-secrets/eingabe/<installation>.yaml` and apply `TG_FILTER=./infra/external-secrets make ausrollen INSTALLATION=<installation>` so IRSA role `<installation>-eso-agentgateway-system` can read `fabrik/<factory>/<installation>/agentgateway-system/*` for `ExternalSecret/<tokenExchangeSecretName>`.
   2. Apply `TG_FILTER=./infra/zentrale/wurzel make ausrollen INSTALLATION=<installation>` (`werkbankKernelDirectEnabled: true` admits `Gateway/entry -> zentrale/keycloak:8443`), then apply `TG_FILTER=./infra/zentrale/keycloak make ausrollen INSTALLATION=<installation> KEYCLOAK_PROXY=http://127.0.0.1:<port>` to provision the write-only Secrets Manager `clientSecret`, the confidential RFC 8693 client (`standard_token_exchange_enabled = true`, `aud=<kernelAudience>`, `roles`, `human: true`, `nexus_channel: "first-party"`), and the reusable realm client scope `<tokenExchangeClientId>-subject` (`included_client_audience = <tokenExchangeClientId>`).
   3. *`nexus-workspaces` layer-pin prerequisite:* update the pinned `nexus-workspaces` release so `charts/boundary` enables `--set-xauthrequest=true` on every Stream's `apps-login` (`oauth2-proxy`, required so `/oauth2/auth` returns `X-Auth-Request-Access-Token` to `Gateway/entry`'s `extAuth`; `entry-apps-wildcard-response-sanitize` on `sectionName: apps` and `entry-apps-<stream>-response-sanitize` on every exact `apps-<stream>` listener plus route-level response modifiers strip all five `x-auth-request-*` response headers so bearer tokens never leak to browser JS on any Stream) and `workspace-controller` attaches realm client scope `<tokenExchangeClientId>-subject` as a **default** client scope (not optional, since `oauth2-proxy` requests `--scope=openid` only; or equivalent `included_client_audience = <tokenExchangeClientId>` mapper) to each `stream-<stream>-apps` client so Keycloak V2 standard token exchange accepts the subject token's `aud` claim. Then apply `TG_FILTER=./infra/cell-addons make ausrollen INSTALLATION=<installation>` and verify `ExternalSecret/<tokenExchangeSecretName>` is `Ready` in `agentgateway-system` and `ValidatingAdmissionPolicy/werkbank-static-image-pin-1` enforces the digest-pinned `staticBundle.image`.
+- **Enterprise and decision-intelligence ECR repositories (`infra/cell/spiegel.tf`, `spec.core` only; live AWS apply *(unverified)*):** installations with `spec.core` and `spec.registry.art: eigen` receive immutable, scan-on-push, lifecycle-managed ECR repositories under `<pfad>spiegel/nexus-enterprise/{charts/werkbank,charts/intake-broker,werkbank-bff,werkbank-spa,mcp,schedule-ticker,intake-broker,dokument-leser}` and `<pfad>spiegel/nexus-decision-intelligence/{charts/nexus-di,nexus-di-gateway,nexus-di-verifier,nexus-di-distiller,nexus-di-lab,nexus-di-renderer,nexus-di-ui}` (denied to CodeBuild `spiegel_boundary`; standalone installations without `spec.core` see zero new repositories). On a standing `spec.core` installation where any of those repositories were previously created out-of-band, adopt each existing repository into `infra/cell` state before applying `infra/cell` so AWS does not reject `CreateRepository` with `RepositoryAlreadyExistsException`:
+  ```sh
+  (
+    set -euo pipefail
+    I="<installation>"; R="<region>"; PFAD="<pfad>"
+    STATE=$(cd infra/cell && INSTALLATION="$I" terragrunt run --non-interactive -- state list)
+    for key in \
+      spiegel/nexus-enterprise/charts/werkbank \
+      spiegel/nexus-enterprise/charts/intake-broker \
+      spiegel/nexus-enterprise/werkbank-bff \
+      spiegel/nexus-enterprise/werkbank-spa \
+      spiegel/nexus-enterprise/mcp \
+      spiegel/nexus-enterprise/schedule-ticker \
+      spiegel/nexus-enterprise/intake-broker \
+      spiegel/nexus-enterprise/dokument-leser \
+      spiegel/nexus-decision-intelligence/charts/nexus-di \
+      spiegel/nexus-decision-intelligence/nexus-di-gateway \
+      spiegel/nexus-decision-intelligence/nexus-di-verifier \
+      spiegel/nexus-decision-intelligence/nexus-di-distiller \
+      spiegel/nexus-decision-intelligence/nexus-di-lab \
+      spiegel/nexus-decision-intelligence/nexus-di-renderer \
+      spiegel/nexus-decision-intelligence/nexus-di-ui; do
+      addr="aws_ecr_repository.spiegel[\"$key\"]"
+      printf '%s\n' "$STATE" | grep -Fxq "$addr" && continue
+      repo="${PFAD}${key}"
+      if err=$(aws ecr describe-repositories --region "$R" --repository-names "$repo" 2>&1 >/dev/null); then
+        (cd infra/cell && INSTALLATION="$I" terragrunt run --non-interactive -- import "$addr" "$repo")
+      elif ! printf '%s\n' "$err" | grep -q 'RepositoryNotFoundException'; then
+        printf 'failed checking ECR repository %s: %s\n' "$repo" "$err" >&2; exit 1
+      fi
+    done
+  )
+  TG_FILTER=./infra/cell make ausrollen-plan INSTALLATION=<installation>
+  TG_FILTER=./infra/cell make ausrollen INSTALLATION=<installation>
+  ```
+  Verify the plan shows `0 to destroy` (only new repositories, in-place immutability/scan/lifecycle policy convergence, and the `spiegel_boundary` deny update) before applying.
