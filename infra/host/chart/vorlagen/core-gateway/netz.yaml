@@ -6,6 +6,9 @@
 {{- $inClusterModels := list }}
 {{- $inClusterSeen := list }}
 {{- $extModelPorts := list }}
+{{- $inClusterInternalOnly := list }}
+{{- $inClusterInternalSeen := list }}
+{{- $extInternalOnlyPorts := list }}
 {{- with .Values.spec.core.models }}
 {{- range $m := list .hosted .selfHosted .systemOne }}
 {{- if $m }}
@@ -37,8 +40,37 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- with .estimator }}
+{{- if or (not (kindIs "string" .host)) (gt (len .host) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$" .host)) (regexMatch "(^|\\.)[0-9]+$" .host) }}
+{{- fail (printf "spec.core.models.estimator.host %q must be a canonical lowercase RFC 1123 DNS hostname" .host) }}
+{{- end }}
+{{- $eParts := splitList "." .host }}
+{{- if or (hasSuffix ".svc" .host) (hasSuffix ".svc.cluster.local" .host) (hasSuffix ".cluster.local" .host) (hasSuffix ".local" .host) }}
+{{- if not (or (and (eq (len $eParts) 3) (eq (index $eParts 2) "svc")) (and (eq (len $eParts) 5) (eq (index $eParts 2) "svc") (eq (index $eParts 3) "cluster") (eq (index $eParts 4) "local"))) }}
+{{- fail (printf "spec.core.models.estimator.host %q must target <service>.<namespace>.svc[.cluster.local]" .host) }}
+{{- end }}
+{{- $eNs := index $eParts 1 }}
+{{- if or (has $eNs $reservedModelNs) (eq $eNs (lower $ctrlNs)) (hasPrefix "stream-" $eNs) (hasPrefix "adapter-" $eNs) (hasPrefix "scheduler-" $eNs) }}
+{{- fail (printf "spec.core.models.estimator.host %q must not target reserved host, controller, stream, adapter, or scheduler namespace %q" .host $eNs) }}
+{{- end }}
+{{- $eKey := printf "%s:%d" $eNs (int .port) }}
+{{- if and (not (has $eKey $inClusterSeen)) (not (has $eKey $inClusterInternalSeen)) }}
+{{- $inClusterInternalSeen = append $inClusterInternalSeen $eKey }}
+{{- $inClusterInternalOnly = append $inClusterInternalOnly (dict "ns" $eNs "port" (int .port)) }}
+{{- end }}
+{{- else }}
+{{- if eq (len $eParts) 2 }}
+{{- $shortNs := index $eParts 1 }}
+{{- if or (has $shortNs $reservedModelNs) (eq $shortNs (lower $ctrlNs)) (hasPrefix "stream-" $shortNs) (hasPrefix "adapter-" $shortNs) (hasPrefix "scheduler-" $shortNs) }}
+{{- fail (printf "spec.core.models.estimator.host %q must not target reserved host, controller, stream, adapter, or scheduler namespace %q" .host $shortNs) }}
+{{- end }}
+{{- end }}
+{{- $extInternalOnlyPorts = append $extInternalOnlyPorts (int .port) }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- $extModelPorts = uniq $extModelPorts }}
+{{- $extInternalPorts := uniq (concat $extModelPorts $extInternalOnlyPorts) }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -153,8 +185,14 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $m.ns | quote }}}}
       ports: [{protocol: TCP, port: {{ $m.port }}}]
     {{- end }}
-    {{- if gt (len $extModelPorts) 0 }}
-    # External model API backends configured in spec.core.models (excluding link-local/IMDS, VPC, and Service CIDRs).
+    {{- range $m := $inClusterInternalOnly }}
+    # In-cluster N31 estimator Service configured in spec.core.models.estimator (kernel-only internal gateway; never model-gateway).
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ $m.ns | quote }}}}
+      ports: [{protocol: TCP, port: {{ $m.port }}}]
+    {{- end }}
+    {{- if gt (len $extInternalPorts) 0 }}
+    # External model/estimator API backends configured in spec.core.models (excluding link-local/IMDS, VPC, and Service CIDRs).
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -163,7 +201,7 @@ spec:
               - {{ .Values.installation.vpcCidr }}
               - {{ .Values.installation.serviceCidr }}
       ports:
-        {{- range $p := $extModelPorts }}
+        {{- range $p := $extInternalPorts }}
         - {protocol: TCP, port: {{ $p }}}
         {{- end }}
     {{- end }}

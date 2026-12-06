@@ -14,6 +14,7 @@ plus single-writer handoff of the current UTC month's workspace-epic-spend/v1 in
 """
 
 import base64
+import calendar
 import decimal
 import hashlib
 import json
@@ -31,6 +32,7 @@ import urllib.request
 
 import bezug
 import cloud_run as ledger
+import privacy_gen
 
 NAME = re.compile(r"[a-z]([a-z0-9-]*[a-z0-9])?")
 TASK = re.compile(r"[A-Za-z0-9._:/#-]{1,128}")
@@ -96,6 +98,7 @@ REFUSED_QUERY = (
     "ORDER BY 1, 2, 3, 4, 5, 6"
 )
 LINES = ("board-item", "unreferenced", "idle", "core-and-zentrale", "network", "fixed", "scad-residual")
+OVERHEAD_LINES = ("idle", "core-and-zentrale", "network", "fixed", "scad-residual")
 LINE_KINDS = ("compute", "volumes", "snapshots", "model")
 TOLERANCE = decimal.Decimal("0.00000001")
 # AWS may restate a billing period within two weeks after it ends (unverified; layer SPEC.md U31): rebuild it until then.
@@ -125,6 +128,13 @@ def months(today):
 def month_end(month):
     year, number = map(int, month.split("-"))
     return datetime(year + number // 12, number % 12 + 1, 1).date()
+
+
+def month_close_day(month):
+    """Exact calendar last day of billing month YYYY-MM (e.g. '2026-11' -> '2026-11-30') for month-close FX."""
+    year, number = map(int, month.split("-"))
+    last_day = calendar.monthrange(year, number)[1]
+    return f"{year:04d}-{number:02d}-{last_day:02d}"
 
 
 def utc(value):
@@ -695,6 +705,13 @@ def mtd_epic_spend(daily_statements, month, target_currency, stand, provisional,
     mtd_total_cents = sum(e["totalCents"] for e in epics)
     if mtd_total_cents != sum(totals_by_kind.values()):
         raise ValueError("MTD epic spend sum differs from kind totals")
+    daily_sum_cents = sum(
+        entry["byKindCents"][k] for entry in epics_map.values() for k in LINE_KINDS
+    )
+    # Signed budget-enforcement rounding delta (monthly ROUND_CEILING minus sum of daily ROUND_HALF_UP):
+    # can be negative (e.g., 10 daily rows of 0.5c -> daily sum 10c vs monthly ceil(5.0c)=5c -> -5c)
+    # and is strictly excluded from financial P&L / billed & effective cost totals.
+    mtd_ceil_delta_cent = mtd_total_cents - daily_sum_cents
     through_date = max(daily_statements) if daily_statements else None
     active_date = as_of_date or through_date
     doc = {
@@ -716,6 +733,8 @@ def mtd_epic_spend(daily_statements, month, target_currency, stand, provisional,
         "snapshotsCents": totals_by_kind["snapshots"],
         "modelCents": totals_by_kind["model"],
         "totalCents": mtd_total_cents,
+        "mtdCeilDeltaCents": mtd_ceil_delta_cent,
+        "mtd_ceil_delta_cent": mtd_ceil_delta_cent,
         "inputTokens": totals_tokens["input"],
         "cachedInputTokens": totals_tokens["cached"],
         "outputTokens": totals_tokens["output"],
@@ -729,6 +748,140 @@ def mtd_epic_spend(daily_statements, month, target_currency, stand, provisional,
         doc["priceTable"] = export_price_table(prices, target_currency, fx, as_of_date=active_date)
     if provider_comp:
         doc["providerComparison"] = provider_comp
+    privacy_gen.scan_json_privacy(doc)
+    return doc
+
+
+def aufstellung_manifest(
+    month,
+    factory,
+    day_statements,
+    ws_statements,
+    mtd_doc,
+    snapshot,
+    stand,
+    provisional,
+    target_currency="USD",
+    fx=None,
+    as_of_date=None,
+):
+    """Builds per-month ``kosten/<factory>/aufstellung/manifest/<YYYY-MM>.json`` reconciling billed/effective costs,
+    per-linie totals, shared overhead, signed ``mtd_ceil_delta_cent`` (budget artifact excluded from P&L), signed
+    ``kursdifferenz_cent`` (daily FX vs billing-month-end close FX), and vendored privacy policy SHA-256."""
+    privacy_gen.verify_vendor_policy_digest()
+    if target_currency not in ledger.CURRENCIES:
+        raise ValueError("target currency must be USD or EUR")
+    if not ledger.MONTH_PATTERN.fullmatch(month):
+        raise ValueError("invalid billing month")
+
+    through_date = max(day_statements) if day_statements else None
+    # Always look up month-close FX as of the billing month's calendar last day so restatement rebuilds
+    # in month+1 never shift historical month kursdifferenz to month+1's exchange rate.
+    close_date = month_close_day(month)
+    month_billed_exact = decimal.Decimal(0)
+    month_effective_exact = decimal.Decimal(0)
+    month_close_fx_exact = decimal.Decimal(0)
+    month_ai_model_exact = decimal.Decimal(0)
+    month_overhead_exact = {k: decimal.Decimal(0) for k in OVERHEAD_LINES}
+    month_by_line = {}
+    days_out = []
+
+    for tag, sdoc in sorted(day_statements.items()):
+        if not tag.startswith(f"{month}-"):
+            raise ValueError(f"statement date {tag} lies outside billing month {month}")
+        day_billed = decimal.Decimal(0)
+        day_effective = decimal.Decimal(0)
+        day_ai_model = decimal.Decimal(0)
+        day_overhead = {k: decimal.Decimal(0) for k in OVERHEAD_LINES}
+        for item in sdoc.get("linien", []):
+            raw_val = decimal.Decimal(item["betrag"])
+            src_cur = item["waehrung"]
+            conv_daily = convert_amount(raw_val, src_cur, target_currency, fx, as_of_date=tag)
+            conv_close = convert_amount(raw_val, src_cur, target_currency, fx, as_of_date=close_date)
+            day_effective = EXACT.add(day_effective, conv_daily)
+            month_close_fx_exact = EXACT.add(month_close_fx_exact, conv_close)
+            if item.get("im_cur"):
+                day_billed = EXACT.add(day_billed, conv_daily)
+            if item.get("kosten_art") == "model":
+                day_ai_model = EXACT.add(day_ai_model, conv_daily)
+            linie = item.get("linie")
+            if linie in day_overhead:
+                day_overhead[linie] = EXACT.add(day_overhead[linie], conv_daily)
+            if linie:
+                l_acc = month_by_line.setdefault(
+                    linie, {"billed": decimal.Decimal(0), "effective": decimal.Decimal(0)}
+                )
+                l_acc["effective"] = EXACT.add(l_acc["effective"], conv_daily)
+                if item.get("im_cur"):
+                    l_acc["billed"] = EXACT.add(l_acc["billed"], conv_daily)
+        month_billed_exact = EXACT.add(month_billed_exact, day_billed)
+        month_effective_exact = EXACT.add(month_effective_exact, day_effective)
+        month_ai_model_exact = EXACT.add(month_ai_model_exact, day_ai_model)
+        for k in OVERHEAD_LINES:
+            month_overhead_exact[k] = EXACT.add(month_overhead_exact[k], day_overhead[k])
+        entry = {
+            "date": tag,
+            "aufstellungKey": f"kosten/{factory}/aufstellung/{tag}.json",
+            "billedCostCents": to_cents(day_billed),
+            "effectiveCostCents": to_cents(day_effective),
+            "overheadCents": {k: to_cents(day_overhead[k]) for k in OVERHEAD_LINES},
+            "provisional": provisional,
+        }
+        if tag in ws_statements:
+            entry["workspaceStatementKey"] = f"kosten/{factory}/aufstellung/workspace-cost-statement/{tag}.json"
+            entry["statementRef"] = ws_statements[tag]["statementRef"]
+        days_out.append(entry)
+
+    overhead_totals = {k: to_cents(month_overhead_exact[k]) for k in OVERHEAD_LINES}
+    overhead_totals["total"] = sum(overhead_totals[k] for k in OVERHEAD_LINES)
+    billed_total_cents = to_cents(month_billed_exact)
+    effective_total_cents = to_cents(month_effective_exact)
+    ai_model_total_cents = to_cents(month_ai_model_exact)
+    kursdifferenz_cent = effective_total_cents - to_cents(month_close_fx_exact)
+    raw_delta = mtd_doc.get("mtd_ceil_delta_cent", mtd_doc.get("mtdCeilDeltaCents", 0))
+    if isinstance(raw_delta, bool) or not isinstance(raw_delta, int):
+        raise ValueError("mtd_ceil_delta_cent must be a signed integer")
+    lines_out = [
+        {
+            "linie": linie,
+            "billedCostCents": to_cents(acc["billed"]),
+            "effectiveCostCents": to_cents(acc["effective"]),
+        }
+        for linie, acc in sorted(month_by_line.items())
+    ]
+
+    doc = {
+        "schema": "kosten-aufstellung-manifest/v1",
+        "installation": ledger.CELL,
+        "factory": factory,
+        "month": month,
+        "closeDate": close_date,
+        "currency": target_currency,
+        "stand": stand,
+        "throughDate": through_date,
+        "provisional": provisional,
+        "snapshot_id": snapshot["manifest_sha256"] if snapshot else None,
+        "mtdKey": f"kosten/{factory}/aufstellung/mtd/{month}.json",
+        "billedCostCents": billed_total_cents,
+        "effectiveCostCents": effective_total_cents,
+        "aiModelCents": ai_model_total_cents,
+        "overheadCents": overhead_totals,
+        "lines": lines_out,
+        "mtd_ceil_delta_cent": raw_delta,
+        "mtdCeilDeltaCents": raw_delta,
+        "kursdifferenz_cent": kursdifferenz_cent,
+        "kursdifferenzCents": kursdifferenz_cent,
+        "privacyPolicySha256": privacy_gen.VENDOR_POLICY_SHA256,
+        "ka6837Compliance": {
+            "cadence": privacy_gen.TIER_A_AI_HUMAN_CADENCE,
+            "minCohortKRequired": privacy_gen.K_MINIMUM,
+            "orgRosterKVerified": False,
+            "humanTokensExposed": False,
+            "dailyAiBreakdownExposed": False,
+        },
+        "days": days_out,
+    }
+    privacy_gen.scan_json_privacy(doc)
     return doc
 
 
@@ -829,8 +982,10 @@ def current(s3, key):
 
 def publish(s3, docs):
     """Writes each object whose content without stand/asOf changed, conditional on the version just read."""
+    privacy_gen.verify_vendor_policy_digest()
     written, unchanged = [], []
     for key, doc in sorted(docs.items()):
+        privacy_gen.scan_json_privacy(doc)
         etag, existing = current(s3, key)
         if isinstance(existing, dict) and _stable_doc(existing) == _stable_doc(doc):
             unchanged.append(key)
@@ -862,7 +1017,14 @@ def run_month(clients, work, run_id, month, provisional, references, today, excl
                     {}, month, ledger.TARGET_CURRENCY, now_stand, True, snapshot_id=None,
                     fx=ledger.FX_RATE, prices=ledger.MODEL_PRICES, checked_at=now_stand, as_of_date=today,
                 )
-                mtd_docs = {f"kosten/{factory}/aufstellung/mtd/{month}.json": empty_mtd}
+                empty_manifest = aufstellung_manifest(
+                    month, factory, {}, {}, empty_mtd, None, now_stand, True,
+                    target_currency=ledger.TARGET_CURRENCY, fx=ledger.FX_RATE, as_of_date=today,
+                )
+                mtd_docs = {
+                    f"kosten/{factory}/aufstellung/mtd/{month}.json": empty_mtd,
+                    f"kosten/{factory}/aufstellung/manifest/{month}.json": empty_manifest,
+                }
                 evidence["written"], evidence["unchanged"] = publish(s3, mtd_docs)
                 evidence["configmap"] = upsert_cm(empty_mtd)
             return evidence
@@ -909,9 +1071,17 @@ def run_month(clients, work, run_id, month, provisional, references, today, excl
             snapshot_id=snapshot["manifest_sha256"], fx=ledger.FX_RATE, prices=ledger.MODEL_PRICES, provider_comp=comp,
             source_statements=day_statements, checked_at=now_stand or stand, as_of_date=today,
         )
-        # Write daily statements BEFORE MTD summary (and ConfigMap last) so readers never see MTD ahead of day files.
+        manifest_doc = aufstellung_manifest(
+            month, factory, day_statements, ws_statements, mtd_doc, snapshot, stand, provisional,
+            target_currency=ledger.TARGET_CURRENCY, fx=ledger.FX_RATE, as_of_date=today,
+        )
+        # Write daily statements BEFORE per-month MTD summary and manifest (and ConfigMap last) so readers never see MTD ahead of day files.
         written_days, unchanged_days = publish(s3, daily_docs)
-        written_mtd, unchanged_mtd = publish(s3, {f"kosten/{factory}/aufstellung/mtd/{month}.json": mtd_doc})
+        summary_docs = {
+            f"kosten/{factory}/aufstellung/mtd/{month}.json": mtd_doc,
+            f"kosten/{factory}/aufstellung/manifest/{month}.json": manifest_doc,
+        }
+        written_mtd, unchanged_mtd = publish(s3, summary_docs)
         evidence["written"] = written_days + written_mtd
         evidence["unchanged"] = unchanged_days + unchanged_mtd
         if current_month == month:
@@ -1005,7 +1175,14 @@ def main():
                 {}, current_month, ledger.TARGET_CURRENCY, now_stand, True, snapshot_id=None,
                 fx=ledger.FX_RATE, prices=ledger.MODEL_PRICES, checked_at=now_stand, as_of_date=today.isoformat(),
             )
-            mtd_docs = {f"kosten/{ledger.FACTORY}/aufstellung/mtd/{current_month}.json": empty_mtd}
+            empty_manifest = aufstellung_manifest(
+                current_month, ledger.FACTORY, {}, {}, empty_mtd, None, now_stand, True,
+                target_currency=ledger.TARGET_CURRENCY, fx=ledger.FX_RATE, as_of_date=today.isoformat(),
+            )
+            mtd_docs = {
+                f"kosten/{ledger.FACTORY}/aufstellung/mtd/{current_month}.json": empty_mtd,
+                f"kosten/{ledger.FACTORY}/aufstellung/manifest/{current_month}.json": empty_manifest,
+            }
             written, unchanged = publish(clients["s3"], mtd_docs)
             cm_state = upsert_spend_configmap(empty_mtd)
             evidence["months"].append({

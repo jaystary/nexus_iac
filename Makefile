@@ -104,6 +104,7 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) infra/spiegel/age.py infra/spiegel/images.txt >/dev/null
 	$(PYTHON) infra/spiegel/age_test.py
 	$(PYTHON) infra/spiegel/consumers_test.py
+	$(PYTHON) ledger/privacy_policy_test.py
 	$(PYTHON) ledger/publish_test.py
 	$(PYTHON) ledger/api_server_test.py
 	$(LEDGER_VENV)/bin/python ledger/sql_test.py
@@ -185,6 +186,7 @@ pre-ci: toolchain $(LEDGER_VENV)
 	$(PYTHON) infra/host/chart/ci/connect_test.py
 	$(PYTHON) infra/host/chart/ci/apps_login_contract_test.py
 	$(PYTHON) infra/host/chart/ci/mcp_entry_test.py
+	$(PYTHON) infra/host/chart/ci/edge_estimator_contract_test.py
 	$(PYTHON) infra/host/chart/ci/basis_test.py "$(WORK)"/children/*.yaml "$(WORK)/core-observability.yaml"
 	$(PYTHON) infra/host/chart/ci/kata_test.py
 	$(PYTHON) infra/cell-addons/declaration_url_test.py

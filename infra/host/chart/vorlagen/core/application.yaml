@@ -1124,6 +1124,14 @@ spec:
                   app.kubernetes.io/name: normen-api
                   app.kubernetes.io/instance: normen
             {{- end }}
+            {{- if eq (dig "eintritt" "werkbank" "kernelDirect" "enabled" false .Values.spec) true }}
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: agentgateway-system
+              podSelector:
+                matchLabels:
+                  gateway.networking.k8s.io/gateway-name: entry
+            {{- end }}
           egress:
             database:
               - to:

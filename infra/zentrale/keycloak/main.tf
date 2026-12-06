@@ -82,6 +82,10 @@ locals {
   core       = try(local.spec.core, null)
   forge_oidc = try(local.spec.core.forge.oidc, null)
 
+  # Optional Edge Gateway TCB Werkbank /kernel-direct RFC 8693 token-exchange client (Track 05, Issue #199).
+  werkbank_kd             = try(local.spec.eintritt.werkbank.kernelDirect, null)
+  werkbank_kd_secret_path = module.clients.werkbank_kernel_direct_enabled ? "fabrik/${local.spec.factory}/${var.installation}/agentgateway-system/${module.clients.werkbank_kernel_direct_secret_name}" : null
+
   # Optional normen component block (D19 bearerOnly audience realm client, Issue #153).
   normen          = try(local.spec.components.normen, null)
   normen_audience = local.normen == null ? null : coalesce(try(local.normen.audience, null), "nexus-normen-api")
@@ -231,6 +235,12 @@ module "clients" {
     scope         = try(local.forge_oidc.scope, null)
     audience      = try(local.forge_oidc.audience, null)
     tokenEndpoint = try(local.forge_oidc.tokenEndpoint, null)
+  }
+  werkbank_kernel_direct = local.werkbank_kd == null ? null : {
+    enabled                 = local.werkbank_kd.enabled
+    tokenExchangeClientId   = try(local.werkbank_kd.tokenExchangeClientId, null)
+    tokenExchangeSecretName = try(local.werkbank_kd.tokenExchangeSecretName, null)
+    kernelAudience          = try(local.werkbank_kd.kernelAudience, null)
   }
 }
 
@@ -849,6 +859,146 @@ resource "keycloak_openid_client_optional_scopes" "kernel_forge_oidc" {
   client_id       = keycloak_openid_client.kernel_forge_oidc[0].id
   optional_scopes = module.clients.forge_oidc_optional_scopes
   depends_on      = [keycloak_openid_client_scope.kernel_forge_oidc]
+}
+
+# Optional Edge Gateway TCB Werkbank /kernel-direct RFC 8693 token-exchange client (Track 05, Issue #199).
+# Generates a write-only clientSecret in Secrets Manager under agentgateway-system/<tokenExchangeSecretName> (synced by
+# ESO ExternalSecret/<tokenExchangeSecretName> in the host chart) and binds standard token exchange with exact single
+# aud=<kernelAudience>, full group paths into roles, boolean human=true, and String nexus_channel="first-party".
+# service_accounts_enabled stays false so grant_type=client_credentials can never mint a human=true kernel token.
+ephemeral "aws_secretsmanager_random_password" "werkbank_kernel_direct" {
+  count               = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  password_length     = 43
+  exclude_punctuation = true
+}
+
+resource "aws_secretsmanager_secret" "werkbank_kernel_direct" {
+  count                   = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  name                    = local.werkbank_kd_secret_path
+  description             = "RFC 8693 clientSecret for Gateway/entry /kernel-direct token exchange (${module.clients.werkbank_kernel_direct_client_id})"
+  recovery_window_in_days = var.endet ? 0 : 7
+}
+
+resource "aws_secretsmanager_secret_version" "werkbank_kernel_direct" {
+  count     = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  secret_id = aws_secretsmanager_secret.werkbank_kernel_direct[0].id
+  secret_string_wo = jsonencode({
+    "clientSecret" = ephemeral.aws_secretsmanager_random_password.werkbank_kernel_direct[0].random_password
+  })
+  secret_string_wo_version = 1
+}
+
+ephemeral "aws_secretsmanager_secret_version" "werkbank_kernel_direct" {
+  count      = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  secret_id  = aws_secretsmanager_secret_version.werkbank_kernel_direct[0].secret_id
+  version_id = aws_secretsmanager_secret_version.werkbank_kernel_direct[0].version_id
+}
+
+resource "keycloak_openid_client" "werkbank_kernel_direct" {
+  count                                          = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  client_secret_wo                               = jsondecode(ephemeral.aws_secretsmanager_secret_version.werkbank_kernel_direct[0].secret_string)["clientSecret"]
+  client_secret_wo_version                       = "1"
+  realm_id                                       = keycloak_realm.realm.id
+  client_id                                      = module.clients.werkbank_kernel_direct_client_id
+  enabled                                        = true
+  access_type                                    = "CONFIDENTIAL"
+  standard_flow_enabled                          = false
+  implicit_flow_enabled                          = false
+  direct_access_grants_enabled                   = false
+  service_accounts_enabled                       = false
+  full_scope_allowed                             = false
+  consent_required                               = false
+  use_refresh_tokens                             = false
+  access_token_lifespan                          = "300"
+  standard_token_exchange_enabled                = true
+  allow_refresh_token_in_standard_token_exchange = "NO"
+  extra_config = {
+    "standard.token.exchange.allowTokenExpirationAfterSubjectTokenExpiration" = "false"
+  }
+}
+
+resource "keycloak_openid_audience_protocol_mapper" "werkbank_kernel_direct" {
+  count                      = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  realm_id                   = keycloak_realm.realm.id
+  client_id                  = keycloak_openid_client.werkbank_kernel_direct[0].id
+  name                       = "kernel-audience"
+  included_custom_audience   = module.clients.werkbank_kernel_direct_audience
+  add_to_id_token            = false
+  add_to_access_token        = true
+  add_to_token_introspection = false
+}
+
+resource "keycloak_openid_group_membership_protocol_mapper" "werkbank_kernel_direct_roles" {
+  count                      = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  realm_id                   = keycloak_realm.realm.id
+  client_id                  = keycloak_openid_client.werkbank_kernel_direct[0].id
+  name                       = "kernel-roles"
+  claim_name                 = "roles"
+  full_path                  = true
+  add_to_id_token            = false
+  add_to_access_token        = true
+  add_to_userinfo            = false
+  add_to_token_introspection = false
+}
+
+resource "keycloak_openid_hardcoded_claim_protocol_mapper" "werkbank_kernel_direct_human" {
+  count               = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  realm_id            = keycloak_realm.realm.id
+  client_id           = keycloak_openid_client.werkbank_kernel_direct[0].id
+  name                = "kernel-human"
+  claim_name          = "human"
+  claim_value         = "true"
+  claim_value_type    = "boolean"
+  add_to_id_token     = false
+  add_to_access_token = true
+  add_to_userinfo     = false
+}
+
+resource "keycloak_openid_hardcoded_claim_protocol_mapper" "werkbank_kernel_direct_channel" {
+  count               = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  realm_id            = keycloak_realm.realm.id
+  client_id           = keycloak_openid_client.werkbank_kernel_direct[0].id
+  name                = "kernel-channel"
+  claim_name          = "nexus_channel"
+  claim_value         = "first-party"
+  claim_value_type    = "String"
+  add_to_id_token     = false
+  add_to_access_token = true
+  add_to_userinfo     = false
+}
+
+resource "keycloak_openid_client_default_scopes" "werkbank_kernel_direct" {
+  count          = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  realm_id       = keycloak_realm.realm.id
+  client_id      = keycloak_openid_client.werkbank_kernel_direct[0].id
+  default_scopes = module.clients.werkbank_kernel_direct_default_scopes
+}
+
+resource "keycloak_openid_client_optional_scopes" "werkbank_kernel_direct" {
+  count           = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  realm_id        = keycloak_realm.realm.id
+  client_id       = keycloak_openid_client.werkbank_kernel_direct[0].id
+  optional_scopes = module.clients.werkbank_kernel_direct_optional_scopes
+}
+
+# Reusable client scope stamping aud=<tokenExchangeClientId> on stream-<name>-apps subject tokens so Keycloak V2
+# standard token exchange (RFC 8693) accepts the subject token before exchanging it for aud=<kernelAudience>.
+resource "keycloak_openid_client_scope" "werkbank_kernel_direct_subject" {
+  count                  = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  realm_id               = keycloak_realm.realm.id
+  name                   = module.clients.werkbank_kernel_direct_subject_scope_name
+  include_in_token_scope = false
+}
+
+resource "keycloak_openid_audience_protocol_mapper" "werkbank_kernel_direct_subject" {
+  count                      = module.clients.werkbank_kernel_direct_enabled ? 1 : 0
+  realm_id                   = keycloak_realm.realm.id
+  client_scope_id            = keycloak_openid_client_scope.werkbank_kernel_direct_subject[0].id
+  name                       = "werkbank-kernel-direct-subject-audience"
+  included_client_audience   = keycloak_openid_client.werkbank_kernel_direct[0].client_id
+  add_to_id_token            = false
+  add_to_access_token        = true
+  add_to_token_introspection = false
 }
 
 # Optional D19 bearerOnly realm client for spec.components.normen.audience (Issue #153, disjoint from kernelAudience).

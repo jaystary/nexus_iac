@@ -33,11 +33,79 @@
 {{- end -}}
 {{- end -}}
 
+{{- define "eintritt.werkbankStreams" -}}
+{{- $wb := (.Values.spec.eintritt | default dict).werkbank | default dict -}}
+{{- $names := list -}}
+{{- range $s := ($wb.streams | default list) -}}
+  {{- if $s.name -}}{{- $names = append $names $s.name -}}{{- end -}}
+{{- end -}}
+{{- join "," $names -}}
+{{- end -}}
+
+{{- define "eintritt.werkbankKernelDirectEnabled" -}}
+{{- $wb := (.Values.spec.eintritt | default dict).werkbank | default dict -}}
+{{- if eq (dig "kernelDirect" "enabled" false $wb) true -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- define "eintritt.werkbankNeedsSpiffe" -}}
+{{- $wb := (.Values.spec.eintritt | default dict).werkbank | default dict -}}
+{{- $needs := eq (dig "kernelDirect" "enabled" false $wb) true -}}
+{{- range $s := ($wb.streams | default list) -}}
+  {{- if not (empty (dig "staticBundle" "spiffePath" "" $s)) -}}
+    {{- $needs = true -}}
+  {{- end -}}
+{{- end -}}
+{{- if $needs -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- /* Authoritative listener-level Override CEL clause for /kernel-direct on apps-<stream> (H1).
+       Because entry-apps-<stream>-fail-closed uses strategy.inheritance: Override on traffic.authorization,
+       all /kernel-direct CSRF and case-variant checks MUST live inside the listener Override policy itself
+       across werkbank.yaml, mcp.yaml, and normen-uploads.yaml so route-level policies can never be shadowed.
+       Unallowlisted lowercase /kernel-direct/* paths (e.g. /kernel-direct/v1/webauthn-revoke) pass through
+       strictly to HTTPRoute rule kernel-direct-deny (zero backendRefs) which returns HTTP 404. */ -}}
+{{- define "eintritt.werkbankAppsAuthClause" -}}
+{{- $root := .ctx -}}
+{{- $sName := .stream -}}
+{{- $eintritt := $root.Values.spec.eintritt | default dict -}}
+{{- $wb := $eintritt.werkbank | default dict -}}
+{{- if eq (dig "kernelDirect" "enabled" false $wb) true -}}
+  {{- $matched := false -}}
+  {{- range $ws := ($wb.streams | default list) -}}
+    {{- if eq $ws.name $sName -}}{{- $matched = true -}}{{- end -}}
+  {{- end -}}
+  {{- if $matched -}}
+    {{- $appDomain := $eintritt.appDomain | default "" -}}
+    {{- $connect := ($root.Values.spec.workspaces | default dict).connect | default dict -}}
+    {{- $entryPort := int ($wb.entryPort | default ($connect.entryPort | default 443)) -}}
+    {{- $appsHost := printf "%s.%s" $sName $appDomain -}}
+    {{- $origin := ternary (printf "https://%s" $appsHost) (printf "https://%s:%d" $appsHost $entryPort) (eq $entryPort 443) -}}
+    {{- printf " && (!request.path.matches('(?i)^/kernel-direct(/|$)') || (request.path.startsWith('/kernel-direct') && (!(request.path == '/kernel-direct/v1/hold-v3-inspect' || request.path == '/kernel-direct/v1/hold-v3-challenge' || request.path == '/kernel-direct/v1/webauthn-list') || (request.method == 'POST' && !('upgrade' in request.headers) && ('content-type' in request.headers) && request.headers['content-type'].matches('(?i)^application/json(\\\\s*;\\\\s*charset=utf-8)?$') && ('sec-fetch-site' in request.headers) && request.headers['sec-fetch-site'] == 'same-origin' && ('origin' in request.headers) && request.headers['origin'] == '%s'))))" $origin -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "eintritt.werkbankStreamHasKernelDirect" -}}
+{{- $root := .ctx -}}
+{{- $sName := .stream -}}
+{{- $wb := ($root.Values.spec.eintritt | default dict).werkbank | default dict -}}
+{{- if eq (dig "kernelDirect" "enabled" false $wb) true -}}
+  {{- range $ws := ($wb.streams | default list) -}}
+    {{- if eq $ws.name $sName -}}true{{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "eintritt.checkListenerBudget" -}}
 {{- $eintritt := .Values.spec.eintritt | default dict -}}
 {{- $mcp := $eintritt.mcp -}}
 {{- $normenStream := include "eintritt.normenIntakeStream" . -}}
-{{- if or $mcp $normenStream -}}
+{{- $wb := $eintritt.werkbank -}}
+{{- if or $mcp $normenStream $wb -}}
 {{- $streams := ($mcp | default dict).streams | default list -}}
 {{- $hasConnect := not (empty ((.Values.spec.workspaces | default dict).connect)) -}}
 {{- $hasAppDomain := not (empty $eintritt.appDomain) -}}
@@ -48,14 +116,27 @@
 {{- range $s := $streams -}}
   {{- if $s.name -}}{{- $mcpNames = append $mcpNames $s.name -}}{{- end -}}
 {{- end -}}
-{{- $extraNormen := 0 -}}
-{{- if and $normenStream (not (and $hasBroker (has $normenStream $mcpNames))) -}}
-  {{- $extraNormen = 1 -}}
+{{- $appsEmitted := dict -}}
+{{- if $hasBroker -}}
+  {{- range $n := $mcpNames -}}
+    {{- $_ := set $appsEmitted $n true -}}
+  {{- end -}}
 {{- end -}}
-{{- $total := add $base (mul $perStream (len $streams)) $extraNormen -}}
+{{- $extraApps := 0 -}}
+{{- if and $normenStream (not (hasKey $appsEmitted $normenStream)) -}}
+  {{- $extraApps = add $extraApps 1 -}}
+  {{- $_ := set $appsEmitted $normenStream true -}}
+{{- end -}}
+{{- range $ws := (($wb | default dict).streams | default list) -}}
+  {{- if and $ws.name (not (hasKey $appsEmitted $ws.name)) -}}
+    {{- $extraApps = add $extraApps 1 -}}
+    {{- $_ := set $appsEmitted $ws.name true -}}
+  {{- end -}}
+{{- end -}}
+{{- $total := add $base (mul $perStream (len $streams)) $extraApps -}}
 {{- if gt $total 64 -}}
-{{- $maxStreams := div (sub (sub 64 $base) $extraNormen) $perStream -}}
-{{- fail (printf "Gateway/entry would render %d listeners (exceeds Gateway API maxItems 64); spec.eintritt.mcp.streams allows at most %d stream(s) with this configuration" $total $maxStreams) -}}
+{{- $maxStreams := div (sub (sub 64 $base) $extraApps) $perStream -}}
+{{- fail (printf "Gateway/entry would render %d listeners (exceeds Gateway API maxItems 64); spec.eintritt.{mcp,werkbank}.streams allows at most %d stream(s) with this configuration" $total $maxStreams) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

@@ -181,6 +181,72 @@
                   }
                 }
               }
+            },
+            "werkbank": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["streams"],
+              "properties": {
+                "entryPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "streams": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "bffStaticProxyRetired", "staticBundle"],
+                    "properties": {
+                      "name": {"type": "string", "minLength": 1, "maxLength": 35, "pattern": "^[a-z]([a-z0-9-]{0,33}[a-z0-9])?$"},
+                      "bffStaticProxyRetired": {"type": "boolean", "const": true},
+                      "staticBundle": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["namespace", "service", "port", "podSelector", "image", "digest"],
+                        "properties": {
+                          "namespace": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                          "service": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"},
+                          "port": {"type": "integer", "minimum": 1024, "maximum": 65535},
+                          "image": {"type": "string", "maxLength": 384, "pattern": "^[a-z0-9][a-z0-9.:/_-]*@sha256:[0-9a-f]{64}$"},
+                          "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "not": {"const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}},
+                          "podSelector": {
+                            "type": "object",
+                            "minProperties": 1,
+                            "propertyNames": {
+                              "type": "string",
+                              "maxLength": 317,
+                              "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*/)?[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$",
+                              "not": {"pattern": "^io\\.(kubernetes|cilium)\\."}
+                            },
+                            "additionalProperties": {"type": "string", "maxLength": 63, "pattern": "^([A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?)?$"}
+                          },
+                          "manageNamespace": {"type": "boolean"},
+                          "spiffePath": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$"}
+                        }
+                      }
+                    }
+                  }
+                },
+                "kernelDirect": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["enabled"],
+                  "if": {
+                    "properties": {"enabled": {"const": true}},
+                    "required": ["enabled"]
+                  },
+                  "then": {
+                    "required": ["tokenExchangeClientId", "tokenExchangeSecretName"]
+                  },
+                  "properties": {
+                    "enabled": {"type": "boolean"},
+                    "tokenExchangeClientId": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._-]+$"},
+                    "tokenExchangeSecretName": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+                    "kernelAudience": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._:/-]+$"},
+                    "maxRequestBytes": {"type": "integer", "minimum": 1024, "maximum": 1048576}
+                  }
+                }
+              }
             }
           }
         },
@@ -558,7 +624,42 @@
                   "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
                   "not": {"const": "kube-system"}
                 },
-                "replicas": {"type": "integer", "minimum": 1, "maximum": 4}
+                "replicas": {"type": "integer", "minimum": 1, "maximum": 4},
+                "taskCircuitBreakers": {
+                  "type": "array",
+                  "minItems": 0,
+                  "maxItems": 16,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["spiffeId", "namespace", "podSelector"],
+                    "properties": {
+                      "spiffeId": {
+                        "type": "string",
+                        "maxLength": 256,
+                        "pattern": "^spiffe://[a-z0-9]([a-z0-9.-]{0,253}[a-z0-9])?/(core/(workspace-controller|budget-circuit-breaker|kernel)|ns/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?/sa/(workspace-controller|budget-circuit-breaker))$"
+                      },
+                      "namespace": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 63,
+                        "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                        "not": {"pattern": "^(stream-|kube-system$)"}
+                      },
+                      "podSelector": {
+                        "type": "object",
+                        "minProperties": 1,
+                        "propertyNames": {
+                          "type": "string",
+                          "maxLength": 317,
+                          "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*/)?[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$",
+                          "not": {"pattern": "^io\\.(kubernetes|cilium)\\."}
+                        },
+                        "additionalProperties": {"type": "string", "maxLength": 63, "pattern": "^([A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?)?$"}
+                      }
+                    }
+                  }
+                }
               }
             }
           }
@@ -1079,6 +1180,19 @@
                         }
                       ]
                     }
+                  }
+                },
+                "estimator": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["host", "port", "spiffePath"],
+                  "properties": {
+                    "host": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", "not": {"pattern": "(^|\\.)[0-9]+$"}, "maxLength": 253},
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                    "path": {"type": "string", "pattern": "^/[A-Za-z0-9._/-]{1,127}$"},
+                    "spiffePath": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$"},
+                    "dailyRequestLimit": {"type": "integer", "minimum": 1, "maximum": 10000000},
+                    "maxRequestBytes": {"type": "integer", "minimum": 1024, "maximum": 1048576}
                   }
                 }
               }

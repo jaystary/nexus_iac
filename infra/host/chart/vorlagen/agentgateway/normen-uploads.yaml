@@ -74,6 +74,15 @@ spec:
           - authorization
           - proxy-authorization
           - cookie
+      {{- if eq (dig "werkbank" "kernelDirect" "enabled" false $eintritt) true }}
+      response:
+        remove:
+          - x-auth-request-access-token
+          - x-auth-request-user
+          - x-auth-request-email
+          - x-auth-request-groups
+          - x-auth-request-preferred-username
+      {{- end }}
     buffer:
       request:
         maxBytes: {{ $maxBytes }}
@@ -146,6 +155,7 @@ spec:
   traffic:
     phase: PreRouting
     transformation:
+      {{- $streamHasKd := not (empty (include "eintritt.werkbankStreamHasKernelDirect" (dict "ctx" $ "stream" $sName))) }}
       conditional:
         - condition: "request.path.matches('(?i)(^/normen-uploads(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"
           policy:
@@ -168,10 +178,40 @@ spec:
                 - x-forwarded-preferred-username
                 - x-forwarded-client-cert
                 - x-forwarded-access-token
+                {{- if $streamHasKd }}
+                - x-auth-request-access-token
+                {{- end }}
                 - authorization
                 - proxy-authorization
                 - cookie
                 - upgrade
+        {{- if $streamHasKd }}
+        - condition: "request.path.matches('(?i)^/kernel-direct(/|$)')"
+          policy:
+            request:
+              set:
+                - name: x-forwarded-for
+                  value: "string(source.address)"
+                - name: x-forwarded-host
+                  value: "request.host"
+                - name: x-forwarded-proto
+                  value: '"https"'
+              remove:
+                - forwarded
+                - x-forwarded-uri
+                - x-forwarded-port
+                - x-real-ip
+                - x-forwarded-user
+                - x-forwarded-groups
+                - x-forwarded-email
+                - x-forwarded-preferred-username
+                - x-forwarded-client-cert
+                - x-forwarded-access-token
+                - x-auth-request-access-token
+                - authorization
+                - proxy-authorization
+                - upgrade
+        {{- end }}
         - policy:
             request:
               set:
@@ -192,6 +232,9 @@ spec:
                 - x-forwarded-preferred-username
                 - x-forwarded-client-cert
                 - x-forwarded-access-token
+                {{- if $streamHasKd }}
+                - x-auth-request-access-token
+                {{- end }}
 ---
 # Fail-closed Gateway-level /normen-uploads/ guard on apps-{{ $sName }} when mcp/intakeBroker did not create one.
 apiVersion: agentgateway.dev/v1alpha1
@@ -216,7 +259,8 @@ spec:
       action: Require
       policy:
         matchExpressions:
-          - "!request.path.matches('(?i)(//|(^|/)([.]|%2e){1,2}(/|$))') && (!request.path.matches('(?i)^/normen-uploads(/|$)') || (request.method == 'POST' && !('upgrade' in request.headers) && request.path.matches('^/normen-uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')))"
+          {{- $kdAuthClause := include "eintritt.werkbankAppsAuthClause" (dict "ctx" $ "stream" $sName) }}
+          - {{ printf "!request.path.matches('(?i)(//|(^|/)([.]|%%2e){1,2}(/|$))') && (!request.path.matches('(?i)^/normen-uploads(/|$)') || (request.method == 'POST' && !('upgrade' in request.headers) && request.path.matches('^/normen-uploads/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$')))%s" $kdAuthClause | quote }}
 {{- end }}
 {{- if not (and $mcp $hasZentraleCa) }}
 ---
@@ -271,6 +315,7 @@ spec:
       action: Require
       policy:
         matchExpressions:
-          - "!request.path.matches('(?i)(^/normen-uploads(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"
+          {{- $kdWildcard := eq (dig "werkbank" "kernelDirect" "enabled" false $eintritt) true }}
+          - {{ if $kdWildcard }}"!request.path.matches('(?i)(^/normen-uploads(/|$)|^/kernel-direct(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"{{ else }}"!request.path.matches('(?i)(^/normen-uploads(/|$)|//|(^|/)([.]|%2e){1,2}(/|$))')"{{ end }}
 {{- end }}
 {{- end }}

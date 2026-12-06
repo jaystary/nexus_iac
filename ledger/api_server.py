@@ -9,6 +9,10 @@ callers via ``installation.core.hostServices``.
 Endpoints on ``--listen`` (TLS 1.3 mTLS, default ``0.0.0.0:8443``):
   - ``GET /v1/kosten/meta``
   - ``GET /v1/kosten/days?ebene=factory|stream|task&von=YYYY-MM-DD&bis=YYYY-MM-DD&stream=<optional>``
+    (``ebene=task`` and token rows are restricted strictly to automated budget circuit-breakers)
+  - ``GET /v1/kosten/aufstellung?ebene=factory|linie&von=YYYY-MM-DD&bis=YYYY-MM-DD``
+    (reconciled shared overhead, billed/effective cents, signed ``mtdCeilDeltaCents`` / ``kursdifferenzCents``,
+    and org-bound monthly ``ka-6837`` AI spend with zero contributor IDs or human-facing token rows)
 
 Endpoints on ``--probe-listen`` (plain HTTP for kubelet probes only, default ``0.0.0.0:8081``):
   - ``GET /healthz``
@@ -18,6 +22,7 @@ Endpoints on ``--probe-listen`` (plain HTTP for kubelet probes only, default ``0
 from __future__ import annotations
 
 import argparse
+import calendar
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -38,8 +43,14 @@ import threading
 import time
 import urllib.parse
 
+_LEDGER_DIR = str(Path(__file__).resolve().parent)
+if _LEDGER_DIR not in sys.path:
+    sys.path.insert(0, _LEDGER_DIR)
+import privacy_gen  # noqa: E402
+
 SCHEMA_META = "kosten-api-meta/v1"
 SCHEMA_DAYS = "kosten-api-days/v1"
+SCHEMA_AUFSTELLUNG = "kosten-api-aufstellung/v1"
 
 MAX_OBJECT_BYTES = 8 * 1024 * 1024  # 8 MiB fail-closed cap per S3 JSON object
 MAX_ITEMS_PER_DAY = 10_000
@@ -66,6 +77,15 @@ SPIFFE_ID_RE = re.compile(r"^spiffe://[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?(?:/
 
 VALID_EBENEN = frozenset({"factory", "stream", "task"})
 VALID_QUERY_PARAMS = frozenset({"ebene", "von", "bis", "stream"})
+VALID_AUFSTELLUNG_EBENEN = frozenset({"factory", "linie"})
+VALID_AUFSTELLUNG_PARAMS = frozenset({"ebene", "von", "bis"})
+OVERHEAD_LINES = ("idle", "core-and-zentrale", "network", "fixed", "scad-residual")
+ALL_AUFSTELLUNG_LINES = frozenset({"board-item", "unreferenced", *OVERHEAD_LINES})
+CIRCUIT_BREAKER_SPIFFE_RE = re.compile(
+    r"^spiffe://[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?/"
+    r"(?:core/(?:workspace-controller|budget-circuit-breaker|kernel)"
+    r"|ns/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?/sa/(?:workspace-controller|budget-circuit-breaker))$"
+)
 CONFIG_KEYS = frozenset({
     "bucket",
     "factory",
@@ -73,114 +93,39 @@ CONFIG_KEYS = frozenset({
     "region",
     "expectedBucketOwner",
     "allowedCallerSpiffeIds",
+    "taskAllowedCallerSpiffeIds",
     "defaultCurrency",
     "cacheTtlSeconds",
     "cacheMaxEntries",
 })
 
-# Invariant 2 (zero person/account/secret identifiers in cost snapshots):
-# aligned with nexus-enterprise apps/bff/kosten.go + lattice.go and ledger/macros/privacy.sql.
-FORBIDDEN_PERSON_KEYS = frozenset({
-    "person",
-    "personen",
-    "personid",
-    "personname",
-    "personref",
-    "perperson",
-    "byperson",
-    "personranking",
-    "personscore",
-    "personmetrics",
-    "personaggregate",
-    "subjectperson",
-    "mitarbeiter",
-    "mitarbeiterid",
-    "mitarbeitername",
-    "benutzer",
-    "benutzerid",
-    "benutzername",
-    "employee",
-    "employeeid",
-    "employeename",
-    "user",
-    "users",
-    "userid",
-    "username",
-    "useremail",
-    "owner",
-    "mail",
-    "email",
-    "emailaddress",
-    "author",
-    "assignee",
-    "bearbeiter",
-    "vorname",
-    "nachname",
-    "firstname",
-    "lastname",
-    "fullname",
-    "requester",
-    "approver",
-    "requesteraccount",
-    "approveraccount",
-    "account",
-    "accountid",
-    "signer",
-    "signeraccount",
-    "signers",
-    "personalnummer",
-    "sozialversicherung",
-    "iban",
-    "subject",
-    "sub",
-    "actor",
-    "actorid",
-    "createdby",
-    "approvedby",
-    "ownerperson",
-    "responsibleperson",
-    "principal",
-    "session",
-    "sessionid",
-    "sandbox",
-    "sandboxuid",
-    "agent",
-    "agentuid",
-})
-
-FORBIDDEN_PERSON_SUBSTRINGS = (
-    "person",
-    "employee",
-    "mitarbeiter",
-    "email",
-    "username",
-    "benutzer",
-    "vorname",
-    "nachname",
-)
-
-FORBIDDEN_VALUE_PREFIXES = (
-    "person:",
-    "user:",
-    "mailto:",
-)
-
-PERSON_ID_RE = re.compile(r"^p-[0-9]{4,}$", re.IGNORECASE)
-EMAIL_VALUE_RE = re.compile(r"\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b", re.IGNORECASE)
-SECRET_VALUE_RE = re.compile(
-    r"eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*"
-    r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"|\b(?:Bearer\s+\S+|Basic\s+[A-Za-z0-9+/=]{8,}\b|(?:AKIA|ASIA)[0-9A-Z]{16}\b"
-    r"|(?:postgres(?:ql)?|mysql|mongodb|redis|amqps?|https?)://[^/\s:@]+:[^/\s@]+@"
-    r"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{20,})",
-    re.IGNORECASE,
-)
-
 LOG = logging.getLogger("kosten-api")
+
+
+def _ka6837_compliance_metadata() -> dict[str, object]:
+    """Honest ka-6837 compliance metadata: enforces monthly AI cadence and zero human tokens/daily AI rows,
+    while explicitly reporting orgRosterKVerified=False because kosten-api holds no org roster to compute k."""
+    return {
+        "cadence": privacy_gen.TIER_A_AI_HUMAN_CADENCE,
+        "minCohortKRequired": privacy_gen.K_MINIMUM,
+        "orgRosterKVerified": False,
+        "humanTokensExposed": False,
+        "dailyAiBreakdownExposed": False,
+    }
+
+
+def _month_bounds(month_str: str) -> tuple[date, date]:
+    year, month = map(int, month_str.split("-"))
+    last_day = calendar.monthrange(year, month)[1]
+    return date(year, month, 1), date(year, month, last_day)
 
 
 class BadRequestError(ValueError):
     """Client supplied invalid query parameters or scope combination (HTTP 400)."""
+
+
+class ForbiddenError(PermissionError):
+    """Caller SPIFFE ID is not authorized for the requested privilege tier (HTTP 403)."""
 
 
 class IntegrityError(ValueError):
@@ -198,6 +143,7 @@ class ApiConfig:
     installation: str
     region: str
     allowed_caller_spiffe_ids: frozenset[str]
+    task_allowed_caller_spiffe_ids: frozenset[str] = frozenset()
     expected_bucket_owner: str | None = None
     default_currency: str = "USD"
     cache_ttl_seconds: int = DEFAULT_CACHE_TTL_SECONDS
@@ -211,7 +157,16 @@ def is_valid_spiffe_id(value: str) -> bool:
     return not any(seg in ("", ".", "..") for seg in path.split("/"))
 
 
-def load_config(path: str | Path, cli_allowed_spiffe_ids: list[str] | None = None) -> ApiConfig:
+def is_valid_circuit_breaker_spiffe_id(value: str) -> bool:
+    """Strict positive allowlist for automated budget circuit-breakers eligible for ebene=task."""
+    return is_valid_spiffe_id(value) and bool(CIRCUIT_BREAKER_SPIFFE_RE.fullmatch(value))
+
+
+def load_config(
+    path: str | Path,
+    cli_allowed_spiffe_ids: list[str] | None = None,
+    cli_task_allowed_spiffe_ids: list[str] | None = None,
+) -> ApiConfig:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("api-config.json must be a JSON object")
@@ -261,12 +216,25 @@ def load_config(path: str | Path, cli_allowed_spiffe_ids: list[str] | None = Non
             raise ValueError(f"invalid caller SPIFFE ID: {entry!r}")
         allowed.append(entry)
 
+    if cli_task_allowed_spiffe_ids is not None:
+        raw_task_spiffe = cli_task_allowed_spiffe_ids
+    else:
+        raw_task_spiffe = raw.get("taskAllowedCallerSpiffeIds", [])
+    if not isinstance(raw_task_spiffe, list):
+        raise ValueError("taskAllowedCallerSpiffeIds must be a list of SPIFFE IDs")
+    task_allowed = []
+    for entry in raw_task_spiffe:
+        if not is_valid_circuit_breaker_spiffe_id(entry):
+            raise ValueError(f"invalid circuit-breaker SPIFFE ID for ebene=task: {entry!r}")
+        task_allowed.append(entry)
+
     return ApiConfig(
         bucket=bucket,
         factory=factory,
         installation=installation,
         region=region,
         allowed_caller_spiffe_ids=frozenset(allowed),
+        task_allowed_caller_spiffe_ids=frozenset(task_allowed),
         expected_bucket_owner=owner,
         default_currency=default_currency,
         cache_ttl_seconds=ttl,
@@ -274,35 +242,9 @@ def load_config(path: str | Path, cli_allowed_spiffe_ids: list[str] | None = Non
     )
 
 
-def _normalize_key(key: str) -> str:
-    return "".join(ch for ch in key.lower() if ("a" <= ch <= "z") or ("0" <= ch <= "9"))
-
-
 def reject_person_data(value: object, path: str = "") -> None:
-    """Enforce Invariant 2 recursively across an entire parsed JSON document."""
-    if isinstance(value, dict):
-        for k in sorted(value.keys()):
-            if not isinstance(k, str):
-                raise IntegrityError(f"Invariant 2 violation at {path}: non-string JSON key")
-            norm = _normalize_key(k)
-            if norm in FORBIDDEN_PERSON_KEYS:
-                raise IntegrityError(f"Invariant 2 violation at {path}/{k}: forbidden person/account key")
-            if norm != "personalaufwand":
-                for sub in FORBIDDEN_PERSON_SUBSTRINGS:
-                    if sub in norm:
-                        raise IntegrityError(f"Invariant 2 violation at {path}/{k}: forbidden person substring {sub!r}")
-            reject_person_data(value[k], f"{path}/{k}")
-    elif isinstance(value, list):
-        for idx, item in enumerate(value):
-            reject_person_data(item, f"{path}[{idx}]")
-    elif isinstance(value, str):
-        trimmed = value.strip()
-        lower = trimmed.lower()
-        for pref in FORBIDDEN_VALUE_PREFIXES:
-            if lower.startswith(pref):
-                raise IntegrityError(f"Invariant 2 violation at {path}: forbidden personal value prefix")
-        if EMAIL_VALUE_RE.search(trimmed) or SECRET_VALUE_RE.search(trimmed) or PERSON_ID_RE.fullmatch(trimmed):
-            raise IntegrityError(f"Invariant 2 violation at {path}: forbidden personal/secret value")
+    """Enforce vendored privacy-policy/v2 (NFKC + UTS #39 confusable folding) recursively."""
+    privacy_gen.scan_json_privacy(value, path=path, error_cls=IntegrityError)
 
 
 def _reject_nonfinite(constant: str) -> None:
@@ -322,6 +264,10 @@ def strict_json_loads(raw: bytes) -> object:
 def fmt_decimal(value: decimal.Decimal) -> str:
     norm = EXACT.normalize(value)
     return "0" if norm == 0 else format(norm, "f")
+
+
+def to_cents(value: decimal.Decimal) -> int:
+    return int(EXACT.multiply(value, decimal.Decimal(100)).quantize(decimal.Decimal("1"), rounding=decimal.ROUND_HALF_UP))
 
 
 def parse_calendar_date(raw: str, label: str) -> date:
@@ -383,12 +329,19 @@ class CostReader:
         clock=time.monotonic,
     ):
         self.config = config
+        privacy_gen.verify_vendor_policy_digest()
         self._s3 = s3_client
         self._today_fn = today_fn or (lambda: datetime.now(timezone.utc).date())
         self._cache = BoundedTTLCache(config.cache_ttl_seconds, config.cache_max_entries, clock=clock)
         esc_factory = re.escape(config.factory)
         self._day_key_re = re.compile(rf"^kosten/{esc_factory}/([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})\.json$")
+        self._aufstellung_key_re = re.compile(
+            rf"^kosten/{esc_factory}/aufstellung/([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})\.json$"
+        )
         self._mtd_key_re = re.compile(rf"^kosten/{esc_factory}/aufstellung/mtd/([0-9]{{4}}-(?:0[1-9]|1[0-2]))\.json$")
+        self._manifest_key_re = re.compile(
+            rf"^kosten/{esc_factory}/aufstellung/manifest/([0-9]{{4}}-(?:0[1-9]|1[0-2]))\.json$"
+        )
 
     def _s3_owner_kwargs(self) -> dict[str, str]:
         if self.config.expected_bucket_owner:
@@ -575,8 +528,8 @@ class CostReader:
         self._cache.set(cache_key, validated)
         return validated
 
-    def _get_mtd_provisional(self, month_str: str) -> bool | None:
-        cache_key = ("mtd", month_str)
+    def _get_mtd_doc(self, month_str: str) -> dict | None:
+        cache_key = ("mtd_doc", month_str)
         hit, cached = self._cache.get(cache_key)
         if hit:
             return cached  # type: ignore[return-value]
@@ -593,9 +546,167 @@ class CostReader:
         prov = raw_doc.get("provisional")
         if prov is not None and not isinstance(prov, bool):
             raise IntegrityError(f"MTD statement {month_str}: provisional must be a boolean")
-        result = bool(prov) if prov is not None else None
-        self._cache.set(cache_key, result)
+        for delta_key in ("mtdCeilDeltaCents", "mtd_ceil_delta_cent"):
+            if delta_key in raw_doc:
+                dv = raw_doc[delta_key]
+                if isinstance(dv, bool) or not isinstance(dv, int):
+                    raise IntegrityError(f"MTD statement {month_str}: {delta_key} must be an integer")
+        self._cache.set(cache_key, raw_doc)
+        return raw_doc
+
+    def _get_mtd_provisional(self, month_str: str) -> bool | None:
+        raw_doc = self._get_mtd_doc(month_str)
+        if raw_doc is None:
+            return None
+        prov = raw_doc.get("provisional")
+        return bool(prov) if prov is not None else None
+
+    def _get_aufstellung_index(self) -> tuple[list[str], list[str]]:
+        hit, cached = self._cache.get(("aufstellung_index",))
+        if hit:
+            return cached  # type: ignore[return-value]
+        prefix = f"kosten/{self.config.factory}/aufstellung/"
+        mtd_prefix = f"kosten/{self.config.factory}/aufstellung/mtd/"
+        manifest_prefix = f"kosten/{self.config.factory}/aufstellung/manifest/"
+        dates: set[str] = set()
+        for key in self._list_prefix_keys(prefix):
+            m = self._aufstellung_key_re.fullmatch(key)
+            if m:
+                d_str = m.group(1)
+                try:
+                    date.fromisoformat(d_str)
+                except ValueError:
+                    continue
+                dates.add(d_str)
+        months: set[str] = {d[:7] for d in dates}
+        for key in self._list_prefix_keys(mtd_prefix):
+            m = self._mtd_key_re.fullmatch(key)
+            if m:
+                months.add(m.group(1))
+        for key in self._list_prefix_keys(manifest_prefix):
+            m = self._manifest_key_re.fullmatch(key)
+            if m:
+                months.add(m.group(1))
+        result = (sorted(dates), sorted(months))
+        self._cache.set(("aufstellung_index",), result)
         return result
+
+    def _validate_aufstellung_doc(self, expected_date: str, doc: object) -> dict:
+        if not isinstance(doc, dict):
+            raise IntegrityError(f"aufstellung file {expected_date} is not a JSON object")
+        if doc.get("version") != 1:
+            raise IntegrityError(f"aufstellung file {expected_date}: unsupported version")
+        if doc.get("tag") != expected_date:
+            raise IntegrityError(f"aufstellung file {expected_date}: tag mismatch")
+        prov = doc.get("provisional")
+        if not isinstance(prov, bool):
+            raise IntegrityError(f"aufstellung file {expected_date}: provisional must be a boolean")
+        raw_lines = doc.get("linien")
+        if not isinstance(raw_lines, list) or len(raw_lines) > MAX_ITEMS_PER_DAY:
+            raise IntegrityError(f"aufstellung file {expected_date}: invalid linien list")
+        parsed_lines = []
+        for row in raw_lines:
+            if not isinstance(row, dict):
+                raise IntegrityError(f"aufstellung file {expected_date}: line is not an object")
+            linie = row.get("linie")
+            currency = row.get("waehrung")
+            betrag_s = row.get("betrag")
+            im_cur = row.get("im_cur")
+            kosten_art = row.get("kosten_art", "")
+            if (
+                not isinstance(linie, str) or linie not in ALL_AUFSTELLUNG_LINES
+                or not isinstance(currency, str) or not CURRENCY_RE.fullmatch(currency)
+                or not isinstance(betrag_s, str) or not AMOUNT_RE.fullmatch(betrag_s)
+                or not isinstance(im_cur, bool)
+                or (kosten_art != "" and (not isinstance(kosten_art, str) or kosten_art not in ("compute", "volumes", "snapshots", "model")))
+            ):
+                raise IntegrityError(f"aufstellung file {expected_date}: invalid line fields")
+            parsed_lines.append({
+                "linie": linie,
+                "currency": currency,
+                "amount": decimal.Decimal(betrag_s),
+                "im_cur": im_cur,
+                "kosten_art": kosten_art,
+            })
+        return {
+            "date": expected_date,
+            "provisional": prov,
+            "lines": parsed_lines,
+        }
+
+    def _get_aufstellung_day(self, date_str: str) -> dict | None:
+        cache_key = ("aufstellung_day", date_str)
+        hit, cached = self._cache.get(cache_key)
+        if hit:
+            return cached  # type: ignore[return-value]
+        key = f"kosten/{self.config.factory}/aufstellung/{date_str}.json"
+        loaded = self._read_s3_json(key)
+        if loaded is None:
+            self._cache.set(cache_key, None)
+            return None
+        digest, raw_doc = loaded
+        validated = self._validate_aufstellung_doc(date_str, raw_doc)
+        validated["key"] = key
+        validated["sha256"] = digest
+        self._cache.set(cache_key, validated)
+        return validated
+
+    def _get_aufstellung_manifest(self, month_str: str) -> dict | None:
+        cache_key = ("aufstellung_manifest", month_str)
+        hit, cached = self._cache.get(cache_key)
+        if hit:
+            return cached  # type: ignore[return-value]
+        key = f"kosten/{self.config.factory}/aufstellung/manifest/{month_str}.json"
+        loaded = self._read_s3_json(key)
+        if loaded is None:
+            self._cache.set(cache_key, None)
+            return None
+        digest, raw_doc = loaded
+        if not isinstance(raw_doc, dict):
+            raise IntegrityError(f"aufstellung manifest {month_str} is not a JSON object")
+        if raw_doc.get("month") != month_str:
+            raise IntegrityError(f"aufstellung manifest {month_str}: month mismatch")
+        currency = raw_doc.get("currency")
+        if not isinstance(currency, str) or not CURRENCY_RE.fullmatch(currency):
+            raise IntegrityError(f"aufstellung manifest {month_str}: invalid currency")
+        prov = raw_doc.get("provisional")
+        if not isinstance(prov, bool):
+            raise IntegrityError(f"aufstellung manifest {month_str}: provisional must be a boolean")
+        for req_int in ("billedCostCents", "effectiveCostCents", "aiModelCents"):
+            val = raw_doc.get(req_int)
+            if isinstance(val, bool) or not isinstance(val, int):
+                raise IntegrityError(f"aufstellung manifest {month_str}: {req_int} must be an integer")
+        for int_key in ("mtdCeilDeltaCents", "mtd_ceil_delta_cent", "kursdifferenzCents", "kursdifferenz_cent"):
+            if int_key in raw_doc:
+                val = raw_doc[int_key]
+                if isinstance(val, bool) or not isinstance(val, int):
+                    raise IntegrityError(f"aufstellung manifest {month_str}: {int_key} must be an integer")
+        overhead = raw_doc.get("overheadCents")
+        if not isinstance(overhead, dict):
+            raise IntegrityError(f"aufstellung manifest {month_str}: overheadCents must be an object")
+        for ok in OVERHEAD_LINES:
+            ov = overhead.get(ok)
+            if isinstance(ov, bool) or not isinstance(ov, int):
+                raise IntegrityError(f"aufstellung manifest {month_str}: overheadCents.{ok} must be an integer")
+        lines_raw = raw_doc.get("lines")
+        if lines_raw is not None:
+            if not isinstance(lines_raw, list):
+                raise IntegrityError(f"aufstellung manifest {month_str}: lines must be a list")
+            for row in lines_raw:
+                if (
+                    not isinstance(row, dict)
+                    or row.get("linie") not in ALL_AUFSTELLUNG_LINES
+                    or isinstance(row.get("billedCostCents"), bool)
+                    or not isinstance(row.get("billedCostCents"), int)
+                    or isinstance(row.get("effectiveCostCents"), bool)
+                    or not isinstance(row.get("effectiveCostCents"), int)
+                ):
+                    raise IntegrityError(f"aufstellung manifest {month_str}: invalid lines entry")
+        enriched = dict(raw_doc)
+        enriched["_key"] = key
+        enriched["_sha256"] = digest
+        self._cache.set(cache_key, enriched)
+        return enriched
 
     def get_meta(self) -> dict:
         available_dates, available_months = self._get_index()
@@ -616,10 +727,22 @@ class CostReader:
         von: str | None = None,
         bis: str | None = None,
         stream: str | None = None,
+        caller_spiffe_id: str | None = None,
+        allow_task_and_tokens: bool | None = None,
     ) -> dict:
         level = "factory" if (ebene is None or ebene == "") else ebene
         if level not in VALID_EBENEN:
             raise BadRequestError("ebene must be one of factory, stream, task")
+
+        if caller_spiffe_id is not None:
+            is_circuit_breaker = caller_spiffe_id in self.config.task_allowed_caller_spiffe_ids
+        elif allow_task_and_tokens is not None:
+            is_circuit_breaker = bool(allow_task_and_tokens)
+        else:
+            is_circuit_breaker = False
+
+        if level == "task" and not is_circuit_breaker:
+            raise ForbiddenError("ebene=task is restricted strictly to automated budget circuit-breakers")
 
         stream_filter = "" if stream is None else stream
         if stream_filter != "":
@@ -643,7 +766,15 @@ class CostReader:
                 von_s = month_dates[0]
                 bis_s = month_dates[-1]
             else:
-                return {
+                empty_totals: dict[str, object] = {
+                    "currency": self.config.default_currency,
+                    "amount": "0",
+                    "billed": "0",
+                }
+                if is_circuit_breaker:
+                    empty_totals["estimated"] = "0"
+                    empty_totals["tokens"] = "0"
+                resp = {
                     "schemaVersion": SCHEMA_DAYS,
                     "factory": self.config.factory,
                     "installation": self.config.installation,
@@ -654,21 +785,19 @@ class CostReader:
                     "currency": self.config.default_currency,
                     "provisional": False,
                     "coverage": "fehlend",
+                    "gatewayEstimatesSuppressed": not is_circuit_breaker,
                     "availableDates": available_dates,
                     "availableMonths": available_months,
                     "missingDates": [],
                     "streams": [],
-                    "totals": {
-                        "currency": self.config.default_currency,
-                        "amount": "0",
-                        "billed": "0",
-                        "estimated": "0",
-                        "tokens": "0",
-                    },
+                    "totals": empty_totals,
                     "daily": [],
                     "items": [],
                     "sources": [],
+                    "ka6837Compliance": _ka6837_compliance_metadata(),
                 }
+                reject_person_data(resp)
+                return resp
 
         d_von = parse_calendar_date(von_s, "von")
         d_bis = parse_calendar_date(bis_s, "bis")
@@ -726,7 +855,10 @@ class CostReader:
         daily_out: list[dict] = []
         sources_out: list[dict] = []
         grouped: dict[tuple[str, str], dict] = {}
-        group_by_task = (level == "task") or (level == "stream" and stream_filter != "")
+        # Human/dashboard callers never receive per-task breakdown rows (ka-6837 / INV-2).
+        group_by_task = is_circuit_breaker and (
+            (level == "task") or (level == "stream" and stream_filter != "")
+        )
 
         for day_doc in loaded_days:
             d_str = day_doc["date"]
@@ -771,19 +903,21 @@ class CostReader:
             total_estimated = EXACT.add(total_estimated, day_estimated)
             total_tokens += day_tokens
 
-            daily_out.append({
+            day_entry: dict[str, object] = {
                 "date": d_str,
                 "currency": currency,
-                "amount": fmt_decimal(day_amount),
+                "amount": fmt_decimal(day_amount if is_circuit_breaker else day_billed),
                 "billed": fmt_decimal(day_billed),
-                "estimated": fmt_decimal(day_estimated),
-                "tokens": str(day_tokens),
                 "coverage": day_doc["coverage"],
                 "provisional": day_prov,
                 "asOf": day_doc["asOf"],
                 "sourceAsOf": day_doc["sourceAsOf"],
                 "snapshotId": day_doc["snapshotId"],
-            })
+            }
+            if is_circuit_breaker:
+                day_entry["estimated"] = fmt_decimal(day_estimated)
+                day_entry["tokens"] = str(day_tokens)
+            daily_out.append(day_entry)
 
             sources_out.append({
                 "date": d_str,
@@ -794,20 +928,22 @@ class CostReader:
                 "coverage": day_doc["coverage"],
             })
 
-        items_out = [
-            {
+        items_out = []
+        sort_field = "amount" if is_circuit_breaker else "billed"
+        for acc in sorted(grouped.values(), key=lambda a: (-a[sort_field], a["stream"], a["task"])):
+            item_entry: dict[str, object] = {
                 "ebene": acc["ebene"],
                 "stream": acc["stream"],
                 "task": acc["task"],
                 "currency": currency,
-                "amount": fmt_decimal(acc["amount"]),
+                "amount": fmt_decimal(acc["amount"] if is_circuit_breaker else acc["billed"]),
                 "billed": fmt_decimal(acc["billed"]),
-                "estimated": fmt_decimal(acc["estimated"]),
-                "tokens": str(acc["tokens"]),
                 "days": len(acc["days"]),
             }
-            for acc in sorted(grouped.values(), key=lambda a: (-a["amount"], a["stream"], a["task"]))
-        ]
+            if is_circuit_breaker:
+                item_entry["estimated"] = fmt_decimal(acc["estimated"])
+                item_entry["tokens"] = str(acc["tokens"])
+            items_out.append(item_entry)
 
         if not loaded_days:
             overall_coverage = "fehlend"
@@ -822,7 +958,16 @@ class CostReader:
                 overall_coverage = "teilweise"
             overall_provisional = any(d["provisional"] for d in daily_out)
 
-        return {
+        totals_obj: dict[str, object] = {
+            "currency": currency,
+            "amount": fmt_decimal(total_amount if is_circuit_breaker else total_billed),
+            "billed": fmt_decimal(total_billed),
+        }
+        if is_circuit_breaker:
+            totals_obj["estimated"] = fmt_decimal(total_estimated)
+            totals_obj["tokens"] = str(total_tokens)
+
+        resp = {
             "schemaVersion": SCHEMA_DAYS,
             "factory": self.config.factory,
             "installation": self.config.installation,
@@ -833,21 +978,370 @@ class CostReader:
             "currency": currency,
             "provisional": overall_provisional,
             "coverage": overall_coverage,
+            "gatewayEstimatesSuppressed": not is_circuit_breaker,
             "availableDates": available_dates,
             "availableMonths": available_months,
             "missingDates": missing_dates,
             "streams": sorted(period_streams),
-            "totals": {
-                "currency": currency,
-                "amount": fmt_decimal(total_amount),
-                "billed": fmt_decimal(total_billed),
-                "estimated": fmt_decimal(total_estimated),
-                "tokens": str(total_tokens),
-            },
+            "totals": totals_obj,
             "daily": daily_out,
             "items": items_out,
             "sources": sources_out,
+            "ka6837Compliance": _ka6837_compliance_metadata(),
         }
+        reject_person_data(resp)
+        return resp
+
+    def get_aufstellung(
+        self,
+        *,
+        ebene: str | None = None,
+        von: str | None = None,
+        bis: str | None = None,
+        caller_spiffe_id: str | None = None,
+    ) -> dict:
+        """Return reconciled shared overhead, billed/effective cents, signed mtdCeilDeltaCents &
+        kursdifferenzCents, and monthly ka-6837 AI spend (enforcing whole closed calendar month ranges
+        for non-circuit-breaker callers, per-month manifests in a single unified currency, and zero
+        contributor IDs or token rows)."""
+        level = "factory" if (ebene is None or ebene == "") else ebene
+        if level not in VALID_AUFSTELLUNG_EBENEN:
+            raise BadRequestError("ebene for /v1/kosten/aufstellung must be factory or linie")
+
+        is_circuit_breaker = (
+            caller_spiffe_id is not None and caller_spiffe_id in self.config.task_allowed_caller_spiffe_ids
+        )
+
+        von_s = "" if von is None else von
+        bis_s = "" if bis is None else bis
+        if bool(von_s) != bool(bis_s):
+            raise BadRequestError("von and bis must both be provided or both omitted")
+
+        available_dates, available_months = self._get_aufstellung_index()
+        available_set = set(available_dates)
+        today_utc = self._today_fn()
+
+        def _empty_aufstellung(*, open_month_withheld: bool = False) -> dict:
+            empty_overhead = {k: 0 for k in OVERHEAD_LINES}
+            empty_overhead["total"] = 0
+            resp_empty: dict[str, object] = {
+                "schemaVersion": SCHEMA_AUFSTELLUNG,
+                "factory": self.config.factory,
+                "installation": self.config.installation,
+                "ebene": level,
+                "von": "",
+                "bis": "",
+                "currency": self.config.default_currency,
+                "provisional": False,
+                "openMonthWithheld": open_month_withheld,
+                "availableDates": available_dates,
+                "availableMonths": available_months,
+                "missingDates": [],
+                "billedCostCents": 0,
+                "effectiveCostCents": 0,
+                "aiModelCents": None if open_month_withheld else 0,
+                "overheadCents": empty_overhead,
+                "mtdCeilDeltaCents": None,
+                "kursdifferenzCents": None,
+                "monthlyKa6837": [],
+                "lines": [],
+                "ka6837Compliance": _ka6837_compliance_metadata(),
+                "privacyPolicySha256": privacy_gen.VENDOR_POLICY_SHA256,
+                "sources": [],
+            }
+            reject_person_data(resp_empty)
+            return resp_empty
+
+        if not von_s and not bis_s:
+            if not available_months:
+                return _empty_aufstellung(open_month_withheld=False)
+            if is_circuit_breaker:
+                selected_month = available_months[-1]
+            else:
+                closed_months: list[str] = []
+                for cand_m in available_months:
+                    _, cand_end = _month_bounds(cand_m)
+                    if today_utc <= cand_end:
+                        continue
+                    cand_manifest = self._get_aufstellung_manifest(cand_m)
+                    if cand_manifest is not None:
+                        through_s = cand_manifest.get("throughDate")
+                        if not isinstance(through_s, str) or through_s < cand_end.isoformat():
+                            continue
+                    elif cand_end.isoformat() not in available_set:
+                        continue
+                    closed_months.append(cand_m)
+                if not closed_months:
+                    return _empty_aufstellung(open_month_withheld=True)
+                selected_month = closed_months[-1]
+            m_start, m_end = _month_bounds(selected_month)
+            von_s = m_start.isoformat()
+            bis_s = m_end.isoformat()
+
+        d_von = parse_calendar_date(von_s, "von")
+        d_bis = parse_calendar_date(bis_s, "bis")
+        if d_von > d_bis:
+            raise BadRequestError("von must be <= bis")
+        _, expected_bis_end = _month_bounds(d_bis.strftime("%Y-%m"))
+        if d_von.day != 1 or d_bis != expected_bis_end:
+            raise BadRequestError(
+                "aufstellung requires whole calendar month bounds (von=YYYY-MM-01, bis=YYYY-MM-<last-day>)"
+            )
+        span = (d_bis - d_von).days + 1
+        if span > MAX_RANGE_DAYS:
+            raise BadRequestError(f"date range exceeds maximum of {MAX_RANGE_DAYS} days")
+
+        requested_dates = [(d_von + timedelta(days=i)).isoformat() for i in range(span)]
+        covered_months = sorted({d[:7] for d in requested_dates})
+
+        if not is_circuit_breaker:
+            for m_str in covered_months:
+                _, m_end = _month_bounds(m_str)
+                if today_utc <= m_end:
+                    raise BadRequestError(
+                        f"aufstellung month {m_str} is still open; non-circuit-breaker callers may only query closed calendar months"
+                    )
+
+        manifests: dict[str, dict | None] = {m: self._get_aufstellung_manifest(m) for m in covered_months}
+        all_have_manifests = bool(covered_months) and all(manifests[m] is not None for m in covered_months)
+
+        if all_have_manifests:
+            if not is_circuit_breaker:
+                for m_str in covered_months:
+                    mdoc_chk = manifests[m_str]
+                    assert mdoc_chk is not None
+                    _, m_end = _month_bounds(m_str)
+                    through_s = mdoc_chk.get("throughDate")
+                    if not isinstance(through_s, str) or through_s < m_end.isoformat():
+                        raise BadRequestError(
+                            f"aufstellung month {m_str} manifest is incomplete (throughDate={through_s!r} < {m_end.isoformat()}); closed month required for non-circuit-breaker callers"
+                        )
+            manifest_currencies = {manifests[m]["currency"] for m in covered_months}  # type: ignore[index]
+            if len(manifest_currencies) > 1:
+                raise IntegrityError(f"mixed currencies across aufstellung manifests: {sorted(manifest_currencies)}")
+            currency = next(iter(manifest_currencies))
+            billed_cents = 0
+            effective_cents = 0
+            ai_model_cents = 0
+            overhead_cents = {k: 0 for k in OVERHEAD_LINES}
+            mtd_ceil_delta_cents = 0
+            kursdifferenz_cents = 0
+            by_line_cents: dict[str, dict[str, int]] = {}
+            monthly_ka6837 = []
+            sources_out: list[dict] = []
+            any_provisional = False
+            manifest_day_dates: set[str] = set()
+
+            for m_str in covered_months:
+                mdoc = manifests[m_str]
+                assert mdoc is not None
+                billed_cents += int(mdoc["billedCostCents"])
+                effective_cents += int(mdoc["effectiveCostCents"])
+                m_ai = int(mdoc["aiModelCents"])
+                ai_model_cents += m_ai
+                for k in OVERHEAD_LINES:
+                    overhead_cents[k] += int(mdoc["overheadCents"][k])
+                mtd_ceil_delta_cents += int(mdoc.get("mtdCeilDeltaCents", mdoc.get("mtd_ceil_delta_cent", 0)))
+                kursdifferenz_cents += int(mdoc.get("kursdifferenzCents", mdoc.get("kursdifferenz_cent", 0)))
+                if mdoc["provisional"]:
+                    any_provisional = True
+                for d_row in mdoc.get("days") or ():
+                    if isinstance(d_row, dict) and isinstance(d_row.get("date"), str):
+                        manifest_day_dates.add(d_row["date"])
+                for row in mdoc.get("lines") or ():
+                    acc = by_line_cents.setdefault(row["linie"], {"billed": 0, "effective": 0})
+                    acc["billed"] += int(row["billedCostCents"])
+                    acc["effective"] += int(row["effectiveCostCents"])
+                monthly_ka6837.append({
+                    "month": m_str,
+                    "aiModelCents": m_ai,
+                    "cadence": privacy_gen.TIER_A_AI_HUMAN_CADENCE,
+                    "minCohortKRequired": privacy_gen.K_MINIMUM,
+                    "orgRosterKVerified": False,
+                })
+                sources_out.append({
+                    "month": m_str,
+                    "key": mdoc["_key"],
+                    "sha256": mdoc["_sha256"],
+                    "provisional": mdoc["provisional"],
+                })
+
+            overhead_cents["total"] = sum(overhead_cents[k] for k in OVERHEAD_LINES)
+            lines_out = []
+            if level == "linie":
+                for linie in sorted(by_line_cents):
+                    lines_out.append({
+                        "linie": linie,
+                        "billedCostCents": by_line_cents[linie]["billed"],
+                        "effectiveCostCents": by_line_cents[linie]["effective"],
+                    })
+
+            manifest_missing_dates = [d for d in requested_dates if d not in manifest_day_dates]
+            overall_provisional = any_provisional or any(
+                (today_utc - date.fromisoformat(d)).days <= RESTATE_DAYS for d in requested_dates
+            )
+            resp = {
+                "schemaVersion": SCHEMA_AUFSTELLUNG,
+                "factory": self.config.factory,
+                "installation": self.config.installation,
+                "ebene": level,
+                "von": von_s,
+                "bis": bis_s,
+                "currency": currency,
+                "provisional": overall_provisional,
+                "availableDates": available_dates,
+                "availableMonths": available_months,
+                "missingDates": manifest_missing_dates,
+                "billedCostCents": billed_cents,
+                "effectiveCostCents": effective_cents,
+                "aiModelCents": ai_model_cents,
+                "overheadCents": overhead_cents,
+                "mtdCeilDeltaCents": mtd_ceil_delta_cents,
+                "kursdifferenzCents": kursdifferenz_cents,
+                "monthlyKa6837": monthly_ka6837,
+                "lines": lines_out,
+                "ka6837Compliance": _ka6837_compliance_metadata(),
+                "privacyPolicySha256": privacy_gen.VENDOR_POLICY_SHA256,
+                "sources": sources_out,
+            }
+            reject_person_data(resp)
+            return resp
+
+        # Fallback when per-month reconciled manifests are absent for one or more months:
+        # read raw daily aufstellung/<day>.json files in a single unified currency and refuse currency mixing.
+        if not is_circuit_breaker:
+            for m_str in covered_months:
+                _, m_end = _month_bounds(m_str)
+                if m_end.isoformat() not in available_set:
+                    raise BadRequestError(
+                        f"aufstellung month {m_str} lacks final day {m_end.isoformat()}; closed month required for non-circuit-breaker callers"
+                    )
+        missing_dates: list[str] = []
+        loaded_days: list[dict] = []
+        for d_str in requested_dates:
+            if d_str not in available_set:
+                missing_dates.append(d_str)
+                continue
+            day_doc = self._get_aufstellung_day(d_str)
+            if day_doc is None:
+                missing_dates.append(d_str)
+                continue
+            loaded_days.append(day_doc)
+
+        currencies: set[str] = set()
+        billed_exact = decimal.Decimal(0)
+        effective_exact = decimal.Decimal(0)
+        ai_model_exact = decimal.Decimal(0)
+        overhead_exact = {k: decimal.Decimal(0) for k in OVERHEAD_LINES}
+        monthly_ai_exact: dict[str, decimal.Decimal] = {m: decimal.Decimal(0) for m in covered_months}
+        by_line: dict[str, dict[str, decimal.Decimal]] = {}
+        sources_out = []
+
+        for day_doc in loaded_days:
+            d_str = day_doc["date"]
+            m_str = d_str[:7]
+            for row in day_doc["lines"]:
+                currencies.add(row["currency"])
+                val = row["amount"]
+                effective_exact = EXACT.add(effective_exact, val)
+                if row["im_cur"]:
+                    billed_exact = EXACT.add(billed_exact, val)
+                if row["kosten_art"] == "model":
+                    ai_model_exact = EXACT.add(ai_model_exact, val)
+                    monthly_ai_exact[m_str] = EXACT.add(monthly_ai_exact[m_str], val)
+                linie = row["linie"]
+                if linie in overhead_exact:
+                    overhead_exact[linie] = EXACT.add(overhead_exact[linie], val)
+                l_acc = by_line.setdefault(
+                    linie,
+                    {"billed": decimal.Decimal(0), "effective": decimal.Decimal(0)},
+                )
+                l_acc["effective"] = EXACT.add(l_acc["effective"], val)
+                if row["im_cur"]:
+                    l_acc["billed"] = EXACT.add(l_acc["billed"], val)
+            sources_out.append({
+                "date": d_str,
+                "key": day_doc["key"],
+                "sha256": day_doc["sha256"],
+                "provisional": day_doc["provisional"],
+            })
+
+        if len(currencies) > 1:
+            raise IntegrityError(f"mixed currencies across aufstellung range: {sorted(currencies)}")
+        currency = next(iter(currencies)) if currencies else self.config.default_currency
+
+        # Only attach mtdCeilDeltaCents if EVERY covered month has a same-currency MTD statement; never mix currencies.
+        mtd_deltas: list[int] = []
+        any_mtd_provisional = False
+        for m_str in covered_months:
+            mtd_doc = self._get_mtd_doc(m_str)
+            if mtd_doc is None:
+                continue
+            if mtd_doc.get("provisional"):
+                any_mtd_provisional = True
+            mtd_cur = mtd_doc.get("currency")
+            if mtd_cur is not None and mtd_cur != currency:
+                raise IntegrityError(
+                    f"aufstellung currency mismatch between daily lines ({currency}) and MTD {m_str} ({mtd_cur})"
+                )
+            if "mtdCeilDeltaCents" in mtd_doc or "mtd_ceil_delta_cent" in mtd_doc:
+                mtd_deltas.append(int(mtd_doc.get("mtdCeilDeltaCents", mtd_doc.get("mtd_ceil_delta_cent", 0))))
+        mtd_ceil_delta_cents_opt: int | None = sum(mtd_deltas) if len(mtd_deltas) == len(covered_months) else None
+
+        overhead_cents = {k: to_cents(overhead_exact[k]) for k in OVERHEAD_LINES}
+        overhead_cents["total"] = sum(overhead_cents[k] for k in OVERHEAD_LINES)
+        lines_out = []
+        if level == "linie":
+            for linie in sorted(by_line):
+                lines_out.append({
+                    "linie": linie,
+                    "billedCostCents": to_cents(by_line[linie]["billed"]),
+                    "effectiveCostCents": to_cents(by_line[linie]["effective"]),
+                })
+
+        monthly_ka6837 = [
+            {
+                "month": m_str,
+                "aiModelCents": to_cents(monthly_ai_exact[m_str]),
+                "cadence": privacy_gen.TIER_A_AI_HUMAN_CADENCE,
+                "minCohortKRequired": privacy_gen.K_MINIMUM,
+                "orgRosterKVerified": False,
+            }
+            for m_str in covered_months
+        ]
+
+        overall_provisional = (
+            any_mtd_provisional
+            or any(d["provisional"] for d in loaded_days)
+            or any((today_utc - date.fromisoformat(d)).days <= RESTATE_DAYS for d in requested_dates)
+        )
+
+        resp = {
+            "schemaVersion": SCHEMA_AUFSTELLUNG,
+            "factory": self.config.factory,
+            "installation": self.config.installation,
+            "ebene": level,
+            "von": von_s,
+            "bis": bis_s,
+            "currency": currency,
+            "provisional": overall_provisional,
+            "availableDates": available_dates,
+            "availableMonths": available_months,
+            "missingDates": missing_dates,
+            "billedCostCents": to_cents(billed_exact),
+            "effectiveCostCents": to_cents(effective_exact),
+            "aiModelCents": to_cents(ai_model_exact),
+            "overheadCents": overhead_cents,
+            "mtdCeilDeltaCents": mtd_ceil_delta_cents_opt,
+            "kursdifferenzCents": None,
+            "monthlyKa6837": monthly_ka6837,
+            "lines": lines_out,
+            "ka6837Compliance": _ka6837_compliance_metadata(),
+            "privacyPolicySha256": privacy_gen.VENDOR_POLICY_SHA256,
+            "sources": sources_out,
+        }
+        reject_person_data(resp)
+        return resp
 
 
 class SvidReloader:
@@ -950,7 +1444,13 @@ def _write_json(handler: http.server.BaseHTTPRequestHandler, status: int, payloa
     handler.wfile.write(body)
 
 
-def _make_api_handler(reader: CostReader, allowed_spiffe_ids: frozenset[str]):
+def _make_api_handler(
+    reader: CostReader,
+    allowed_spiffe_ids: frozenset[str],
+    task_allowed_spiffe_ids: frozenset[str] = frozenset(),
+):
+    authorized_peers = allowed_spiffe_ids | task_allowed_spiffe_ids
+
     class ApiHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "kosten-api"
@@ -966,7 +1466,7 @@ def _make_api_handler(reader: CostReader, allowed_spiffe_ids: frozenset[str]):
             if conn.version() != "TLSv1.3":
                 return None
             peer_id = extract_peer_spiffe_id(conn.getpeercert())
-            if peer_id is None or peer_id not in allowed_spiffe_ids:
+            if peer_id is None or peer_id not in authorized_peers:
                 return None
             return peer_id
 
@@ -978,7 +1478,7 @@ def _make_api_handler(reader: CostReader, allowed_spiffe_ids: frozenset[str]):
 
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path
-            if path not in ("/v1/kosten/meta", "/v1/kosten/days"):
+            if path not in ("/v1/kosten/meta", "/v1/kosten/days", "/v1/kosten/aufstellung"):
                 _write_json(self, 404, {"error": "not_found"})
                 return
             if method != "GET":
@@ -990,8 +1490,22 @@ def _make_api_handler(reader: CostReader, allowed_spiffe_ids: frozenset[str]):
                     if parsed.query:
                         raise BadRequestError("unexpected query parameters on /v1/kosten/meta")
                     payload = reader.get_meta()
-                else:
+                elif path == "/v1/kosten/aufstellung":
                     params: dict[str, str] = {}
+                    for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True):
+                        if k not in VALID_AUFSTELLUNG_PARAMS:
+                            raise BadRequestError(f"unsupported query parameter: {k}")
+                        if k in params:
+                            raise BadRequestError(f"duplicate query parameter: {k}")
+                        params[k] = v
+                    payload = reader.get_aufstellung(
+                        ebene=params.get("ebene"),
+                        von=params.get("von"),
+                        bis=params.get("bis"),
+                        caller_spiffe_id=peer_id,
+                    )
+                else:
+                    params = {}
                     for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True):
                         if k not in VALID_QUERY_PARAMS:
                             raise BadRequestError(f"unsupported query parameter: {k}")
@@ -1003,10 +1517,13 @@ def _make_api_handler(reader: CostReader, allowed_spiffe_ids: frozenset[str]):
                         von=params.get("von"),
                         bis=params.get("bis"),
                         stream=params.get("stream"),
+                        caller_spiffe_id=peer_id,
                     )
                 _write_json(self, 200, payload)
             except BadRequestError as err:
                 _write_json(self, 400, {"error": "bad_request", "detail": str(err)})
+            except ForbiddenError as err:
+                _write_json(self, 403, {"error": "forbidden", "detail": str(err)})
             except IntegrityError as err:
                 LOG.error("integrity error serving %s: %s", path, err)
                 _write_json(self, 502, {"error": "upstream_integrity_error"})
@@ -1145,6 +1662,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional comma-separated override of allowed peer SPIFFE IDs (otherwise read from --config)",
     )
+    parser.add_argument(
+        "--task-allowed-caller-spiffe-ids",
+        default=None,
+        help="Optional comma-separated override of circuit-breaker SPIFFE IDs allowed to query ebene=task",
+    )
     return parser.parse_args(argv)
 
 
@@ -1155,8 +1677,15 @@ def main(argv: list[str] | None = None) -> int:
     cli_spiffe = None
     if args.allowed_caller_spiffe_ids is not None:
         cli_spiffe = [item.strip() for item in args.allowed_caller_spiffe_ids.split(",") if item.strip()]
+    cli_task_spiffe = None
+    if args.task_allowed_caller_spiffe_ids is not None:
+        cli_task_spiffe = [item.strip() for item in args.task_allowed_caller_spiffe_ids.split(",") if item.strip()]
 
-    config = load_config(args.config, cli_allowed_spiffe_ids=cli_spiffe)
+    config = load_config(
+        args.config,
+        cli_allowed_spiffe_ids=cli_spiffe,
+        cli_task_allowed_spiffe_ids=cli_task_spiffe,
+    )
     s3_client = _create_s3_client(config)
     svid_reloader = SvidReloader(args.cert_dir)
     reader = CostReader(config, s3_client)
@@ -1164,7 +1693,11 @@ def main(argv: list[str] | None = None) -> int:
     api_addr = parse_listen_addr(args.listen)
     probe_addr = parse_listen_addr(args.probe_listen)
 
-    api_server = ReloadingMTLSHTTPServer(api_addr, _make_api_handler(reader, config.allowed_caller_spiffe_ids), svid_reloader)
+    api_server = ReloadingMTLSHTTPServer(
+        api_addr,
+        _make_api_handler(reader, config.allowed_caller_spiffe_ids, config.task_allowed_caller_spiffe_ids),
+        svid_reloader,
+    )
     probe_server = ProbeHTTPServer(probe_addr, _make_probe_handler(svid_reloader))
 
     stop_event = threading.Event()

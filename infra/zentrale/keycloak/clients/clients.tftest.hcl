@@ -280,3 +280,114 @@ run "forge_oidc_refuses_external_token_endpoint" {
     error_message = "Non-in-cluster tokenEndpoint must be refused to prevent SA token exfiltration."
   }
 }
+
+run "werkbank_kernel_direct_valid_defaults_to_core_kernel_audience" {
+  command = plan
+
+  variables {
+    connect = {
+      clientId = "workspace-connect"
+    }
+    werkbank_kernel_direct = {
+      enabled                 = true
+      tokenExchangeClientId   = "werkbank-kernel-direct"
+      tokenExchangeSecretName = "entry-kernel-direct-oidc"
+    }
+  }
+
+  assert {
+    condition     = output.valid
+    error_message = "Valid werkbank_kernel_direct must pass."
+  }
+  assert {
+    condition     = output.werkbank_kernel_direct_enabled == true
+    error_message = "werkbank_kernel_direct_enabled must be true."
+  }
+  assert {
+    condition     = output.werkbank_kernel_direct_client_id == "werkbank-kernel-direct"
+    error_message = "werkbank_kernel_direct_client_id must match tokenExchangeClientId."
+  }
+  assert {
+    condition     = output.werkbank_kernel_direct_secret_name == "entry-kernel-direct-oidc"
+    error_message = "werkbank_kernel_direct_secret_name must match tokenExchangeSecretName."
+  }
+  assert {
+    condition     = output.werkbank_kernel_direct_audience == "nexus-kernel"
+    error_message = "werkbank_kernel_direct_audience must default to spec.core.kernelAudience."
+  }
+  assert {
+    condition     = output.werkbank_kernel_direct_default_scopes == tolist(["basic"]) && length(output.werkbank_kernel_direct_optional_scopes) == 0
+    error_message = "werkbank_kernel_direct scopes must be strictly default [basic] and optional []."
+  }
+  assert {
+    condition     = output.werkbank_kernel_direct_subject_scope_name == "werkbank-kernel-direct-subject"
+    error_message = "werkbank_kernel_direct_subject_scope_name must equal <tokenExchangeClientId>-subject."
+  }
+}
+
+run "werkbank_kernel_direct_disabled_is_noop" {
+  command = plan
+
+  variables {
+    werkbank_kernel_direct = {
+      enabled = false
+    }
+  }
+
+  assert {
+    condition     = output.valid && !output.werkbank_kernel_direct_enabled && output.werkbank_kernel_direct_client_id == null && output.werkbank_kernel_direct_subject_scope_name == null
+    error_message = "Disabled werkbank_kernel_direct must be a valid no-op."
+  }
+}
+
+run "werkbank_kernel_direct_refuses_stream_prefix_and_collisions" {
+  command = plan
+
+  variables {
+    werkbank_kernel_direct = {
+      enabled                 = true
+      tokenExchangeClientId   = "stream-alpha-kernel"
+      tokenExchangeSecretName = "entry-kernel-direct-oidc"
+    }
+  }
+
+  assert {
+    condition     = !output.valid
+    error_message = "werkbank.kernelDirect.tokenExchangeClientId starting with stream- must be refused."
+  }
+}
+
+run "werkbank_kernel_direct_refuses_missing_core_kernel_audience" {
+  command = plan
+
+  variables {
+    kernel_audience = null
+    werkbank_kernel_direct = {
+      enabled                 = true
+      tokenExchangeClientId   = "werkbank-kernel-direct"
+      tokenExchangeSecretName = "entry-kernel-direct-oidc"
+    }
+  }
+
+  assert {
+    condition     = !output.valid
+    error_message = "werkbank.kernelDirect.enabled without spec.core.kernelAudience must be refused."
+  }
+}
+
+run "werkbank_kernel_direct_refuses_invalid_secret_name" {
+  command = plan
+
+  variables {
+    werkbank_kernel_direct = {
+      enabled                 = true
+      tokenExchangeClientId   = "werkbank-kernel-direct"
+      tokenExchangeSecretName = "Invalid_Secret"
+    }
+  }
+
+  assert {
+    condition     = !output.valid
+    error_message = "Non-RFC-1123 tokenExchangeSecretName must be refused."
+  }
+}

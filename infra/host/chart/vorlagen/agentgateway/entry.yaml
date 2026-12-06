@@ -121,7 +121,10 @@ spec:
 {{- $brokerSpiffeId := include "eintritt.intakeBrokerSpiffeId" . }}
 {{- $normenIntakeStream := include "eintritt.normenIntakeStream" . }}
 {{- $normenIntakeSpiffeId := include "eintritt.normenIntakeSpiffeId" . }}
-{{- $entryNeedsSpiffe := or (not (empty $brokerSpiffeId)) (not (empty $normenIntakeSpiffeId)) }}
+{{- $werkbank := (.Values.spec.eintritt | default dict).werkbank }}
+{{- $werkbankKernelDirect := not (empty (include "eintritt.werkbankKernelDirectEnabled" .)) }}
+{{- $werkbankNeedsSpiffe := not (empty (include "eintritt.werkbankNeedsSpiffe" .)) }}
+{{- $entryNeedsSpiffe := or (not (empty $brokerSpiffeId)) (not (empty $normenIntakeSpiffeId)) $werkbankNeedsSpiffe }}
 {{- /* Mirrors templates/host.yaml's pass-1 hold on <<rueck: / <<eingabe:: keeps apps-<stream> listeners and
        entry-apps-headers conditional rules aligned with vorlagen/agentgateway/mcp.yaml (which carries <<rueck:zentraleCa>>). */ -}}
 {{- $hasZentraleCa := not (contains "<<rueck:" ((.Values.rueck | default dict).zentraleCa | default "<<rueck:zentraleCa>>")) }}
@@ -363,6 +366,43 @@ spec:
                 values:
                   - agentgateway-system
                   - {{ printf "stream-%s" $normenIntakeStream | quote }}
+{{- $_ := set $emittedAppsListeners $normenIntakeStream true }}
+{{- end }}
+{{- with $werkbank }}
+{{- if not $appDomain }}
+{{- fail "spec.eintritt.werkbank requires spec.eintritt.appDomain" }}
+{{- end }}
+{{- if or (not $werkbankKernelDirect) $hasZentraleCa }}
+{{- range $ws := (.streams | default list) }}
+{{- if and $ws.name (not (hasKey $emittedAppsListeners $ws.name)) }}
+    # Exact-hostname First-Party Werkbank listener for Stream {{ $ws.name }} hosting direct immutable static bundle and optional /kernel-direct TCB (SPEC 4.4, Track 05).
+    - name: {{ printf "apps-%s" $ws.name | quote }}
+      protocol: HTTPS
+      port: 443
+      hostname: {{ printf "%s.%s" $ws.name $appDomain | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: entry-apps-tls
+      allowedRoutes:
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - agentgateway-system
+                  - {{ printf "stream-%s" $ws.name | quote }}
+{{- $_ := set $emittedAppsListeners $ws.name true }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- range $h := $headers }}
 ---
@@ -383,13 +423,13 @@ spec:
     transformation:
       {{- $hasAppsBroker := and $broker $hasZentraleCa }}
       {{- $hasAppsNormen := not (empty $normenIntakeStream) }}
-      {{- if and (eq $h.section "apps") (or $hasAppsBroker $hasAppsNormen) }}
-      {{- $stripPrefix := "^/uploads/" }}
-      {{- if and $hasAppsBroker $hasAppsNormen }}
-      {{- $stripPrefix = "^/uploads/|^/normen-uploads(/|$)" }}
-      {{- else if $hasAppsNormen }}
-      {{- $stripPrefix = "^/normen-uploads(/|$)" }}
-      {{- end }}
+      {{- $hasAppsKernelDirect := and $werkbankKernelDirect $hasZentraleCa }}
+      {{- if and (eq $h.section "apps") (or $hasAppsBroker $hasAppsNormen $hasAppsKernelDirect) }}
+      {{- $prefixes := list }}
+      {{- if $hasAppsBroker }}{{- $prefixes = append $prefixes "^/uploads/" }}{{- end }}
+      {{- if $hasAppsNormen }}{{- $prefixes = append $prefixes "^/normen-uploads(/|$)" }}{{- end }}
+      {{- if $hasAppsKernelDirect }}{{- $prefixes = append $prefixes "^/kernel-direct(/|$)" }}{{- end }}
+      {{- $stripPrefix := join "|" $prefixes }}
       conditional:
         - condition: {{ printf "request.path.matches('(?i)(%s|//|(^|/)([.]|%%2e){1,2}(/|$))')" $stripPrefix | quote }}
           policy:
@@ -412,6 +452,9 @@ spec:
                 - x-forwarded-preferred-username
                 - x-forwarded-client-cert
                 - x-forwarded-access-token
+                {{- if $hasAppsKernelDirect }}
+                - x-auth-request-access-token
+                {{- end }}
                 - authorization
                 - proxy-authorization
                 - cookie
@@ -436,6 +479,9 @@ spec:
                 - x-forwarded-preferred-username
                 - x-forwarded-client-cert
                 - x-forwarded-access-token
+                {{- if $hasAppsKernelDirect }}
+                - x-auth-request-access-token
+                {{- end }}
       {{- else }}
       request:
         set:

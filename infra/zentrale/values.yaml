@@ -36,6 +36,8 @@ ruleStoreDbEnabled: false
 applicationsEnabled: false
 # true when spec.eintritt.mcp is set: admits the agentgateway controller (agentgateway-system) to Keycloak 8443 for remote JWKS fetch/rotation (SPEC 4.4, Issue #127).
 mcpEnabled: false
+# true when spec.eintritt.werkbank.kernelDirect.enabled is true: admits Gateway/entry proxy pods (agentgateway-system) to Keycloak 8443 for RFC 8693 session-to-kernel token exchange (SPEC 4.4, Track 05).
+werkbankKernelDirectEnabled: false
 # true when spec.kosten is set: admits the cost ledger's publisher (kosten/kosten-publisher) to Forgejo 8444 in an
 # installation with spec.grundlageVorForgejo (templates/grundlage-netz.yaml).
 kostenEnabled: false

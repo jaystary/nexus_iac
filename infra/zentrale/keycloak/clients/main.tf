@@ -57,10 +57,22 @@ variable "forge_oidc" {
   default = null
 }
 
+variable "werkbank_kernel_direct" {
+  description = "Optional spec.eintritt.werkbank.kernelDirect block for Gateway/entry RFC 8693 aud=kernel token exchange (Track 05)."
+  type = object({
+    enabled                 = bool
+    tokenExchangeClientId   = optional(string)
+    tokenExchangeSecretName = optional(string)
+    kernelAudience          = optional(string)
+  })
+  default = null
+}
+
 locals {
   # Strict relative path segment pattern: rejects ".", "..", "a..b", trailing dots, scheme/host, query, fragment, and whitespace.
   bcl_path_re     = "^/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*(?:/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*)*$"
   client_id_re    = "^[A-Za-z0-9._-]+$"
+  secret_name_re  = "^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$"
   single_scope_re = "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
   audience_re     = "^[!-~]+$"
 
@@ -161,6 +173,46 @@ locals {
   ) ? local.forge_oidc_scope : null
   forge_oidc_optional_scopes = tolist(local.forge_oidc_custom_scope_name != null ? [local.forge_oidc_custom_scope_name] : [])
 
+  # Optional spec.eintritt.werkbank.kernelDirect confidential RFC 8693 token-exchange client (Track 05, Issue #199).
+  werkbank_kd_enabled            = try(var.werkbank_kernel_direct.enabled, false) == true
+  werkbank_kd_client_id          = local.werkbank_kd_enabled ? try(var.werkbank_kernel_direct.tokenExchangeClientId, null) : null
+  werkbank_kd_secret_name        = local.werkbank_kd_enabled ? try(var.werkbank_kernel_direct.tokenExchangeSecretName, null) : null
+  werkbank_kd_audience_raw       = local.werkbank_kd_enabled ? try(var.werkbank_kernel_direct.kernelAudience, null) : null
+  werkbank_kd_audience           = local.werkbank_kd_enabled ? (local.werkbank_kd_audience_raw != null ? local.werkbank_kd_audience_raw : var.kernel_audience) : null
+  werkbank_kd_default_scopes     = tolist(["basic"])
+  werkbank_kd_optional_scopes    = tolist([])
+  werkbank_kd_subject_scope_name = local.werkbank_kd_enabled && local.werkbank_kd_client_id != null ? "${local.werkbank_kd_client_id}-subject" : null
+
+  werkbank_kd_client_id_valid = !local.werkbank_kd_enabled || (
+    local.werkbank_kd_client_id != null &&
+    length(local.werkbank_kd_client_id) >= 1 &&
+    length(local.werkbank_kd_client_id) <= 128 &&
+    can(regex(local.client_id_re, local.werkbank_kd_client_id)) &&
+    !startswith(local.werkbank_kd_client_id, "stream-") &&
+    local.werkbank_kd_client_id != "forgejo" &&
+    local.werkbank_kd_client_id != var.controller_client_id &&
+    (!local.connect_enabled || local.werkbank_kd_client_id != var.connect.clientId) &&
+    (var.kernel_audience == null || local.werkbank_kd_client_id != var.kernel_audience) &&
+    (var.normen_audience == null || local.werkbank_kd_client_id != var.normen_audience) &&
+    (!local.forge_oidc_enabled || local.werkbank_kd_client_id != local.forge_oidc_client_id)
+  )
+
+  werkbank_kd_secret_name_valid = !local.werkbank_kd_enabled || (
+    local.werkbank_kd_secret_name != null &&
+    length(local.werkbank_kd_secret_name) >= 1 &&
+    length(local.werkbank_kd_secret_name) <= 63 &&
+    can(regex(local.secret_name_re, local.werkbank_kd_secret_name))
+  )
+
+  werkbank_kd_audience_valid = !local.werkbank_kd_enabled || (
+    var.kernel_audience != null &&
+    local.werkbank_kd_audience != null &&
+    length(local.werkbank_kd_audience) >= 1 &&
+    length(local.werkbank_kd_audience) <= 128 &&
+    can(regex(local.audience_re, local.werkbank_kd_audience)) &&
+    local.werkbank_kd_audience != local.werkbank_kd_client_id
+  )
+
   findings = compact([
     local.connect_bcl_path_valid
     ? null
@@ -177,6 +229,15 @@ locals {
     local.forge_oidc_token_endpoint_valid
     ? null
     : "spec.core.forge.oidc.tokenEndpoint must equal ${local.forge_oidc_expected_token_endpoint} when set",
+    local.werkbank_kd_client_id_valid
+    ? null
+    : "spec.eintritt.werkbank.kernelDirect.tokenExchangeClientId must be 1..=128 chars matching ^[A-Za-z0-9._-]+$, must not start with stream-, and must be distinct from forgejo, controllerClientId, connect.clientId, kernelAudience, components.normen.audience, and forge.oidc.clientId",
+    local.werkbank_kd_secret_name_valid
+    ? null
+    : "spec.eintritt.werkbank.kernelDirect.tokenExchangeSecretName must be a 1..=63 char lowercase RFC 1123 DNS label",
+    local.werkbank_kd_audience_valid
+    ? null
+    : "spec.eintritt.werkbank.kernelDirect.enabled requires spec.core.kernelAudience and a valid target kernelAudience distinct from tokenExchangeClientId",
   ])
 }
 
@@ -245,12 +306,47 @@ output "forge_oidc_optional_scopes" {
   value       = local.forge_oidc_optional_scopes
 }
 
+output "werkbank_kernel_direct_enabled" {
+  description = "True when spec.eintritt.werkbank.kernelDirect.enabled is true."
+  value       = local.werkbank_kd_enabled
+}
+
+output "werkbank_kernel_direct_client_id" {
+  description = "Keycloak confidential client_id for Gateway/entry /kernel-direct RFC 8693 token exchange."
+  value       = local.werkbank_kd_client_id
+}
+
+output "werkbank_kernel_direct_secret_name" {
+  description = "Secret name under agentgateway-system holding clientSecret for Gateway/entry /kernel-direct token exchange."
+  value       = local.werkbank_kd_secret_name
+}
+
+output "werkbank_kernel_direct_audience" {
+  description = "Effective aud claim emitted by the Werkbank /kernel-direct RFC 8693 token-exchange client."
+  value       = local.werkbank_kd_audience
+}
+
+output "werkbank_kernel_direct_default_scopes" {
+  description = "Exhaustive default scopes for werkbank_kernel_direct (strictly [basic])."
+  value       = local.werkbank_kd_default_scopes
+}
+
+output "werkbank_kernel_direct_optional_scopes" {
+  description = "Exhaustive optional scopes for werkbank_kernel_direct (strictly [])."
+  value       = local.werkbank_kd_optional_scopes
+}
+
+output "werkbank_kernel_direct_subject_scope_name" {
+  description = "Realm client scope stamping aud=<tokenExchangeClientId> on stream-*-apps subject tokens for Keycloak V2 RFC 8693 token exchange."
+  value       = local.werkbank_kd_subject_scope_name
+}
+
 output "findings" {
   description = "Invariant violation descriptions; empty when valid."
   value       = local.findings
 }
 
 output "valid" {
-  description = "True iff all client Back-Channel Logout and forge.oidc invariants pass."
+  description = "True iff all client Back-Channel Logout, forge.oidc, and werkbank.kernelDirect invariants pass."
   value       = length(local.findings) == 0
 }
