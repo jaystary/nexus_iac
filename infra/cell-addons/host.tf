@@ -181,6 +181,86 @@ locals {
     can(regex("^gen-[0-9]{4}$", local.spec.core.generation)) &&
     local.spec.core.generation != "gen-0000"
   )
+  # Fail-closed managed-tenant booking provenance guard (Issue #201).
+  has_shop_provenance        = contains(try(keys(local.spec), []), "shopProvenance")
+  shop_provenance_cfg        = local.has_shop_provenance ? local.spec.shopProvenance : null
+  shop_provenance_hold_roles = ["betriebsrat", "ciso-sicherheit", "datenschutzbeauftragte", "geschaeftsleitung"]
+  shop_provenance_sku_max_seats = {
+    "dk-nexus-tenant-exp"    = 500
+    "dk-nexus-tenant-prod-s" = 100
+    "dk-nexus-tenant-prod-m" = 500
+  }
+  shop_provenance_valid = !local.has_shop_provenance ? true : (
+    local.standalone &&
+    local.shop_provenance_cfg != null &&
+    can(keys(local.shop_provenance_cfg)) &&
+    length(setsubtract(try(keys(local.shop_provenance_cfg), []), ["bookingId", "sku", "seatLimit", "expPromotionHolds"])) == 0 &&
+    try(
+      contains(keys(local.shop_provenance_cfg), "bookingId") &&
+      local.shop_provenance_cfg.bookingId != null &&
+      local.shop_provenance_cfg.bookingId == tostring(local.shop_provenance_cfg.bookingId) &&
+      !strcontains(local.shop_provenance_cfg.bookingId, "\n") &&
+      !strcontains(local.shop_provenance_cfg.bookingId, "\r") &&
+      can(regex("^db-[0-9]{6}$", local.shop_provenance_cfg.bookingId)),
+      false,
+    ) &&
+    try(
+      contains(keys(local.shop_provenance_cfg), "sku") &&
+      local.shop_provenance_cfg.sku != null &&
+      local.shop_provenance_cfg.sku == tostring(local.shop_provenance_cfg.sku) &&
+      contains(keys(local.shop_provenance_sku_max_seats), local.shop_provenance_cfg.sku),
+      false,
+    ) &&
+    try(
+      contains(keys(local.shop_provenance_cfg), "seatLimit") &&
+      local.shop_provenance_cfg.seatLimit != null &&
+      local.shop_provenance_cfg.seatLimit + 0 == local.shop_provenance_cfg.seatLimit &&
+      floor(local.shop_provenance_cfg.seatLimit) == local.shop_provenance_cfg.seatLimit &&
+      local.shop_provenance_cfg.seatLimit >= 1 &&
+      local.shop_provenance_cfg.seatLimit <= local.shop_provenance_sku_max_seats[local.shop_provenance_cfg.sku],
+      false,
+    ) &&
+    (
+      try(local.shop_provenance_cfg.sku == "dk-nexus-tenant-exp", false) ? (
+        try(local.spec.typ == "exp" && local.spec.typ == tostring(local.spec.typ), false) &&
+        local.spec_is_synthetic &&
+        try(local.spec.lebensdauer == tostring(local.spec.lebensdauer) && !strcontains(local.spec.lebensdauer, "\n") && !strcontains(local.spec.lebensdauer, "\r"), false) &&
+        can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", try(local.spec.lebensdauer, ""))) &&
+        can(formatdate("YYYY-MM-DD", "${try(local.spec.lebensdauer, "")}T00:00:00Z")) &&
+        !contains(try(keys(local.shop_provenance_cfg), []), "expPromotionHolds")
+        ) : (
+        try(local.spec.typ == "prod" && local.spec.typ == tostring(local.spec.typ), false) &&
+        try(local.spec.lebensdauer == "dauerhaft" && local.spec.lebensdauer == tostring(local.spec.lebensdauer), false) &&
+        (
+          try(local.spec.core, null) == null ||
+          (
+            can(keys(local.spec.core)) &&
+            (
+              !contains(try(keys(local.spec.core), []), "simMode") ||
+              try(local.spec.core.simMode != null && local.spec.core.simMode == tobool(local.spec.core.simMode) && local.spec.core.simMode == false, false)
+            )
+          )
+        ) &&
+        (
+          !contains(try(keys(local.shop_provenance_cfg), []), "expPromotionHolds") ? true : try(
+            local.shop_provenance_cfg.expPromotionHolds != null &&
+            can(keys(local.shop_provenance_cfg.expPromotionHolds)) &&
+            toset(keys(local.shop_provenance_cfg.expPromotionHolds)) == toset(local.shop_provenance_hold_roles) &&
+            alltrue([
+              for role in local.shop_provenance_hold_roles :
+              local.shop_provenance_cfg.expPromotionHolds[role] != null &&
+              try(local.shop_provenance_cfg.expPromotionHolds[role] == tostring(local.shop_provenance_cfg.expPromotionHolds[role]), false) &&
+              try(length(local.shop_provenance_cfg.expPromotionHolds[role]) >= 1 && length(local.shop_provenance_cfg.expPromotionHolds[role]) <= 256, false) &&
+              try(!strcontains(local.shop_provenance_cfg.expPromotionHolds[role], "\n") && !strcontains(local.shop_provenance_cfg.expPromotionHolds[role], "\r"), false) &&
+              try(can(regex("^\\S(?:[^\\r\\n]*\\S)?$", local.shop_provenance_cfg.expPromotionHolds[role])), false) &&
+              (role != "betriebsrat" || try(!can(regex("(?i)(deadline|timeout|auto)", local.shop_provenance_cfg.expPromotionHolds[role])), false))
+            ]),
+            false,
+          )
+        )
+      )
+    )
+  )
   # 0.2.13+ proxy for S3 PutObject x-amz-checksum-sha256 (landed together with trustKeys in d3129b5); split if upstream ever separates them.
   kernel_supports_trust_keys = local.kernel_schema_pin_valid && try(can(keys(local.kernel_contract_schema.properties.trustKeys.properties.configMap)), false)
   kernel_forge_oidc_props    = try(local.kernel_contract_schema.properties.forge.properties.oidc.properties, {})
@@ -927,6 +1007,10 @@ resource "helm_release" "host" {
     precondition {
       condition     = local.nonprod_block_valid
       error_message = "spec.nonprod is forbidden on spec.typ: prod (or non-bau/exp / disposable rebuilds), accepts only boolean allowCellReset, and requires spec.datenklasse: synthetisch whenever allowCellReset is true (Issue #175)."
+    }
+    precondition {
+      condition     = local.shop_provenance_valid
+      error_message = "spec.shopProvenance is forbidden on disposable rebuilds (wiederaufbauVon), requires valid bookingId/sku/seatLimit (prod-s <= 100, exp/prod-m <= 500), binds dk-nexus-tenant-exp to typ: exp + datenklasse: synthetisch + finite calendar lebensdauer without expPromotionHolds, binds dk-nexus-tenant-prod-{s,m} to typ: prod + lebensdauer: dauerhaft + C11 simMode absent/false, and requires all four non-empty trimmed expPromotionHolds roles without deadline/timeout/auto on betriebsrat (Issue #201)."
     }
     precondition {
       condition     = local.core_generation_valid

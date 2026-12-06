@@ -7674,6 +7674,403 @@ class CoreHostChartTest(unittest.TestCase):
                 any(c["call"] == "authority/directory" and c["object_type"] == "werk" for c in kernel_vo["installationCalls"])
             )
 
+    def test_shop_provenance_five_layer_guard_and_zero_drift(self):
+        """Host chart 0.1.60 (Issue #201): opt-in spec.shopProvenance enforces all SKU/C11/4-party hold couplings
+        fail-closed across values.schema.json, --skip-schema-validation templates/host.yaml, and real OpenTofu
+        evaluation of infra/cell-addons/host.tf, while rendering ZERO Kubernetes objects and BYTE-FOR-BYTE ZERO DRIFT."""
+        base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
+        valid_holds = {
+            "betriebsrat": "br-beschluss-2026-42",
+            "ciso-sicherheit": "ciso-freigabe-2026-19",
+            "datenschutzbeauftragte": "dsb-pruefung-2026-08",
+            "geschaeftsleitung": "gl-beschluss-2026-03",
+        }
+
+        with tempfile.TemporaryDirectory(prefix="host-shop-prov-") as tmp:
+            tmp_path = pathlib.Path(tmp)
+
+            # 1) Positive zero-drift proofs: adding spec.shopProvenance produces BYTE-FOR-BYTE identical Helm output!
+            pos_cases = [
+                (
+                    "exp-sim",
+                    {"typ": "exp", "datenklasse": "synthetisch", "lebensdauer": "2027-06-01"},
+                    True,
+                    {"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 180},
+                ),
+                (
+                    "prod-s-holds",
+                    {"typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft"},
+                    False,
+                    {
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": dict(valid_holds),
+                    },
+                ),
+                (
+                    "prod-m-no-holds",
+                    {"typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft"},
+                    None,
+                    {"bookingId": "db-000301", "sku": "dk-nexus-tenant-prod-m", "seatLimit": 500},
+                ),
+            ]
+            for label, spec_patch, sim_mode, sp in pos_cases:
+                with self.subTest(pos=label):
+                    plain = copy.deepcopy(base_core)
+                    plain["spec"].update(spec_patch)
+                    if sim_mode is not None:
+                        plain["spec"]["core"]["simMode"] = sim_mode
+                    with_sp = copy.deepcopy(plain)
+                    with_sp["spec"]["shopProvenance"] = sp
+                    p_file = tmp_path / f"pos-plain-{label}.yaml"
+                    s_file = tmp_path / f"pos-sp-{label}.yaml"
+                    p_file.write_text(yaml.safe_dump(plain), encoding="utf-8")
+                    s_file.write_text(yaml.safe_dump(with_sp), encoding="utf-8")
+                    r_plain = subprocess.run(
+                        [helm_bin(), "template", "host", "--namespace", "argocd",
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(p_file)],
+                        capture_output=True, text=True, check=True,
+                    ).stdout
+                    r_sp = subprocess.run(
+                        [helm_bin(), "template", "host", "--namespace", "argocd",
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(s_file)],
+                        capture_output=True, text=True, check=True,
+                    ).stdout
+                    self.assertEqual(r_sp, r_plain, f"{label}: spec.shopProvenance must render zero drift")
+                    self.assertNotIn("shopProvenance", r_sp)
+                    self.assertNotIn(sp["bookingId"], r_sp)
+
+            # 2) Negative matrix: BOTH JSON Schema (values.schema.json) AND --skip-schema-validation (templates/host.yaml)!
+            neg_matrix = [
+                (
+                    "disposable-rebuild",
+                    "forbidden on disposable rebuilds",
+                    lambda c: c["spec"].update(
+                        typ="exp", datenklasse="synthetisch", lebensdauer="2027-06-01", wiederaufbauVon="suedwind",
+                        shopProvenance={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                    ),
+                ),
+                (
+                    "exp-wrong-typ",
+                    "requires spec.typ: exp",
+                    lambda c: c["spec"].update(
+                        typ="bau", datenklasse="synthetisch", lebensdauer="2027-06-01",
+                        shopProvenance={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                    ),
+                ),
+                (
+                    "exp-wrong-datenklasse",
+                    "requires spec.datenklasse: synthetisch",
+                    lambda c: c["spec"].update(
+                        typ="exp", datenklasse="betrieblich", lebensdauer="2027-06-01",
+                        shopProvenance={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                    ),
+                ),
+                (
+                    "exp-dauerhaft",
+                    "requires a finite calendar date in spec.lebensdauer",
+                    lambda c: c["spec"].update(
+                        typ="exp", datenklasse="synthetisch", lebensdauer="dauerhaft",
+                        shopProvenance={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                    ),
+                ),
+                (
+                    "exp-with-holds",
+                    "expPromotionHolds is forbidden",
+                    lambda c: c["spec"].update(
+                        typ="exp", datenklasse="synthetisch", lebensdauer="2027-06-01",
+                        shopProvenance={
+                            "bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50,
+                            "expPromotionHolds": dict(valid_holds),
+                        },
+                    ),
+                ),
+                (
+                    "prod-s-wrong-typ",
+                    "requires spec.typ: prod",
+                    lambda c: c["spec"].update(
+                        typ="exp", datenklasse="synthetisch", lebensdauer="dauerhaft",
+                        shopProvenance={"bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100},
+                    ),
+                ),
+                (
+                    "prod-s-finite-lebensdauer",
+                    "requires spec.lebensdauer: dauerhaft",
+                    lambda c: c["spec"].update(
+                        typ="prod", datenklasse="betrieblich", lebensdauer="2027-06-01",
+                        shopProvenance={"bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100},
+                    ),
+                ),
+                (
+                    "prod-s-seat-101",
+                    "must be an integer in 1..100",
+                    lambda c: c["spec"].update(
+                        typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                        shopProvenance={"bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 101},
+                    ),
+                ),
+                (
+                    "prod-s-seat-float",
+                    "must be an integer in 1..100",
+                    lambda c: c["spec"].update(
+                        typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                        shopProvenance={"bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 50.5},
+                    ),
+                ),
+                (
+                    "prod-m-seat-501",
+                    "must be an integer in 1..500",
+                    lambda c: c["spec"].update(
+                        typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                        shopProvenance={"bookingId": "db-000301", "sku": "dk-nexus-tenant-prod-m", "seatLimit": 501},
+                    ),
+                ),
+                (
+                    "prod-s-c11-sim-mode",
+                    "forbids spec.core.simMode=true (C11",
+                    lambda c: (
+                        c["spec"].update(
+                            typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                            shopProvenance={"bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100},
+                        ),
+                        c["spec"]["core"].update(simMode=True),
+                    ),
+                ),
+                (
+                    "holds-missing-role",
+                    "missing required role",
+                    lambda c: c["spec"].update(
+                        typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                        shopProvenance={
+                            "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                            "expPromotionHolds": {k: v for k, v in valid_holds.items() if k != "geschaeftsleitung"},
+                        },
+                    ),
+                ),
+                (
+                    "holds-betriebsrat-deadline",
+                    "must not contain deadline/timeout/auto",
+                    lambda c: c["spec"].update(
+                        typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                        shopProvenance={
+                            "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                            "expPromotionHolds": {**valid_holds, "betriebsrat": "auto-elapsed"},
+                        },
+                    ),
+                ),
+                (
+                    "holds-whitespace",
+                    "must be a non-empty single-line trimmed string",
+                    lambda c: c["spec"].update(
+                        typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                        shopProvenance={
+                            "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                            "expPromotionHolds": {**valid_holds, "datenschutzbeauftragte": "dsb-1 "},
+                        },
+                    ),
+                ),
+                (
+                    "bad-booking-id",
+                    "must match ^db-[0-9]{6}$",
+                    lambda c: c["spec"].update(
+                        typ="exp", datenklasse="synthetisch", lebensdauer="2027-06-01",
+                        shopProvenance={"bookingId": "bad-001", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                    ),
+                ),
+                (
+                    "unknown-key",
+                    "unsupported key",
+                    lambda c: c["spec"].update(
+                        typ="exp", datenklasse="synthetisch", lebensdauer="2027-06-01",
+                        shopProvenance={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50, "extra": 1},
+                    ),
+                ),
+            ]
+            for neg_label, want_tpl_err, mut in neg_matrix:
+                with self.subTest(helm_neg=neg_label):
+                    bad = copy.deepcopy(base_core)
+                    mut(bad)
+                    bf = tmp_path / f"sp-neg-{neg_label}.yaml"
+                    bf.write_text(yaml.safe_dump(bad), encoding="utf-8")
+                    s_proc = subprocess.run(
+                        [helm_bin(), "template", "t", "--namespace", "argocd",
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(s_proc.returncode, 0, f"expected JSON Schema refusal for {neg_label}")
+                    t_proc = subprocess.run(
+                        [helm_bin(), "template", "t", "--namespace", "argocd", "--skip-schema-validation",
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bf)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(t_proc.returncode, 0, f"expected template refusal for {neg_label}")
+                    self.assertIn(want_tpl_err, t_proc.stdout + t_proc.stderr, neg_label)
+
+            # Impossible calendar date (2026-02-31) refused by templates/host.yaml dateInZone/toDate check.
+            bad_cal = copy.deepcopy(base_core)
+            bad_cal["spec"].update(
+                typ="exp", datenklasse="synthetisch", lebensdauer="2026-02-31",
+                shopProvenance={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+            )
+            bad_cal_file = tmp_path / "sp-neg-impossible-date.yaml"
+            bad_cal_file.write_text(yaml.safe_dump(bad_cal), encoding="utf-8")
+            cal_proc = subprocess.run(
+                [helm_bin(), "template", "t", "--namespace", "argocd",
+                 str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(bad_cal_file)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(cal_proc.returncode, 0)
+            self.assertIn("not a valid calendar date", cal_proc.stdout + cal_proc.stderr)
+
+            # 3) Real OpenTofu evaluation of infra/cell-addons/host.tf local.shop_provenance_valid!
+            host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
+            self.assertIn("condition     = local.shop_provenance_valid", host_tf)
+            sp_only_m = re.search(
+                r"(^  has_shop_provenance\s*=.*?^  \))",
+                host_tf,
+                re.M | re.S,
+            )
+            self.assertIsNotNone(sp_only_m, "failed to extract shop_provenance_valid locals from host.tf")
+            tofu_bin = shutil.which("tofu")
+            if not tofu_bin:
+                tc_dir = subprocess.check_output(
+                    [sys.executable, str(ROOT / "tools/toolchain/fetch.py"), "--dir"],
+                    text=True,
+                ).strip()
+                tofu_bin = str(pathlib.Path(tc_dir) / "bin" / "tofu")
+            hcl_dir = tmp_path / "hcl-shop-prov"
+            hcl_dir.mkdir()
+            (hcl_dir / "main.tf").write_text(
+                'variable "spec_yaml" { type = string }\n'
+                "locals {\n"
+                "  spec            = yamldecode(var.spec_yaml)\n"
+                '  standalone      = !contains(try(keys(local.spec), []), "wiederaufbauVon")\n'
+                '  spec_is_synthetic = try(local.spec.datenklasse == "synthetisch" && local.spec.datenklasse == tostring(local.spec.datenklasse), false)\n'
+                f"{sp_only_m.group(1)}\n"
+                "}\n"
+                'output "valid" { value = local.shop_provenance_valid }\n',
+                encoding="utf-8",
+            )
+            tf_env = {**os.environ, "TF_IN_AUTOMATION": "1", "TF_CLI_ARGS": ""}
+            tf_env.pop("TF_WORKSPACE", None)
+            tf_env.pop("TF_DATA_DIR", None)
+            subprocess.run([tofu_bin, "init", "-input=false", "-no-color"], cwd=hcl_dir, env=tf_env, check=True, capture_output=True)
+
+            tf_cases = [
+                ("omitted", {"typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft"}, True),
+                (
+                    "valid-exp",
+                    {
+                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": "2027-06-01",
+                        "shopProvenance": {"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 180},
+                    },
+                    True,
+                ),
+                (
+                    "valid-prod-s-holds",
+                    {
+                        "typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft",
+                        "core": {"simMode": False},
+                        "shopProvenance": {
+                            "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                            "expPromotionHolds": dict(valid_holds),
+                        },
+                    },
+                    True,
+                ),
+                (
+                    "valid-prod-m",
+                    {
+                        "typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft",
+                        "shopProvenance": {"bookingId": "db-000301", "sku": "dk-nexus-tenant-prod-m", "seatLimit": 500},
+                    },
+                    True,
+                ),
+                (
+                    "neg-disposable",
+                    {
+                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": "2027-06-01",
+                        "wiederaufbauVon": "suedwind",
+                        "shopProvenance": {"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                    },
+                    False,
+                ),
+                (
+                    "neg-null",
+                    {"typ": "exp", "datenklasse": "synthetisch", "lebensdauer": "2027-06-01", "shopProvenance": None},
+                    False,
+                ),
+                (
+                    "neg-exp-impossible-date",
+                    {
+                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": "2026-02-31",
+                        "shopProvenance": {"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                    },
+                    False,
+                ),
+                (
+                    "neg-exp-holds",
+                    {
+                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": "2027-06-01",
+                        "shopProvenance": {
+                            "bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50,
+                            "expPromotionHolds": dict(valid_holds),
+                        },
+                    },
+                    False,
+                ),
+                (
+                    "neg-prod-s-seat-101",
+                    {
+                        "typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft",
+                        "shopProvenance": {"bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 101},
+                    },
+                    False,
+                ),
+                (
+                    "neg-prod-s-float-seat",
+                    {
+                        "typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft",
+                        "shopProvenance": {"bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 50.5},
+                    },
+                    False,
+                ),
+                (
+                    "neg-prod-c11-sim-mode",
+                    {
+                        "typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft",
+                        "core": {"simMode": True},
+                        "shopProvenance": {"bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100},
+                    },
+                    False,
+                ),
+                (
+                    "neg-betriebsrat-timeout",
+                    {
+                        "typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft",
+                        "shopProvenance": {
+                            "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                            "expPromotionHolds": {**valid_holds, "betriebsrat": "timeout-auto"},
+                        },
+                    },
+                    False,
+                ),
+            ]
+            for tf_label, tf_spec, want_valid in tf_cases:
+                with self.subTest(tofu_case=tf_label):
+                    tf_vars = hcl_dir / f"{tf_label}.tfvars.json"
+                    tf_state = hcl_dir / f"{tf_label}.tfstate"
+                    tf_vars.write_text(json.dumps({"spec_yaml": yaml.safe_dump(tf_spec)}), encoding="utf-8")
+                    subprocess.run(
+                        [tofu_bin, "apply", "-auto-approve", "-input=false", "-no-color",
+                         f"-state={tf_state}", f"-var-file={tf_vars}"],
+                        cwd=hcl_dir, env=tf_env, check=True, capture_output=True, text=True,
+                    )
+                    out = subprocess.run(
+                        [tofu_bin, "output", "-json", f"-state={tf_state}", "valid"],
+                        cwd=hcl_dir, env=tf_env, check=True, capture_output=True, text=True,
+                    )
+                    self.assertEqual(json.loads(out.stdout), want_valid, f"host.tf shop_provenance_valid mismatch for {tf_label}")
+
 
 if __name__ == "__main__":
     unittest.main()

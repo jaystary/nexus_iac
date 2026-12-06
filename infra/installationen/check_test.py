@@ -5207,5 +5207,314 @@ class EndWhileAsleep(unittest.TestCase):
             self.end("schlaf")
 
 
+class ShopProvenanceAndExpTtl(unittest.TestCase):
+    """Issue #201: opt-in spec.shopProvenance fail-closed couplings and 6-month EXP_ENDE_TAGE rollout window."""
+
+    VALID_HOLDS = {
+        "betriebsrat": "br-beschluss-2026-42",
+        "ciso-sicherheit": "ciso-freigabe-2026-19",
+        "datenschutzbeauftragte": "dsb-pruefung-2026-08",
+        "geschaeftsleitung": "gl-beschluss-2026-03",
+    }
+
+    def test_ausrollbar_exp_six_month_window_and_bau_default(self):
+        import datetime
+
+        self.assertEqual(check.ENDE_TAGE, 14)
+        self.assertEqual(check.EXP_ENDE_TAGE, 186)
+        today = datetime.date(2026, 7, 1)
+        self.assertIsNone(check.ausrollbar(None, today))
+        self.assertIsNone(check.ausrollbar(None, today, typ="exp"))
+
+        # Past dates are always refused.
+        for typ in (None, "bau", "exp", "prod"):
+            self.assertIn("lies in the past", check.ausrollbar(today - datetime.timedelta(days=1), today, typ=typ))
+
+        # 14 days passes everywhere; 15 days passes only for exp.
+        d14 = today + datetime.timedelta(days=14)
+        d15 = today + datetime.timedelta(days=15)
+        for typ in (None, "bau", "exp", "prod"):
+            self.assertIsNone(check.ausrollbar(d14, today, typ=typ))
+        for typ in (None, "bau", "prod"):
+            self.assertIn("more than 14 days", check.ausrollbar(d15, today, typ=typ))
+        self.assertIsNone(check.ausrollbar(d15, today, typ="exp"))
+
+        # 6 calendar months (184 days from 2026-07-01 -> 2027-01-01) and 186-day margin pass for exp; 187 fails.
+        self.assertIsNone(check.ausrollbar(datetime.date(2027, 1, 1), today, typ="exp"))
+        self.assertIsNone(check.ausrollbar(today + datetime.timedelta(days=186), today, typ="exp"))
+        self.assertIn("more than 186 days", check.ausrollbar(today + datetime.timedelta(days=187), today, typ="exp"))
+
+        # Unknown typ fails closed.
+        self.assertIn("is unknown", check.ausrollbar(d14, today, typ="staging"))
+
+    def test_shop_provenance_positive_and_negative_matrix(self):
+        self.assertEqual(check.schema_findings(SCHEMA), [])
+
+        def make_sp(spec, *, typ="exp", datenklasse="synthetisch", lebensdauer="2027-06-01",
+                    sp=None, with_core=False, sim_mode=None, disposable=False):
+            spec["typ"] = typ
+            spec["datenklasse"] = datenklasse
+            spec["lebensdauer"] = lebensdauer
+            if typ == "prod":
+                spec["datenbank"]["multiAz"] = True
+            if with_core:
+                spec["core"] = sample_core()
+                if sim_mode is not None:
+                    spec["core"]["simMode"] = sim_mode
+            if disposable:
+                spec["wiederaufbauVon"] = "suedwind"
+                spec.pop("namen", None)
+                spec.pop("registry", None)
+                spec.pop("trustDomain", None)
+                spec.pop("core", None)
+            if sp is not None:
+                spec["shopProvenance"] = sp
+
+        # Positive cases: exp (with/without core simMode: true), prod-s (<=100, with/without 4-party holds), prod-m (<=500).
+        self.assertEqual(findings(lambda s: make_sp(
+            s, typ="exp", datenklasse="synthetisch", lebensdauer="2027-06-01",
+            sp={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+        )), [])
+        self.assertEqual(findings(lambda s: make_sp(
+            s, typ="exp", datenklasse="synthetisch", lebensdauer="2027-06-01", with_core=True, sim_mode=True,
+            sp={"bookingId": "db-000102", "sku": "dk-nexus-tenant-exp", "seatLimit": 180},
+        )), [])
+        self.assertEqual(findings(lambda s: make_sp(
+            s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+            sp={"bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100},
+        )), [])
+        self.assertEqual(findings(lambda s: make_sp(
+            s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft", with_core=True, sim_mode=False,
+            sp={
+                "bookingId": "db-000202", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                "expPromotionHolds": dict(self.VALID_HOLDS),
+            },
+        )), [])
+        self.assertEqual(findings(lambda s: make_sp(
+            s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft", with_core=True, sim_mode=False,
+            sp={
+                "bookingId": "db-000301", "sku": "dk-nexus-tenant-prod-m", "seatLimit": 500,
+                "expPromotionHolds": dict(self.VALID_HOLDS),
+            },
+        )), [])
+
+        # Negative matrix: every rule enforced by BOTH JSON Schema and check.py.
+        neg_cases = [
+            (
+                "disposable-rebuild",
+                lambda s: make_sp(
+                    s, typ="exp", datenklasse="synthetisch", lebensdauer="2027-06-01", disposable=True,
+                    sp={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                ),
+                "'allOf' failed",
+                "has no spec.shopProvenance",
+            ),
+            (
+                "exp-wrong-typ-bau",
+                lambda s: make_sp(
+                    s, typ="bau", datenklasse="synthetisch", lebensdauer="2027-06-01",
+                    sp={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                ),
+                "'allOf' failed",
+                "requires spec.typ: 'exp'",
+            ),
+            (
+                "exp-wrong-datenklasse",
+                lambda s: make_sp(
+                    s, typ="exp", datenklasse="betrieblich", lebensdauer="2027-06-01",
+                    sp={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                ),
+                "'allOf' failed",
+                "requires spec.datenklasse: 'synthetisch'",
+            ),
+            (
+                "exp-dauerhaft",
+                lambda s: make_sp(
+                    s, typ="exp", datenklasse="synthetisch", lebensdauer="dauerhaft",
+                    sp={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                ),
+                "'allOf' failed",
+                "requires a finite calendar date in spec.lebensdauer",
+            ),
+            (
+                "exp-with-promotion-holds",
+                lambda s: make_sp(
+                    s, typ="exp", datenklasse="synthetisch", lebensdauer="2027-06-01",
+                    sp={
+                        "bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50,
+                        "expPromotionHolds": dict(self.VALID_HOLDS),
+                    },
+                ),
+                "'allOf' failed",
+                "expPromotionHolds is forbidden for sku 'dk-nexus-tenant-exp'",
+            ),
+            (
+                "prod-s-wrong-typ",
+                lambda s: make_sp(
+                    s, typ="exp", datenklasse="synthetisch", lebensdauer="dauerhaft",
+                    sp={"bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100},
+                ),
+                "'allOf' failed",
+                "requires spec.typ: 'prod'",
+            ),
+            (
+                "prod-s-finite-lebensdauer",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="2027-06-01",
+                    sp={"bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100},
+                ),
+                "'allOf' failed",
+                "requires spec.lebensdauer: 'dauerhaft'",
+            ),
+            (
+                "prod-s-seat-limit-101",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={"bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 101},
+                ),
+                "'allOf' failed",
+                "must be an integer in 1..100",
+            ),
+            (
+                "prod-m-seat-limit-501",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={"bookingId": "db-000301", "sku": "dk-nexus-tenant-prod-m", "seatLimit": 501},
+                ),
+                "maximum: got 501, want 500",
+                "must be an integer in 1..500",
+            ),
+            (
+                "prod-s-c11-sim-mode-true",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft", with_core=True, sim_mode=True,
+                    sp={"bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100},
+                ),
+                "'allOf' failed",
+                "forbids spec.core.simMode=True (C11",
+            ),
+            (
+                "prod-m-c11-sim-mode-true",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft", with_core=True, sim_mode=True,
+                    sp={"bookingId": "db-000301", "sku": "dk-nexus-tenant-prod-m", "seatLimit": 500},
+                ),
+                "'allOf' failed",
+                "forbids spec.core.simMode=True (C11",
+            ),
+            (
+                "holds-missing-betriebsrat",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {k: v for k, v in self.VALID_HOLDS.items() if k != "betriebsrat"},
+                    },
+                ),
+                "missing property 'betriebsrat'",
+                "expPromotionHolds.betriebsrat must be a non-empty",
+            ),
+            (
+                "holds-extra-role",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "extra": "ref-1"},
+                    },
+                ),
+                "additional properties 'extra' not allowed",
+                "unsupported key 'extra'",
+            ),
+            (
+                "holds-leading-whitespace",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "ciso-sicherheit": " ciso-1"},
+                    },
+                ),
+                "does not match pattern",
+                "expPromotionHolds.ciso-sicherheit must be a non-empty",
+            ),
+            (
+                "holds-betriebsrat-deadline",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "betriebsrat": "DEADLINE-elapsed"},
+                    },
+                ),
+                "'not' failed",
+                "must not contain deadline/timeout/auto",
+            ),
+            (
+                "holds-betriebsrat-timeout",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "betriebsrat": "br-Timeout-99"},
+                    },
+                ),
+                "'not' failed",
+                "must not contain deadline/timeout/auto",
+            ),
+            (
+                "holds-betriebsrat-auto",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "betriebsrat": "AutoApprove-2026"},
+                    },
+                ),
+                "'not' failed",
+                "must not contain deadline/timeout/auto",
+            ),
+            (
+                "bad-booking-id",
+                lambda s: make_sp(
+                    s, typ="exp", datenklasse="synthetisch", lebensdauer="2027-06-01",
+                    sp={"bookingId": "db-123", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                ),
+                "does not match pattern",
+                "bookingId ('db-123') must match",
+            ),
+            (
+                "unknown-sku",
+                lambda s: make_sp(
+                    s, typ="exp", datenklasse="synthetisch", lebensdauer="2027-06-01",
+                    sp={"bookingId": "db-000101", "sku": "dk-nexus-tenant-xl", "seatLimit": 50},
+                ),
+                "value must be one of",
+                "sku ('dk-nexus-tenant-xl') must be one of",
+            ),
+            (
+                "unknown-sp-key",
+                lambda s: make_sp(
+                    s, typ="exp", datenklasse="synthetisch", lebensdauer="2027-06-01",
+                    sp={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50, "extra": 1},
+                ),
+                "additional properties 'extra' not allowed",
+                "unsupported key 'extra'",
+            ),
+        ]
+        for label, mut, want_schema, want_check in neg_cases:
+            with self.subTest(neg=label):
+                fs = findings(mut)
+                self.assertTrue(any(want_schema in f for f in fs), f"{label}: missing schema finding {want_schema!r} in {fs}")
+                self.assertTrue(any(want_check in f for f in fs), f"{label}: missing check finding {want_check!r} in {fs}")
+
+        # Impossible calendar date (passes regex, refused by check.py datum()!).
+        fs_bad_date = findings(lambda s: make_sp(
+            s, typ="exp", datenklasse="synthetisch", lebensdauer="2026-02-31",
+            sp={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+        ))
+        self.assertTrue(any("requires a finite calendar date in spec.lebensdauer" in f for f in fs_bad_date), fs_bad_date)
+
+
 if __name__ == "__main__":
     unittest.main()

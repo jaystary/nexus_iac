@@ -1722,6 +1722,99 @@
             }
           }
         },
+        "shopProvenance": {
+          "description": "Optional managed-tenant booking provenance metadata emitted by the tenant control-plane adapter (Issue #201). Enforces SKU-to-typ, finite 6-month exp lifecycle, C11 prod simMode prohibition, seat ceiling, and 4-party exp-to-prod promotion hold invariants fail-closed across installation.schema.json, infra/installationen/check.py, host chart values.schema.json, templates/host.yaml, and infra/cell-addons/host.tf. Renders zero Kubernetes objects and zero drift.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["bookingId", "sku", "seatLimit"],
+          "x-optional": true,
+          "x-wirkung": {
+            "kosten": "none; declarative provenance and admission guardrail only",
+            "riskClass": 2,
+            "aenderbar": "mit-neuaufbau"
+          },
+          "properties": {
+            "bookingId": {
+              "description": "Canonical non-personal service booking identifier (db-NNNNNN).",
+              "type": "string",
+              "pattern": "^db-[0-9]{6}$",
+              "maxLength": 9,
+              "x-wirkung": {
+                "kosten": "none",
+                "riskClass": 2,
+                "aenderbar": "nie"
+              }
+            },
+            "sku": {
+              "description": "Managed-tenant catalog SKU binding installation lifecycle and C11 constraints (dk-nexus-tenant-exp requires spec.typ: exp, datenklasse: synthetisch, and finite lebensdauer; dk-nexus-tenant-prod-s and dk-nexus-tenant-prod-m require spec.typ: prod, lebensdauer: dauerhaft, and simMode absent or false).",
+              "type": "string",
+              "enum": ["dk-nexus-tenant-exp", "dk-nexus-tenant-prod-s", "dk-nexus-tenant-prod-m"],
+              "x-wirkung": {
+                "kosten": "none by itself; records the contracted tenant SKU tier",
+                "riskClass": 2,
+                "aenderbar": "mit-neuaufbau"
+              }
+            },
+            "seatLimit": {
+              "description": "Contracted upper bound on active seats for this managed tenant (1..500; dk-nexus-tenant-prod-s capped at 100).",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "x-wirkung": {
+                "kosten": "none by itself; declarative tenant seat ceiling",
+                "riskClass": 2,
+                "aenderbar": "jederzeit"
+              }
+            },
+            "expPromotionHolds": {
+              "description": "Optional 4-party approval references recorded when graduating an exp sandbox tenant into a prod SKU (forbidden on dk-nexus-tenant-exp; requires all four oversight roles and forbids synthetic deadline/timeout/auto tokens on betriebsrat).",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["betriebsrat", "ciso-sicherheit", "datenschutzbeauftragte", "geschaeftsleitung"],
+              "x-optional": true,
+              "x-wirkung": {
+                "kosten": "none; records 4-party exp-to-prod promotion oversight evidence",
+                "riskClass": 3,
+                "aenderbar": "nie"
+              },
+              "properties": {
+                "betriebsrat": {
+                  "description": "Explicit works-council approval reference (must not contain deadline, timeout, or auto deemed-consent markers).",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "^\\S(?:[^\\r\\n]*\\S)?$",
+                  "not": {"pattern": "([Dd][Ee][Aa][Dd][Ll][Ii][Nn][Ee]|[Tt][Ii][Mm][Ee][Oo][Uu][Tt]|[Aa][Uu][Tt][Oo])"},
+                  "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "nie"}
+                },
+                "ciso-sicherheit": {
+                  "description": "Explicit information-security approval reference.",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "^\\S(?:[^\\r\\n]*\\S)?$",
+                  "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "nie"}
+                },
+                "datenschutzbeauftragte": {
+                  "description": "Explicit data-protection officer approval reference.",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "^\\S(?:[^\\r\\n]*\\S)?$",
+                  "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "nie"}
+                },
+                "geschaeftsleitung": {
+                  "description": "Explicit executive-management approval reference.",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "^\\S(?:[^\\r\\n]*\\S)?$",
+                  "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "nie"}
+                }
+              }
+            }
+          }
+        },
         "core": {
           "description": "Optional core gateway, kernel, and W1 binding-adapter settings (docs/SPEC.md 4.11, 6.11, Issues #13, #45, #46, #49). Absent: standalone workspace installation with zero core objects rendered and no core block in installation.yaml.",
           "type": "object",
@@ -3870,6 +3963,84 @@
               },
               "core": {
                 "not": {"required": ["generation"]}
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["shopProvenance"]
+          },
+          "then": {
+            "not": {"required": ["wiederaufbauVon"]}
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "shopProvenance": {
+                "properties": {"sku": {"const": "dk-nexus-tenant-exp"}},
+                "required": ["sku"]
+              }
+            },
+            "required": ["shopProvenance"]
+          },
+          "then": {
+            "required": ["typ", "datenklasse", "lebensdauer"],
+            "properties": {
+              "typ": {"const": "exp"},
+              "datenklasse": {"const": "synthetisch"},
+              "lebensdauer": {"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+              "shopProvenance": {
+                "not": {"required": ["expPromotionHolds"]}
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "shopProvenance": {
+                "properties": {"sku": {"const": "dk-nexus-tenant-prod-s"}},
+                "required": ["sku"]
+              }
+            },
+            "required": ["shopProvenance"]
+          },
+          "then": {
+            "required": ["typ", "lebensdauer"],
+            "properties": {
+              "typ": {"const": "prod"},
+              "lebensdauer": {"const": "dauerhaft"},
+              "shopProvenance": {
+                "properties": {"seatLimit": {"maximum": 100}}
+              },
+              "core": {
+                "properties": {"simMode": {"const": false}}
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "shopProvenance": {
+                "properties": {"sku": {"const": "dk-nexus-tenant-prod-m"}},
+                "required": ["sku"]
+              }
+            },
+            "required": ["shopProvenance"]
+          },
+          "then": {
+            "required": ["typ", "lebensdauer"],
+            "properties": {
+              "typ": {"const": "prod"},
+              "lebensdauer": {"const": "dauerhaft"},
+              "shopProvenance": {
+                "properties": {"seatLimit": {"maximum": 500}}
+              },
+              "core": {
+                "properties": {"simMode": {"const": false}}
               }
             }
           }

@@ -38,8 +38,25 @@ KERNEL_CHART = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "Char
 KERNEL_SCHEMA = HERE.parent / "host" / "chart" / "ci" / "kernel-contract" / "values.schema.json"
 ZENTRALE_VALUES = HERE.parent / "zentrale" / "values.yaml"
 AENDERBAR = ("jederzeit", "mit-neuaufbau", "nie")
-# shortcut: a throw-away Cell is rolled out at most 14 days before its end (Vorschlag), until the owner sets the longest proof run.
+# shortcut: a throw-away bau Cell is rolled out at most 14 days before its end (Vorschlag), until the owner sets the longest proof run.
 ENDE_TAGE = 14
+# Experimentierlabor (spec.typ: exp) sandboxes carry a 6-calendar-month TTL (up to 184 days, +2 days margin; Issue #201).
+EXP_ENDE_TAGE = 186
+SHOP_PROVENANCE_BOOKING_ID_RE = re.compile(r"\Adb-[0-9]{6}\Z")
+SHOP_PROVENANCE_SKU_SEAT_LIMITS = {
+    "dk-nexus-tenant-exp": 500,
+    "dk-nexus-tenant-prod-s": 100,
+    "dk-nexus-tenant-prod-m": 500,
+}
+SHOP_PROVENANCE_KEYS = frozenset({"bookingId", "sku", "seatLimit", "expPromotionHolds"})
+SHOP_PROVENANCE_HOLD_ROLES = (
+    "betriebsrat",
+    "ciso-sicherheit",
+    "datenschutzbeauftragte",
+    "geschaeftsleitung",
+)
+SHOP_PROVENANCE_HOLD_REF_RE = re.compile(r"\A\S(?:[^\r\n]*\S)?\Z")
+SHOP_PROVENANCE_BETRIEBSRAT_FORBIDDEN_RE = re.compile(r"(deadline|timeout|auto)", re.IGNORECASE)
 # shortcut: the identity host is Keycloak's own Service name, since no CoreDNS rewrite to another name is built (SPEC 4.2);
 # replace when infra/cell writes that rewrite.
 IDENTITY_HOST = "keycloak.zentrale.svc.cluster.local"
@@ -431,14 +448,17 @@ def heute():
     return datetime.datetime.now(datetime.timezone.utc).date()
 
 
-def ausrollbar(date, today):
-    """Why a Cell with this end date is not rolled out today, or None: not after its end, not more than ENDE_TAGE days before."""
+def ausrollbar(date, today, typ=None):
+    """Why a Cell with this end date is not rolled out today, or None: not after its end, not more than ENDE_TAGE days before (or EXP_ENDE_TAGE for spec.typ == 'exp')."""
     if date is None:
         return None
     if date < today:
         return f"lebensdauer {date} lies in the past; a Cell with an end is rolled out only before it"
-    if (date - today).days > ENDE_TAGE:
-        return f"lebensdauer {date} lies more than {ENDE_TAGE} days after today (Vorschlag); set an end within them"
+    if typ is not None and typ not in ("bau", "exp", "prod"):
+        return f"spec.typ {typ!r} is unknown; cannot determine rollout window"
+    limit = EXP_ENDE_TAGE if typ == "exp" else ENDE_TAGE
+    if (date - today).days > limit:
+        return f"lebensdauer {date} lies more than {limit} days after today (Vorschlag); set an end within them"
     return None
 
 
@@ -1056,6 +1076,8 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) has no spec.core")
     if disposable and "nonprod" in spec:
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) has no spec.nonprod")
+    if disposable and "shopProvenance" in spec:
+        out.append(f"{name}: a disposable Cell (wiederaufbauVon) has no spec.shopProvenance")
     if disposable and spec.get("betrieb") not in (None, "wach"):
         out.append(f"{name}: a disposable Cell (wiederaufbauVon) stays wach, as infra/cell/identity.tf requires")
     if disposable and ("namen" in spec or "registry" in spec):
@@ -1425,6 +1447,86 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                         out.append(
                             f"{name}: spec.nonprod.allowCellReset: true requires spec.datenklasse: 'synthetisch' (got {datenklasse!r})"
                         )
+    if "shopProvenance" in spec:
+        sp = spec.get("shopProvenance")
+        if not isinstance(sp, dict):
+            out.append(f"{name}: spec.shopProvenance must be a mapping")
+        else:
+            for sp_key in sp:
+                if sp_key not in SHOP_PROVENANCE_KEYS:
+                    out.append(f"{name}: spec.shopProvenance contains unsupported key {sp_key!r}")
+            booking_id = sp.get("bookingId")
+            if not isinstance(booking_id, str) or not SHOP_PROVENANCE_BOOKING_ID_RE.fullmatch(booking_id):
+                out.append(f"{name}: spec.shopProvenance.bookingId ({booking_id!r}) must match ^db-[0-9]{{6}}$")
+            sku = sp.get("sku")
+            if not isinstance(sku, str) or sku not in SHOP_PROVENANCE_SKU_SEAT_LIMITS:
+                out.append(
+                    f"{name}: spec.shopProvenance.sku ({sku!r}) must be one of {sorted(SHOP_PROVENANCE_SKU_SEAT_LIMITS)}"
+                )
+            seat_limit = sp.get("seatLimit")
+            max_seats = SHOP_PROVENANCE_SKU_SEAT_LIMITS.get(sku, 500) if isinstance(sku, str) else 500
+            if not isinstance(seat_limit, int) or isinstance(seat_limit, bool) or seat_limit < 1 or seat_limit > max_seats:
+                out.append(
+                    f"{name}: spec.shopProvenance.seatLimit ({seat_limit!r}) must be an integer in 1..{max_seats}"
+                )
+            lebensdauer_val = spec.get("lebensdauer")
+            if sku == "dk-nexus-tenant-exp":
+                if inst_typ != "exp":
+                    out.append(f"{name}: spec.shopProvenance.sku 'dk-nexus-tenant-exp' requires spec.typ: 'exp' (got {inst_typ!r})")
+                if datenklasse != "synthetisch":
+                    out.append(
+                        f"{name}: spec.shopProvenance.sku 'dk-nexus-tenant-exp' requires spec.datenklasse: 'synthetisch' (got {datenklasse!r})"
+                    )
+                try:
+                    exp_end = datum(lebensdauer_val)
+                except ValueError:
+                    exp_end = None
+                if exp_end is None:
+                    out.append(
+                        f"{name}: spec.shopProvenance.sku 'dk-nexus-tenant-exp' requires a finite calendar date in spec.lebensdauer (got {lebensdauer_val!r})"
+                    )
+                if "expPromotionHolds" in sp:
+                    out.append(
+                        f"{name}: spec.shopProvenance.expPromotionHolds is forbidden for sku 'dk-nexus-tenant-exp'"
+                    )
+            elif sku in ("dk-nexus-tenant-prod-s", "dk-nexus-tenant-prod-m"):
+                if inst_typ != "prod":
+                    out.append(f"{name}: spec.shopProvenance.sku {sku!r} requires spec.typ: 'prod' (got {inst_typ!r})")
+                if lebensdauer_val != "dauerhaft":
+                    out.append(
+                        f"{name}: spec.shopProvenance.sku {sku!r} requires spec.lebensdauer: 'dauerhaft' (got {lebensdauer_val!r})"
+                    )
+                sp_core = spec.get("core")
+                if "core" in spec and sp_core is not None and not isinstance(sp_core, dict):
+                    out.append(f"{name}: spec.core must be a mapping when spec.shopProvenance is set")
+                elif isinstance(sp_core, dict) and "simMode" in sp_core:
+                    sp_sim = sp_core.get("simMode")
+                    if sp_sim is not False:
+                        out.append(
+                            f"{name}: spec.shopProvenance.sku {sku!r} forbids spec.core.simMode={sp_sim!r} (C11: must be absent or false)"
+                        )
+                if "expPromotionHolds" in sp:
+                    holds = sp.get("expPromotionHolds")
+                    if not isinstance(holds, dict):
+                        out.append(f"{name}: spec.shopProvenance.expPromotionHolds must be a mapping")
+                    else:
+                        for h_key in holds:
+                            if h_key not in SHOP_PROVENANCE_HOLD_ROLES:
+                                out.append(f"{name}: spec.shopProvenance.expPromotionHolds contains unsupported key {h_key!r}")
+                        for role in SHOP_PROVENANCE_HOLD_ROLES:
+                            ref = holds.get(role)
+                            if (
+                                not isinstance(ref, str)
+                                or not (1 <= len(ref) <= 256)
+                                or not SHOP_PROVENANCE_HOLD_REF_RE.fullmatch(ref)
+                            ):
+                                out.append(
+                                    f"{name}: spec.shopProvenance.expPromotionHolds.{role} must be a non-empty single-line trimmed string (<= 256 chars)"
+                                )
+                            elif role == "betriebsrat" and SHOP_PROVENANCE_BETRIEBSRAT_FORBIDDEN_RE.search(ref):
+                                out.append(
+                                    f"{name}: spec.shopProvenance.expPromotionHolds.betriebsrat ({ref!r}) must not contain deadline/timeout/auto deemed-consent markers"
+                                )
     core = spec.get("core")
     if isinstance(core, dict):
         k_aud = core.get("kernelAudience")
