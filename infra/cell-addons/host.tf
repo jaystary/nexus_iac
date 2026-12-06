@@ -691,6 +691,13 @@ locals {
     karpenterSubnetz           = local.cell_out.karpenter_subnet_id
     zentraleCa                 = local.forgejo_ca
   } : {}
+  enterprise_adapter_ns_objs = local.has_enterprise_db ? coalesce(try(data.kubernetes_resources.enterprise_adapter_ns[0].objects, []), []) : []
+  enterprise_adapter_ns_ready = !local.has_enterprise_db || (
+    length(local.enterprise_adapter_ns_objs) == 1 &&
+    try(local.spec.workspaces.labelPrefix != null && local.enterprise_adapter_ns_objs[0].metadata.labels["${local.spec.workspaces.labelPrefix}/adapter-kind"] == "schema-pg-rds", false) &&
+    try(local.enterprise_adapter_ns_objs[0].metadata.deletionTimestamp, null) == null &&
+    try(local.enterprise_adapter_ns_objs[0].status.phase, "Active") == "Active"
+  )
   enterprise_schema_data  = local.enterprise_rds_ready ? try(data.kubernetes_resources.enterprise_schema_cm[0].objects[0].data, {}) : {}
   enterprise_catalog_objs = local.enterprise_rds_ready && local.enterprise_catalog_cm != null ? try(data.kubernetes_resources.enterprise_catalog_cm[0].objects, []) : []
   enterprise_catalog_data = length(local.enterprise_catalog_objs) == 1 ? try(local.enterprise_catalog_objs[0].data, {}) : {}
@@ -1055,8 +1062,8 @@ resource "helm_release" "host" {
       error_message = "kind: schema-pg-rds requires spec.workspaces.installationReady: true because Namespace/adapter-<name> is owned solely by charts/adapter under Application/installation; defer kind: schema-pg-rds to Day-2 after Pass 2."
     }
     precondition {
-      condition     = !local.has_enterprise_db || length(coalesce(try(data.kubernetes_resources.enterprise_adapter_ns[0].objects, []), [])) == 1
-      error_message = "kind: schema-pg-rds requires live Namespace/adapter-<name> to exist before Application/host syncs Wave-0 ESO/CA objects (declare the adapter without kind: schema-pg-rds first, render and merge installation.yaml, wait for charts/adapter under Application/installation to create Namespace/adapter-<name>, then enable kind: schema-pg-rds)."
+      condition     = local.enterprise_adapter_ns_ready
+      error_message = "kind: schema-pg-rds requires active Namespace/adapter-<name> labeled <labelPrefix>/adapter-kind=schema-pg-rds to exist before Application/host syncs Wave-0 ESO/CA objects (declare kind: schema-pg-rds from birth so A9 adapter-kind immutability is never violated, render and merge installation.yaml via TG_FILTER=./infra/installation make ausrollen alongside adapters/<name>/{adapter.yaml,binding.json,keys.json}, wait for charts/adapter under Application/installation to create Namespace/adapter-<name>, then run full make ausrollen)."
     }
     precondition {
       condition     = !local.has_enterprise_db || local.layer_supports_schema_pg_rds

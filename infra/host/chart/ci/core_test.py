@@ -3061,7 +3061,9 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertIn('try(local.datenbank_out.enterprise_database.adapter_name == local.enterprise_rds_adapter.name, false)', host_tf)
             self.assertIn("!local.has_enterprise_db || local.installation_ready", host_tf)
             self.assertIn('data "kubernetes_resources" "enterprise_adapter_ns"', host_tf)
-            self.assertIn("!local.has_enterprise_db || length(coalesce(try(data.kubernetes_resources.enterprise_adapter_ns[0].objects, []), [])) == 1", host_tf)
+            self.assertIn("condition     = local.enterprise_adapter_ns_ready", host_tf)
+            self.assertIn('metadata.labels["${local.spec.workspaces.labelPrefix}/adapter-kind"] == "schema-pg-rds"', host_tf)
+            self.assertIn("TG_FILTER=./infra/installation make ausrollen", host_tf)
             self.assertIn("!local.has_enterprise_db || local.installation_ready", es_tf)
             zw_tf = (ROOT / "infra/zentrale/wurzel/main.tf").read_text(encoding="utf-8")
             self.assertIn("try(local.spec.workspaces.installationReady == true, false)", zw_tf)
@@ -4164,6 +4166,12 @@ class CoreHostChartTest(unittest.TestCase):
             re.M,
         )
         self.assertIsNotNone(es_inst_ready_m, "failed to extract installation_ready from external-secrets/main.tf")
+        ent_ns_ready_m = re.search(
+            r"(^\s*enterprise_adapter_ns_ready\s*=.*?^\s*\))",
+            host_tf,
+            re.M | re.S,
+        )
+        self.assertIsNotNone(ent_ns_ready_m, "failed to extract enterprise_adapter_ns_ready from host.tf")
         mcp_pin_m = re.search(
             r"(^\s*layer_contract_apps_pin_valid\s*=.*?^\s*layer_contract_supports_mcp\s*=[^\n]+)",
             host_tf,
@@ -4187,6 +4195,7 @@ class CoreHostChartTest(unittest.TestCase):
             hcl_dir = pathlib.Path(tmp)
             (hcl_dir / "main.tf").write_text(
                 'variable "spec_yaml" { type = string }\n'
+                'variable "ns_objs_json" { type = string }\n'
                 'variable "layer_pin_commit" { type = string }\n'
                 'variable "kernel_pin_file" { type = string }\n'
                 'variable "kernel_chart_file" { type = string }\n'
@@ -4211,6 +4220,8 @@ class CoreHostChartTest(unittest.TestCase):
                 "  has_enterprise_db        = length(local.enterprise_rds_adapters) > 0\n"
                 f"{inst_ready_m.group(1)}\n"
                 f"  es_installation_ready    = {es_inst_ready_m.group(1)}\n"
+                "  enterprise_adapter_ns_objs = jsondecode(var.ns_objs_json)\n"
+                f"{ent_ns_ready_m.group(1)}\n"
                 f"{ent_pin_m.group(1)}\n"
                 "}\n"
                 'output "res" {\n'
@@ -4222,6 +4233,7 @@ class CoreHostChartTest(unittest.TestCase):
                 "    ent_ac_ok      = local.enterprise_adapter_chart_pin_valid\n"
                 "    ent_day0_ok    = !local.has_enterprise_db || local.installation_ready\n"
                 "    es_day0_ok     = !local.has_enterprise_db || local.es_installation_ready\n"
+                "    ent_ns_ok      = local.enterprise_adapter_ns_ready\n"
                 "  }\n"
                 "}\n",
                 encoding="utf-8",
@@ -4248,97 +4260,145 @@ class CoreHostChartTest(unittest.TestCase):
 
             good_img = {"tag": f"{kernel_ver}-{kernel_pin_doc['commit'][:7]}", "digest": kernel_pin_doc["imageDigest"]}
             rds_adapter = [{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds"}]
+            lp = "ws.example.invalid"
+            good_rds_ns = [{"metadata": {"name": "adapter-enterprise-store", "labels": {f"{lp}/adapter-kind": "schema-pg-rds"}}, "status": {"phase": "Active"}}]
+            wrong_kind_ns = [{"metadata": {"name": "adapter-enterprise-store", "labels": {f"{lp}/adapter-kind": "schema-pg"}}, "status": {"phase": "Active"}}]
+            bare_ns = [{"metadata": {"name": "adapter-enterprise-store", "labels": {}}, "status": {"phase": "Active"}}]
+            terminating_ns = [{"metadata": {"name": "adapter-enterprise-store", "labels": {f"{lp}/adapter-kind": "schema-pg-rds"}, "deletionTimestamp": "2026-12-06T00:00:00Z"}, "status": {"phase": "Terminating"}}]
 
-            for label, (lc_pin, lc_apps), spec_obj, want in (
+            for label, (lc_pin, lc_apps), spec_obj, ns_objs, want in (
                 (
                     "all-valid-live",
                     live_lc,
-                    {"workspaces": {"installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True},
+                    {"workspaces": {"labelPrefix": lp, "installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    good_rds_ns,
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": True},
+                ),
+                (
+                    "rds-day2-missing-adapter-ns",
+                    live_lc,
+                    {"workspaces": {"labelPrefix": lp, "installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    [],
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": False},
+                ),
+                (
+                    "rds-day2-wrong-a9-adapter-kind-ns",
+                    live_lc,
+                    {"workspaces": {"labelPrefix": lp, "installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    wrong_kind_ns,
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": False},
+                ),
+                (
+                    "rds-day2-bare-adapter-ns",
+                    live_lc,
+                    {"workspaces": {"labelPrefix": lp, "installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    bare_ns,
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": False},
+                ),
+                (
+                    "rds-day2-terminating-adapter-ns",
+                    live_lc,
+                    {"workspaces": {"labelPrefix": lp, "installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    terminating_ns,
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": False},
                 ),
                 (
                     "rds-day0-installation-ready-false",
                     live_lc,
-                    {"workspaces": {"installationReady": False}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": False, "es_day0_ok": False},
+                    {"workspaces": {"labelPrefix": lp, "installationReady": False}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    good_rds_ns,
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": False, "es_day0_ok": False, "ent_ns_ok": True},
                 ),
                 (
                     "rds-day0-installation-ready-omitted",
                     live_lc,
                     {"core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": False, "es_day0_ok": False},
+                    good_rds_ns,
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": False, "es_day0_ok": False, "ent_ns_ok": False},
                 ),
                 (
                     "rds-day0-installation-ready-string-true",
                     live_lc,
-                    {"workspaces": {"installationReady": "true"}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": False, "es_day0_ok": False},
+                    {"workspaces": {"labelPrefix": lp, "installationReady": "true"}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    good_rds_ns,
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": False, "es_day0_ok": False, "ent_ns_ok": True},
                 ),
                 (
                     "stale-kernel-image-tag-and-digest",
                     live_lc,
                     {"core": {"kernelImage": {"tag": "0.2.3-e91d8e0", "digest": "sha256:bfd7a6f5920e0939100994f47041551b1e1b6c55a07a0c164628d8d01733b0a2"}}},
-                    {"kimg_tag_ok": False, "kimg_digest_ok": False, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True},
+                    [],
+                    {"kimg_tag_ok": False, "kimg_digest_ok": False, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": True},
                 ),
                 (
                     "rds-old-adapter-010-old-commit",
                     live_lc,
-                    {"workspaces": {"installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": "0.1.0-48b7ffc"}, "adapters": rds_adapter}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False, "ent_day0_ok": True, "es_day0_ok": True},
+                    {"workspaces": {"labelPrefix": lp, "installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": "0.1.0-48b7ffc"}, "adapters": rds_adapter}},
+                    good_rds_ns,
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": True},
                 ),
                 (
                     "rds-old-adapter-010-current-commit",
                     live_lc,
-                    {"workspaces": {"installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.1.0-{layer_pin7}"}, "adapters": rds_adapter}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False, "ent_day0_ok": True, "es_day0_ok": True},
+                    {"workspaces": {"labelPrefix": lp, "installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.1.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    good_rds_ns,
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": True},
                 ),
                 (
                     "rds-adapter-020-missing-commit-suffix",
                     live_lc,
-                    {"workspaces": {"installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": "0.2.0"}, "adapters": rds_adapter}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False, "ent_day0_ok": True, "es_day0_ok": True},
+                    {"workspaces": {"labelPrefix": lp, "installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": "0.2.0"}, "adapters": rds_adapter}},
+                    good_rds_ns,
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": True},
                 ),
                 (
                     "non-rds-adapter-010-allowed",
                     live_lc,
-                    {"workspaces": {"installationReady": False}, "core": {"kernelImage": good_img, "adapterChart": {"version": "0.1.0-48b7ffc"}, "adapters": [{"name": "plain", "port": 8443}]}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True},
+                    {"workspaces": {"labelPrefix": lp, "installationReady": False}, "core": {"kernelImage": good_img, "adapterChart": {"version": "0.1.0-48b7ffc"}, "adapters": [{"name": "plain", "port": 8443}]}},
+                    [],
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": True},
                 ),
                 (
                     "mcp-refused-on-pre-mcp-pin",
                     pre_mcp_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True},
+                    [],
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": True},
                 ),
                 (
                     "mcp-refused-on-tampered-pin-sha",
                     tampered_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": False, "mcp_allowed": False, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True},
+                    [],
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": False, "mcp_allowed": False, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": True},
                 ),
                 (
                     "mcp-refused-on-partial-markers",
                     partial_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True},
+                    [],
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": True},
                 ),
                 (
                     "mcp-admitted-on-live-b7dbe6fd",
                     live_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True},
+                    [],
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": True},
                 ),
                 (
                     "mcp-admitted-on-verified-full-markers",
                     full_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True},
+                    [],
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True, "es_day0_ok": True, "ent_ns_ok": True},
                 ),
             ):
                 tfvars = hcl_dir / f"{label}.tfvars.json"
                 tfvars.write_text(
                     json.dumps({
                         "spec_yaml": yaml.safe_dump(spec_obj),
+                        "ns_objs_json": json.dumps(ns_objs),
                         "layer_pin_commit": layer_pin_commit,
                         "kernel_pin_file": str(KERNEL_CONTRACT_DIR / "PIN.json"),
                         "kernel_chart_file": str(KERNEL_CONTRACT_DIR / "Chart.yaml.pinned"),
