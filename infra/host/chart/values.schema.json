@@ -454,6 +454,28 @@
             "allowCellReset": {"type": "boolean"}
           }
         },
+        "shopProvenance": {
+          "description": "Optional managed-tenant booking provenance metadata (Issue #201). Renders zero Kubernetes objects and enforces SKU-to-typ, C11 prod simMode, seat ceiling, and 4-party exp-to-prod promotion hold couplings fail-closed.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["bookingId", "sku", "seatLimit"],
+          "properties": {
+            "bookingId": {"type": "string", "pattern": "^db-[0-9]{6}$", "maxLength": 9},
+            "sku": {"type": "string", "enum": ["dk-nexus-tenant-exp", "dk-nexus-tenant-prod-s", "dk-nexus-tenant-prod-m"]},
+            "seatLimit": {"type": "integer", "minimum": 1, "maximum": 500},
+            "expPromotionHolds": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["betriebsrat", "ciso-sicherheit", "datenschutzbeauftragte", "geschaeftsleitung"],
+              "properties": {
+                "betriebsrat": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$", "not": {"pattern": "([Dd][Ee][Aa][Dd][Ll][Ii][Nn][Ee]|[Tt][Ii][Mm][Ee][Oo][Uu][Tt]|[Dd][Ee][Ee][Mm][Ee][Dd]|[Ii][Mm][Pp][Ll][Ii][Ee][Dd]|[Ff][Ii][Kk][Tt][Ii][Oo][Nn]|[Ff][Rr][Ii][Ss][Tt][Aa][Bb][Ll][Aa][Uu][Ff]|[Ss][Tt][Ii][Ll][Ll][Ss][Cc][Hh][Ww][Ee][Ii][Gg]|[Vv][Ee][Rr][Ff][Rr][Ii][Ss][Tt]|[Aa][Uu][Tt][Oo][-._:/]?([Aa][Pp][Pp][Rr][Oo][Vv][Ee]|[Cc][Oo][Nn][Ss][Ee][Nn][Tt]|[Zz][Uu][Ss][Tt][Ii][Mm][Mm]|[Aa][Cc][Cc][Ee][Pp][Tt]|[Gg][Rr][Aa][Nn][Tt]|[Pp][Aa][Ss][Ss]|[Rr][Ee][Ll][Ee][Aa][Ss][Ee]|[Ff][Rr][Ee][Ii][Gg][Aa][Bb][Ee]))"}},
+                "ciso-sicherheit": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$"},
+                "datenschutzbeauftragte": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$"},
+                "geschaeftsleitung": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$"}
+              }
+            }
+          }
+        },
         "betrieb": {
           "description": "wach, or schlaf: asleep, NodePool shared is not rendered and Argo CD prunes it (docs/SPEC.md 7.1). Absent is wach.",
           "enum": ["wach", "schlaf"]
@@ -1806,6 +1828,76 @@
               },
               "core": {
                 "not": {"required": ["generation"]}
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "shopProvenance": {
+                "properties": {"sku": {"const": "dk-nexus-tenant-exp"}},
+                "required": ["sku"]
+              }
+            },
+            "required": ["shopProvenance"]
+          },
+          "then": {
+            "required": ["typ", "datenklasse", "lebensdauer"],
+            "properties": {
+              "typ": {"const": "exp"},
+              "datenklasse": {"const": "synthetisch"},
+              "lebensdauer": {"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+              "shopProvenance": {
+                "not": {"required": ["expPromotionHolds"]}
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "shopProvenance": {
+                "properties": {"sku": {"const": "dk-nexus-tenant-prod-s"}},
+                "required": ["sku"]
+              }
+            },
+            "required": ["shopProvenance"]
+          },
+          "then": {
+            "required": ["typ", "lebensdauer"],
+            "properties": {
+              "typ": {"const": "prod"},
+              "lebensdauer": {"const": "dauerhaft"},
+              "shopProvenance": {
+                "properties": {"seatLimit": {"maximum": 100}}
+              },
+              "core": {
+                "properties": {"simMode": {"const": false}}
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "shopProvenance": {
+                "properties": {"sku": {"const": "dk-nexus-tenant-prod-m"}},
+                "required": ["sku"]
+              }
+            },
+            "required": ["shopProvenance"]
+          },
+          "then": {
+            "required": ["typ", "lebensdauer"],
+            "properties": {
+              "typ": {"const": "prod"},
+              "lebensdauer": {"const": "dauerhaft"},
+              "shopProvenance": {
+                "properties": {"seatLimit": {"maximum": 500}}
+              },
+              "core": {
+                "properties": {"simMode": {"const": false}}
               }
             }
           }

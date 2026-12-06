@@ -48,6 +48,111 @@
 {{- fail "spec.core.generation is refused until kernel-contract/PIN.json sets kernelGeneration: true (derived.kernelSupportsGeneration must be true; Issue #175)" -}}
 {{- end -}}
 {{- end -}}
+{{- /* Fail-closed managed-tenant booking provenance guard (Issue #201): enforced even under --skip-schema-validation; renders zero objects. */ -}}
+{{- if hasKey $s "shopProvenance" -}}
+{{- if hasKey $s "wiederaufbauVon" -}}
+{{- fail "spec.shopProvenance is forbidden on disposable rebuilds (wiederaufbauVon; Issue #201)" -}}
+{{- end -}}
+{{- if or (not (hasKey $s "typ")) (not (kindIs "string" (index $s "typ"))) -}}
+{{- fail "spec.shopProvenance requires explicit string spec.typ (Issue #201)" -}}
+{{- end -}}
+{{- $sp := index $s "shopProvenance" -}}
+{{- if not (kindIs "map" $sp) -}}
+{{- fail "spec.shopProvenance must be a mapping (Issue #201)" -}}
+{{- end -}}
+{{- $spAllowedKeys := list "bookingId" "sku" "seatLimit" "expPromotionHolds" -}}
+{{- range $spKey, $_ := $sp -}}
+{{- if not (has $spKey $spAllowedKeys) -}}
+{{- fail (printf "spec.shopProvenance contains unsupported key %q (Issue #201)" $spKey) -}}
+{{- end -}}
+{{- end -}}
+{{- $spBooking := index $sp "bookingId" -}}
+{{- if or (not (hasKey $sp "bookingId")) (not (kindIs "string" $spBooking)) (contains "\n" $spBooking) (contains "\r" $spBooking) (not (regexMatch "^db-[0-9]{6}$" $spBooking)) -}}
+{{- fail (printf "spec.shopProvenance.bookingId %v must match ^db-[0-9]{6}$ (Issue #201)" $spBooking) -}}
+{{- end -}}
+{{- $spSku := index $sp "sku" -}}
+{{- $spAllowedSkus := list "dk-nexus-tenant-exp" "dk-nexus-tenant-prod-s" "dk-nexus-tenant-prod-m" -}}
+{{- if or (not (hasKey $sp "sku")) (not (kindIs "string" $spSku)) (not (has $spSku $spAllowedSkus)) -}}
+{{- fail (printf "spec.shopProvenance.sku %v must be one of dk-nexus-tenant-exp, dk-nexus-tenant-prod-s, dk-nexus-tenant-prod-m (Issue #201)" $spSku) -}}
+{{- end -}}
+{{- $spMaxSeats := int64 500 -}}
+{{- if eq $spSku "dk-nexus-tenant-prod-s" -}}
+{{- $spMaxSeats = int64 100 -}}
+{{- end -}}
+{{- $spSeatsRaw := index $sp "seatLimit" -}}
+{{- if or (not (hasKey $sp "seatLimit")) (not (or (kindIs "int" $spSeatsRaw) (kindIs "int64" $spSeatsRaw) (kindIs "float64" $spSeatsRaw))) -}}
+{{- fail (printf "spec.shopProvenance.seatLimit %v must be an integer in 1..%d (Issue #201)" $spSeatsRaw $spMaxSeats) -}}
+{{- end -}}
+{{- $spSeats := int64 $spSeatsRaw -}}
+{{- if or (ne (float64 $spSeats) (float64 $spSeatsRaw)) (lt $spSeats (int64 1)) (gt $spSeats $spMaxSeats) -}}
+{{- fail (printf "spec.shopProvenance.seatLimit %v must be an integer in 1..%d for sku %q (Issue #201)" $spSeatsRaw $spMaxSeats $spSku) -}}
+{{- end -}}
+{{- $spLebensdauer := index $s "lebensdauer" -}}
+{{- if eq $spSku "dk-nexus-tenant-exp" -}}
+{{- if ne $instTyp "exp" -}}
+{{- fail (printf "spec.shopProvenance.sku 'dk-nexus-tenant-exp' requires spec.typ: exp (got %q; Issue #201)" $instTyp) -}}
+{{- end -}}
+{{- if ne $datenklasse "synthetisch" -}}
+{{- fail (printf "spec.shopProvenance.sku 'dk-nexus-tenant-exp' requires spec.datenklasse: synthetisch (got %q; Issue #201)" (toString $datenklasse)) -}}
+{{- end -}}
+{{- if or (not (hasKey $s "lebensdauer")) (not (kindIs "string" $spLebensdauer)) (contains "\n" $spLebensdauer) (contains "\r" $spLebensdauer) (not (regexMatch "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" $spLebensdauer)) -}}
+{{- fail (printf "spec.shopProvenance.sku 'dk-nexus-tenant-exp' requires a finite calendar date in spec.lebensdauer (got %v; Issue #201)" $spLebensdauer) -}}
+{{- end -}}
+{{- if ne $spLebensdauer (dateInZone "2006-01-02" (toDate "2006-01-02Z07:00" (printf "%sZ" $spLebensdauer)) "UTC") -}}
+{{- fail (printf "spec.shopProvenance.sku 'dk-nexus-tenant-exp' spec.lebensdauer %q is not a valid calendar date (Issue #201)" $spLebensdauer) -}}
+{{- end -}}
+{{- if hasKey $sp "expPromotionHolds" -}}
+{{- fail "spec.shopProvenance.expPromotionHolds is forbidden for sku 'dk-nexus-tenant-exp' (Issue #201)" -}}
+{{- end -}}
+{{- else -}}
+{{- if ne $instTyp "prod" -}}
+{{- fail (printf "spec.shopProvenance.sku %q requires spec.typ: prod (got %q; Issue #201)" $spSku $instTyp) -}}
+{{- end -}}
+{{- if or (not (hasKey $s "lebensdauer")) (not (kindIs "string" $spLebensdauer)) (ne $spLebensdauer "dauerhaft") -}}
+{{- fail (printf "spec.shopProvenance.sku %q requires spec.lebensdauer: dauerhaft (got %v; Issue #201)" $spSku $spLebensdauer) -}}
+{{- end -}}
+{{- if and (hasKey $s "core") (not (kindIs "invalid" (index $s "core"))) -}}
+{{- if not (kindIs "map" $s.core) -}}
+{{- fail "spec.core must be a mapping when spec.shopProvenance is set (Issue #201)" -}}
+{{- end -}}
+{{- if hasKey $s.core "simMode" -}}
+{{- $spSim := index $s.core "simMode" -}}
+{{- if or (not (kindIs "bool" $spSim)) $spSim -}}
+{{- fail (printf "spec.shopProvenance.sku %q forbids spec.core.simMode=%v (C11: must be absent or false; Issue #201)" $spSku $spSim) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if hasKey $sp "expPromotionHolds" -}}
+{{- $holds := index $sp "expPromotionHolds" -}}
+{{- if not (kindIs "map" $holds) -}}
+{{- fail "spec.shopProvenance.expPromotionHolds must be a mapping (Issue #201)" -}}
+{{- end -}}
+{{- $holdRoles := list "betriebsrat" "ciso-sicherheit" "datenschutzbeauftragte" "geschaeftsleitung" -}}
+{{- range $hKey, $_ := $holds -}}
+{{- if not (has $hKey $holdRoles) -}}
+{{- fail (printf "spec.shopProvenance.expPromotionHolds contains unsupported key %q (Issue #201)" $hKey) -}}
+{{- end -}}
+{{- end -}}
+{{- $holdRefs := list -}}
+{{- range $role := $holdRoles -}}
+{{- if not (hasKey $holds $role) -}}
+{{- fail (printf "spec.shopProvenance.expPromotionHolds missing required role %q (Issue #201)" $role) -}}
+{{- end -}}
+{{- $ref := index $holds $role -}}
+{{- if or (not (kindIs "string" $ref)) (lt (len $ref) 1) (gt (len $ref) 128) (contains "\n" $ref) (contains "\r" $ref) (not (regexMatch "^[A-Za-z0-9]+([-._:/][A-Za-z0-9]+)*$" $ref)) -}}
+{{- fail (printf "spec.shopProvenance.expPromotionHolds.%s must be a non-empty ASCII hold/decision ID (<= 128 chars, ^[A-Za-z0-9]+([-._:/][A-Za-z0-9]+)*$; Issue #201)" $role) -}}
+{{- end -}}
+{{- if and (eq $role "betriebsrat") (regexMatch "(?i)(deadline|timeout|deemed|implied|fiktion|fristablauf|stillschweig|verfrist|auto[-._:/]?(approve|consent|zustimm|accept|grant|pass|release|freigabe))" $ref) -}}
+{{- fail (printf "spec.shopProvenance.expPromotionHolds.betriebsrat %q must not contain deemed-consent/deadline/timeout/auto-approval markers (Issue #201)" $ref) -}}
+{{- end -}}
+{{- $holdRefs = append $holdRefs (lower $ref) -}}
+{{- end -}}
+{{- if ne (len (uniq $holdRefs)) 4 -}}
+{{- fail "spec.shopProvenance.expPromotionHolds must supply 4 case-insensitively distinct approval references (Issue #201)" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- /* What the templates read as .Values.installation: the manifest under the names the templates always used, plus derived. */ -}}
 {{- $inst := merge (dict
       "name" .Values.metadata.name
