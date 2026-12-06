@@ -614,6 +614,13 @@ data "kubernetes_resources" "normen_enterprise_binding_cm" {
   field_selector = "metadata.name=${local.spec.components.normen.enterpriseBinding.configMapName}"
 }
 
+data "kubernetes_resources" "enterprise_adapter_ns" {
+  count          = local.has_enterprise_db ? 1 : 0
+  api_version    = "v1"
+  kind           = "Namespace"
+  field_selector = "metadata.name=adapter-${local.enterprise_rds_adapter.name}"
+}
+
 data "kubernetes_resources" "enterprise_schema_cm" {
   count          = local.enterprise_rds_ready ? 1 : 0
   api_version    = "v1"
@@ -1046,6 +1053,10 @@ resource "helm_release" "host" {
     precondition {
       condition     = !local.has_enterprise_db || local.installation_ready
       error_message = "kind: schema-pg-rds requires spec.workspaces.installationReady: true because Namespace/adapter-<name> is owned solely by charts/adapter under Application/installation; defer kind: schema-pg-rds to Day-2 after Pass 2."
+    }
+    precondition {
+      condition     = !local.has_enterprise_db || length(coalesce(try(data.kubernetes_resources.enterprise_adapter_ns[0].objects, []), [])) == 1
+      error_message = "kind: schema-pg-rds requires live Namespace/adapter-<name> to exist before Application/host syncs Wave-0 ESO/CA objects (declare the adapter without kind: schema-pg-rds first, render and merge installation.yaml, wait for charts/adapter under Application/installation to create Namespace/adapter-<name>, then enable kind: schema-pg-rds)."
     }
     precondition {
       condition     = !local.has_enterprise_db || local.layer_supports_schema_pg_rds

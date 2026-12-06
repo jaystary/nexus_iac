@@ -3312,7 +3312,7 @@ def manifest_findings(paths, schema, *, strict_dataclass_lattice=False):
                         out.append(
                             f"{path.name}: external-secrets/eingabe/{path.name} uebernahme.{adapter_ns} "
                             f"must include {db_sec!r} when spec.core.adapters declares kind: schema-pg-rds "
-                            "(required for Day-0 PushSecret CreateSecret/TagResource)"
+                            "(required for first-time PushSecret CreateSecret/TagResource)"
                         )
                     for section in ("namensraeume", "erzeugen"):
                         sec_entry = dig(es_doc, section, adapter_ns)
