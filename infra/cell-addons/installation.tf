@@ -15,7 +15,7 @@ locals {
   connect_secret     = local.connect_cfg == null ? null : coalesce(try(local.connect_cfg.credentialsSecretName, null), "workspace-connect-oauth2")
   app_domain         = try(local.spec.eintritt.appDomain, null)
   layer_pin_commit   = jsondecode(file("${path.module}/../installation/schema/PIN.json")).commit
-  installation_ready = local.standalone && try(local.spec.workspaces.installationReady, false)
+  installation_ready = local.standalone && try(local.spec.workspaces.installationReady == true, false)
 
   adapter_pin_valid = (
     length(local.core_adapters) == 0 && local.adapter_chart == null

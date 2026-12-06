@@ -1044,6 +1044,10 @@ resource "helm_release" "host" {
       error_message = "spec.core.generation must progress monotonically in single steps (unset -> gen-0001 -> gen-0002 -> ...) and cannot be lowered or removed once set on live Application/argocd/host (Issue #175)."
     }
     precondition {
+      condition     = !local.has_enterprise_db || local.installation_ready
+      error_message = "kind: schema-pg-rds requires spec.workspaces.installationReady: true because Namespace/adapter-<name> is owned solely by charts/adapter under Application/installation; defer kind: schema-pg-rds to Day-2 after Pass 2."
+    }
+    precondition {
       condition     = !local.has_enterprise_db || local.layer_supports_schema_pg_rds
       error_message = "kind: schema-pg-rds is refused until infra/installation/schema/installation.schema.json admits schema-pg-rds alongside charts/adapter 0.2.0+, A9 admission policies, and ResourceQuota."
     }

@@ -2485,7 +2485,7 @@
                     "maximum": 65535
                   },
                   "kind": {
-                    "description": "Optional W1 adapter storage/runtime profile (reference-pg, schema-pg, or schema-pg-rds). Omitted keeps baseline W1 adapter egress only; schema-pg-rds provisions the fourth logical RDS database enterprise (with btree_gist and five least-privilege roles), ESO DB + KMS seal-key secrets under adapter-<name>, RDS 5432 CiliumNetworkPolicy egress, and ordered Sync schema-migrate/catalog-sync hook Jobs (Issues #119, #174; refused by infra/installationen/check.py until the pinned workspace layer schema admits schema-pg-rds / NW-1).",
+                    "description": "Optional W1 adapter storage/runtime profile (reference-pg, schema-pg, or schema-pg-rds). Omitted keeps baseline W1 adapter egress only; schema-pg-rds provisions the fourth logical RDS database enterprise (with btree_gist and five least-privilege roles), ESO DB + KMS seal-key secrets under adapter-<name>, RDS 5432 CiliumNetworkPolicy egress, and ordered Sync schema-migrate/catalog-sync hook Jobs (Issues #119, #174; requires spec.workspaces.installationReady: true because Namespace/adapter-<name> is owned solely by charts/adapter under Application/installation — defer to Day-2 after Pass 2; refused by infra/installationen/check.py until the pinned workspace layer schema admits schema-pg-rds / NW-1).",
                     "type": "string",
                     "enum": ["reference-pg", "schema-pg", "schema-pg-rds"],
                     "x-optional": true,
@@ -4043,6 +4043,41 @@
                 "properties": {"simMode": {"const": false}}
               }
             }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "core": {
+                "type": "object",
+                "properties": {
+                  "adapters": {
+                    "type": "array",
+                    "contains": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {"const": "schema-pg-rds"}
+                      },
+                      "required": ["kind"]
+                    }
+                  }
+                },
+                "required": ["adapters"]
+              }
+            },
+            "required": ["core"]
+          },
+          "then": {
+            "properties": {
+              "workspaces": {
+                "type": "object",
+                "properties": {
+                  "installationReady": {"const": true}
+                },
+                "required": ["installationReady"]
+              }
+            },
+            "required": ["workspaces"]
           }
         }
       ]

@@ -85,6 +85,7 @@ def make_nonprod_doc(
         core.pop("generation", None)
 
     if with_enterprise:
+        spec["workspaces"]["installationReady"] = True
         layer_pin = json.loads((REPO_ROOT / "infra" / "installation" / "schema" / "PIN.json").read_text(encoding="utf-8"))
         k_pin = json.loads(rnc.DEFAULT_PIN_PATH.read_text(encoding="utf-8"))
         k_ver = str(yaml.safe_load((rnc.DEFAULT_PIN_PATH.parent / "Chart.yaml.pinned").read_text(encoding="utf-8"))["version"])

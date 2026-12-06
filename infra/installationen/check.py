@@ -2407,6 +2407,12 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                     "at most one may target the shared RDS logical database enterprise"
                 )
             if rds_adapters:
+                if dig(spec, "workspaces", "installationReady") is not True:
+                    out.append(
+                        f"{name}: spec.core.adapters kind 'schema-pg-rds' requires "
+                        "spec.workspaces.installationReady: true (Namespace/adapter-<name> is owned solely by "
+                        "charts/adapter under Application/installation; defer kind: schema-pg-rds to Day-2 after Pass 2)"
+                    )
                 db_ver = dig(spec, "datenbank", "version")
                 if isinstance(db_ver, str) and re.fullmatch(r"[0-9]+\.[0-9]+", db_ver) and int(db_ver.split(".", 1)[0]) < 18:
                     out.append(

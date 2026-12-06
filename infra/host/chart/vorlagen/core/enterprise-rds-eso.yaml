@@ -82,6 +82,20 @@
 {{- if and $rdsReady (not $kernelReady) }}
 {{- fail (printf "spec.core.adapters[%s].rds.ready requires spec.core.kernelReady: true" $adapter.name) }}
 {{- end }}
+{{- $ws := dict }}
+{{- if and (hasKey .Values.spec "workspaces") (kindIs "map" .Values.spec.workspaces) }}
+{{- $ws = .Values.spec.workspaces }}
+{{- end }}
+{{- $installationReady := false }}
+{{- if hasKey $ws "installationReady" }}
+{{- if not (kindIs "bool" $ws.installationReady) }}
+{{- fail "spec.workspaces.installationReady must be a boolean" }}
+{{- end }}
+{{- $installationReady = $ws.installationReady }}
+{{- end }}
+{{- if not $installationReady }}
+{{- fail (printf "spec.core.adapters[%s] kind 'schema-pg-rds' requires spec.workspaces.installationReady: true (Namespace/adapter-%s is owned solely by charts/adapter under Application/installation; defer kind: schema-pg-rds to Day-2 after Pass 2)" $adapter.name $adapter.name) }}
+{{- end }}
 {{- $schemaFile := "schema-bundle.json" }}
 {{- if hasKey $rds "schemaFile" }}
 {{- if or (not (kindIs "string" $rds.schemaFile)) (not (regexMatch "^[A-Za-z0-9._-]{1,128}$" $rds.schemaFile)) (eq $rds.schemaFile ".") (hasPrefix ".." $rds.schemaFile) }}

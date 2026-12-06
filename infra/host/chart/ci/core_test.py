@@ -2761,6 +2761,7 @@ class CoreHostChartTest(unittest.TestCase):
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
         layer_pin7 = json.loads((ROOT / "infra/installation/schema/PIN.json").read_text(encoding="utf-8"))["commit"][:7]
         rds_overlay = copy.deepcopy(base_core)
+        rds_overlay["spec"]["workspaces"] = {"installationReady": True}
         rds_overlay["spec"]["core"]["adapterChart"] = {"version": f"0.2.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
         rds_overlay["spec"]["core"]["adapters"] = [{
             "name": "enterprise-store",
@@ -3058,6 +3059,8 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertIn('data.aws_ecr_image.enterprise_adapter[0].image_digest == local.enterprise_rds_adapter.rds.image.digest', host_tf)
             self.assertIn('try(local.datenbank_out.enterprise_database.database == "enterprise", false)', host_tf)
             self.assertIn('try(local.datenbank_out.enterprise_database.adapter_name == local.enterprise_rds_adapter.name, false)', host_tf)
+            self.assertIn("!local.has_enterprise_db || local.installation_ready", host_tf)
+            self.assertIn("!local.has_enterprise_db || local.installation_ready", es_tf)
             self.assertIn("!local.has_enterprise_db || local.layer_supports_schema_pg_rds", host_tf)
             self.assertIn("!local.has_enterprise_db || local.layer_supports_schema_pg_rds", es_tf)
 
@@ -3183,8 +3186,37 @@ class CoreHostChartTest(unittest.TestCase):
                 adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
                 adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s", "catalogConfigMap": "c", "catalogFile": "../escape"}}],
             )),
+            ("rds-installation-ready-false-schema", "installationReady", False, lambda c: (
+                c["spec"].update(workspaces={"installationReady": False}),
+                c["spec"]["core"].update(
+                    adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                    adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": False, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s"}}],
+                ),
+            )),
+            ("rds-installation-ready-false-tpl", "kind 'schema-pg-rds' requires spec.workspaces.installationReady: true", True, lambda c: (
+                c["spec"].update(workspaces={"installationReady": False}),
+                c["spec"]["core"].update(
+                    adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                    adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": False, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s"}}],
+                ),
+            )),
+            ("rds-installation-ready-non-bool-tpl", "spec.workspaces.installationReady must be a boolean", True, lambda c: (
+                c["spec"].update(workspaces={"installationReady": "true"}),
+                c["spec"]["core"].update(
+                    adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                    adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": False, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s"}}],
+                ),
+            )),
+            ("rds-installation-ready-null-tpl", "spec.workspaces.installationReady must be a boolean", True, lambda c: (
+                c["spec"].update(workspaces={"installationReady": None}),
+                c["spec"]["core"].update(
+                    adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+                    adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": False, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s"}}],
+                ),
+            )),
         ):
             bad = copy.deepcopy(base_core)
+            bad["spec"]["workspaces"] = {"installationReady": True}
             mutate(bad)
             with tempfile.NamedTemporaryFile("w", suffix=".yaml", encoding="utf-8") as f:
                 yaml.safe_dump(bad, f)
@@ -3196,6 +3228,32 @@ class CoreHostChartTest(unittest.TestCase):
                 proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
             self.assertNotEqual(proc.returncode, 0, f"expected host chart to refuse {label}")
             self.assertIn(expected_part, proc.stdout + proc.stderr, label)
+
+        # Also prove genuinely omitted spec.workspaces.installationReady fails closed in BOTH values.schema.json
+        # and --skip-schema-validation template guards.
+        manifest_no_ir = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+        manifest_no_ir["spec"]["workspaces"].pop("installationReady", None)
+        omitted_overlay = copy.deepcopy(base_core)
+        omitted_overlay["spec"]["core"].update(
+            adapterChart={"version": "0.1.0", "digest": "sha256:" + "d" * 64},
+            adapters=[{"name": "enterprise-store", "port": 8443, "kind": "schema-pg-rds", "rds": {"ready": False, "image": {"tag": "0.1.0", "digest": "sha256:" + "e" * 64}, "schemaConfigMap": "s"}}],
+        )
+        with tempfile.TemporaryDirectory(prefix="niac1-omitted-ir-") as tmp_ir:
+            m_path = pathlib.Path(tmp_ir) / "manifest.yaml"
+            o_path = pathlib.Path(tmp_ir) / "overlay.yaml"
+            m_path.write_text(yaml.safe_dump(manifest_no_ir), encoding="utf-8")
+            o_path.write_text(yaml.safe_dump(omitted_overlay), encoding="utf-8")
+            for extra_args, want_msg in (
+                ([], "installationReady"),
+                (["--skip-schema-validation"], "kind 'schema-pg-rds' requires spec.workspaces.installationReady: true"),
+            ):
+                p_ir = subprocess.run(
+                    [helm_bin(), "template", "t", "--namespace", "argocd", *extra_args,
+                     str(HOST_CHART), "-f", str(m_path), "-f", str(HOST_VALUES), "-f", str(o_path)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertNotEqual(p_ir.returncode, 0)
+                self.assertIn(want_msg, p_ir.stdout + p_ir.stderr)
 
     def test_model_gateway_internal_egress_ratelimit_and_otel_wiring(self):
         """Verify model-gateway-internal:9443 egress reaches gateway-ratelimit:8081, otel-collector:4321 (when spec.kosten),
@@ -4089,6 +4147,12 @@ class CoreHostChartTest(unittest.TestCase):
             re.M | re.S,
         )
         self.assertIsNotNone(ent_pin_m, "failed to extract enterprise_adapter_chart_pin_valid from installation.tf")
+        inst_ready_m = re.search(
+            r"(^\s*installation_ready\s*=[^\n]+)",
+            inst_tf,
+            re.M,
+        )
+        self.assertIsNotNone(inst_ready_m, "failed to extract installation_ready from installation.tf")
         mcp_pin_m = re.search(
             r"(^\s*layer_contract_apps_pin_valid\s*=.*?^\s*layer_contract_supports_mcp\s*=[^\n]+)",
             host_tf,
@@ -4134,6 +4198,7 @@ class CoreHostChartTest(unittest.TestCase):
                 "  adapter_chart            = try(local.spec.core.adapterChart, null)\n"
                 "  enterprise_rds_adapters  = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == \"schema-pg-rds\"]\n"
                 "  has_enterprise_db        = length(local.enterprise_rds_adapters) > 0\n"
+                f"{inst_ready_m.group(1)}\n"
                 f"{ent_pin_m.group(1)}\n"
                 "}\n"
                 'output "res" {\n'
@@ -4143,6 +4208,7 @@ class CoreHostChartTest(unittest.TestCase):
                 "    lc_pin_valid   = local.layer_contract_apps_pin_valid\n"
                 "    mcp_allowed    = !local.has_eintritt_mcp || local.layer_contract_supports_mcp\n"
                 "    ent_ac_ok      = local.enterprise_adapter_chart_pin_valid\n"
+                "    ent_day0_ok    = !local.has_enterprise_db || local.installation_ready\n"
                 "  }\n"
                 "}\n",
                 encoding="utf-8",
@@ -4174,68 +4240,86 @@ class CoreHostChartTest(unittest.TestCase):
                 (
                     "all-valid-live",
                     live_lc,
+                    {"workspaces": {"installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True},
+                ),
+                (
+                    "rds-day0-installation-ready-false",
+                    live_lc,
+                    {"workspaces": {"installationReady": False}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": False},
+                ),
+                (
+                    "rds-day0-installation-ready-omitted",
+                    live_lc,
                     {"core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": False},
+                ),
+                (
+                    "rds-day0-installation-ready-string-true",
+                    live_lc,
+                    {"workspaces": {"installationReady": "true"}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.2.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": False},
                 ),
                 (
                     "stale-kernel-image-tag-and-digest",
                     live_lc,
                     {"core": {"kernelImage": {"tag": "0.2.3-e91d8e0", "digest": "sha256:bfd7a6f5920e0939100994f47041551b1e1b6c55a07a0c164628d8d01733b0a2"}}},
-                    {"kimg_tag_ok": False, "kimg_digest_ok": False, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
+                    {"kimg_tag_ok": False, "kimg_digest_ok": False, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True},
                 ),
                 (
                     "rds-old-adapter-010-old-commit",
                     live_lc,
-                    {"core": {"kernelImage": good_img, "adapterChart": {"version": "0.1.0-48b7ffc"}, "adapters": rds_adapter}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False},
+                    {"workspaces": {"installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": "0.1.0-48b7ffc"}, "adapters": rds_adapter}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False, "ent_day0_ok": True},
                 ),
                 (
                     "rds-old-adapter-010-current-commit",
                     live_lc,
-                    {"core": {"kernelImage": good_img, "adapterChart": {"version": f"0.1.0-{layer_pin7}"}, "adapters": rds_adapter}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False},
+                    {"workspaces": {"installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": f"0.1.0-{layer_pin7}"}, "adapters": rds_adapter}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False, "ent_day0_ok": True},
                 ),
                 (
                     "rds-adapter-020-missing-commit-suffix",
                     live_lc,
-                    {"core": {"kernelImage": good_img, "adapterChart": {"version": "0.2.0"}, "adapters": rds_adapter}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False},
+                    {"workspaces": {"installationReady": True}, "core": {"kernelImage": good_img, "adapterChart": {"version": "0.2.0"}, "adapters": rds_adapter}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": False, "ent_day0_ok": True},
                 ),
                 (
                     "non-rds-adapter-010-allowed",
                     live_lc,
-                    {"core": {"kernelImage": good_img, "adapterChart": {"version": "0.1.0-48b7ffc"}, "adapters": [{"name": "plain", "port": 8443}]}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
+                    {"workspaces": {"installationReady": False}, "core": {"kernelImage": good_img, "adapterChart": {"version": "0.1.0-48b7ffc"}, "adapters": [{"name": "plain", "port": 8443}]}},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True},
                 ),
                 (
                     "mcp-refused-on-pre-mcp-pin",
                     pre_mcp_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True, "ent_day0_ok": True},
                 ),
                 (
                     "mcp-refused-on-tampered-pin-sha",
                     tampered_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": False, "mcp_allowed": False, "ent_ac_ok": True},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": False, "mcp_allowed": False, "ent_ac_ok": True, "ent_day0_ok": True},
                 ),
                 (
                     "mcp-refused-on-partial-markers",
                     partial_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": False, "ent_ac_ok": True, "ent_day0_ok": True},
                 ),
                 (
                     "mcp-admitted-on-live-b7dbe6fd",
                     live_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True},
                 ),
                 (
                     "mcp-admitted-on-verified-full-markers",
                     full_lc,
                     {"eintritt": {"mcp": {"entryPort": 8443}}},
-                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True},
+                    {"kimg_tag_ok": True, "kimg_digest_ok": True, "lc_pin_valid": True, "mcp_allowed": True, "ent_ac_ok": True, "ent_day0_ok": True},
                 ),
             ):
                 tfvars = hcl_dir / f"{label}.tfvars.json"
@@ -4275,6 +4359,7 @@ class CoreHostChartTest(unittest.TestCase):
         base_core = yaml.safe_load(CORE_VALUES.read_text(encoding="utf-8"))
         layer_pin7 = json.loads((ROOT / "infra/installation/schema/PIN.json").read_text(encoding="utf-8"))["commit"][:7]
         ov = copy.deepcopy(base_core)
+        ov["spec"]["workspaces"] = {"installationReady": True}
         ov["spec"]["datenbank"] = {"klasse": "db.m7g.large", "version": "18.6", "speicherGb": 400}
         ov["spec"]["core"]["resources"] = {
             "requests": {"cpu": "500m", "memory": "1Gi"},
@@ -5523,6 +5608,7 @@ class CoreHostChartTest(unittest.TestCase):
         bundle_digest_v2 = "sha256:" + "2" * 64
 
         sync_dir_unpinned = copy.deepcopy(base_core)
+        sync_dir_unpinned["spec"]["workspaces"] = {"installationReady": True}
         sync_dir_unpinned["spec"]["core"]["adapterChart"] = {"version": f"0.2.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
         sync_dir_unpinned["spec"]["core"]["adapters"] = [{
             "name": adapter_name,
@@ -5781,6 +5867,7 @@ class CoreHostChartTest(unittest.TestCase):
             unpinned_gen_hv_file.write_text(yaml.safe_dump(unpinned_gen_hv), encoding="utf-8")
 
             prod_doc = copy.deepcopy(base_core)
+            prod_doc["spec"]["workspaces"] = {"installationReady": True}
             prod_doc["spec"]["typ"] = "prod"
             prod_doc["spec"]["datenklasse"] = "betrieblich"
             prod_doc["spec"]["core"]["adapterChart"] = {"version": f"0.2.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
