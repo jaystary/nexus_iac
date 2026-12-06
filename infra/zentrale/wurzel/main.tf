@@ -475,6 +475,13 @@ resource "terraform_data" "kern_db_secrets" {
 resource "terraform_data" "enterprise_db_secrets" {
   count = local.has_enterprise_db ? 1 : 0
 
+  lifecycle {
+    precondition {
+      condition     = try(local.spec.workspaces.installationReady == true, false)
+      error_message = "kind: schema-pg-rds requires spec.workspaces.installationReady: true before infra/zentrale/wurzel waits for enterprise DB PushSecrets; defer kind: schema-pg-rds to Day-2 after Pass 2."
+    }
+  }
+
   triggers_replace = [
     local.chart_sha256,
     try(local.eingabe.rotation, 0),

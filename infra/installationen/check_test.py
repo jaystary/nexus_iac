@@ -2568,6 +2568,7 @@ class CoreKeys(unittest.TestCase):
         }
 
         def add_rds_adapter(spec):
+            spec["workspaces"]["installationReady"] = True
             spec["core"] = sample_core()
             spec["core"]["adapterChart"] = {"version": f"0.2.0-{pin7}", "digest": "sha256:" + "d" * 64}
             spec["core"]["adapters"] = [{
@@ -2591,6 +2592,32 @@ class CoreKeys(unittest.TestCase):
             with self.subTest(schema="live-b7dbe6fd"):
                 self.assertTrue(check.layer_schema_supports_schema_pg_rds())
                 self.assertEqual(findings(add_rds_adapter), [])
+
+                # Day-0 guard: kind: schema-pg-rds MUST be refused by BOTH JSON Schema and check.py whenever
+                # spec.workspaces.installationReady is false or omitted (even with rds.ready: false), while
+                # non-RDS adapters remain admitted during Pass 1 (installationReady: false).
+                for label, mutate_ir in (
+                    ("installationReady-false", lambda s: s["workspaces"].update(installationReady=False)),
+                    ("installationReady-omitted", lambda s: s["workspaces"].pop("installationReady", None)),
+                ):
+                    with self.subTest(day0_guard=label):
+                        doc_bad = check.parse_yaml((HERE / "nordwind.yaml").read_text(encoding="utf-8"))
+                        add_rds_adapter(doc_bad["spec"])
+                        mutate_ir(doc_bad["spec"])
+                        schema_errs = check.validate_schema(copy.deepcopy(doc_bad))
+                        self.assertTrue(schema_errs, f"schema must refuse {label}")
+                        sem_errs = check.manifest_findings_of(doc_bad, "nordwind.yaml", None)
+                        self.assertTrue(
+                            any("kind 'schema-pg-rds' requires spec.workspaces.installationReady: true" in e for e in sem_errs),
+                            sem_errs,
+                        )
+
+                def non_rds_allowed_on_day0(spec):
+                    spec["workspaces"]["installationReady"] = False
+                    spec["core"] = sample_core()
+                    spec["core"]["adapterChart"] = {"version": f"0.2.0-{pin7}", "digest": "sha256:" + "d" * 64}
+                    spec["core"]["adapters"] = [{"name": "enterprise-store", "port": 8443, "kind": "reference-pg"}]
+                self.assertEqual(findings(non_rds_allowed_on_day0), [])
 
                 for bad_ac_ver in ("0.1.0-48b7ffc", f"0.1.0-{pin7}", "0.2.0", "0.2.0-48b7ffc"):
                     with self.subTest(bad_adapter_chart_version=bad_ac_ver):
@@ -2744,7 +2771,12 @@ class CoreKeys(unittest.TestCase):
                     (base / "konten").mkdir()
                     (base / "external-secrets" / "eingabe").mkdir(parents=True)
                     shutil.copy2(HERE.parent / "konten" / "999988887777.yaml", base / "konten" / "999988887777.yaml")
-                    harbor_text = (HERE / "harbor.yaml").read_text(encoding="utf-8")
+                    harbor_text = (
+                        (HERE / "harbor.yaml")
+                        .read_text(encoding="utf-8")
+                        .replace("installationReady: false", "installationReady: true", 1)
+                        .replace("kernelReady: false", "kernelReady: true", 1)
+                    )
                     harbor_text += (
                         "    adapterChart:\n"
                         f"      version: 0.2.0-{pin7}\n"
@@ -3386,6 +3418,7 @@ class CoreKeys(unittest.TestCase):
         layer_pin7 = json.loads((HERE.parent / "installation" / "schema" / "PIN.json").read_text(encoding="utf-8"))["commit"][:7]
 
         def adapter_use_pgb_without_enabled(spec):
+            spec["workspaces"]["installationReady"] = True
             spec["core"] = sample_core()
             spec["core"]["adapterChart"] = {"version": f"0.2.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
             spec["core"]["adapters"] = [{
@@ -3450,6 +3483,7 @@ class CoreKeys(unittest.TestCase):
 
         def combined_enterprise_rule_store_wave_over_budget(spec):
             rule_store_valid(spec)
+            spec["workspaces"]["installationReady"] = True
             spec["core"]["adapterChart"] = {"version": f"0.2.0-{layer_pin7}", "digest": "sha256:" + "d" * 64}
             spec["core"]["adapters"] = [{
                 "name": "enterprise-store",

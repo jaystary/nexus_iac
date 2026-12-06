@@ -1901,6 +1901,41 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "core": {
+                "type": "object",
+                "properties": {
+                  "adapters": {
+                    "type": "array",
+                    "contains": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {"const": "schema-pg-rds"}
+                      },
+                      "required": ["kind"]
+                    }
+                  }
+                },
+                "required": ["adapters"]
+              }
+            },
+            "required": ["core"]
+          },
+          "then": {
+            "properties": {
+              "workspaces": {
+                "type": "object",
+                "properties": {
+                  "installationReady": {"const": true}
+                },
+                "required": ["installationReady"]
+              }
+            },
+            "required": ["workspaces"]
+          }
         }
       ]
     },

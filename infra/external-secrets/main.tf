@@ -67,6 +67,7 @@ locals {
   core_adapters_list_valid              = try(local.spec.core, null) == null || !contains(try(keys(local.spec.core), []), "adapters") || (can([for x in local.spec.core.adapters : x]) && !can(keys(local.spec.core.adapters)))
   enterprise_rds_adapters               = [for a in try([for x in local.spec.core.adapters : x], []) : a if try(a.kind, null) == "schema-pg-rds"]
   has_enterprise_db                     = length(local.enterprise_rds_adapters) > 0
+  installation_ready                    = try(local.spec.workspaces.installationReady == true, false)
   layer_supports_schema_pg_rds          = contains(try(jsondecode(file("${path.module}/../installation/schema/installation.schema.json"))["$defs"].coreAdapterDeclared.properties.kind.enum, []), "schema-pg-rds")
   enterprise_adapter_ns                 = local.has_enterprise_db ? "adapter-${local.enterprise_rds_adapters[0].name}" : null
   enterprise_db_secret_names            = ["enterprise-owner-db", "enterprise-api-db", "catalog-writer-db"]
@@ -251,6 +252,10 @@ data "aws_eks_cluster" "cell" {
     precondition {
       condition     = length(local.enterprise_rds_adapters) <= 1
       error_message = "At most one spec.core.adapters entry may declare kind: schema-pg-rds for the shared RDS logical database enterprise."
+    }
+    precondition {
+      condition     = !local.has_enterprise_db || local.installation_ready
+      error_message = "kind: schema-pg-rds requires spec.workspaces.installationReady: true because Namespace/adapter-<name> is owned solely by charts/adapter under Application/installation; defer kind: schema-pg-rds to Day-2 after Pass 2."
     }
     precondition {
       condition     = !local.has_enterprise_db || local.layer_supports_schema_pg_rds
