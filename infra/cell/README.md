@@ -37,7 +37,11 @@ The workspace is the installation's name; every value comes from its manifest
 - **Storage** (`speicher.tf`): the installation's KMS key and the EBS CSI role with its boundary, limited to volumes
   and snapshots that carry the installation tag.
 - **Registry** (`spiegel.tf`): with `spec.registry.art: eigen`, one repository `<pfad>spiegel/<image>` per line of
-  [`infra/spiegel/images.txt`](../spiegel/images.txt), `<pfad>paket/host-chart` and `<pfad>paket/observability`, tags immutable. The output
+  [`infra/spiegel/images.txt`](../spiegel/images.txt), `<pfad>paket/host-chart`, `<pfad>paket/observability`, and
+  immutable own-artifact repositories (`nexus-workspaces/*`, `nexus-v2/*`, plus `spec.core`-gated `nexus-enterprise/*`
+  and `nexus-decision-intelligence/*`, `spec.components.normen`-gated `nexus-normen/*`, and `spec.kosten`-gated
+  `nexus-iac/kosten-publisher`, all excluded from the CodeBuild push policy and explicitly denied by its permissions
+  boundary), tags immutable. The output
   `registry` is the ECR host with `spec.registry.pfad` (a throw-away rebuild takes its owner's path). The repositories
   carry no `prevent_destroy`, so a line retired from the mirror list is an ordinary plan and apply. An installation
   with an end deletes them with their images (`force_delete`); for a permanent one AWS refuses to delete a repository
