@@ -227,6 +227,8 @@ locals {
         try(local.spec.lebensdauer == tostring(local.spec.lebensdauer) && !strcontains(local.spec.lebensdauer, "\n") && !strcontains(local.spec.lebensdauer, "\r"), false) &&
         can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", try(local.spec.lebensdauer, ""))) &&
         can(formatdate("YYYY-MM-DD", "${try(local.spec.lebensdauer, "")}T00:00:00Z")) &&
+        try(timecmp("${local.spec.lebensdauer}T00:00:00Z", "${formatdate("YYYY-MM-DD", plantimestamp())}T00:00:00Z") >= 0, false) &&
+        try(timecmp("${local.spec.lebensdauer}T00:00:00Z", timeadd("${formatdate("YYYY-MM-DD", plantimestamp())}T00:00:00Z", "4464h")) <= 0, false) &&
         !contains(try(keys(local.shop_provenance_cfg), []), "expPromotionHolds")
         ) : (
         try(local.spec.typ == "prod" && local.spec.typ == tostring(local.spec.typ), false) &&
@@ -250,11 +252,12 @@ locals {
               for role in local.shop_provenance_hold_roles :
               local.shop_provenance_cfg.expPromotionHolds[role] != null &&
               try(local.shop_provenance_cfg.expPromotionHolds[role] == tostring(local.shop_provenance_cfg.expPromotionHolds[role]), false) &&
-              try(length(local.shop_provenance_cfg.expPromotionHolds[role]) >= 1 && length(local.shop_provenance_cfg.expPromotionHolds[role]) <= 256, false) &&
+              try(length(local.shop_provenance_cfg.expPromotionHolds[role]) >= 1 && length(local.shop_provenance_cfg.expPromotionHolds[role]) <= 128, false) &&
               try(!strcontains(local.shop_provenance_cfg.expPromotionHolds[role], "\n") && !strcontains(local.shop_provenance_cfg.expPromotionHolds[role], "\r"), false) &&
-              try(can(regex("^\\S(?:[^\\r\\n]*\\S)?$", local.shop_provenance_cfg.expPromotionHolds[role])), false) &&
-              (role != "betriebsrat" || try(!can(regex("(?i)(deadline|timeout|auto)", local.shop_provenance_cfg.expPromotionHolds[role])), false))
-            ]),
+              try(can(regex("^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$", local.shop_provenance_cfg.expPromotionHolds[role])), false) &&
+              (role != "betriebsrat" || try(!can(regex("(?i)(deadline|timeout|deemed|implied|fiktion|fristablauf|stillschweig|verfrist|auto[-._:/]?(?:approve|consent|zustimm|accept|grant|pass|release|freigabe))", local.shop_provenance_cfg.expPromotionHolds[role])), false))
+            ]) &&
+            length(distinct([for role in local.shop_provenance_hold_roles : lower(local.shop_provenance_cfg.expPromotionHolds[role])])) == 4,
             false,
           )
         )
@@ -1010,7 +1013,7 @@ resource "helm_release" "host" {
     }
     precondition {
       condition     = local.shop_provenance_valid
-      error_message = "spec.shopProvenance is forbidden on disposable rebuilds (wiederaufbauVon), requires valid bookingId/sku/seatLimit (prod-s <= 100, exp/prod-m <= 500), binds dk-nexus-tenant-exp to typ: exp + datenklasse: synthetisch + finite calendar lebensdauer without expPromotionHolds, binds dk-nexus-tenant-prod-{s,m} to typ: prod + lebensdauer: dauerhaft + C11 simMode absent/false, and requires all four non-empty trimmed expPromotionHolds roles without deadline/timeout/auto on betriebsrat (Issue #201)."
+      error_message = "spec.shopProvenance is forbidden on disposable rebuilds (wiederaufbauVon), requires valid bookingId/sku/seatLimit (prod-s <= 100, exp/prod-m <= 500), binds dk-nexus-tenant-exp to typ: exp + datenklasse: synthetisch + finite calendar lebensdauer within [today_utc, today_utc + 186d] without expPromotionHolds, binds dk-nexus-tenant-prod-{s,m} to typ: prod + lebensdauer: dauerhaft + C11 simMode absent/false, and requires 4 case-insensitively distinct ASCII expPromotionHolds IDs (<= 128 chars) without deemed-consent/deadline/timeout/auto-approval tokens on betriebsrat (Issue #201)."
     }
     precondition {
       condition     = local.core_generation_valid

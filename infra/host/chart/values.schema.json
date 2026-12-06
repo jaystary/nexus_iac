@@ -468,10 +468,10 @@
               "additionalProperties": false,
               "required": ["betriebsrat", "ciso-sicherheit", "datenschutzbeauftragte", "geschaeftsleitung"],
               "properties": {
-                "betriebsrat": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^\\S(?:[^\\r\\n]*\\S)?$", "not": {"pattern": "([Dd][Ee][Aa][Dd][Ll][Ii][Nn][Ee]|[Tt][Ii][Mm][Ee][Oo][Uu][Tt]|[Aa][Uu][Tt][Oo])"}},
-                "ciso-sicherheit": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^\\S(?:[^\\r\\n]*\\S)?$"},
-                "datenschutzbeauftragte": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^\\S(?:[^\\r\\n]*\\S)?$"},
-                "geschaeftsleitung": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^\\S(?:[^\\r\\n]*\\S)?$"}
+                "betriebsrat": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$", "not": {"pattern": "([Dd][Ee][Aa][Dd][Ll][Ii][Nn][Ee]|[Tt][Ii][Mm][Ee][Oo][Uu][Tt]|[Dd][Ee][Ee][Mm][Ee][Dd]|[Ii][Mm][Pp][Ll][Ii][Ee][Dd]|[Ff][Ii][Kk][Tt][Ii][Oo][Nn]|[Ff][Rr][Ii][Ss][Tt][Aa][Bb][Ll][Aa][Uu][Ff]|[Ss][Tt][Ii][Ll][Ll][Ss][Cc][Hh][Ww][Ee][Ii][Gg]|[Vv][Ee][Rr][Ff][Rr][Ii][Ss][Tt]|[Aa][Uu][Tt][Oo][-._:/]?([Aa][Pp][Pp][Rr][Oo][Vv][Ee]|[Cc][Oo][Nn][Ss][Ee][Nn][Tt]|[Zz][Uu][Ss][Tt][Ii][Mm][Mm]|[Aa][Cc][Cc][Ee][Pp][Tt]|[Gg][Rr][Aa][Nn][Tt]|[Pp][Aa][Ss][Ss]|[Rr][Ee][Ll][Ee][Aa][Ss][Ee]|[Ff][Rr][Ee][Ii][Gg][Aa][Bb][Ee]))"}},
+                "ciso-sicherheit": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$"},
+                "datenschutzbeauftragte": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$"},
+                "geschaeftsleitung": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$"}
               }
             }
           }

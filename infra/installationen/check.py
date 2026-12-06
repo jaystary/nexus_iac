@@ -55,8 +55,13 @@ SHOP_PROVENANCE_HOLD_ROLES = (
     "datenschutzbeauftragte",
     "geschaeftsleitung",
 )
-SHOP_PROVENANCE_HOLD_REF_RE = re.compile(r"\A\S(?:[^\r\n]*\S)?\Z")
-SHOP_PROVENANCE_BETRIEBSRAT_FORBIDDEN_RE = re.compile(r"(deadline|timeout|auto)", re.IGNORECASE)
+SHOP_PROVENANCE_HOLD_REF_RE = re.compile(r"\A[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*\Z")
+SHOP_PROVENANCE_BETRIEBSRAT_FORBIDDEN_RE = re.compile(
+    r"(deadline|timeout|deemed|implied|fiktion|fristablauf|stillschweig|verfrist|"
+    r"auto[-._:/]?(?:approve|consent|zustimm|accept|grant|pass|release|freigabe))",
+    re.IGNORECASE,
+)
+INSTALLATION_NAME_RE = re.compile(r"\A[a-z][a-z0-9-]{0,19}[a-z0-9]\Z")
 # shortcut: the identity host is Keycloak's own Service name, since no CoreDNS rewrite to another name is built (SPEC 4.2);
 # replace when infra/cell writes that rewrite.
 IDENTITY_HOST = "keycloak.zentrale.svc.cluster.local"
@@ -460,6 +465,21 @@ def ausrollbar(date, today, typ=None):
     if (date - today).days > limit:
         return f"lebensdauer {date} lies more than {limit} days after today (Vorschlag); set an end within them"
     return None
+
+
+def ausrollbar_von(root, cell, today=None):
+    """Check whether installation cell under root is within its rollout TTL window (ENDE_TAGE for bau/prod, EXP_ENDE_TAGE for exp); raise ValueError if refused."""
+    if not isinstance(cell, str) or not INSTALLATION_NAME_RE.fullmatch(cell):
+        raise ValueError(f"installation name {cell!r} is not a valid manifest name")
+    doc = parse_yaml((root / "infra" / "installationen" / f"{cell}.yaml").read_text(encoding="utf-8"))
+    spec = doc.get("spec")
+    if not isinstance(spec, dict):
+        raise ValueError(f"{cell}: missing spec mapping")
+    end_date = datum(spec.get("lebensdauer"))
+    reason = ausrollbar(end_date, heute() if today is None else today, typ=spec.get("typ"))
+    if reason:
+        raise ValueError(reason)
+    return end_date
 
 
 def _duration_seconds(value):
@@ -1513,20 +1533,27 @@ def manifest_findings_of(doc, name, konto=None, zentrale=False, *, strict_datacl
                         for h_key in holds:
                             if h_key not in SHOP_PROVENANCE_HOLD_ROLES:
                                 out.append(f"{name}: spec.shopProvenance.expPromotionHolds contains unsupported key {h_key!r}")
+                        valid_hold_refs = []
                         for role in SHOP_PROVENANCE_HOLD_ROLES:
                             ref = holds.get(role)
                             if (
                                 not isinstance(ref, str)
-                                or not (1 <= len(ref) <= 256)
+                                or not (1 <= len(ref) <= 128)
                                 or not SHOP_PROVENANCE_HOLD_REF_RE.fullmatch(ref)
                             ):
                                 out.append(
-                                    f"{name}: spec.shopProvenance.expPromotionHolds.{role} must be a non-empty single-line trimmed string (<= 256 chars)"
+                                    f"{name}: spec.shopProvenance.expPromotionHolds.{role} must be a non-empty ASCII hold/decision ID (<= 128 chars, ^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$)"
                                 )
-                            elif role == "betriebsrat" and SHOP_PROVENANCE_BETRIEBSRAT_FORBIDDEN_RE.search(ref):
-                                out.append(
-                                    f"{name}: spec.shopProvenance.expPromotionHolds.betriebsrat ({ref!r}) must not contain deadline/timeout/auto deemed-consent markers"
-                                )
+                            else:
+                                valid_hold_refs.append(ref)
+                                if role == "betriebsrat" and SHOP_PROVENANCE_BETRIEBSRAT_FORBIDDEN_RE.search(ref):
+                                    out.append(
+                                        f"{name}: spec.shopProvenance.expPromotionHolds.betriebsrat ({ref!r}) must not contain deemed-consent/deadline/timeout/auto-approval markers"
+                                    )
+                        if len(valid_hold_refs) == len(SHOP_PROVENANCE_HOLD_ROLES) and len({r.casefold() for r in valid_hold_refs}) != len(SHOP_PROVENANCE_HOLD_ROLES):
+                            out.append(
+                                f"{name}: spec.shopProvenance.expPromotionHolds must supply 4 case-insensitively distinct approval references"
+                            )
     core = spec.get("core")
     if isinstance(core, dict):
         k_aud = core.get("kernelAudience")
@@ -3503,6 +3530,16 @@ def audit_data_class_migration(manifest_doc, declaration_dir=None, stream_docs=N
 
 
 def main(argv):
+    if argv[:1] == ["--ausrollbar"]:
+        if len(argv) != 2:
+            print("usage: check.py --ausrollbar INSTALLATION", file=sys.stderr)
+            return 2
+        try:
+            ausrollbar_von(HERE.parents[1], argv[1])
+        except (OSError, YamlError, ValueError, KeyError, AttributeError) as error:
+            print(f"not rollable: {error}", file=sys.stderr)
+            return 1
+        return 0
     if argv[:1] == ["--ende"]:
         if len(argv) not in (2, 3):
             print("usage: check.py --ende INSTALLATION [IDENTITY_JSON]", file=sys.stderr)

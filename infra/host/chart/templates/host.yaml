@@ -133,17 +133,22 @@
 {{- fail (printf "spec.shopProvenance.expPromotionHolds contains unsupported key %q (Issue #201)" $hKey) -}}
 {{- end -}}
 {{- end -}}
+{{- $holdRefs := list -}}
 {{- range $role := $holdRoles -}}
 {{- if not (hasKey $holds $role) -}}
 {{- fail (printf "spec.shopProvenance.expPromotionHolds missing required role %q (Issue #201)" $role) -}}
 {{- end -}}
 {{- $ref := index $holds $role -}}
-{{- if or (not (kindIs "string" $ref)) (lt (len $ref) 1) (gt (len $ref) 256) (contains "\n" $ref) (contains "\r" $ref) (ne $ref (trim $ref)) (not (regexMatch "^\\S([^\\r\\n]*\\S)?$" $ref)) -}}
-{{- fail (printf "spec.shopProvenance.expPromotionHolds.%s must be a non-empty single-line trimmed string (<= 256 chars; Issue #201)" $role) -}}
+{{- if or (not (kindIs "string" $ref)) (lt (len $ref) 1) (gt (len $ref) 128) (contains "\n" $ref) (contains "\r" $ref) (not (regexMatch "^[A-Za-z0-9]+([-._:/][A-Za-z0-9]+)*$" $ref)) -}}
+{{- fail (printf "spec.shopProvenance.expPromotionHolds.%s must be a non-empty ASCII hold/decision ID (<= 128 chars, ^[A-Za-z0-9]+([-._:/][A-Za-z0-9]+)*$; Issue #201)" $role) -}}
 {{- end -}}
-{{- if and (eq $role "betriebsrat") (regexMatch "(?i)(deadline|timeout|auto)" $ref) -}}
-{{- fail (printf "spec.shopProvenance.expPromotionHolds.betriebsrat %q must not contain deadline/timeout/auto deemed-consent markers (Issue #201)" $ref) -}}
+{{- if and (eq $role "betriebsrat") (regexMatch "(?i)(deadline|timeout|deemed|implied|fiktion|fristablauf|stillschweig|verfrist|auto[-._:/]?(approve|consent|zustimm|accept|grant|pass|release|freigabe))" $ref) -}}
+{{- fail (printf "spec.shopProvenance.expPromotionHolds.betriebsrat %q must not contain deemed-consent/deadline/timeout/auto-approval markers (Issue #201)" $ref) -}}
 {{- end -}}
+{{- $holdRefs = append $holdRefs (lower $ref) -}}
+{{- end -}}
+{{- if ne (len (uniq $holdRefs)) 4 -}}
+{{- fail "spec.shopProvenance.expPromotionHolds must supply 4 case-insensitively distinct approval references (Issue #201)" -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

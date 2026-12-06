@@ -7847,24 +7847,57 @@ class CoreHostChartTest(unittest.TestCase):
                     ),
                 ),
                 (
-                    "holds-betriebsrat-deadline",
-                    "must not contain deadline/timeout/auto",
+                    "holds-betriebsrat-deemed-consent",
+                    "must not contain deemed-consent/deadline/timeout/auto-approval",
                     lambda c: c["spec"].update(
                         typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
                         shopProvenance={
                             "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
-                            "expPromotionHolds": {**valid_holds, "betriebsrat": "auto-elapsed"},
+                            "expPromotionHolds": {**valid_holds, "betriebsrat": "br-zustimmungsfiktion-2026"},
+                        },
+                    ),
+                ),
+                (
+                    "holds-betriebsrat-auto-consent",
+                    "must not contain deemed-consent/deadline/timeout/auto-approval",
+                    lambda c: c["spec"].update(
+                        typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                        shopProvenance={
+                            "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                            "expPromotionHolds": {**valid_holds, "betriebsrat": "auto-consent-1"},
                         },
                     ),
                 ),
                 (
                     "holds-whitespace",
-                    "must be a non-empty single-line trimmed string",
+                    "must be a non-empty ASCII hold/decision ID",
                     lambda c: c["spec"].update(
                         typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
                         shopProvenance={
                             "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
                             "expPromotionHolds": {**valid_holds, "datenschutzbeauftragte": "dsb-1 "},
+                        },
+                    ),
+                ),
+                (
+                    "holds-free-text-pii",
+                    "must be a non-empty ASCII hold/decision ID",
+                    lambda c: c["spec"].update(
+                        typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                        shopProvenance={
+                            "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                            "expPromotionHolds": {**valid_holds, "geschaeftsleitung": "Approved by Jane Doe"},
+                        },
+                    ),
+                ),
+                (
+                    "holds-cyrillic-homoglyph",
+                    "must be a non-empty ASCII hold/decision ID",
+                    lambda c: c["spec"].update(
+                        typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                        shopProvenance={
+                            "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                            "expPromotionHolds": {**valid_holds, "betriebsrat": "br-\u0430uto-approve"},
                         },
                     ),
                 ),
@@ -7921,7 +7954,56 @@ class CoreHostChartTest(unittest.TestCase):
             self.assertNotEqual(cal_proc.returncode, 0)
             self.assertIn("not a valid calendar date", cal_proc.stdout + cal_proc.stderr)
 
+            # M2: Duplicate & case-variant duplicate expPromotionHolds refused by templates/host.yaml (normal & --skip-schema-validation).
+            for dup_label, dup_holds in (
+                ("all-same", {k: "shared-ref-1" for k in valid_holds}),
+                ("case-variant", {**valid_holds, "geschaeftsleitung": valid_holds["betriebsrat"].upper()}),
+            ):
+                bad_dup = copy.deepcopy(base_core)
+                bad_dup["spec"].update(
+                    typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    shopProvenance={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": dict(dup_holds),
+                    },
+                )
+                dup_file = tmp_path / f"sp-neg-dup-{dup_label}.yaml"
+                dup_file.write_text(yaml.safe_dump(bad_dup), encoding="utf-8")
+                for extra_args in ([], ["--skip-schema-validation"]):
+                    dp = subprocess.run(
+                        [helm_bin(), "template", "t", "--namespace", "argocd", *extra_args,
+                         str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(dup_file)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertNotEqual(dp.returncode, 0, f"expected duplicate-hold refusal ({dup_label}, {extra_args})")
+                    self.assertIn("4 case-insensitively distinct", dp.stdout + dp.stderr)
+
+            # M3 non-regression: legitimate 'BV-Automatisierung-2026' MUST pass Helm schema & template!
+            ok_auto = copy.deepcopy(base_core)
+            ok_auto["spec"].update(
+                typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                shopProvenance={
+                    "bookingId": "db-000203", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                    "expPromotionHolds": {**valid_holds, "betriebsrat": "BV-Automatisierung-2026"},
+                },
+            )
+            ok_auto_file = tmp_path / "sp-pos-bv-automatisierung.yaml"
+            ok_auto_file.write_text(yaml.safe_dump(ok_auto), encoding="utf-8")
+            subprocess.run(
+                [helm_bin(), "template", "t", "--namespace", "argocd",
+                 str(HOST_CHART), "-f", str(MANIFEST), "-f", str(HOST_VALUES), "-f", str(ok_auto_file)],
+                capture_output=True, text=True, check=True,
+            )
+
             # 3) Real OpenTofu evaluation of infra/cell-addons/host.tf local.shop_provenance_valid!
+            import datetime
+            today_utc = datetime.datetime.now(datetime.timezone.utc).date()
+            exp_today = str(today_utc)
+            exp_plus_180 = str(today_utc + datetime.timedelta(days=180))
+            exp_plus_186 = str(today_utc + datetime.timedelta(days=186))
+            exp_plus_187 = str(today_utc + datetime.timedelta(days=187))
+            exp_yesterday = str(today_utc - datetime.timedelta(days=1))
+
             host_tf = (ROOT / "infra/cell-addons/host.tf").read_text(encoding="utf-8")
             self.assertIn("condition     = local.shop_provenance_valid", host_tf)
             sp_only_m = re.search(
@@ -7958,21 +8040,29 @@ class CoreHostChartTest(unittest.TestCase):
             tf_cases = [
                 ("omitted", {"typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft"}, True),
                 (
-                    "valid-exp",
+                    "valid-exp-today",
                     {
-                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": "2027-06-01",
+                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": exp_today,
                         "shopProvenance": {"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 180},
                     },
                     True,
                 ),
                 (
-                    "valid-prod-s-holds",
+                    "valid-exp-plus-186",
+                    {
+                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": exp_plus_186,
+                        "shopProvenance": {"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 180},
+                    },
+                    True,
+                ),
+                (
+                    "valid-prod-s-holds-bv-automatisierung",
                     {
                         "typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft",
                         "core": {"simMode": False},
                         "shopProvenance": {
                             "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
-                            "expPromotionHolds": dict(valid_holds),
+                            "expPromotionHolds": {**valid_holds, "betriebsrat": "BV-Automatisierung-2026"},
                         },
                     },
                     True,
@@ -7988,7 +8078,7 @@ class CoreHostChartTest(unittest.TestCase):
                 (
                     "neg-disposable",
                     {
-                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": "2027-06-01",
+                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": exp_plus_180,
                         "wiederaufbauVon": "suedwind",
                         "shopProvenance": {"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
                     },
@@ -7996,7 +8086,7 @@ class CoreHostChartTest(unittest.TestCase):
                 ),
                 (
                     "neg-null",
-                    {"typ": "exp", "datenklasse": "synthetisch", "lebensdauer": "2027-06-01", "shopProvenance": None},
+                    {"typ": "exp", "datenklasse": "synthetisch", "lebensdauer": exp_plus_180, "shopProvenance": None},
                     False,
                 ),
                 (
@@ -8008,9 +8098,41 @@ class CoreHostChartTest(unittest.TestCase):
                     False,
                 ),
                 (
+                    "neg-exp-yesterday",
+                    {
+                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": exp_yesterday,
+                        "shopProvenance": {"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                    },
+                    False,
+                ),
+                (
+                    "neg-exp-2020-past",
+                    {
+                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": "2020-01-01",
+                        "shopProvenance": {"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                    },
+                    False,
+                ),
+                (
+                    "neg-exp-plus-187",
+                    {
+                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": exp_plus_187,
+                        "shopProvenance": {"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                    },
+                    False,
+                ),
+                (
+                    "neg-exp-2099-far-future",
+                    {
+                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": "2099-12-31",
+                        "shopProvenance": {"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
+                    },
+                    False,
+                ),
+                (
                     "neg-exp-holds",
                     {
-                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": "2027-06-01",
+                        "typ": "exp", "datenklasse": "synthetisch", "lebensdauer": exp_plus_180,
                         "shopProvenance": {
                             "bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50,
                             "expPromotionHolds": dict(valid_holds),
@@ -8044,12 +8166,34 @@ class CoreHostChartTest(unittest.TestCase):
                     False,
                 ),
                 (
-                    "neg-betriebsrat-timeout",
+                    "neg-holds-duplicate-case-variant",
                     {
                         "typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft",
                         "shopProvenance": {
                             "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
-                            "expPromotionHolds": {**valid_holds, "betriebsrat": "timeout-auto"},
+                            "expPromotionHolds": {**valid_holds, "geschaeftsleitung": valid_holds["betriebsrat"].upper()},
+                        },
+                    },
+                    False,
+                ),
+                (
+                    "neg-holds-unicode-nbsp",
+                    {
+                        "typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft",
+                        "shopProvenance": {
+                            "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                            "expPromotionHolds": {**valid_holds, "ciso-sicherheit": "ciso-1\u00a0"},
+                        },
+                    },
+                    False,
+                ),
+                (
+                    "neg-betriebsrat-fristablauf",
+                    {
+                        "typ": "prod", "datenklasse": "betrieblich", "lebensdauer": "dauerhaft",
+                        "shopProvenance": {
+                            "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                            "expPromotionHolds": {**valid_holds, "betriebsrat": "fristablauf-br-42"},
                         },
                     },
                     False,

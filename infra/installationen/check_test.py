@@ -5247,6 +5247,47 @@ class ShopProvenanceAndExpTtl(unittest.TestCase):
         # Unknown typ fails closed.
         self.assertIn("is unknown", check.ausrollbar(d14, today, typ="staging"))
 
+        # M1: ausrollbar_von() + check.py --ausrollbar CLI + Makefile ausrollen/ausrollen-plan wiring.
+        import subprocess
+        import sys
+
+        makefile = (HERE.parents[1] / "Makefile").read_text(encoding="utf-8")
+        self.assertIn("check.py --ausrollbar", makefile)
+        cli_ok = subprocess.run(
+            [sys.executable, str(HERE / "check.py"), "--ausrollbar", "nordwind"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(cli_ok.returncode, 0, cli_ok.stderr)
+        cli_bad_name = subprocess.run(
+            [sys.executable, str(HERE / "check.py"), "--ausrollbar", "../nordwind"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(cli_bad_name.returncode, 1)
+
+        with tempfile.TemporaryDirectory(prefix="ausrollbar-von-") as tmp:
+            root = pathlib.Path(tmp)
+            inst_dir = root / "infra" / "installationen"
+            inst_dir.mkdir(parents=True)
+            (inst_dir / "exp-ok.yaml").write_text(
+                'spec:\n  typ: exp\n  lebensdauer: "2027-01-01"\n', encoding="utf-8"
+            )
+            (inst_dir / "exp-far.yaml").write_text(
+                'spec:\n  typ: exp\n  lebensdauer: "2099-12-31"\n', encoding="utf-8"
+            )
+            (inst_dir / "exp-past.yaml").write_text(
+                'spec:\n  typ: exp\n  lebensdauer: "2020-01-01"\n', encoding="utf-8"
+            )
+            (inst_dir / "bau-far.yaml").write_text(
+                'spec:\n  typ: bau\n  lebensdauer: "2026-08-01"\n', encoding="utf-8"
+            )
+            self.assertEqual(check.ausrollbar_von(root, "exp-ok", today=today), datetime.date(2027, 1, 1))
+            with self.assertRaisesRegex(ValueError, "more than 186 days"):
+                check.ausrollbar_von(root, "exp-far", today=today)
+            with self.assertRaisesRegex(ValueError, "lies in the past"):
+                check.ausrollbar_von(root, "exp-past", today=today)
+            with self.assertRaisesRegex(ValueError, "more than 14 days"):
+                check.ausrollbar_von(root, "bau-far", today=today)
+
     def test_shop_provenance_positive_and_negative_matrix(self):
         self.assertEqual(check.schema_findings(SCHEMA), [])
 
@@ -5295,6 +5336,15 @@ class ShopProvenanceAndExpTtl(unittest.TestCase):
             sp={
                 "bookingId": "db-000301", "sku": "dk-nexus-tenant-prod-m", "seatLimit": 500,
                 "expPromotionHolds": dict(self.VALID_HOLDS),
+            },
+        )), [])
+
+        # Positive non-regression (M3): legitimate Betriebsrat ref containing 'Automatisierung' MUST pass!
+        self.assertEqual(findings(lambda s: make_sp(
+            s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft", with_core=True, sim_mode=False,
+            sp={
+                "bookingId": "db-000203", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                "expPromotionHolds": {**self.VALID_HOLDS, "betriebsrat": "BV-Automatisierung-2026"},
             },
         )), [])
 
@@ -5436,7 +5486,55 @@ class ShopProvenanceAndExpTtl(unittest.TestCase):
                     },
                 ),
                 "does not match pattern",
-                "expPromotionHolds.ciso-sicherheit must be a non-empty",
+                "must be a non-empty ASCII hold/decision ID",
+            ),
+            (
+                "holds-free-text-pii-spaces",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "geschaeftsleitung": "Approved by Jane Doe"},
+                    },
+                ),
+                "does not match pattern",
+                "must be a non-empty ASCII hold/decision ID",
+            ),
+            (
+                "holds-unicode-nbsp",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "ciso-sicherheit": "ciso-1\u00a0"},
+                    },
+                ),
+                "does not match pattern",
+                "must be a non-empty ASCII hold/decision ID",
+            ),
+            (
+                "holds-cyrillic-homoglyph",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "betriebsrat": "br-\u0430uto-approve"},
+                    },
+                ),
+                "does not match pattern",
+                "must be a non-empty ASCII hold/decision ID",
+            ),
+            (
+                "holds-over-128-chars",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "ciso-sicherheit": "a" * 129},
+                    },
+                ),
+                "maxLength",
+                "must be a non-empty ASCII hold/decision ID",
             ),
             (
                 "holds-betriebsrat-deadline",
@@ -5448,7 +5546,7 @@ class ShopProvenanceAndExpTtl(unittest.TestCase):
                     },
                 ),
                 "'not' failed",
-                "must not contain deadline/timeout/auto",
+                "must not contain deemed-consent/deadline/timeout/auto-approval",
             ),
             (
                 "holds-betriebsrat-timeout",
@@ -5460,10 +5558,10 @@ class ShopProvenanceAndExpTtl(unittest.TestCase):
                     },
                 ),
                 "'not' failed",
-                "must not contain deadline/timeout/auto",
+                "must not contain deemed-consent/deadline/timeout/auto-approval",
             ),
             (
-                "holds-betriebsrat-auto",
+                "holds-betriebsrat-auto-approve",
                 lambda s: make_sp(
                     s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
                     sp={
@@ -5472,7 +5570,67 @@ class ShopProvenanceAndExpTtl(unittest.TestCase):
                     },
                 ),
                 "'not' failed",
-                "must not contain deadline/timeout/auto",
+                "must not contain deemed-consent/deadline/timeout/auto-approval",
+            ),
+            (
+                "holds-betriebsrat-deemed-consent",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "betriebsrat": "deemed-consent-87"},
+                    },
+                ),
+                "'not' failed",
+                "must not contain deemed-consent/deadline/timeout/auto-approval",
+            ),
+            (
+                "holds-betriebsrat-zustimmungsfiktion",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "betriebsrat": "br-zustimmungsfiktion-2026"},
+                    },
+                ),
+                "'not' failed",
+                "must not contain deemed-consent/deadline/timeout/auto-approval",
+            ),
+            (
+                "holds-betriebsrat-fristablauf",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "betriebsrat": "fristablauf-br-42"},
+                    },
+                ),
+                "'not' failed",
+                "must not contain deemed-consent/deadline/timeout/auto-approval",
+            ),
+            (
+                "holds-betriebsrat-stillschweigend",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "betriebsrat": "stillschweigend-erteilt"},
+                    },
+                ),
+                "'not' failed",
+                "must not contain deemed-consent/deadline/timeout/auto-approval",
+            ),
+            (
+                "holds-betriebsrat-verfristet",
+                lambda s: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": {**self.VALID_HOLDS, "betriebsrat": "br-verfristet-2026"},
+                    },
+                ),
+                "'not' failed",
+                "must not contain deemed-consent/deadline/timeout/auto-approval",
             ),
             (
                 "bad-booking-id",
@@ -5514,6 +5672,21 @@ class ShopProvenanceAndExpTtl(unittest.TestCase):
             sp={"bookingId": "db-000101", "sku": "dk-nexus-tenant-exp", "seatLimit": 50},
         ))
         self.assertTrue(any("requires a finite calendar date in spec.lebensdauer" in f for f in fs_bad_date), fs_bad_date)
+
+        # M2: duplicate and case-variant duplicate expPromotionHolds refused by check.py (JSON Schema cannot compare siblings).
+        for dup_label, dup_holds in (
+            ("all-identical", {k: "shared-ref-1" for k in self.VALID_HOLDS}),
+            ("case-variant", {**self.VALID_HOLDS, "geschaeftsleitung": self.VALID_HOLDS["betriebsrat"].upper()}),
+        ):
+            with self.subTest(dup=dup_label):
+                fs_dup = findings(lambda s, h=dup_holds: make_sp(
+                    s, typ="prod", datenklasse="betrieblich", lebensdauer="dauerhaft",
+                    sp={
+                        "bookingId": "db-000201", "sku": "dk-nexus-tenant-prod-s", "seatLimit": 100,
+                        "expPromotionHolds": dict(h),
+                    },
+                ))
+                self.assertTrue(any("4 case-insensitively distinct" in f for f in fs_dup), fs_dup)
 
 
 if __name__ == "__main__":

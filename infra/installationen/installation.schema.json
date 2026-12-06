@@ -1779,36 +1779,36 @@
               },
               "properties": {
                 "betriebsrat": {
-                  "description": "Explicit works-council approval reference (must not contain deadline, timeout, or auto deemed-consent markers).",
+                  "description": "Explicit works-council decision/hold identifier (ASCII ID <= 128 chars; refuses deadline, timeout, deemed/implied consent, Fiktion, Fristablauf, stillschweigend, verfristet, and auto-approval tokens).",
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 256,
-                  "pattern": "^\\S(?:[^\\r\\n]*\\S)?$",
-                  "not": {"pattern": "([Dd][Ee][Aa][Dd][Ll][Ii][Nn][Ee]|[Tt][Ii][Mm][Ee][Oo][Uu][Tt]|[Aa][Uu][Tt][Oo])"},
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$",
+                  "not": {"pattern": "([Dd][Ee][Aa][Dd][Ll][Ii][Nn][Ee]|[Tt][Ii][Mm][Ee][Oo][Uu][Tt]|[Dd][Ee][Ee][Mm][Ee][Dd]|[Ii][Mm][Pp][Ll][Ii][Ee][Dd]|[Ff][Ii][Kk][Tt][Ii][Oo][Nn]|[Ff][Rr][Ii][Ss][Tt][Aa][Bb][Ll][Aa][Uu][Ff]|[Ss][Tt][Ii][Ll][Ll][Ss][Cc][Hh][Ww][Ee][Ii][Gg]|[Vv][Ee][Rr][Ff][Rr][Ii][Ss][Tt]|[Aa][Uu][Tt][Oo][-._:/]?([Aa][Pp][Pp][Rr][Oo][Vv][Ee]|[Cc][Oo][Nn][Ss][Ee][Nn][Tt]|[Zz][Uu][Ss][Tt][Ii][Mm][Mm]|[Aa][Cc][Cc][Ee][Pp][Tt]|[Gg][Rr][Aa][Nn][Tt]|[Pp][Aa][Ss][Ss]|[Rr][Ee][Ll][Ee][Aa][Ss][Ee]|[Ff][Rr][Ee][Ii][Gg][Aa][Bb][Ee]))"},
                   "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "nie"}
                 },
                 "ciso-sicherheit": {
-                  "description": "Explicit information-security approval reference.",
+                  "description": "Explicit information-security decision/hold identifier (ASCII ID <= 128 chars, distinct from the other three roles).",
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 256,
-                  "pattern": "^\\S(?:[^\\r\\n]*\\S)?$",
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$",
                   "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "nie"}
                 },
                 "datenschutzbeauftragte": {
-                  "description": "Explicit data-protection officer approval reference.",
+                  "description": "Explicit data-protection officer decision/hold identifier (ASCII ID <= 128 chars, distinct from the other three roles).",
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 256,
-                  "pattern": "^\\S(?:[^\\r\\n]*\\S)?$",
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$",
                   "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "nie"}
                 },
                 "geschaeftsleitung": {
-                  "description": "Explicit executive-management approval reference.",
+                  "description": "Explicit executive-management decision/hold identifier (ASCII ID <= 128 chars, distinct from the other three roles).",
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 256,
-                  "pattern": "^\\S(?:[^\\r\\n]*\\S)?$",
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9]+(?:[-._:/][A-Za-z0-9]+)*$",
                   "x-wirkung": {"kosten": "none", "riskClass": 3, "aenderbar": "nie"}
                 }
               }

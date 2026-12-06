@@ -247,9 +247,13 @@ installation-diff: toolchain
 TERRAGRUNT_ALLE = @test -n "$(INSTALLATION)" || { echo "usage: make $@ INSTALLATION=<installation>" >&2; exit 2; }; \
 	terragrunt run --all --non-interactive --parallelism $(PARALLELITAET)
 ausrollen-plan: toolchain
+	@test -n "$(INSTALLATION)" || { echo "usage: make $@ INSTALLATION=<installation>" >&2; exit 2; }
+	$(PYTHON) infra/installationen/check.py --ausrollbar "$(INSTALLATION)"
 	$(TERRAGRUNT_ALLE) -- plan -lock=false
 
 ausrollen: toolchain
+	@test -n "$(INSTALLATION)" || { echo "usage: make $@ INSTALLATION=<installation>" >&2; exit 2; }
+	$(PYTHON) infra/installationen/check.py --ausrollbar "$(INSTALLATION)"
 	$(TERRAGRUNT_ALLE) -- apply
 
 abbauen-plan: toolchain
